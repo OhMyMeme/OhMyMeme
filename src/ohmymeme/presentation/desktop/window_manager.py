@@ -49,6 +49,9 @@ try:
 except ImportError:
     HAS_BOTTLE = False
 
+from ohmymeme.app.folder_moves import converge_memberships
+from ohmymeme.app.folder_sync import FolderRebuilder
+from ohmymeme.app.folder_watch import FolderWatch
 from ohmymeme.app.remote_mutation_coordinator import (
     RemoteMutationBusyError,
     RemoteMutationConflictError,
@@ -429,8 +432,7 @@ class _LegacyJsApi:
         getattr(logger, level, logger.info)(msg)
 
     def rescan_cache(self) -> bool:
-        self._webui.scan_cache()
-        return True
+        return self._webui.rescan_cache()
 
     # 非阻塞检查更新：新鲜缓存即返，首次/过期/force 触发后台检查返回 pending
     def check_update(self, debug=False, force=False) -> dict:
@@ -1588,6 +1590,7 @@ class WebUI:
         self._update_debug = update_debug
         self._silent_start = silent_start
         self._decode_stego = _try_decode_stego
+        self._folder_watch = None
 
     def _init_lan(self):
         from ohmymeme.services import lan
@@ -2382,6 +2385,52 @@ class WebUI:
             logger.info(f"缓存扫描完成: 新增 {added} 个文件")
         self._library.rebuild_manifest()
 
+    def _rebuild_folder_grouping(self) -> dict:
+        """收敛多对多归属并按磁盘目录重建派生分组，返回非零变更汇总"""
+        converge = converge_memberships(self._cfg.cache_dir, self._container.db)
+        rebuild = FolderRebuilder(
+            self._cfg.cache_dir,
+            self._container.db,
+            self._container.build_manifest,
+        ).run()
+        return {key: value for key, value in {**converge, **rebuild}.items() if value}
+
+    def rescan_cache(self) -> bool:
+        """手动/启动重扫：扫描新文件后把目录对齐成派生分组"""
+        self.scan_cache()
+        summary = self._rebuild_folder_grouping()
+        if summary:
+            logger.info(f"重扫目录重建完成: {summary}")
+        return True
+
+    def _start_folder_watch(self):
+        # 启动目录监控协调器；失败仅降级为低频兜底，不影响启动
+        if self._folder_watch is not None:
+            return
+        try:
+            self._folder_watch = FolderWatch(
+                cache_dir=self._cfg.cache_dir,
+                job=self._folder_watch_job,
+            )
+            self._folder_watch.start()
+        except Exception as e:
+            logger.warning(f"目录监控启动失败: {e}")
+
+    def _folder_watch_job(self):
+        """目录监控触发的扫描与重建，串行在监控工作线程执行，单次失败不致命"""
+        try:
+            self.scan_cache()
+            summary = self._rebuild_folder_grouping()
+        except Exception as e:
+            logger.warning(f"目录监控重建失败: {e}")
+            return
+        if not summary:
+            return
+        logger.info(f"目录监控重建完成: {summary}")
+        _webview_adapter(self).evaluate_main(
+            "refreshMemes();refreshTags();refreshCollections();"
+        )
+
     # --- 启动 ---
 
     def start(self) -> bool:
@@ -2418,6 +2467,8 @@ class WebUI:
         self._started = True
         # 注册 LAN 设备确认回调（窗口创建完成后）
         self._init_lan()
+        # 启动目录实时监控（失败仅降级为低频兜底，不影响启动）
+        self._start_folder_watch()
         # start() blocks - 在调用线程运行 GUI 循环
         gui = "gtk" if platform.system() == "Linux" else None
         webview.start(debug=False, http_server=False, gui=gui)
@@ -2496,6 +2547,12 @@ class WebUI:
             pass
 
     def stop(self):
+        if self._folder_watch is not None:
+            try:
+                self._folder_watch.stop()
+            except Exception as e:
+                logger.warning(f"目录监控停止失败: {e}")
+            self._folder_watch = None
         self._save_window_position()
         if self._window:
             try:

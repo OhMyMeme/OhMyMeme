@@ -1,0 +1,164 @@
+"""目录即分组：把文件系统变化事件协调成低频、串行的重建任务。"""
+
+import logging
+import threading
+from collections.abc import Callable
+from pathlib import Path
+
+from ohmymeme.core.ports.fs_watch import FsWatcherPort
+from ohmymeme.integrations.platform.fs_watch import create_fs_watcher
+
+logger = logging.getLogger(__name__)
+
+# stop() 唤醒工作线程后的 join 兜底超时（秒）
+_JOIN_TIMEOUT = 5.0
+
+
+class FolderWatch:
+    """把文件系统变化事件去抖、串行地转换成一次重建任务。
+
+    - notify() 由监听线程调用：去抖窗口内的多次事件合并为一次调度。
+    - 单工作线程串行执行 job；job 运行期间的新事件在本轮结束后补跑一轮，不丢事件。
+    - start() 启动监听；监听不可用时启用低频兜底重扫。
+    - stop() 停监听、停兜底并回收工作线程，幂等；stop 后 notify 不再调度。
+    """
+
+    def __init__(
+        self,
+        cache_dir: Path | str,
+        job: Callable[[], None],
+        watcher_factory: Callable[[], FsWatcherPort] = create_fs_watcher,
+        debounce: float = 1.5,
+        fallback_interval: float = 60.0,
+    ) -> None:
+        self._cache_dir = Path(cache_dir)
+        self._job = job
+        self._watcher_factory = watcher_factory
+        self._debounce = debounce
+        self._fallback_interval = fallback_interval
+        self._lock = threading.Lock()
+        self._wake = threading.Event()
+        self._watcher = None
+        self._thread = None
+        self._debounce_timer = None
+        self._fallback_timer = None
+        self._running = False
+        self._stopping = False
+
+    def start(self) -> bool:
+        """启动监听与工作线程；监听不可用时启用兜底。重复调用幂等"""
+        with self._lock:
+            if self._running:
+                return True
+            self._running = True
+            self._stopping = False
+            self._wake.clear()
+            thread = threading.Thread(target=self._worker, daemon=True)
+            self._thread = thread
+        thread.start()
+        started = self._start_watcher()
+        if started:
+            logger.info("目录实时监控已启动: %s", self._cache_dir)
+        else:
+            logger.warning("目录实时监控不可用，改用兜底重扫: %s", self._cache_dir)
+            self._start_fallback()
+        return started
+
+    def stop(self) -> None:
+        """停监听、停兜底并回收工作线程；幂等，stop 后不再调度"""
+        with self._lock:
+            self._stopping = True
+            self._running = False
+            watcher = self._watcher
+            self._watcher = None
+            debounce_timer = self._debounce_timer
+            self._debounce_timer = None
+            fallback_timer = self._fallback_timer
+            self._fallback_timer = None
+            thread = self._thread
+            self._thread = None
+        if debounce_timer is not None:
+            debounce_timer.cancel()
+        if fallback_timer is not None:
+            fallback_timer.cancel()
+        if watcher is not None:
+            try:
+                watcher.stop()
+            except Exception as e:
+                logger.warning("停止目录监控失败（忽略）: %s", e)
+        self._wake.set()
+        if thread is not None and thread is not threading.current_thread():
+            thread.join(_JOIN_TIMEOUT)
+
+    def notify(self) -> None:
+        """监听回调：去抖合并窗口内的多次事件为一次任务调度"""
+        with self._lock:
+            if self._stopping:
+                return
+            if self._debounce_timer is not None:
+                self._debounce_timer.cancel()
+            timer = threading.Timer(self._debounce, self._on_debounce)
+            timer.daemon = True
+            self._debounce_timer = timer
+            timer.start()
+        logger.debug("目录变化已排入去抖队列")
+
+    def _on_debounce(self) -> None:
+        # 去抖窗口到期：清定时器并唤醒工作线程
+        with self._lock:
+            self._debounce_timer = None
+            if self._stopping:
+                return
+        self._wake.set()
+
+    def _start_watcher(self) -> bool:
+        # 创建并启动监听器；异常一律视为不可用
+        try:
+            watcher = self._watcher_factory()
+            started = bool(watcher.start(str(self._cache_dir), self.notify))
+        except Exception as e:
+            logger.warning("目录监控启动异常（忽略）: %s", e)
+            return False
+        if not started:
+            return False
+        with self._lock:
+            self._watcher = watcher
+        return True
+
+    def _start_fallback(self) -> None:
+        # 无实时监听时按固定间隔唤醒工作线程，覆盖无事件环境
+        with self._lock:
+            if self._stopping:
+                return
+            timer = threading.Timer(self._fallback_interval, self._on_fallback)
+            timer.daemon = True
+            self._fallback_timer = timer
+            timer.start()
+        logger.info("目录兜底重扫已启用，间隔 %.0f 秒", self._fallback_interval)
+
+    def _on_fallback(self) -> None:
+        # 兜底到点：唤醒工作线程执行任务并重排下一次
+        with self._lock:
+            self._fallback_timer = None
+            if self._stopping:
+                return
+        self._wake.set()
+        self._start_fallback()
+
+    def _worker(self) -> None:
+        # 单工作线程：等待唤醒后串行执行任务，运行期间的新事件在本轮后补跑
+        while True:
+            self._wake.wait()
+            with self._lock:
+                if self._stopping:
+                    return
+                self._wake.clear()
+            self._run_job()
+
+    def _run_job(self) -> None:
+        # 执行一次任务；异常只告警，绝不杀死工作线程
+        try:
+            self._job()
+            logger.debug("目录监控任务执行完成")
+        except Exception as e:
+            logger.warning("目录监控任务失败（忽略，下轮重试）: %s", e)
