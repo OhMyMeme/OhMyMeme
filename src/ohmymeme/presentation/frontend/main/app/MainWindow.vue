@@ -1987,7 +1987,14 @@ watch(folderCards, () => {
 
     <div id="content">
       <aside id="sidebar" :class="{ collapsed: sidebarCollapsed }">
-        <div id="sidebar-header"><span v-if="!sidebarCollapsed">分组</span></div>
+        <div id="sidebar-header">
+          <NButton class="sidebar-toggle" :class="{ collapsed: sidebarCollapsed }" quaternary title="折叠/展开侧边栏" aria-label="折叠/展开侧边栏" :aria-expanded="!sidebarCollapsed" @click="toggleSidebar">
+            <template #icon>
+              <PanelLeft :size="18" />
+            </template>
+          </NButton>
+          <span v-if="!sidebarCollapsed">分组</span>
+        </div>
         <div id="tree">
           <CollectionTreeNode
             v-for="c in visibleCollections"
@@ -2004,11 +2011,6 @@ watch(folderCards, () => {
 
       <div id="main">
         <div id="search-wrap">
-          <NButton class="sidebar-toggle" :class="{ collapsed: sidebarCollapsed }" quaternary title="折叠/展开侧边栏" aria-label="折叠/展开侧边栏" :aria-expanded="!sidebarCollapsed" @click="toggleSidebar">
-            <template #icon>
-              <PanelLeft :size="18" />
-            </template>
-          </NButton>
           <NInput
             class="search-input"
             :value="state.searchQuery"

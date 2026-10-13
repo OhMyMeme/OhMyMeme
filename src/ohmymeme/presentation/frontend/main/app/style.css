@@ -66,12 +66,12 @@ body {
 
 #titlebar .spacer { flex: 1; }
 
-/* 标题栏/搜索栏控件：外观交给 Naive NButton/NInput，这里只保留尺寸与图标规则 */
-#search-wrap .sidebar-toggle {
+/* 标题栏/搜索栏/侧边栏控件：外观交给 Naive NButton/NInput，这里只保留尺寸与图标规则 */
+#sidebar-header .sidebar-toggle {
   width: 30px;
   height: 30px;
   padding: 0;
-  -webkit-app-region: no-drag;
+  flex-shrink: 0;
 }
 
 .sidebar-toggle svg {
@@ -98,7 +98,7 @@ body {
 
 /* 图标按钮仅含图标：清掉 Naive 图标 wrapper 的右外边距，保证居中 */
 #titlebar .icon-btn .n-button__icon,
-#search-wrap .sidebar-toggle .n-button__icon,
+#sidebar-header .sidebar-toggle .n-button__icon,
 .meme-card .fav-btn .n-button__icon {
   margin: 0;
 }
@@ -163,7 +163,10 @@ body {
 }
 
 #sidebar-header {
-  padding: 12px 14px 8px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px 8px;
   font-size: 11px;
   text-transform: uppercase;
   letter-spacing: 0.5px;
@@ -174,8 +177,8 @@ body {
 }
 
 #sidebar.collapsed #sidebar-header {
-  padding: 12px 0;
-  text-align: center;
+  justify-content: center;
+  padding: 6px 0 8px;
 }
 
 #tree {
