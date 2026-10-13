@@ -296,6 +296,7 @@ def build_pyinstaller(target=None):
             + PLUGIN_MANIFEST_TARGET,
             "--hidden-import", "ohmymeme.app.bootstrap",
             "--collect-all", "curl_cffi",
+            "--collect-submodules", "watchdog",
             str(PROJECT_ROOT / "scripts" / "launcher.py"),
         ]
 

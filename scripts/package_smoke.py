@@ -236,11 +236,13 @@ def _validate_source_contracts():
         raise ContractViolation("PyInstaller package entrypoint is missing")
     if 'cmd.append(str(PACKAGE_DIR / "__main__.py"))' not in nuitka_build:
         raise ContractViolation("Nuitka package entrypoint is missing")
-    for forbidden in ("--collect-submodules", "ohmymeme_plugin"):
+    # PyInstaller 收集 watchdog 是允许项（目录分组实时监听），只禁止打进官方插件
+    for forbidden in ("ohmymeme_plugin",):
         if forbidden in build_script:
             raise ContractViolation(
                 "frozen plugins are still bundled by PyInstaller: %s" % forbidden
             )
+    # Nuitka 用 --include-package 收集 watchdog（允许），仍禁 --include-plugin-directory
     for forbidden in ("--include-plugin-directory", "ohmymeme_plugin"):
         if forbidden in nuitka_build:
             raise ContractViolation(

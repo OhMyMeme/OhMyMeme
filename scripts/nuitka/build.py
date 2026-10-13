@@ -251,6 +251,7 @@ def build_nuitka(onefile=False, use_clang=False, target=None):
             "--include-package=curl_cffi",
             "--include-package=keyboard",
             "--include-package=bottle",
+            "--include-package=watchdog",
             "--disable-plugin=pywebview",
         ]
 
