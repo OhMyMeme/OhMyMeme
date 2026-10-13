@@ -4,7 +4,7 @@ import re
 import sqlite3
 import threading
 from pathlib import Path
-from typing import List, Optional, Tuple
+from typing import List, Optional, Set, Tuple
 
 from .adapters.sqlite.repository import SqliteMemeQuery, SqliteMemeRepository
 from .config import get_config
@@ -56,7 +56,7 @@ _RESTORE_REQUIRED_COLUMNS = {
     },
     "tags": {"id", "name"},
     "meme_tags": {"meme_id", "tag_id"},
-    "collections": {"id", "name", "parent_id", "sort_order"},
+    "collections": {"id", "name", "parent_id", "sort_order", "derived"},
     "meme_collections": {"meme_id", "collection_id", "sort_order"},
     "favorites": {"meme_id", "added_at"},
     "recent_uses": {"meme_id", "used_at"},
@@ -429,7 +429,9 @@ class MemeDB:
 
     # --- 收藏集 ---
 
-    def create_collection(self, name: str, parent_id: int = None) -> int:
+    def create_collection(
+        self, name: str, parent_id: int = None, derived: int = 0
+    ) -> int:
         """创建分组；同名(parent_id)已存在则直接返回其 id（不产生重复空分组）"""
         with self._lock:
             conn = self._get_conn()
@@ -447,13 +449,34 @@ class MemeDB:
                 return row[0]
             if parent_id is not None:
                 conn.execute(
-                    "INSERT INTO collections (name, parent_id) VALUES (?, ?)",
-                    (name, parent_id),
+                    "INSERT INTO collections (name, parent_id, derived) "
+                    "VALUES (?, ?, ?)",
+                    (name, parent_id, 1 if derived else 0),
                 )
             else:
-                conn.execute("INSERT INTO collections (name) VALUES (?)", (name,))
+                conn.execute(
+                    "INSERT INTO collections (name, derived) VALUES (?, ?)",
+                    (name, 1 if derived else 0),
+                )
             conn.commit()
             return conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+
+    def mark_collection_derived(self, collection_id: int, derived: int = 1):
+        """标记/取消目录派生分组（派生分组豁免空分组删除）"""
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute(
+                "UPDATE collections SET derived=? WHERE id=?",
+                (1 if derived else 0, collection_id),
+            )
+            conn.commit()
+
+    def derived_collection_ids(self) -> Set[int]:
+        """返回全部目录派生分组 id"""
+        conn = self._get_conn()
+        return {
+            row[0] for row in conn.execute("SELECT id FROM collections WHERE derived=1")
+        }
 
     def add_to_collection(self, meme_id: int, collection_id: int):
         with self._lock:
@@ -766,6 +789,14 @@ class MemeDB:
             (limit, offset),
         ).fetchall()
         return [dict(r) for r in rows]
+
+    def meme_locations(self) -> List[Tuple[int, str, str]]:
+        """返回全部表情的 (id, filename, rel_path)，按 id 升序供目录重建器对齐"""
+        conn = self._get_conn()
+        rows = conn.execute(
+            "SELECT id, filename, rel_path FROM memes ORDER BY id ASC"
+        ).fetchall()
+        return [(r[0], r[1], r[2] or "") for r in rows]
 
     def get_all_phash(self) -> List[dict]:
         """返回所有可见 meme 的感知哈希快照，供全库相似度比对（排除隐写载体）"""

@@ -24,9 +24,17 @@ def _index_path():
     return _assets().manifest_path
 
 
-def _build_collection_tree(db, parent_id=None, empty_ids=None):
+def _derived_collection_ids(db):
+    # 取目录派生分组 id；最小 db 端口未提供该能力时视为无派生分组
+    reader = getattr(db, "derived_collection_ids", None)
+    return set() if reader is None else set(reader())
+
+
+def _build_collection_tree(db, parent_id=None, empty_ids=None, derived_ids=None):
     if empty_ids is None:
         empty_ids = []
+    if derived_ids is None:
+        derived_ids = set()
     raw = db.get_collections()
     items = []
     for cid, cname, pid, _ in raw:
@@ -34,9 +42,11 @@ def _build_collection_tree(db, parent_id=None, empty_ids=None):
             continue
         member_rows = db.search(collection_id=cid, limit=999999)
         filenames = [mr["filename"] for mr in member_rows]
-        children = _build_collection_tree(db, parent_id=cid, empty_ids=empty_ids)
+        children = _build_collection_tree(
+            db, parent_id=cid, empty_ids=empty_ids, derived_ids=derived_ids
+        )
         if not filenames and not children:
-            if not member_rows:
+            if not member_rows and cid not in derived_ids:
                 empty_ids.append(cid)
             continue
         item = {"name": cname, "filenames": filenames}
@@ -88,7 +98,10 @@ def build():
             }
         )
     empty_ids = []
-    collections = _build_collection_tree(db, empty_ids=empty_ids)
+    derived_ids = _derived_collection_ids(db)
+    collections = _build_collection_tree(
+        db, empty_ids=empty_ids, derived_ids=derived_ids
+    )
     data = {"version": 3, "memes": memes, "collections": collections}
     try:
         _write(data)

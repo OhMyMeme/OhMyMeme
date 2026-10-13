@@ -1,0 +1,264 @@
+"""目录即分组：把 cache_dir 目录树对齐为 derived 分组与 rel_path 的重建器。"""
+
+import logging
+import os
+import sqlite3
+from collections.abc import Callable
+from pathlib import Path
+
+from ohmymeme.core.assets import is_safe_dir
+from ohmymeme.core.database import MemeDB
+
+logger = logging.getLogger(__name__)
+
+# 与 scan_cache 一致：缩略图目录不参与分组镜像
+_SKIPPED_DIR_NAME = "thumbnails"
+
+
+def _relative_dir(root, cache_dir: Path) -> str | None:
+    # 目录相对缓存根的 POSIX 串，根目录为空串；不在缓存根下返回 None
+    try:
+        relative = Path(root).resolve().relative_to(cache_dir.resolve())
+    except (OSError, ValueError):
+        return None
+    text = relative.as_posix()
+    return "" if text == "." else text
+
+
+class FolderRebuilder:
+    """按磁盘目录树覆盖式对齐派生分组与 rel_path，只读磁盘、只写数据库。
+
+    run() 返回的变更汇总键：
+    - created：本次新建的派生分组数
+    - updated：既有分组（含同名手工分组）被标记为派生分组的数量
+    - aligned：rel_path 按磁盘实际位置被修正的表情数量
+    - renamed：目录改名语义预留键，本阶段恒为 0
+    - members：本次新增的分组成员关联数
+    - removed：本次移除的分组成员关联数
+    - stale_skipped：跳过并记账的条目数（非法目录、符号链接、重名文件、读写失败）
+    """
+
+    def __init__(
+        self,
+        cache_dir: Path | str,
+        db: MemeDB,
+        rebuild_manifest: Callable[[], object] | None = None,
+    ) -> None:
+        self._cache_dir = Path(cache_dir)
+        self._db = db
+        self._rebuild_manifest = rebuild_manifest
+
+    def run(self) -> dict[str, int]:
+        """执行一次重建，幂等；从不移动或删除用户文件"""
+        summary = {
+            "created": 0,
+            "updated": 0,
+            "aligned": 0,
+            "renamed": 0,
+            "members": 0,
+            "removed": 0,
+            "stale_skipped": 0,
+        }
+        if not self._cache_dir.is_dir():
+            return summary
+        directories, disk_files, skipped = self._scan()
+        summary["stale_skipped"] += skipped
+        locations = self._locations()
+        members_by_dir, aligned, align_skipped = self._align_rel_paths(
+            disk_files, locations
+        )
+        summary["aligned"] += aligned
+        summary["stale_skipped"] += align_skipped
+        counts = self._sync_collections(directories, members_by_dir)
+        for key, value in counts.items():
+            summary[key] += value
+        changed = ("created", "updated", "aligned", "members", "removed")
+        if any(summary[key] for key in changed):
+            self._rebuild(summary)
+        logger.debug("目录重建完成: %s", summary)
+        return summary
+
+    def _scan(self):
+        # 聚合目录集合与「文件名 -> 直接所在目录」，跳过非法目录、符号链接与遍历错误
+        directories: set[str] = set()
+        disk_files: dict[str, str] = {}
+        skipped = 0
+
+        def on_error(_error: OSError) -> None:
+            nonlocal skipped
+            skipped += 1
+
+        for root, dir_names, file_names in os.walk(self._cache_dir, onerror=on_error):
+            rel_dir = _relative_dir(root, self._cache_dir)
+            if rel_dir is None:
+                skipped += 1
+                continue
+            kept = []
+            for name in dir_names:
+                child = f"{rel_dir}/{name}" if rel_dir else name
+                if name == _SKIPPED_DIR_NAME or not is_safe_dir(child):
+                    skipped += 1
+                    continue
+                if os.path.islink(os.path.join(root, name)):
+                    skipped += 1
+                    continue
+                kept.append(name)
+            dir_names[:] = kept
+            if not is_safe_dir(rel_dir):
+                skipped += 1
+                continue
+            directories.add(rel_dir)
+            for name in file_names:
+                path = os.path.join(root, name)
+                if os.path.islink(path):
+                    skipped += 1
+                    continue
+                previous = disk_files.get(name)
+                if previous is None:
+                    disk_files[name] = rel_dir
+                elif previous != rel_dir:
+                    logger.warning(
+                        "目录重建忽略重名文件 %s（已归属 %s，忽略 %s）",
+                        name,
+                        previous,
+                        rel_dir,
+                    )
+                    skipped += 1
+        return directories, disk_files, skipped
+
+    def _locations(self) -> dict[str, tuple[int, str]]:
+        # 建立 文件名 -> (最早 id, rel_path)，重复文件名取最早 id 并记日志
+        locations: dict[str, tuple[int, str]] = {}
+        for meme_id, filename, rel_path in self._db.meme_locations():
+            if filename in locations:
+                logger.warning("目录重建跳过重复文件名 %s（保留最早 id）", filename)
+                continue
+            locations[filename] = (meme_id, rel_path)
+        return locations
+
+    def _align_rel_paths(self, disk_files, locations):
+        # 按文件名匹配 DB 行并对齐 rel_path，返回 目录 -> 成员 id 与变更计数
+        members: dict[str, set[int]] = {}
+        aligned = 0
+        skipped = 0
+        for filename, rel_dir in disk_files.items():
+            located = locations.get(filename)
+            if located is None:
+                continue
+            meme_id, stored = located
+            if stored != rel_dir:
+                try:
+                    self._db.update_meme(meme_id, rel_path=rel_dir)
+                except (OSError, sqlite3.Error):
+                    skipped += 1
+                    continue
+                aligned += 1
+            members.setdefault(rel_dir, set()).add(meme_id)
+        return members, aligned, skipped
+
+    def _sync_collections(self, directories, members_by_dir):
+        # 按目录深度镜像派生分组并覆盖式同步成员，返回各类变更计数
+        counts = {
+            "created": 0,
+            "updated": 0,
+            "members": 0,
+            "removed": 0,
+            "stale_skipped": 0,
+        }
+        group_ids: dict[str, int] = {}
+        existing: dict[tuple[str, int | None], int] = {}
+        for collection_id, name, parent_id, _ in self._db.get_collections():
+            existing.setdefault((name, parent_id), collection_id)
+        try:
+            derived_ids = set(self._db.derived_collection_ids())
+        except (OSError, sqlite3.Error):
+            counts["stale_skipped"] += 1
+            return counts
+        failed: set[str] = set()
+        ordered = sorted(
+            (rel_dir for rel_dir in directories if rel_dir),
+            key=lambda rel_dir: (rel_dir.count("/"), rel_dir),
+        )
+        for rel_dir in ordered:
+            parent_dir = rel_dir.rsplit("/", 1)[0] if "/" in rel_dir else ""
+            if parent_dir in failed:
+                # 父分组未建立时跳过整棵子树，避免挂成顶层分组
+                failed.add(rel_dir)
+                counts["stale_skipped"] += 1
+                continue
+            name = rel_dir.rsplit("/", 1)[-1]
+            parent_id = group_ids.get(parent_dir)
+            try:
+                collection_id = existing.get((name, parent_id))
+                if collection_id is None:
+                    collection_id = self._db.create_collection(
+                        name, parent_id, derived=1
+                    )
+                    counts["created"] += 1
+                elif collection_id not in derived_ids:
+                    self._db.mark_collection_derived(collection_id)
+                    derived_ids.add(collection_id)
+                    counts["updated"] += 1
+                desired = members_by_dir.get(rel_dir, set())
+                current = {
+                    row["id"]
+                    for row in self._db.search(
+                        collection_id=collection_id, limit=999999
+                    )
+                }
+                if desired == current:
+                    group_ids[rel_dir] = collection_id
+                    continue
+                self._db.set_collection_members(collection_id, sorted(desired))
+            except (OSError, sqlite3.Error):
+                failed.add(rel_dir)
+                counts["stale_skipped"] += 1
+                continue
+            group_ids[rel_dir] = collection_id
+            counts["members"] += len(desired - current)
+            counts["removed"] += len(current - desired)
+        for collection_id in self._derived_orphans(directories):
+            # 目录已消失的派生分组：保留分组但按磁盘清空幽灵成员
+            try:
+                current = {
+                    row["id"]
+                    for row in self._db.search(
+                        collection_id=collection_id, limit=999999
+                    )
+                }
+                if current:
+                    self._db.set_collection_members(collection_id, [])
+                    counts["removed"] += len(current)
+            except (OSError, sqlite3.Error):
+                counts["stale_skipped"] += 1
+        return counts
+
+    def _derived_orphans(self, directories):
+        # 计算目录已不存在的派生分组 id：按 name+parent 拼出各自目录路径
+        names = {}
+        parents = {}
+        for collection_id, name, parent_id, _ in self._db.get_collections():
+            names[collection_id] = name
+            parents[collection_id] = parent_id
+        orphans = []
+        for collection_id in self._db.derived_collection_ids():
+            parts = []
+            current = collection_id
+            seen = set()
+            while current is not None and current not in seen:
+                seen.add(current)
+                parts.append(names.get(current, ""))
+                current = parents.get(current)
+            path = "/".join(reversed(parts))
+            if path and path not in directories:
+                orphans.append(collection_id)
+        return orphans
+
+    def _rebuild(self, summary: dict[str, int]) -> None:
+        # 发生变更后按需重建 manifest，失败只记账不中断
+        if self._rebuild_manifest is None:
+            return
+        try:
+            self._rebuild_manifest()
+        except (OSError, sqlite3.Error):
+            summary["stale_skipped"] += 1

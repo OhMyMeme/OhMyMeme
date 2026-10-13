@@ -40,7 +40,7 @@ FINAL_COLUMNS = {
     ),
     "tags": frozenset({"id", "name"}),
     "meme_tags": frozenset({"meme_id", "tag_id"}),
-    "collections": frozenset({"id", "name", "parent_id", "sort_order"}),
+    "collections": frozenset({"id", "name", "parent_id", "sort_order", "derived"}),
     "meme_collections": frozenset({"meme_id", "collection_id", "sort_order"}),
     "favorites": frozenset({"meme_id", "added_at"}),
     "recent_uses": frozenset({"meme_id", "used_at"}),
@@ -71,7 +71,7 @@ SCHEMA = (
     """CREATE TABLE IF NOT EXISTS collections (
         id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL COLLATE NOCASE,
         parent_id INTEGER DEFAULT NULL REFERENCES collections(id) ON DELETE CASCADE,
-        sort_order INTEGER DEFAULT 0
+        sort_order INTEGER DEFAULT 0, derived INTEGER DEFAULT 0
     )""",
     """CREATE TABLE IF NOT EXISTS meme_collections (
         meme_id INTEGER NOT NULL REFERENCES memes(id) ON DELETE CASCADE,
@@ -100,6 +100,7 @@ MIGRATIONS = (
         "INTEGER DEFAULT NULL REFERENCES collections(id) ON DELETE CASCADE",
     ),
     ("collections", "sort_order", "INTEGER DEFAULT 0"),
+    ("collections", "derived", "INTEGER DEFAULT 0"),
     ("meme_collections", "sort_order", "INTEGER DEFAULT 0"),
 )
 INDEXES = (
