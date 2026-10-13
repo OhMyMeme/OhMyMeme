@@ -1,0 +1,96 @@
+# 目录即分组（文件系统作为分组真源）规划
+
+状态：规划已确认方向（2026-10-13），尚未实施。实施前置条件：本计划中的两个能力损失已获用户接受。
+
+在实施完成前，`README.md`、`AGENTS.md`、`docs/project-structure.md` 中的现行分组与同步描述仍然有效，不得提前改写。
+
+## 目标
+
+把「分组」的表达从纯数据库关系改为本地文件系统目录树：`cache_dir` 下的子目录即分组，文件的所在目录即它的归属分组；应用内加入/移出分组时物理移动文件，目录与数据库始终一致；目录结构随同步分发到其他设备。
+
+## 已确认决策
+
+| 决策点 | 结论 |
+| --- | --- |
+| 真源目录 | `cache_dir` 自身，不新增外部监听根 |
+| 应用内加入分组 | 物理移动文件（`os.replace`），目录与 DB 同步 |
+| 分组是否参与多机同步 | 参与；manifest 每条目携带目录字段，pull 时按目录落盘 |
+| 远端布局 | 保持扁平 `{root}/memes/`，不改为远端目录树（改为目录树需重写 push/pull/`_fetch_remote_memes`/孤儿清理） |
+| 虚拟分组 -2/-3/-4 | 不落盘，不受影响；「未分类」语义对齐根目录 |
+| 目录层级 | clamp 3 层，超出部分拍平到第 3 层 |
+
+### 必须接受的能力损失
+
+1. **同图多分组取消**：一个文件只能位于一个目录。多对多必须退出数据模型（或退化）——除非引入硬链接/符号链接，本计划明确不做。
+2. **组内手动排序取消**：目录本身没有顺序。保留 `sort_order` 只对根目录与虚拟分组有意义；目录内顺序退化为按名称自然排序（`_name_sort_key` 已有实现）。用 `001_` 前缀改名换顺序会破坏 hash 文件名与内容去重，不做。
+
+## 现状与阻碍（证据）
+
+1. **扁平拼接遍布全链路**（21 处 `cache_dir / <name>`）：`app/backup.py:147`、`services/lan/commands.py:41`、`app/pull_commit_service.py:150/156/162/163/262`、`core/manifest.py:73`、`core/imports.py:161/275/444/564`、`services/sync/service.py:421/592/598/825/1136/1298`、`presentation/desktop/media.py:21`、`core/adapters/filesystem/atomic_repository.py:87/110`。
+2. **查找侧已经递归**，所以目录化不会导致图片读不到，但也不精确：`services/lan/commands.py:38`、`presentation/desktop/window_manager.py:781/1792`、`presentation/desktop/media.py:29`、`core/adapters/filesystem/atomic_repository.py:90`（`rglob`）、`window_manager.py:2259` 的 `scan_cache`（`os.walk`）。数据库只记 basename，同名文件会互相顶掉。
+3. **manifest 结构**：`app/manifest_service.py`（活动实现，`core/manifest_format.py` 是内容重复且当前无导入方的副本，改动时勿漏）中 `ManifestMeme` 字段为 `filename/name/sha256/file_size/mtime/sort_order`，`collections` 用文件名关联成员；`parse_data` 目前只接受 `version in (2, 3)`，v2 缺 `sort_order` 时按数组下标兜底——新增可选字段天然向后兼容。
+4. **成员关系按文件名应用**：`services/sync/planning.py:80` 的 `_apply_remote_collections` 对每个 `filename` 调 `get_by_filename` + `add_to_collection`，同一文件名出现在两个分组会被写成多对多，与「目录唯一」直接冲突，必须定冲突规则。
+5. **空分组会被删除**：`core/manifest.py:95` 在写盘后删除 `empty_ids`。目录派生分组一旦被当作空分组删除，用户目录就会消失，必须打标豁免。
+6. **备份是扁平的且带同名守卫**：`app/backup.py:45` 用 `rglob` 收集、`:52` 在 `len({path.name}) != len(files)` 时抛 `缓存存在同名文件，无法生成完整备份`，`:78` 写 `files/<basename>`，`:147` 恢复时按 basename 落盘。目录化后该守卫必然触发。
+7. **路径安全收敛在单点**：`core/assets.py:7` 的 `is_safe_filename` 被 manifest 解析、导入、pull、LAN、Bottle 路由共同引用，是新增 `is_safe_dir` 的天然位置。
+8. **存储迁移与恢复**：`presentation/desktop/window_manager.py:1235` 的 `apply_storage_dir` 逐文件 `O_EXCL` 复制并以 `data_dir/storage_migration.json` 记录进度，目录结构不保留；`app/backup.py` 恢复走 `data_dir/backup_restore_tmp` staging 后按 basename 写回。
+
+## 数据模型
+
+- `memes` 新增 `rel_path TEXT NOT NULL DEFAULT ''`：相对 `cache_dir` 的 POSIX 风格目录串，空串表示根目录（即「未分类」）。旧库经 `core/adapters/sqlite/schema.py` 的 `MIGRATIONS` 追加迁移，并同步 `core/database.py` 的 `_RESTORE_REQUIRED_COLUMNS`（否则备份恢复会以「必需列缺失」拒绝合法库）。
+- `collections` 新增 `derived INTEGER DEFAULT 0`：`1` 表示目录派生分组。用途有二：豁免 `build_manifest()` 的空分组删除；区分「改目录名」与「改分组名」的优先级。同样进入 `MIGRATIONS` 与 `_RESTORE_REQUIRED_COLUMNS`。
+- 唯一性约束：`(rel_path, filename)` 语义唯一；`rel_path = ''` 时退化为现有 `filename` 唯一。不新增 SQL 唯一索引（旧库可能已有重复 basename，迁移期先按「保留首条、其余追加 hash 后缀重命名」收敛，再评估是否加索引）。
+- 目录段与分组名一一对应，按 `collections.name + parent_id` 对齐既有分组，不做模糊匹配。
+
+## 里程碑
+
+### S1 数据层：`rel_path` 与统一解析入口
+
+- 加列与迁移；`scan_cache`（`window_manager.py:2259`）在注册时写入相对目录；`register_existing_path` 路径信息随之进入导入服务。
+- 引入单一解析入口（建议 `AssetPaths.resolve(filename, rel_path)`，内部仍用 `is_safe_filename` 校验 basename、新增 `is_safe_dir` 校验目录段），替换上述 21 处拼接。渲染侧保持「先直连、失败再递归」的现行为作为兜底，但以 `rel_path` 为准。
+- `_safe_serve_filename`、`_safe_fname`、`_safe_remote_fname` 一律继续只接受 basename；目录信息只从数据库来，不从 URL 或请求参数来。
+- 测试：旧库迁移幂等、相对路径解析、`_RESTORE_REQUIRED_COLUMNS` 一致。
+
+### S2 重建器与移动语义
+
+- 重建器：聚合 `rel_path` 得到目录树 → 按 `name + parent_id` 对齐既有分组（缺则建，`derived=1`）→ 覆盖式同步 `meme_collections`（目录为空不删分组、不删目录；`derived=0` 的手工分组不受覆盖影响，成员以目录为准）。
+- `build_manifest()` 跳过 `derived=1` 的空分组，保留现有「删除空的手工分组」行为。
+- 应用内「加入分组」改为移动文件：`os.replace`（同盘 rename），目标已存在同名文件时用 hash 前缀改名并同步列；失败按原位置回滚并向用户报错。移入「未分类」等于移回根本目录。
+- 旧多对多成员迁移：一次性收敛为「按目录归属」，不保留额外成员关系；迁移写日志并按用户可见方式提示。收敛规则待定（见未决问题 1）。
+- 触发方式：不引入 `watchdog` 依赖，复用现有轮询模式（参考 `_start_keyboard_watchdog` 式守护线程），以目录签名为准；检测到变化即跑重建器，文件被占用或移动中则跳过并记账，下轮重试。
+
+### S3 manifest v4 与 pull 落盘
+
+- `ManifestMeme` 新增 `dir` 字段（POSIX 相对路径，根目录为 `""` 或缺省），`ManifestProjection.to_data()` 升到 `version: 4`；`parse_data` 接受 `2/3/4`，缺 `dir` 一律视为根目录。`core/manifest_format.py` 的重复副本同步修改或显式标注为废弃。
+- `build_manifest()` 写入 `dir`；目录派生分组随 collections 一起进入 manifest。
+- pull 落盘：`app/pull_commit_service.py` 的 stage 与 target 路径拼上 `dir`，落盘前 `mkdir(parents=True, exist_ok=True)`，journal（当前 `version: 1`）条目补记 `dir` 以支持中断回滚。
+- 冲突规则：同一文件名在多个分组出现时，pull 只落最深路径，其余成员关系丢弃；push 侧按 `rel_path` 去重，保证同一文件只声明一次，避免每次 pull 在两处之间弹跳。
+- 路径安全：`dir` 走 `is_safe_dir`，拒绝 `..`、绝对路径、盘符、反斜杠、超过 3 层与超长段；远端 manifest 中的 `dir` 在 `_fetch_remote_memes` 过滤、落盘前二次校验，与现有 `filename` 双检模式一致。
+- 向后兼容代价：写出 v4 后，旧客户端 `parse_data` 会以 `unsupported_version` 拒绝整份 manifest，同步报「远端 manifest 解析失败」。发布节奏需配合（见未决问题 2）。
+
+### S4 备份、迁移与 LAN
+
+- 备份改为 `files/<rel_path>/<filename>`，同名守卫从「basename 去重」改为「相对路径去重」；恢复时按相对路径写回子目录并逐个校验路径安全（沿用 staging + 文件数核对）。
+- `apply_storage_dir` 的复制阶段保留目录结构，`storage_migration.json` 清单条目补记 `rel_path`。
+- LAN `push_file` 固定落根目录（`_safe_fname` 不放开子路径）：手机端不该决定目录归属，落根后由用户在本机归类。
+- 缩略图保持 `data_dir/thumbnails` 扁平，不随分组目录化（缩略图按内容寻址、与分组无关）。
+
+## 测试与验收
+
+- 单测（`tests/test_core.py` 等）：`rel_path` 迁移与校验、重建器幂等（连跑两次不产生变更）、移动语义成功/同名/失败回滚、`build_manifest()` 不删目录派生空分组、manifest v3↔v4 互读（v3 缺 `dir` 视作根）、pull 目录落盘与冲突规则、备份往返保留目录结构。
+- 契约：`tests/test_startup.py` 若涉分组渲染路径需同步断言。
+- 工作区约定：实施阶段只做静态复核，不运行构建与测试，交由 CI 兜底；手工验收在交付前一次性覆盖导入、归类、重扫、同步、备份往返。
+
+## 风险与回滚
+
+- 最高风险：多机并行改动目录导致 pull 覆盖本地结构、文件被搬家。缓解：dir 变化才移动、journal 记录、失败回滚、push 侧去重。
+- 次风险：v4 manifest 使旧客户端同步直接失败；需要按发布节奏安排，必要时先发布一版「能读 v4」的客户端再接目录化。
+- 第三风险：Explorer 中的手工操作与数据库产生竞态（占用、移动中、权限）；重建器全程容错跳过并记账，宁可下轮重试也不做破坏性删除。
+- 回滚：S1/S2 独立可保留（新增列不影响旧逻辑）；S3 通过版本号回退，S4 与 S1-S3 解耦，可单独 revert。
+
+## 决策记录（2026-10-13）
+
+1. 旧多对多成员一次性收敛：按「最早加入的分组」归属，其余成员关系丢弃，迁移日志留痕，不弹窗。
+2. manifest v4 发布策略：暂不发版，实现直接写 v4、不做过渡版本；推送按「跳过 GitHub CI」处理（不以 CI 作为本阶段门禁）。
+3. 改名语义：双向同步——目录改名等同分组改名；手工分组改名也重命名目录并移动文件，失败回滚并报错（不再采用「手工改名不触发目录改名」的建议）。
+4. 深层目录：允许多层目录，不做 3 层拍平；`is_safe_dir` 按此放宽深度上限（仍限制段长、总长与非法字符）。既有「分组最多 3 层」上限与多层目录的映射在 S2 实施时定：默认 derived 分组按目录深度镜像，必要时解除 derived 分组深度上限。
