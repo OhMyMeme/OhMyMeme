@@ -23,6 +23,7 @@ from ohmymeme.services.lan.server import LanServer
 from ohmymeme.services.lifecycle import LifecycleResources, LifecycleService
 from ohmymeme.services.sync.service import SyncService
 
+from .folder_moves import FolderMover
 from .library import LibraryService
 from .operation_coordinator import OperationCoordinator
 from .pull_commit_service import PullCommitService
@@ -73,6 +74,7 @@ class Container:
             MemeDbLibraryPort(self.db),
             self.build_manifest,
             mutation_coordinator=self.remote_mutations,
+            folder_mover=FolderMover(self.config.cache_dir, self.db),
         )
         self.settings = Settings(self.config, is_auto_start_enabled, set_auto_start)
         self.plugins = PluginRegistry(

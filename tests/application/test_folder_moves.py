@@ -1,0 +1,267 @@
+# pyright: basic
+
+import os
+
+from ohmymeme.app.folder_moves import FolderMover, converge_memberships
+from ohmymeme.app.library import LibraryService
+from ohmymeme.core.adapters.sqlite.library import MemeDbLibraryPort
+from ohmymeme.core.config import Config
+from ohmymeme.core.database import MemeDB
+
+
+def _service(tmp_path):
+    config = Config(tmp_path / "config.json", tmp_path / "data")
+    cache_dir = config.cache_dir
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    db = MemeDB(config.db_path)
+    mover = FolderMover(cache_dir, db)
+    service = LibraryService(
+        config,
+        MemeDbLibraryPort(db),
+        lambda: None,
+        folder_mover=mover,
+    )
+    return cache_dir, db, mover, service
+
+
+def _place(cache_dir, db, rel_path, filename, file_hash):
+    # 在缓存目录落一个文件并登记对应元数据行
+    directory = cache_dir / rel_path if rel_path else cache_dir
+    directory.mkdir(parents=True, exist_ok=True)
+    (directory / filename).write_bytes(f"content-{file_hash}".encode("utf-8"))
+    return db.add_meme(filename, file_hash=file_hash, rel_path=rel_path)
+
+
+def _group_ids(db):
+    # 分组名 -> id
+    return {name: cid for cid, name, _, _ in db.get_collections()}
+
+
+def test_add_to_collection_moves_file_and_writes_membership(tmp_path):
+    # Given: a meme registered at the cache root
+    cache_dir, db, _mover, service = _service(tmp_path)
+    meme = _place(cache_dir, db, "", "one.png", "hash-one")
+
+    # When: it is added to a new group
+    assert service.add_to_collection(meme, "pets") is True
+
+    # Then: the file moved into the group directory and the row follows
+    collection = _group_ids(db)["pets"]
+    assert (cache_dir / "pets" / "one.png").is_file()
+    assert not (cache_dir / "one.png").exists()
+    assert db.get_by_id(meme)["rel_path"] == "pets"
+    assert db.meme_collection_ids(meme) == [collection]
+
+    # Then: repeating the same add is a no-op without a second move
+    assert service.add_to_collection(meme, "pets") is True
+    assert (cache_dir / "pets" / "one.png").is_file()
+
+
+def test_target_name_collision_uses_unique_hash_name(tmp_path):
+    # Given: two different files sharing one basename, one already grouped
+    cache_dir, db, _mover, service = _service(tmp_path)
+    first = _place(cache_dir, db, "", "abc.png", "aaaa")
+    assert service.add_to_collection(first, "pets") is True
+    second = _place(cache_dir, db, "", "abc.png", "bbbb")
+
+    # When: the same-named file joins the occupied directory
+    assert service.add_to_collection(second, "pets") is True
+
+    # Then: the newcomer is renamed after its hash and content is preserved
+    row = db.get_by_id(second)
+    assert row["filename"].startswith("bbbb")
+    assert row["filename"].endswith(".png")
+    assert row["rel_path"] == "pets"
+    assert (cache_dir / "pets" / row["filename"]).read_bytes() == b"content-bbbb"
+    assert (cache_dir / "pets" / "abc.png").read_bytes() == b"content-aaaa"
+
+
+def test_move_failure_keeps_file_and_database_unchanged(tmp_path, monkeypatch):
+    # Given: a group whose move will fail at the rename step
+    cache_dir, db, _mover, service = _service(tmp_path)
+    meme = _place(cache_dir, db, "", "one.png", "hash-one")
+    collection = db.create_collection("pets")
+
+    def fail_replace(*_args, **_kwargs):
+        raise OSError("replace unavailable")
+
+    monkeypatch.setattr(os, "replace", fail_replace)
+
+    # When: the membership change moves the file
+    result = service.add_to_existing_collection(meme, collection)
+
+    # Then: nothing changed on disk or in the database
+    assert result is False
+    assert (cache_dir / "one.png").is_file()
+    assert db.get_by_id(meme)["rel_path"] == ""
+    assert db.meme_collection_ids(meme) == []
+
+
+def test_rename_collection_renames_directory_and_descendant_rel_paths(tmp_path):
+    # Given: a parent and child group with files in nested directories
+    cache_dir, db, _mover, service = _service(tmp_path)
+    parent = db.create_collection("pets")
+    db.create_collection("dogs", parent)
+    top = _place(cache_dir, db, "pets", "one.png", "h1")
+    nested = _place(cache_dir, db, "pets/dogs", "two.png", "h2")
+
+    # When: the parent group is renamed
+    assert service.rename_collection(parent, "animals") is True
+
+    # Then: the directory follows and every descendant rel_path is rewritten
+    assert not (cache_dir / "pets").exists()
+    assert (cache_dir / "animals" / "one.png").is_file()
+    assert (cache_dir / "animals" / "dogs" / "two.png").is_file()
+    assert db.get_by_id(top)["rel_path"] == "animals"
+    assert db.get_by_id(nested)["rel_path"] == "animals/dogs"
+
+
+def test_rename_collection_rejects_existing_target_directory(tmp_path):
+    # Given: a group and an unrelated directory already using the new name
+    cache_dir, db, _mover, service = _service(tmp_path)
+    group = db.create_collection("pets")
+    meme = _place(cache_dir, db, "pets", "one.png", "h1")
+    (cache_dir / "animals").mkdir()
+
+    # When: the rename targets the occupied name
+    result = service.rename_collection(group, "animals")
+
+    # Then: nothing changed
+    assert result is False
+    assert _group_ids(db) == {"pets": group}
+    assert (cache_dir / "pets" / "one.png").is_file()
+    assert db.get_by_id(meme)["rel_path"] == "pets"
+
+
+def test_create_paths_create_their_directories(tmp_path):
+    # Given: one meme per creation path
+    cache_dir, db, _mover, service = _service(tmp_path)
+    first = _place(cache_dir, db, "", "one.png", "h1")
+    second = _place(cache_dir, db, "", "two.png", "h2")
+
+    # When: each application creation entrypoint runs
+    assert service.add_to_collection(first, "alpha") is True
+    created = service.create_collection_members("beta", [second])
+    sub = service.create_subcollection("inner", _group_ids(db)["alpha"])
+
+    # Then: every group has a matching directory
+    assert (cache_dir / "alpha").is_dir()
+    assert created["ok"] is True
+    assert (cache_dir / "beta").is_dir()
+    assert sub["ok"] is True
+    assert (cache_dir / "alpha" / "inner").is_dir()
+
+
+def test_invalid_group_names_are_rejected(tmp_path):
+    # Given: a meme and group names which cannot be single directory segments
+    cache_dir, db, _mover, service = _service(tmp_path)
+    meme = _place(cache_dir, db, "", "one.png", "h1")
+    top = db.create_collection("top")
+    invalid = ("a/b", ".", "..", "thumbnails", "", "a\\b", "a:b")
+
+    # When/Then: every creation and rename entrypoint refuses them
+    for name in invalid:
+        assert service.add_to_collection(meme, name) is False
+        assert service.create_collection_members(name, [meme])["ok"] is False
+        assert service.create_subcollection(name, top)["ok"] is False
+        assert service.rename_collection(top, name) is False
+    assert not (cache_dir / "a").exists()
+    assert db.get_by_id(meme)["rel_path"] == ""
+
+
+def test_delete_collection_moves_members_to_parent_and_removes_dir(tmp_path):
+    # Given: a child group holding one file under a parent group
+    cache_dir, db, _mover, service = _service(tmp_path)
+    parent = db.create_collection("pets")
+    child = db.create_collection("dogs", parent)
+    nested = _place(cache_dir, db, "pets/dogs", "two.png", "h2")
+    db.add_to_collection(nested, child)
+
+    # When: the child group is deleted
+    assert service.delete_collection(child) is True
+
+    # Then: the member moved up into the parent directory and the empty dir went away
+    assert not (cache_dir / "pets" / "dogs").exists()
+    assert (cache_dir / "pets" / "two.png").is_file()
+    assert db.get_by_id(nested)["rel_path"] == "pets"
+    assert child not in _group_ids(db).values()
+
+
+def test_delete_collection_with_subdirectory_is_rejected_and_rolled_back(tmp_path):
+    # Given: a parent group which still contains a child directory
+    cache_dir, db, _mover, service = _service(tmp_path)
+    parent = db.create_collection("pets")
+    sub = service.create_subcollection("dogs", parent)
+    assert sub["ok"] is True
+    member = _place(cache_dir, db, "pets", "one.png", "h1")
+    db.add_to_collection(member, parent)
+
+    # When: the parent group is deleted while its child directory remains
+    result = service.delete_collection(parent)
+
+    # Then: the member file is restored and the group survives
+    assert result is False
+    assert (cache_dir / "pets" / "one.png").is_file()
+    assert db.get_by_id(member)["rel_path"] == "pets"
+    assert parent in _group_ids(db).values()
+
+
+def test_remove_from_collection_moves_file_back_to_root(tmp_path):
+    # Given: a grouped meme
+    cache_dir, db, _mover, service = _service(tmp_path)
+    meme = _place(cache_dir, db, "", "one.png", "h1")
+    assert service.add_to_collection(meme, "pets") is True
+    collection = _group_ids(db)["pets"]
+
+    # When: the meme is removed from the group
+    assert service.remove_from_collection(meme, collection) is True
+
+    # Then: its file returns to the root and the relation is dropped
+    assert (cache_dir / "one.png").is_file()
+    assert db.get_by_id(meme)["rel_path"] == ""
+    assert db.meme_collection_ids(meme) == []
+
+
+def test_set_collection_members_moves_members_in_and_out(tmp_path):
+    # Given: one member inside the group and one candidate outside
+    cache_dir, db, _mover, service = _service(tmp_path)
+    inside = _place(cache_dir, db, "pets", "one.png", "h1")
+    outside = _place(cache_dir, db, "", "two.png", "h2")
+    collection = db.create_collection("pets")
+    db.add_to_collection(inside, collection)
+
+    # When: the membership list is replaced
+    assert service.set_collection_members(collection, [outside]) is True
+
+    # Then: the newcomer moved in while the dropped member moved back out
+    assert (cache_dir / "pets" / "two.png").is_file()
+    assert (cache_dir / "one.png").is_file()
+    assert db.get_by_id(outside)["rel_path"] == "pets"
+    assert db.get_by_id(inside)["rel_path"] == ""
+    assert db.meme_collection_ids(outside) == [collection]
+    assert db.meme_collection_ids(inside) == []
+
+
+def test_converge_memberships_keeps_earliest_and_is_idempotent(tmp_path):
+    # Given: a legacy meme listed in three groups
+    cache_dir, db, _mover, service = _service(tmp_path)
+    meme = _place(cache_dir, db, "", "one.png", "h1")
+    first = db.create_collection("first")
+    second = db.create_collection("second")
+    third = db.create_collection("third")
+    db.add_to_collection(meme, first)
+    db.add_to_collection(meme, second)
+    db.add_to_collection(meme, third)
+
+    # When: the one-time convergence runs
+    summary = converge_memberships(cache_dir, db)
+
+    # Then: only the earliest relation survives and its directory holds the file
+    assert summary == {"kept": 1, "moved": 1, "removed": 2, "failed": 0}
+    assert (cache_dir / "first" / "one.png").is_file()
+    assert db.get_by_id(meme)["rel_path"] == "first"
+    assert db.meme_collection_ids(meme) == [first]
+
+    # Then: a second run changes nothing
+    again = converge_memberships(cache_dir, db)
+    assert again == {"kept": 0, "moved": 0, "removed": 0, "failed": 0}

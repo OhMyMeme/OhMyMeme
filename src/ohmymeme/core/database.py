@@ -802,6 +802,40 @@ class MemeDB:
         ).fetchall()
         return [(r[0], r[1], r[2] or "") for r in rows]
 
+    def meme_memberships(self) -> List[Tuple[int, int, int]]:
+        """返回全部 (meme_id, collection_id, rowid)，供旧多对多按最早加入收敛"""
+        conn = self._get_conn()
+        rows = conn.execute(
+            "SELECT meme_id, collection_id, rowid FROM meme_collections "
+            "ORDER BY rowid ASC"
+        ).fetchall()
+        return [(r[0], r[1], r[2]) for r in rows]
+
+    def meme_collection_ids(self, meme_id: int) -> List[int]:
+        """返回某表情关联的全部分组 id，供唯一归属收敛"""
+        conn = self._get_conn()
+        rows = conn.execute(
+            "SELECT collection_id FROM meme_collections WHERE meme_id=?", (meme_id,)
+        ).fetchall()
+        return [r[0] for r in rows]
+
+    def update_rel_path_prefix(self, old_prefix: str, new_prefix: str):
+        """目录改名后把 rel_path 等于/以 old_prefix 为前缀的行改写为新前缀"""
+        with self._lock:
+            conn = self._get_conn()
+            rows = conn.execute("SELECT id, rel_path FROM memes").fetchall()
+            marker = old_prefix + "/"
+            updates = []
+            for meme_id, rel_path in rows:
+                current = rel_path or ""
+                if current == old_prefix:
+                    updates.append((new_prefix, meme_id))
+                elif current.startswith(marker):
+                    updates.append((new_prefix + current[len(old_prefix) :], meme_id))
+            if updates:
+                conn.executemany("UPDATE memes SET rel_path=? WHERE id=?", updates)
+                conn.commit()
+
     def get_all_phash(self) -> List[dict]:
         """返回所有可见 meme 的感知哈希快照，供全库相似度比对（排除隐写载体）"""
         with self._lock:

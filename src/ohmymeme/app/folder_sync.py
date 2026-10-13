@@ -9,6 +9,8 @@ from pathlib import Path
 from ohmymeme.core.assets import is_safe_dir
 from ohmymeme.core.database import MemeDB
 
+from .folder_moves import collection_rel_path
+
 logger = logging.getLogger(__name__)
 
 # 与 scan_cache 一致：缩略图目录不参与分组镜像
@@ -235,21 +237,9 @@ class FolderRebuilder:
 
     def _derived_orphans(self, directories):
         # 计算目录已不存在的派生分组 id：按 name+parent 拼出各自目录路径
-        names = {}
-        parents = {}
-        for collection_id, name, parent_id, _ in self._db.get_collections():
-            names[collection_id] = name
-            parents[collection_id] = parent_id
         orphans = []
         for collection_id in self._db.derived_collection_ids():
-            parts = []
-            current = collection_id
-            seen = set()
-            while current is not None and current not in seen:
-                seen.add(current)
-                parts.append(names.get(current, ""))
-                current = parents.get(current)
-            path = "/".join(reversed(parts))
+            path = collection_rel_path(self._db, collection_id)
             if path and path not in directories:
                 orphans.append(collection_id)
         return orphans
