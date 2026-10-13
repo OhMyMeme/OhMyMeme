@@ -1050,6 +1050,144 @@ class TestSyncPush(unittest.TestCase):
         ]
         assert [meme["sort_order"] for meme in heartbeat["memes"]] == [0, 1]
 
+    # ─── manifest v4 目录字段与 pull 落盘 ───
+
+    def test_push_manifest_declares_directory_and_version_4(self):
+        """push 写出的远端 manifest 为 v4 并带出每条目的目录"""
+        self.fake_db.rows = [
+            {
+                "id": 1,
+                "filename": "test.png",
+                "original_name": "test",
+                "file_hash": REMOTE_PNG_HASH,
+                "file_size": len(REMOTE_PNG),
+                "rel_path": "group/sub",
+            }
+        ]
+
+        sync.push()
+
+        payload = self.fake_backend.manifest_payload
+        self.assertEqual(payload["version"], 4)
+        self.assertEqual(
+            [(m["filename"], m["dir"]) for m in payload["memes"]],
+            [("test.png", "group/sub")],
+        )
+
+    def test_push_manifest_declares_duplicate_filename_once(self):
+        """同名多行只声明一次：取最深目录，深度并列取下 id 最小"""
+        (self.data_dir / "cache" / "dup.png").write_bytes(REMOTE_PNG)
+        (self.data_dir / "cache" / "tie.png").write_bytes(REMOTE_PNG)
+        self.fake_db.rows = [
+            {
+                "id": 5,
+                "filename": "dup.png",
+                "original_name": "dup",
+                "file_hash": REMOTE_PNG_HASH,
+                "file_size": len(REMOTE_PNG),
+                "rel_path": "",
+            },
+            {
+                "id": 9,
+                "filename": "dup.png",
+                "original_name": "dup",
+                "file_hash": REMOTE_PNG_HASH,
+                "file_size": len(REMOTE_PNG),
+                "rel_path": "deep/er",
+            },
+            {
+                "id": 7,
+                "filename": "tie.png",
+                "original_name": "tie",
+                "file_hash": REMOTE_PNG_HASH,
+                "file_size": len(REMOTE_PNG),
+                "rel_path": "alpha",
+            },
+            {
+                "id": 3,
+                "filename": "tie.png",
+                "original_name": "tie",
+                "file_hash": REMOTE_PNG_HASH,
+                "file_size": len(REMOTE_PNG),
+                "rel_path": "beta",
+            },
+        ]
+
+        sync.push()
+
+        memes = self.fake_backend.manifest_payload["memes"]
+        self.assertEqual(
+            sorted((m["filename"], m["dir"]) for m in memes),
+            [("dup.png", "deep/er"), ("tie.png", "beta")],
+        )
+
+    def test_pull_lands_file_in_declared_v4_directory(self):
+        """远端 v4 manifest 的 dir 决定本地落盘子目录"""
+        self._set_local_memes([])
+        self.fake_backend.remote_memes = {
+            "remote.png": _entry("remote.png", sort_order=0)
+        }
+        self.fake_backend.manifest_content = json.dumps(
+            {
+                "version": 4,
+                "memes": [
+                    {
+                        "filename": "remote.png",
+                        "name": "remote",
+                        "sha256": REMOTE_PNG_HASH,
+                        "file_size": len(REMOTE_PNG),
+                        "mtime": "",
+                        "sort_order": 0,
+                        "dir": "group/sub",
+                    }
+                ],
+                "collections": [],
+            }
+        )
+
+        result = sync.pull()
+
+        self.assertEqual(result["downloaded"], 1)
+        self.assertTrue(
+            (self.data_dir / "cache" / "group" / "sub" / "remote.png").exists()
+        )
+        self.assertFalse((self.data_dir / "cache" / "remote.png").exists())
+
+    def test_pull_derives_directory_from_legacy_collections(self):
+        """远端 v3 manifest 无 dir 时按 collections 最深分组推导落盘目录"""
+        self._set_local_memes([])
+        self.fake_backend.remote_memes = {
+            "remote.png": _entry("remote.png", sort_order=0)
+        }
+        self.fake_backend.manifest_content = json.dumps(
+            {
+                "version": 3,
+                "memes": [
+                    {
+                        "filename": "remote.png",
+                        "name": "remote",
+                        "sha256": REMOTE_PNG_HASH,
+                        "file_size": len(REMOTE_PNG),
+                        "mtime": "",
+                        "sort_order": 0,
+                    }
+                ],
+                "collections": [
+                    {
+                        "name": "A",
+                        "filenames": [],
+                        "children": [{"name": "B", "filenames": ["remote.png"]}],
+                    }
+                ],
+            }
+        )
+
+        result = sync.pull()
+
+        self.assertEqual(result["downloaded"], 1)
+        self.assertTrue((self.data_dir / "cache" / "A" / "B" / "remote.png").exists())
+        self.assertFalse((self.data_dir / "cache" / "remote.png").exists())
+
 
 class TestSafeRemoteFname(unittest.TestCase):
     """远端 manifest 文件名安全校验（防路径穿越）"""
@@ -1080,6 +1218,81 @@ class TestSafeRemoteFname(unittest.TestCase):
             None,
         ):
             self.assertFalse(sync._safe_remote_fname(name), name)
+
+
+class TestSafeRemoteDir(unittest.TestCase):
+    """远端 manifest 目录安全校验（防路径穿越）"""
+
+    def test_accepts_root_and_nested_dirs(self):
+        for name in ("", "group", "group/sub", "中文/子目录"):
+            self.assertTrue(sync._safe_remote_dir(name), name)
+
+    def test_rejects_traversal_absolute_and_bad_segments(self):
+        for name in (
+            "/abs",
+            "..",
+            ".",
+            "a/../b",
+            "a//b",
+            "a\\b",
+            "a/./b",
+            ".hidden",
+            "C:",
+            5,
+            None,
+        ):
+            self.assertFalse(sync._safe_remote_dir(name), name)
+
+
+def test_apply_remote_collections_assigns_duplicate_filename_to_deepest_group():
+    """同一文件名出现在多个远端分组时，只加入层级最深的分组"""
+    from ohmymeme.services.sync.planning import _apply_remote_collections
+
+    class _Db:
+        def __init__(self):
+            self.created = []
+            self.members = []
+
+        def create_collection(self, name, parent_id=None):
+            self.created.append((name, parent_id))
+            return len(self.created)
+
+        def get_by_filename(self, filename):
+            return {"id": 7} if filename == "dup.png" else None
+
+        def add_to_collection(self, meme_id, collection_id):
+            self.members.append((meme_id, collection_id))
+
+    nested = _Db()
+    _apply_remote_collections(
+        {
+            "collections": [
+                {
+                    "name": "A",
+                    "filenames": ["dup.png"],
+                    "children": [{"name": "B", "filenames": ["dup.png"]}],
+                },
+                {"name": "Z", "filenames": ["dup.png"]},
+            ]
+        },
+        nested,
+    )
+
+    assert [name for name, _ in nested.created] == ["A", "B", "Z"]
+    assert nested.members == [(7, 2)]  # 只加入最深分组 B
+
+    tied = _Db()
+    _apply_remote_collections(
+        {
+            "collections": [
+                {"name": "First", "filenames": ["dup.png"]},
+                {"name": "Second", "filenames": ["dup.png"]},
+            ]
+        },
+        tied,
+    )
+
+    assert tied.members == [(7, 1)]  # 深度并列取先出现者
 
 
 if __name__ == "__main__":

@@ -235,7 +235,7 @@ def _load_runtime_manifest() -> dict:
         return load_manifest()
     path = runtime.config.data_dir / INDEX_FILENAME
     if not path.exists():
-        return {"version": 3, "memes": [], "collections": []}
+        return {"version": 4, "memes": [], "collections": []}
     return ManifestService().parse_json(path.read_bytes()).to_data()
 
 
@@ -365,6 +365,10 @@ def _remote_root(cfg):
 
 def _safe_remote_fname(name: str) -> bool:
     return planning._safe_remote_fname(name)
+
+
+def _safe_remote_dir(name: str) -> bool:
+    return planning._safe_remote_dir(name)
 
 
 def _fetch_remote_memes(bk, remote_root):
@@ -535,7 +539,7 @@ def _heartbeat_data(local, remote_memes, confirmed):
     ]
     return (
         ManifestService()
-        .parse_data({"version": 3, "memes": entries, "collections": collections})
+        .parse_data({"version": 4, "memes": entries, "collections": collections})
         .to_data()
     )
 
@@ -1073,6 +1077,7 @@ def _pull_with_commit(remove_local, cancelled=None):
     remote_data = download_index()
     if remote_data is None:
         raise SyncError("no remote manifest available")
+    remote_data = planning._with_remote_dirs(remote_data)
     try:
         projection = ManifestService().parse_data(remote_data, strict_hash=True)
     except ManifestValidationError as error:
@@ -1139,12 +1144,13 @@ def _pull_with_commit(remove_local, cancelled=None):
         raise SyncError(str(error)) from error
     finally:
         backend.close()
+    skipped_items = list(result.get("skipped", []))
     results = {
-        "downloaded": files_total,
-        "skipped": 0,
+        "downloaded": files_total - len(skipped_items),
+        "skipped": len(skipped_items),
         "errors": 0,
         "removed_local": 0,
-        "failed_files": [],
+        "failed_files": skipped_items,
         "cleanup_pending": result["cleanup_pending"],
     }
     if remove_local:
@@ -1165,10 +1171,10 @@ def _pull_with_commit(remove_local, cancelled=None):
     _update_sync_state(
         status="done",
         progress=100,
-        files_done=files_total,
+        files_done=files_total - len(skipped_items),
         bytes_done=bytes_total,
         results=results,
-        failed_items=[],
+        failed_items=skipped_items,
     )
     return results
 

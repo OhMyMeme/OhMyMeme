@@ -7,7 +7,7 @@ import os
 from ohmymeme.app.manifest_service import ManifestService, ManifestValidationError
 
 from .assets import INDEX_FILENAME as _INDEX_FILENAME
-from .assets import AssetPaths
+from .assets import AssetPaths, is_safe_dir
 from .config import get_config
 from .database import get_db
 
@@ -72,15 +72,47 @@ def _write(data):
             tmp.unlink()
 
 
+def _row_dir(row):
+    # 取行的相对目录，非法或缺失按根目录，保证 manifest 投影始终可校验
+    value = row.get("rel_path") or ""
+    return value if is_safe_dir(value) else ""
+
+
+def _pick_deeper(candidate, current):
+    # 同名多行时优先更深目录，其次更小 id，保证同一文件只声明一次且结果确定
+    candidate_dir = _row_dir(candidate)
+    current_dir = _row_dir(current)
+    candidate_depth = len(candidate_dir.split("/")) if candidate_dir else 0
+    current_depth = len(current_dir.split("/")) if current_dir else 0
+    if candidate_depth != current_depth:
+        return candidate_depth > current_depth
+    candidate_id = candidate.get("id")
+    current_id = current.get("id")
+    if candidate_id is None or current_id is None:
+        return False
+    return candidate_id < current_id
+
+
 def build():
     """从数据库重建完整索引并写入磁盘。"""
     db = get_db()
     rows = db.search(keyword="", tags=None, limit=999999)
     assets = _assets()
-    memes = []
-    for sort_order, row in enumerate(rows):
+    selected = {}
+    order = []
+    for row in rows:
         filename = row["filename"]
-        file_path = assets.locate(filename, row.get("rel_path") or "")
+        current = selected.get(filename)
+        if current is None:
+            selected[filename] = row
+            order.append(filename)
+        elif _pick_deeper(row, current):
+            selected[filename] = row
+    memes = []
+    for sort_order, filename in enumerate(order):
+        row = selected[filename]
+        dir_path = _row_dir(row)
+        file_path = assets.locate(filename, dir_path)
         mtime = ""
         if file_path is not None and file_path.exists():
             try:
@@ -95,6 +127,7 @@ def build():
                 "file_size": row.get("file_size", 0),
                 "mtime": mtime,
                 "sort_order": sort_order,
+                "dir": dir_path,
             }
         )
     empty_ids = []
@@ -102,7 +135,7 @@ def build():
     collections = _build_collection_tree(
         db, empty_ids=empty_ids, derived_ids=derived_ids
     )
-    data = {"version": 3, "memes": memes, "collections": collections}
+    data = {"version": 4, "memes": memes, "collections": collections}
     try:
         _write(data)
         for collection_id in empty_ids:
@@ -120,9 +153,9 @@ def load():
     """加载索引文件，不存在时返回空结构。"""
     path = _index_path()
     if not path.exists():
-        return {"version": 3, "memes": [], "collections": []}
+        return {"version": 4, "memes": [], "collections": []}
     try:
         return ManifestService().parse_json(path.read_bytes()).to_data()
     except (ManifestValidationError, OSError) as error:
         logger.warning("manifest load failed: %s", error)
-        return {"version": 3, "memes": [], "collections": []}
+        return {"version": 4, "memes": [], "collections": []}

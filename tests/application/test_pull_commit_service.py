@@ -5,7 +5,11 @@ import json
 import pytest
 from PIL import Image
 
-from ohmymeme.app.manifest_service import ManifestService
+from ohmymeme.app.manifest_service import (
+    ManifestMeme,
+    ManifestProjection,
+    ManifestService,
+)
 from ohmymeme.app.pull_commit_service import PullCommitError, PullCommitService
 from ohmymeme.core.assets import AssetPaths
 
@@ -167,7 +171,7 @@ def test_cleanup_failure_retains_only_a_recoverable_cleanup_marker(tmp_path, mon
 
     result = service.commit(_projection(data), _download(data))
 
-    assert result == {"ok": True, "cleanup_pending": True}
+    assert result == {"ok": True, "cleanup_pending": True, "skipped": []}
     assert json.loads(service.journal_path.read_text(encoding="utf-8"))["phase"] == "cleanup_pending"
 
 
@@ -203,3 +207,206 @@ def test_forged_journal_stage_cannot_delete_unrelated_cache_file(tmp_path):
         service.recover()
 
     assert keep.read_bytes() == b"keep"
+
+
+def _projection_in_dir(data, dir_path, filename="asset.png"):
+    digest = hashlib.sha256(data).hexdigest()
+    return ManifestService().parse_data(
+        {
+            "version": 4,
+            "memes": [
+                {
+                    "filename": filename,
+                    "name": "asset",
+                    "sha256": digest,
+                    "file_size": len(data),
+                    "mtime": "1",
+                    "sort_order": 0,
+                    "dir": dir_path,
+                }
+            ],
+            "collections": [],
+        }
+    )
+
+
+def test_commit_lands_file_inside_declared_directory(tmp_path):
+    # Given: a v4 projection declaring a nested target directory
+    assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
+    data = _png((10, 20, 30, 255))
+    service = PullCommitService(assets, lambda _p: None, lambda _p: None, lambda: None)
+
+    # When: the entry is committed
+    result = service.commit(_projection_in_dir(data, "group/sub"), _download(data))
+
+    # Then: the file lands in the nested directory and nowhere else
+    assert result == {"ok": True, "cleanup_pending": False, "skipped": []}
+    assert (assets.cache_dir / "group" / "sub" / "asset.png").read_bytes() == data
+    assert not (assets.cache_dir / "asset.png").exists()
+
+
+def test_commit_skips_unsafe_directory_without_failing_other_entries(tmp_path):
+    # Given: one entry with a traversal directory and one valid entry
+    assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
+    safe = _png((1, 2, 3, 255))
+    unsafe = _png((4, 5, 6, 255))
+    projection = ManifestProjection(
+        (
+            ManifestMeme(
+                "bad.png",
+                "bad",
+                hashlib.sha256(unsafe).hexdigest(),
+                len(unsafe),
+                "1",
+                0,
+                "../escape",
+            ),
+            ManifestMeme(
+                "good.png",
+                "good",
+                hashlib.sha256(safe).hexdigest(),
+                len(safe),
+                "1",
+                1,
+                "group",
+            ),
+        ),
+        (),
+    )
+    service = PullCommitService(assets, lambda _p: None, lambda _p: None, lambda: None)
+
+    def download(meme, destination):
+        destination.write_bytes(unsafe if meme.filename == "bad.png" else safe)
+        return True
+
+    # When: the batch is committed
+    result = service.commit(projection, download)
+
+    # Then: only the unsafe entry is skipped and reported
+    assert result["skipped"] == [
+        {"filename": "bad.png", "status": "error", "error": "远端目录非法，已跳过"}
+    ]
+    assert (assets.cache_dir / "group" / "good.png").read_bytes() == safe
+    assert not (assets.cache_dir / "bad.png").exists()
+    assert not list(assets.cache_dir.glob(".pull-stage-*.tmp"))
+
+
+def test_recover_restores_directory_entry_recorded_in_journal(tmp_path):
+    # Given: an interrupted replace inside a directory with a staged backup
+    assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
+    target_dir = assets.cache_dir / "group"
+    target_dir.mkdir(parents=True)
+    target = target_dir / "asset.png"
+    target.write_bytes(b"new")
+    backup = assets.cache_dir / ".asset.png.pull-abc.bak"
+    backup.write_bytes(b"old")
+    service = PullCommitService(assets, lambda _p: None, lambda _p: None, lambda: None)
+    service.journal_path.parent.mkdir(parents=True)
+    service.journal_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "cache_root": str(assets.cache_dir.resolve()),
+                "phase": "files_replaced",
+                "entries": [
+                    {
+                        "filename": "asset.png",
+                        "dir": "group",
+                        "stage": ".pull-stage-1.tmp",
+                        "backup": ".asset.png.pull-abc.bak",
+                        "state": "replaced",
+                        "had_original": True,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # When: recovery runs
+    assert service.recover() is True
+
+    # Then: the nested target is restored and the journal cleared
+    assert target.read_bytes() == b"old"
+    assert not backup.exists()
+    assert not service.journal_path.exists()
+
+
+def test_recover_handles_legacy_journal_without_dir_at_cache_root(tmp_path):
+    # Given: a legacy journal entry with no dir field
+    assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
+    assets.cache_dir.mkdir(parents=True)
+    target = assets.cache_dir / "asset.png"
+    target.write_bytes(b"new")
+    backup = assets.cache_dir / ".asset.png.pull-abc.bak"
+    backup.write_bytes(b"old")
+    service = PullCommitService(assets, lambda _p: None, lambda _p: None, lambda: None)
+    service.journal_path.parent.mkdir(parents=True)
+    service.journal_path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "cache_root": str(assets.cache_dir.resolve()),
+                "phase": "files_replaced",
+                "entries": [
+                    {
+                        "filename": "asset.png",
+                        "stage": ".pull-stage-1.tmp",
+                        "backup": ".asset.png.pull-abc.bak",
+                        "state": "replaced",
+                        "had_original": True,
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # When: recovery runs
+    assert service.recover() is True
+
+    # Then: the root target is restored
+    assert target.read_bytes() == b"old"
+    assert not service.journal_path.exists()
+
+
+def test_remote_dir_map_takes_deepest_group_and_keeps_declared_dir():
+    from ohmymeme.services.sync.planning import _remote_dir_map
+
+    # Given: the same filename inside several groups and a v4 declared directory
+    duplicate = {
+        "version": 4,
+        "memes": [{"filename": "dup.png"}],
+        "collections": [
+            {
+                "name": "A",
+                "filenames": ["dup.png"],
+                "children": [
+                    {
+                        "name": "B",
+                        "filenames": ["dup.png"],
+                        "children": [{"name": "C", "filenames": ["dup.png"]}],
+                    }
+                ],
+            },
+            {"name": "Z", "filenames": ["dup.png"]},
+        ],
+    }
+    tied = {
+        "version": 4,
+        "memes": [{"filename": "dup.png"}],
+        "collections": [
+            {"name": "First", "filenames": ["dup.png"]},
+            {"name": "Second", "filenames": ["dup.png"]},
+        ],
+    }
+    declared = {
+        "version": 4,
+        "memes": [{"filename": "dup.png", "dir": "Explicit"}],
+        "collections": [{"name": "A", "filenames": ["dup.png"]}],
+    }
+
+    # When/Then: deepest wins, ties keep the first occurrence, declarations win
+    assert _remote_dir_map(duplicate) == {"dup.png": "A/B/C"}
+    assert _remote_dir_map(tied) == {"dup.png": "First"}
+    assert _remote_dir_map(declared) == {"dup.png": "Explicit"}

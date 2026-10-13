@@ -37,7 +37,7 @@ def test_parse_normalizes_v2_and_preserves_three_level_collection_order():
         "second.png",
     ]
     assert legacy.to_data() == {
-        "version": 3,
+        "version": 4,
         "memes": [],
         "collections": [{"name": "Legacy", "filenames": []}],
     }
@@ -51,7 +51,7 @@ def test_parse_normalizes_v2_and_preserves_three_level_collection_order():
         (b'{"version":3,"memes":[{"filename":"../bad.png","sort_order":0}],"collections":[]}', "unsafe_filename"),
         (b'{"version":3,"memes":[{"filename":"a.png","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sort_order":0},{"filename":"a.png","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","sort_order":1}],"collections":[]}', "duplicate_filename"),
         (b'{"version":3,"memes":[],"collections":[{"name":"Foo","filenames":[]},{"name":"foo","filenames":[]}]}', "collection_case_conflict"),
-        (b'{"version":4,"memes":[],"collections":[]}', "unsupported_version"),
+        (b'{"version":5,"memes":[],"collections":[]}', "unsupported_version"),
         (b'{"version":3,"memes":[],"collections":[{"name":"bad\\u0000","filenames":[]}]}', "control_character"),
         (b'{"version":3,"memes":[],"collections":[{"name":"\\ud800","filenames":[]}]}', "unpaired_surrogate"),
     ],
@@ -83,7 +83,7 @@ def test_parse_ignores_unknown_fields_but_keeps_whitelisted_public_shape():
     )
 
     assert projection.to_data() == {
-        "version": 3,
+        "version": 4,
         "memes": [
             {
                 "filename": "a.png",
@@ -91,6 +91,7 @@ def test_parse_ignores_unknown_fields_but_keeps_whitelisted_public_shape():
                 "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "file_size": 0,
                 "mtime": "", "sort_order": 0,
+                "dir": "",
             }
         ],
         "collections": [{"name": "A", "filenames": ["a.png"]}],

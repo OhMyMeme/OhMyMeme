@@ -6,7 +6,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
-from ohmymeme.core.assets import is_safe_filename
+from ohmymeme.core.assets import is_safe_dir, is_safe_filename
 
 
 class ManifestValidationError(ValueError):
@@ -23,6 +23,7 @@ class ManifestMeme:
     file_size: int
     mtime: str
     sort_order: int
+    dir: str = ""
 
     def to_data(self):
         return {
@@ -32,6 +33,7 @@ class ManifestMeme:
             "file_size": self.file_size,
             "mtime": self.mtime,
             "sort_order": self.sort_order,
+            "dir": self.dir,
         }
 
 
@@ -55,14 +57,14 @@ class ManifestProjection:
 
     def to_data(self):
         return {
-            "version": 3,
+            "version": 4,
             "memes": [meme.to_data() for meme in self.memes],
             "collections": [collection.to_data() for collection in self.collections],
         }
 
 
 class ManifestService:
-    """Parse manifest input into an immutable v3 projection."""
+    """Parse manifest input into an immutable v4 projection."""
 
     def parse_json(self, raw, strict_hash=False):
         if isinstance(raw, bytes):
@@ -87,7 +89,7 @@ class ManifestService:
         if not isinstance(data, dict):
             raise ManifestValidationError("manifest_not_object")
         version = data.get("version", 2)
-        if type(version) is not int or version not in (2, 3):
+        if type(version) is not int or version not in (2, 3, 4):
             raise ManifestValidationError("unsupported_version")
         memes = _optional_list(data, "memes")
         collections = _optional_list(data, "collections")
@@ -172,7 +174,10 @@ def _parse_meme(entry, sort_order, strict_hash):
     mtime = entry.get("mtime", "")
     if not isinstance(mtime, str):
         raise ManifestValidationError("invalid_mtime")
-    return ManifestMeme(filename, name, sha256, file_size, mtime, sort_order)
+    dir_path = entry.get("dir", "")
+    if not isinstance(dir_path, str) or not is_safe_dir(dir_path):
+        raise ManifestValidationError("unsafe_dir")
+    return ManifestMeme(filename, name, sha256, file_size, mtime, sort_order, dir_path)
 
 
 def _parse_collections(entries, parent_path):

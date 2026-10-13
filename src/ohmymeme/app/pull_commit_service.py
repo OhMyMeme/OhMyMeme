@@ -9,7 +9,7 @@ from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
 
-from ohmymeme.core.assets import is_safe_filename
+from ohmymeme.core.assets import is_safe_dir, is_safe_filename
 from ohmymeme.core.config import _IMPORT_MAX_BYTES, _IMPORT_MAX_PX
 from ohmymeme.core.recovery import StorageRecovery
 
@@ -46,7 +46,7 @@ class PullCommitService:
         if self.journal_path.exists():
             self.recover()
         with self._storage_recovery.locked(self._assets.cache_dir):
-            entries = self._stage(projection, download)
+            entries, skipped = self._stage(projection, download)
             if cancelled is not None and cancelled():
                 self._cleanup({"entries": entries})
                 raise PullCommitError("cancelled")
@@ -92,9 +92,9 @@ class PullCommitService:
             except OSError:
                 record["phase"] = "cleanup_pending"
                 self._write_journal(record)
-                return {"ok": True, "cleanup_pending": True}
+                return {"ok": True, "cleanup_pending": True, "skipped": skipped}
             self._clear_journal()
-            return {"ok": True, "cleanup_pending": False}
+            return {"ok": True, "cleanup_pending": False, "skipped": skipped}
 
     def recover(self):
         if not self.journal_path.exists():
@@ -129,8 +129,18 @@ class PullCommitService:
     def _stage(self, projection, download):
         self._assets.cache_dir.mkdir(parents=True, exist_ok=True)
         entries = []
+        skipped = []
         try:
             for meme in projection.memes:
+                if not is_safe_dir(meme.dir):
+                    skipped.append(
+                        {
+                            "filename": meme.filename,
+                            "status": "error",
+                            "error": "远端目录非法，已跳过",
+                        }
+                    )
+                    continue
                 descriptor, name = tempfile.mkstemp(
                     prefix=".pull-stage-", suffix=".tmp", dir=self._assets.cache_dir
                 )
@@ -140,10 +150,11 @@ class PullCommitService:
                     stage.unlink(missing_ok=True)
                     raise PullCommitError(f"download_failed:{meme.filename}")
                 self._validate_stage(stage, meme)
-                original = self._asset_path(meme.filename)
+                original = self._target_path(meme.filename, meme.dir)
                 entries.append(
                     {
                         "filename": meme.filename,
+                        "dir": meme.dir,
                         "stage": stage.name,
                         "backup": "",
                         "state": "pending",
@@ -154,11 +165,11 @@ class PullCommitService:
             for entry in entries:
                 (self._assets.cache_dir / entry["stage"]).unlink(missing_ok=True)
             raise
-        return entries
+        return entries, skipped
 
     def _replace_staged(self, record):
         for entry in record["entries"]:
-            target = self._asset_path(entry["filename"])
+            target = self._target_path(entry["filename"], entry.get("dir", ""))
             stage = self._assets.cache_dir / entry["stage"]
             if entry["had_original"]:
                 descriptor, name = tempfile.mkstemp(
@@ -174,13 +185,14 @@ class PullCommitService:
                 os.replace(target, backup)
                 entry["state"] = "backed_up"
                 self._write_journal(record)
+            target.parent.mkdir(parents=True, exist_ok=True)
             os.replace(stage, target)
             entry["state"] = "replaced"
             self._write_journal(record)
 
     def _restore_files(self, record):
         for entry in reversed(record["entries"]):
-            target = self._owned_path(entry["filename"], "")
+            target = self._target_path(entry["filename"], entry.get("dir", ""))
             backup_name = entry["backup"]
             backup = self._owned_path(backup_name, ".") if backup_name else None
             if backup is not None and backup.exists():
@@ -237,6 +249,9 @@ class PullCommitService:
                 entry.get("filename", "")
             ):
                 raise PullCommitError("invalid_journal")
+            dir_path = entry.get("dir", "")
+            if not isinstance(dir_path, str) or not is_safe_dir(dir_path):
+                raise PullCommitError("invalid_journal")
             for field in ("stage", "backup"):
                 value = entry.get(field, "")
                 if not isinstance(value, str) or (value and Path(value).name != value):
@@ -269,10 +284,16 @@ class PullCommitService:
             raise PullCommitError("invalid_journal")
         return path
 
-    def _asset_path(self, filename):
-        # 统一解析真实缓存文件；文件名非法时按无效 journal 拒绝
-        path = self._assets.resolve(filename)
+    def _target_path(self, filename, dir_path):
+        # 解析并校验落盘目标：文件名与目录串均须安全且落在缓存根内
+        if not is_safe_filename(filename) or not is_safe_dir(dir_path):
+            raise PullCommitError("invalid_journal")
+        path = self._assets.resolve(filename, dir_path)
         if path is None:
+            raise PullCommitError("invalid_journal")
+        if path.is_symlink() or not path.resolve().is_relative_to(
+            self._assets.cache_dir.resolve()
+        ):
             raise PullCommitError("invalid_journal")
         return path
 
