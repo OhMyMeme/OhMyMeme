@@ -43,7 +43,7 @@ def _find_meme_file(filename: str, config=None):
 
 
 def _import_bytes(data: bytes, filename: str) -> dict:
-    """校验收到的图片字节并原子入库。"""
+    """校验收到的图片字节并原子入库，LAN 上传固定落根目录。"""
     try:
         config = get_config()
         result = ImageImportService(
@@ -182,7 +182,7 @@ class CommandHandlers:
         }
 
     def _cmd_push_file(self, msg: dict) -> dict:
-        """校验并导入客户端上传的图片。"""
+        """校验并导入客户端上传的图片，固定落根目录，不写子目录。"""
         filename = msg.get("filename", "")
         if not _safe_fname(filename):
             return {"ok": False, "error": "非法文件名"}

@@ -16,7 +16,7 @@ from ohmymeme.app.operations import (
     OperationClosedError,
     ResourceKind,
 )
-from ohmymeme.core.assets import resolve_in
+from ohmymeme.core.assets import is_safe_dir, is_safe_filename, resolve_in
 from ohmymeme.core.domain import TaskKind
 from ohmymeme.core.imports import _IMPORT_LOCK
 
@@ -31,6 +31,36 @@ def validate_backup_dir(path, cache_dir):
     return target
 
 
+def _backup_entry_parts(name):
+    # 校验备份成员名并拆出 POSIX 相对目录与文件名，非法返回 None
+    if not name.startswith("files/") or name == "files/":
+        return None
+    segments = name[6:].split("/")
+    if any(segment == "" for segment in segments):
+        return None
+    filename = segments[-1]
+    directory = "/".join(segments[:-1])
+    if not is_safe_filename(filename) or not is_safe_dir(directory):
+        return None
+    return directory, filename
+
+
+def _staging_path(files_dir, directory, filename):
+    # 在 staging 中按备份的相对目录重建同一层级，避免不同目录的同名文件互相覆盖
+    return files_dir / directory / filename if directory else files_dir / filename
+
+
+def _create_relative_dirs(root, directory, created):
+    # 逐段创建相对目录并记录本次新建项，失败时按逆序回收
+    segments = Path(directory).parts if directory else ()
+    current = root
+    for segment in segments:
+        current = current / segment
+        if not current.exists():
+            current.mkdir()
+            created.append(current)
+
+
 def create_backup(directory, data_dir, cache_dir, database, tick):
     # 使用 SQLite backup 一致快照和未压缩 ZIP，完成后原子发布。
     directory = validate_backup_dir(directory, cache_dir)
@@ -43,15 +73,18 @@ def create_backup(directory, data_dir, cache_dir, database, tick):
         + ".zip"
     )
     final = directory / name
+    root = Path(cache_dir)
     files = [
         path
-        for path in Path(cache_dir).rglob("*")
+        for path in root.rglob("*")
         if path.is_file()
-        and "thumbnails" not in path.relative_to(cache_dir).parts
+        and "thumbnails" not in path.relative_to(root).parts
         and not path.name.startswith(".")
     ]
-    if len({path.name for path in files}) != len(files):
-        raise ValueError("缓存存在同名文件，无法生成完整备份")
+    entries = [(path.relative_to(root).as_posix(), path) for path in files]
+    # 同名守卫改为相对路径去重：目录化后相对路径才是唯一身份，重复属防御性异常
+    if len({relative for relative, _ in entries}) != len(entries):
+        raise ValueError("缓存存在重复相对路径，无法生成完整备份")
     with tempfile.TemporaryDirectory(prefix=".backup-", dir=directory) as workspace:
         database_path = Path(workspace) / "memes.db"
         archive_path = Path(workspace) / "backup.zip"
@@ -75,8 +108,8 @@ def create_backup(directory, data_dir, cache_dir, database, tick):
                 ),
             )
             tick(3, total)
-            for index, path in enumerate(sorted(files), 4):
-                archive.write(path, "files/" + path.name)
+            for index, (relative, path) in enumerate(sorted(entries), 4):
+                archive.write(path, "files/" + relative)
                 tick(index, total)
         os.replace(archive_path, final)
     return {
@@ -92,6 +125,7 @@ def restore_backup(path, data_dir, cache_dir, database, tick):
     if database.has_any_data():
         raise ValueError("只能恢复到空库")
     added = []
+    new_dirs = []
     with tempfile.TemporaryDirectory(
         prefix="backup-restore-", dir=data_dir
     ) as workspace:
@@ -122,13 +156,13 @@ def restore_backup(path, data_dir, cache_dir, database, tick):
                 or len(files) != info["file_count"]
             ):
                 raise ValueError("备份文件数量不符")
-            if any(
-                Path(name[6:]).name != name[6:]
-                or "\\" in name[6:]
-                or name[6:] in (".", "..")
-                for name in files
-            ):
-                raise ValueError("备份文件名无效")
+            # 逐条校验相对路径：旧版扁平包（files/x.png）的相对目录视为根
+            parsed = {}
+            for name in files:
+                parts = _backup_entry_parts(name)
+                if parts is None:
+                    raise ValueError("备份文件名或目录无效")
+                parsed[name] = parts
             candidate = staging / "memes.db"
             with archive.open("db/memes.db") as source, candidate.open("wb") as target:
                 shutil.copyfileobj(source, target)
@@ -136,22 +170,25 @@ def restore_backup(path, data_dir, cache_dir, database, tick):
             total = max(1, len(files) * 2 + 2)
             tick(1, total)
             for index, name in enumerate(files, 2):
-                with archive.open(name) as source, (files_dir / Path(name).name).open(
-                    "wb"
-                ) as target:
+                directory, filename = parsed[name]
+                target_path = _staging_path(files_dir, directory, filename)
+                target_path.parent.mkdir(parents=True, exist_ok=True)
+                with archive.open(name) as source, target_path.open("wb") as target:
                     shutil.copyfileobj(source, target)
                 tick(index, total)
         try:
+            cache_root = Path(cache_dir)
             for index, name in enumerate(files, len(files) + 2):
-                basename = Path(name).name
-                source = files_dir / basename
-                destination = resolve_in(cache_dir, basename) or (
-                    Path(cache_dir) / basename
+                directory, filename = parsed[name]
+                source = _staging_path(files_dir, directory, filename)
+                destination = resolve_in(cache_dir, filename, directory) or (
+                    cache_root / directory / filename
                 )
                 if destination.exists():
                     if destination.read_bytes() != source.read_bytes():
                         raise ValueError("恢复目标存在不同内容的同名文件")
                 else:
+                    _create_relative_dirs(cache_root, directory, new_dirs)
                     shutil.copyfile(source, destination)
                     added.append(destination)
                 tick(index, total)
@@ -159,6 +196,11 @@ def restore_backup(path, data_dir, cache_dir, database, tick):
         except Exception:
             for destination in added:
                 destination.unlink(missing_ok=True)
+            for created in reversed(new_dirs):
+                try:
+                    created.rmdir()
+                except OSError:
+                    pass
             raise
     return {"ok": True, "file_count": len(files)}
 

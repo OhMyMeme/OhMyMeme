@@ -254,3 +254,36 @@ def test_target_directory_collision_stays_marked_and_fails_closed(tmp_path):
     assert source.read_bytes() == b"payload"
     assert collision.is_dir()
     assert recovery.marker_path.exists()
+
+
+def test_migration_preserves_nested_relative_layout_and_plan(tmp_path):
+    # Given: a nested cache whose durable plan must carry the full relative path
+    recovery, data_dir, old_cache = _recovery(tmp_path)
+    source = old_cache / "分组" / "sub" / "meme.png"
+    source.parent.mkdir(parents=True)
+    source.write_bytes(b"payload")
+    destination = tmp_path / "new-cache"
+
+    recovery.begin(destination, True)
+    planned = recovery._require_record()["entries"]
+    assert [Path(entry["relative"]).parts for entry in planned] == [
+        ("分组", "sub", "meme.png")
+    ]
+    recovery.copy_files()
+
+    # Then: the file lands in the mirrored subdirectory instead of a flattened root
+    assert (destination / "分组" / "sub" / "meme.png").read_bytes() == b"payload"
+    assert not (destination / "meme.png").exists()
+
+    # When: a restarted process resumes the interrupted pre-database transaction
+    StorageRecovery(data_dir, old_cache).recover_before_database()
+
+    # Then: the nested source is authoritative again and a fresh migration stays nested
+    assert source.read_bytes() == b"payload"
+    fresh = tmp_path / "fresh-cache"
+    StorageRecovery(data_dir, old_cache).migrate(
+        fresh, True, lambda: None, lambda: None
+    )
+    assert (fresh / "分组" / "sub" / "meme.png").read_bytes() == b"payload"
+    assert not (fresh / "meme.png").exists()
+    assert not recovery.marker_path.exists()

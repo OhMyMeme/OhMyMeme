@@ -1,0 +1,203 @@
+"""目录即分组（S4）备份打包与恢复的相对路径行为测试。"""
+
+import json
+import zipfile
+
+import pytest
+
+from ohmymeme.app.backup import create_backup, restore_backup
+from ohmymeme.core.database import MemeDB
+
+
+def _tick(done, total):
+    # 测试用的进度回调不产生副作用
+    return None
+
+
+def _flat_archive(tmp_path, db, members, file_count=None):
+    # 构造旧版扁平备份包：files/<basename>，无目录层级
+    snapshot = tmp_path / "snapshot.db"
+    db.backup_to(str(snapshot))
+    archive_path = tmp_path / "flat.zip"
+    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_STORED) as archive:
+        archive.write(snapshot, "db/memes.db")
+        archive.writestr(
+            "backup.json",
+            json.dumps(
+                {
+                    "app_version": "0.0.0",
+                    "created_at": "2020-01-01 00:00:00",
+                    "file_count": len(members) if file_count is None else file_count,
+                }
+            ),
+        )
+        for name, data in members.items():
+            archive.writestr("files/" + name, data)
+    return archive_path
+
+
+def _environment(tmp_path, name):
+    # 准备空的恢复环境：缓存根、数据目录与空库
+    cache = tmp_path / (name + "-cache")
+    cache.mkdir()
+    data_dir = tmp_path / (name + "-data")
+    data_dir.mkdir()
+    return cache, data_dir, MemeDB(tmp_path / (name + ".db"))
+
+
+def test_backup_packs_and_restores_nested_relative_paths(tmp_path):
+    # Given: a cache whose files live in nested relative directories
+    cache = tmp_path / "cache"
+    (cache / "分组" / "sub").mkdir(parents=True)
+    (cache / "分组" / "sub" / "x.png").write_bytes(b"nested")
+    (cache / "root.png").write_bytes(b"root")
+    (cache / "thumbnails").mkdir()
+    (cache / "thumbnails" / "t.png").write_bytes(b"thumb")
+
+    source = MemeDB(tmp_path / "source.db")
+    try:
+        source.add_meme("x.png", file_hash="h1", rel_path="分组/sub")
+        source.add_meme("root.png", file_hash="h2")
+        result = create_backup(
+            tmp_path / "backups", tmp_path / "source-data", cache, source, _tick
+        )
+    finally:
+        source.close()
+
+    # Then: the archive mirrors the relative layout and skips thumbnails
+    assert result["ok"] is True
+    assert result["file_count"] == 2
+    archive_path = tmp_path / "backups" / result["path"]
+    with zipfile.ZipFile(archive_path) as archive:
+        names = set(archive.namelist())
+    assert "files/分组/sub/x.png" in names
+    assert "files/root.png" in names
+    assert not any("thumbnails" in name for name in names)
+
+    # When: restoring into an empty environment
+    target_cache, target_data, target = _environment(tmp_path, "target")
+    try:
+        restored = restore_backup(
+            archive_path, target_data, target_cache, target, _tick
+        )
+
+        # Then: files land in the same subdirectories and the DB keeps rel_path
+        assert restored == {"ok": True, "file_count": 2}
+        assert (target_cache / "分组" / "sub" / "x.png").read_bytes() == b"nested"
+        assert (target_cache / "root.png").read_bytes() == b"root"
+        assert not (target_cache / "x.png").exists()
+        assert target.get_by_filename("x.png")["rel_path"] == "分组/sub"
+    finally:
+        target.close()
+
+
+def test_restore_accepts_legacy_flat_archive(tmp_path):
+    # Given: an old flat backup with files at the cache root
+    source = MemeDB(tmp_path / "legacy.db")
+    try:
+        source.add_meme("legacy.png", file_hash="h")
+        archive_path = _flat_archive(tmp_path, source, {"legacy.png": b"legacy"})
+    finally:
+        source.close()
+
+    target_cache, target_data, target = _environment(tmp_path, "target")
+    try:
+        # When: the legacy archive is restored
+        restored = restore_backup(
+            archive_path, target_data, target_cache, target, _tick
+        )
+
+        # Then: the missing directory is treated as the cache root
+        assert restored == {"ok": True, "file_count": 1}
+        assert (target_cache / "legacy.png").read_bytes() == b"legacy"
+        assert target.get_by_filename("legacy.png")["rel_path"] == ""
+    finally:
+        target.close()
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        "../evil.png",
+        "a/../../evil.png",
+        "..",
+        ".hidden/x.png",
+        "a/",
+        "/evil.png",
+        "C:/evil.png",
+    ],
+)
+def test_restore_rejects_unsafe_relative_entries(tmp_path, member):
+    # Given: an archive whose member escapes or breaks the relative layout
+    source = MemeDB(tmp_path / "source.db")
+    try:
+        source.add_meme("safe.png", file_hash="h")
+        archive_path = _flat_archive(tmp_path, source, {member: b"evil"})
+    finally:
+        source.close()
+
+    target_cache, target_data, target = _environment(tmp_path, "target")
+    try:
+        # When: restore validates the member name
+        with pytest.raises(ValueError):
+            restore_backup(archive_path, target_data, target_cache, target, _tick)
+
+        # Then: nothing is written inside or outside the cache root
+        assert list(target_cache.rglob("*")) == []
+        assert not (tmp_path / "evil.png").exists()
+    finally:
+        target.close()
+
+
+def test_backup_entry_validation_rejects_unsafe_shapes():
+    # zipfile 在 Windows 上会把写入名中的反斜杠归一化，故直接校验拆解函数
+    from ohmymeme.app.backup import _backup_entry_parts
+
+    assert _backup_entry_parts("files/a\\b.png") is None
+    assert _backup_entry_parts("files/../x.png") is None
+    assert _backup_entry_parts("files/") is None
+    assert _backup_entry_parts("other/x.png") is None
+    assert _backup_entry_parts("files/x.png") == ("", "x.png")
+    assert _backup_entry_parts("files/a/b/x.png") == ("a/b", "x.png")
+
+
+def test_restore_rejects_file_count_mismatch(tmp_path):
+    # Given: a manifest claiming more files than the archive carries
+    source = MemeDB(tmp_path / "source.db")
+    try:
+        source.add_meme("one.png", file_hash="h")
+        archive_path = _flat_archive(
+            tmp_path, source, {"one.png": b"one"}, file_count=2
+        )
+    finally:
+        source.close()
+
+    target_cache, target_data, target = _environment(tmp_path, "target")
+    try:
+        # When/Then: the count check fails before any media is written
+        with pytest.raises(ValueError, match="备份文件数量不符"):
+            restore_backup(archive_path, target_data, target_cache, target, _tick)
+        assert list(target_cache.rglob("*")) == []
+    finally:
+        target.close()
+
+
+def test_restore_rejects_non_empty_database_without_writing(tmp_path):
+    # Given: a valid archive and a database that already holds data
+    source = MemeDB(tmp_path / "source.db")
+    try:
+        source.add_meme("dup.png", file_hash="h")
+        archive_path = _flat_archive(tmp_path, source, {"dup.png": b"dup"})
+    finally:
+        source.close()
+
+    target_cache, target_data, target = _environment(tmp_path, "target")
+    try:
+        target.add_meme("existing.png", file_hash="x")
+
+        # When/Then: only an empty database may be restored
+        with pytest.raises(ValueError, match="只能恢复到空库"):
+            restore_backup(archive_path, target_data, target_cache, target, _tick)
+        assert list(target_cache.rglob("*")) == []
+    finally:
+        target.close()
