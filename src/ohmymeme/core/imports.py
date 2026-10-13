@@ -22,7 +22,7 @@ from typing import Protocol
 from PIL import Image
 
 from .adapters.filesystem.atomic_repository import AtomicFileRepository
-from .assets import AssetPaths, is_safe_filename
+from .assets import AssetPaths, is_safe_dir, is_safe_filename
 from .config import _IMPORT_MAX_BYTES, _IMPORT_MAX_PX
 
 logger = logging.getLogger(__name__)
@@ -157,17 +157,30 @@ class ImageImportService:
             validated = self._validate_path(request.path, request.original_name)
             if validated is None:
                 return ImportResult((), 1)
-            result = self._import_batch_locked((request,))
-            destination = self._cache_dir / (
-                f"{validated.file_hash[:16]}{validated.extension}"
+            rel_path = self._relative_dir(request.path)
+            result = self._import_batch_locked((request,), rel_path=rel_path)
+            destination = self._assets.resolve(
+                f"{validated.file_hash[:16]}{validated.extension}", rel_path
             )
             if (
                 result.imported_ids
+                and destination is not None
                 and request.path != destination
-                and request.path.parent.resolve() == self._cache_dir.resolve()
+                and request.path.parent.resolve() == destination.parent.resolve()
             ):
                 request.path.unlink()
             return result
+
+    def _relative_dir(self, path: Path) -> str:
+        # 缓存根内返回 POSIX 相对目录；根目录或缓存外路径返回空串，非法目录退回根
+        try:
+            relative = path.resolve().parent.relative_to(self._cache_dir.resolve())
+        except (OSError, ValueError):
+            return ""
+        text = relative.as_posix()
+        if text == ".":
+            return ""
+        return text if is_safe_dir(text) else ""
 
     def import_batch(
         self,
@@ -187,6 +200,7 @@ class ImageImportService:
         self,
         requests: Sequence[ImportRequest],
         cancelled: Callable[[], bool] | None = None,
+        rel_path: str = "",
     ) -> ImportResult:
         rejected = 0
         manifest_path = self._assets.manifest_path
@@ -210,7 +224,7 @@ class ImageImportService:
             return ImportResult((), rejected)
         if not validated_requests:
             return ImportResult((), rejected)
-        record = self._new_journal(validated_requests, manifest_snapshot)
+        record = self._new_journal(validated_requests, manifest_snapshot, rel_path)
         self._write_import_journal(record)
         record["phase"] = "staged"
         self._write_import_journal(record)
@@ -219,7 +233,9 @@ class ImageImportService:
             record["phase"] = "files_committing"
             self._write_import_journal(record)
             for entry, validated in zip(record["entries"], validated_requests):
-                asset = self._files.commit_bytes(validated.data, validated.extension)
+                asset = self._files.commit_bytes(
+                    validated.data, validated.extension, rel_path
+                )
                 entry["created"] = asset.created
                 entry["state"] = "replaced" if asset.created else "preserved"
                 self._write_import_journal(record)
@@ -237,6 +253,7 @@ class ImageImportService:
                     mime_type=f"image/{validated.extension[1:]}",
                     original_name=validated.original_name,
                     from_stego=validated.from_stego,
+                    rel_path=rel_path,
                 )
                 entry["meme_id"] = meme_id
                 imported_ids.append(meme_id)
@@ -263,17 +280,22 @@ class ImageImportService:
         self,
         validated_requests: Sequence[_ValidatedImage],
         manifest_snapshot: bytes | None,
+        rel_path: str = "",
     ) -> dict:
         entries = []
         for validated in validated_requests:
             filename = f"{validated.file_hash[:16]}{validated.extension}"
+            target = self._assets.resolve(filename, rel_path) or (
+                self._cache_dir / filename
+            )
             entries.append(
                 {
                     "created": False,
                     "file_hash": validated.file_hash,
                     "filename": filename,
-                    "had_target": (self._cache_dir / filename).exists(),
+                    "had_target": target.exists(),
                     "meme_id": None,
+                    "rel_path": rel_path,
                     "state": "pending",
                 }
             )
@@ -441,7 +463,7 @@ class ImageImportService:
         for meme_id in reversed(meme_ids):
             self._db.delete_meme(meme_id)
         for filename in reversed(filenames):
-            path = self._cache_dir / filename
+            path = self._assets.resolve(filename) or (self._cache_dir / filename)
             if path.is_symlink() or not path.resolve().is_relative_to(
                 self._cache_dir.resolve()
             ):
@@ -505,14 +527,18 @@ class ImageImportService:
         if snapshot is not None and not isinstance(snapshot, str):
             raise RuntimeError("invalid_import_recovery_marker")
         for entry in record["entries"]:
-            if not isinstance(entry, dict) or set(entry) != {
+            required = {
                 "created",
                 "file_hash",
                 "filename",
                 "had_target",
                 "meme_id",
                 "state",
-            }:
+            }
+            allowed = required | {"rel_path"}
+            if not isinstance(entry, dict) or not required <= set(entry) <= allowed:
+                raise RuntimeError("invalid_import_recovery_marker")
+            if not is_safe_dir(entry.get("rel_path", "")):
                 raise RuntimeError("invalid_import_recovery_marker")
             file_hash = entry["file_hash"]
             if (
@@ -561,7 +587,9 @@ class ImageImportService:
             if entry["had_target"]:
                 continue
             try:
-                path = self._cache_dir / entry["filename"]
+                path = self._assets.resolve(
+                    entry["filename"], entry.get("rel_path", "")
+                ) or (self._cache_dir / entry["filename"])
                 if path.is_symlink() or not path.resolve().is_relative_to(
                     self._cache_dir.resolve()
                 ):

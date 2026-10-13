@@ -124,8 +124,8 @@ class LibraryQueries:
     def has_meme_hash(self, file_hash: str) -> bool:
         return self._persistence.has_hash(file_hash)
 
-    def has_meme_filename(self, filename: str) -> bool:
-        return self._persistence.has_filename(filename)
+    def has_meme_filename(self, filename: str, rel_path: str | None = None) -> bool:
+        return self._persistence.has_filename(filename, rel_path)
 
     def get_all_meme_filenames(self) -> tuple[str, ...]:
         return tuple(

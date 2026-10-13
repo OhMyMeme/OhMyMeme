@@ -70,9 +70,9 @@ def build():
     memes = []
     for sort_order, row in enumerate(rows):
         filename = row["filename"]
-        file_path = assets.cache_dir / filename
+        file_path = assets.locate(filename, row.get("rel_path") or "")
         mtime = ""
-        if file_path.exists():
+        if file_path is not None and file_path.exists():
             try:
                 mtime = str(int(file_path.stat().st_mtime))
             except OSError:

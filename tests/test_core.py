@@ -18,6 +18,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ohmymeme import __app_name__, __version__
+from ohmymeme.core.assets import AssetPaths, is_safe_dir
 from ohmymeme.core.config import Config
 from ohmymeme.core.crypto import decrypt_data, encrypt_data
 from ohmymeme.core.database import MemeDB
@@ -1229,6 +1230,128 @@ class TestDatabase(unittest.TestCase):
             self.assertEqual(order, [c, b, a, f, e, d])
             member_orders = self._member_orders(cid)
             self.assertEqual([member_orders[mid] for mid in order], list(range(6)))
+
+    def test_rel_path_migrates_legacy_database_idempotently(self):
+        legacy_path = self.tmp_dir / "legacy-rel-path.db"
+        legacy = sqlite3.connect(legacy_path)
+        legacy.execute("""CREATE TABLE memes (
+                id INTEGER PRIMARY KEY,
+                filename TEXT NOT NULL,
+                file_hash TEXT NOT NULL DEFAULT '',
+                original_name TEXT NOT NULL DEFAULT '',
+                width INTEGER DEFAULT 0,
+                height INTEGER DEFAULT 0,
+                file_size INTEGER DEFAULT 0,
+                mime_type TEXT DEFAULT 'image/png',
+                created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+                updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+            )""")
+        legacy.execute("INSERT INTO memes (filename) VALUES ('legacy.png')")
+        legacy.commit()
+        legacy.close()
+
+        db = MemeDB(legacy_path)
+        try:
+            columns = {
+                row[1]
+                for row in db._get_conn().execute("PRAGMA table_info(memes)").fetchall()
+            }
+            self.assertIn("rel_path", columns)
+            self.assertEqual(db.get_by_filename("legacy.png")["rel_path"], "")
+        finally:
+            db.close()
+
+        reopened = MemeDB(legacy_path)
+        try:
+            self.assertEqual(reopened.get_by_filename("legacy.png")["rel_path"], "")
+        finally:
+            reopened.close()
+
+    def test_restore_required_columns_match_migrated_memes_schema(self):
+        from ohmymeme.core.adapters.sqlite.schema import FINAL_COLUMNS
+        from ohmymeme.core.database import _RESTORE_REQUIRED_COLUMNS
+
+        self.assertEqual(
+            _RESTORE_REQUIRED_COLUMNS["memes"], set(FINAL_COLUMNS["memes"])
+        )
+
+    def test_add_meme_records_rel_path_and_scoped_lookup(self):
+        first = self.db.add_meme("same.png", file_hash="h1", rel_path="a")
+        second = self.db.add_meme("same.png", file_hash="h2", rel_path="b")
+
+        self.assertEqual(self.db.get_by_id(first)["rel_path"], "a")
+        self.assertEqual(self.db.get_by_id(second)["rel_path"], "b")
+        self.assertEqual(self.db.get_by_filename("same.png", "a")["id"], first)
+        self.assertEqual(self.db.get_by_filename("same.png", "b")["id"], second)
+        self.assertIsNone(self.db.get_by_filename("same.png", ""))
+        rows = {row["id"]: row["rel_path"] for row in self.db.search(limit=10)}
+        self.assertEqual(rows, {first: "a", second: "b"})
+
+
+class TestAssetPathSafety(unittest.TestCase):
+    def setUp(self):
+        self.tmp_dir = Path(tempfile.mkdtemp())
+
+    def tearDown(self):
+        shutil.rmtree(self.tmp_dir, ignore_errors=True)
+
+    def test_is_safe_dir_accepts_root_and_nested_segments(self):
+        for value in (
+            "",
+            "a",
+            "a/b",
+            "分组/子组",
+            "x" * 64,
+            "a" * 64 + "/" + "b" * 64,
+        ):
+            self.assertTrue(is_safe_dir(value), value)
+
+    def test_is_safe_dir_rejects_traversal_and_illegal_shapes(self):
+        for value in (
+            "/abs",
+            "/",
+            "a/",
+            "a//b",
+            ".",
+            "..",
+            "../a",
+            "a/../b",
+            ".hidden",
+            "a/.hidden",
+            "a/b\\c",
+            "a\\b",
+            "C:",
+            "C:/x",
+            "a:b",
+            "x" * 65,
+            "a" * 64 + "/" + "b" * 65,
+            "a" * 130 + "/" + "b" * 130,
+            "bad\nname",
+            "bad\x7fname",
+            123,
+            None,
+        ):
+            self.assertFalse(is_safe_dir(value), repr(value))
+
+    def test_resolve_and_locate_use_cache_root_and_rel_path(self):
+        assets = AssetPaths(self.tmp_dir / "data", self.tmp_dir / "cache")
+        cache_dir = self.tmp_dir / "cache"
+
+        self.assertEqual(assets.resolve("x.png"), cache_dir / "x.png")
+        self.assertEqual(
+            assets.resolve("x.png", "a/b"), cache_dir / "a" / "b" / "x.png"
+        )
+        self.assertIsNone(assets.resolve("../x.png"))
+        self.assertIsNone(assets.resolve("x.png", "../a"))
+        self.assertIsNone(assets.resolve("x.png", "a/../b"))
+        self.assertIsNone(assets.resolve("x.png", "/abs"))
+
+        nested = cache_dir / "a" / "b"
+        nested.mkdir(parents=True)
+        (nested / "y.png").write_bytes(b"img")
+        self.assertEqual(assets.locate("y.png", "a/b"), nested / "y.png")
+        self.assertEqual(assets.locate("y.png"), nested / "y.png")
+        self.assertIsNone(assets.locate("missing.png"))
 
 
 class TestHotkeyWatchdog(unittest.TestCase):

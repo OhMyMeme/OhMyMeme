@@ -140,15 +140,14 @@ class PullCommitService:
                     stage.unlink(missing_ok=True)
                     raise PullCommitError(f"download_failed:{meme.filename}")
                 self._validate_stage(stage, meme)
+                original = self._asset_path(meme.filename)
                 entries.append(
                     {
                         "filename": meme.filename,
                         "stage": stage.name,
                         "backup": "",
                         "state": "pending",
-                        "had_original": (
-                            self._assets.cache_dir / meme.filename
-                        ).exists(),
+                        "had_original": original.exists(),
                     }
                 )
         except (OSError, PullCommitError):
@@ -159,7 +158,7 @@ class PullCommitService:
 
     def _replace_staged(self, record):
         for entry in record["entries"]:
-            target = self._assets.cache_dir / entry["filename"]
+            target = self._asset_path(entry["filename"])
             stage = self._assets.cache_dir / entry["stage"]
             if entry["had_original"]:
                 descriptor, name = tempfile.mkstemp(
@@ -259,10 +258,21 @@ class PullCommitService:
             or (prefix and not name.startswith(prefix))
         ):
             raise PullCommitError("invalid_journal")
-        path = self._assets.cache_dir / name
+        path = (
+            self._assets.resolve(name) if not prefix else self._assets.cache_dir / name
+        )
+        if path is None:
+            raise PullCommitError("invalid_journal")
         if path.is_symlink() or not path.resolve().is_relative_to(
             self._assets.cache_dir.resolve()
         ):
+            raise PullCommitError("invalid_journal")
+        return path
+
+    def _asset_path(self, filename):
+        # 统一解析真实缓存文件；文件名非法时按无效 journal 拒绝
+        path = self._assets.resolve(filename)
+        if path is None:
             raise PullCommitError("invalid_journal")
         return path
 

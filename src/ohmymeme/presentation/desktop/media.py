@@ -10,7 +10,18 @@ try:
 except ImportError:
     HAS_PIL = False
 
+from ohmymeme.core.assets import locate_in, resolve_in
+
 from .security import safe_serve_filename
+
+
+def _rel_path_for(webui, filename):
+    # 目录信息只从数据库来，不从 URL 或请求参数来
+    try:
+        row = webui._container.db.get_by_filename(filename)
+    except AttributeError:
+        return ""
+    return (row or {}).get("rel_path") or ""
 
 
 def find_meme_file(webui, filename: str) -> str:
@@ -18,19 +29,18 @@ def find_meme_file(webui, filename: str) -> str:
     if not safe_serve_filename(filename):
         return ""
     cache_dir = webui._cfg.cache_dir
-    direct = cache_dir / filename
-    if direct.exists():
+    direct = resolve_in(cache_dir, filename, _rel_path_for(webui, filename))
+    if direct is not None and direct.is_file():
         return str(direct)
     if not hasattr(webui, "_file_cache"):
         webui._file_cache = {}
     cached = webui._file_cache.get(filename)
     if cached and os.path.exists(cached):
         return cached
-    for root, _, files in os.walk(cache_dir):
-        if filename in files:
-            path = os.path.join(root, filename)
-            webui._file_cache[filename] = path
-            return path
+    found = locate_in(cache_dir, filename)
+    if found is not None:
+        webui._file_cache[filename] = str(found)
+        return str(found)
     return ""
 
 

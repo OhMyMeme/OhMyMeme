@@ -50,6 +50,7 @@ _RESTORE_REQUIRED_COLUMNS = {
         "stego_of_hash",
         "from_stego",
         "perceptual_hash",
+        "rel_path",
         "created_at",
         "updated_at",
     },
@@ -224,6 +225,7 @@ class MemeDB:
         stego_of_hash: str = None,
         from_stego: int = 0,
         perceptual_hash: int = None,
+        rel_path: str = "",
     ) -> int:
         with self._lock:
             conn = self._get_conn()
@@ -237,8 +239,8 @@ class MemeDB:
                 """INSERT INTO memes
                    (filename, file_hash, width, height,
                     file_size, mime_type, original_name, stego_of_hash, from_stego,
-                    perceptual_hash)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    perceptual_hash, rel_path)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     filename,
                     file_hash,
@@ -250,6 +252,7 @@ class MemeDB:
                     stego_of_hash,
                     from_stego,
                     ph_hex,
+                    rel_path or "",
                 ),
             )
             meme_id = cur.lastrowid
@@ -287,6 +290,7 @@ class MemeDB:
             "original_name",
             "stego_of_hash",
             "from_stego",
+            "rel_path",
             # perceptual_hash 不在此列：写统一走 set_perceptual_hash（hex 序列化）
         }
         sets = []
@@ -741,11 +745,17 @@ class MemeDB:
         row = conn.execute("SELECT * FROM memes WHERE id=?", (meme_id,)).fetchone()
         return dict(row) if row else None
 
-    def get_by_filename(self, filename: str) -> Optional[dict]:
+    def get_by_filename(self, filename: str, rel_path: str = None) -> Optional[dict]:
         conn = self._get_conn()
-        row = conn.execute(
-            "SELECT * FROM memes WHERE filename=? LIMIT 1", (filename,)
-        ).fetchone()
+        if rel_path is None:
+            row = conn.execute(
+                "SELECT * FROM memes WHERE filename=? LIMIT 1", (filename,)
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT * FROM memes WHERE filename=? AND rel_path=? LIMIT 1",
+                (filename, rel_path),
+            ).fetchone()
         return dict(row) if row else None
 
     def get_all(self, offset: int = 0, limit: int = 100) -> List[dict]:

@@ -16,6 +16,7 @@ from ohmymeme.app.operations import (
     OperationClosedError,
     ResourceKind,
 )
+from ohmymeme.core.assets import resolve_in
 from ohmymeme.core.domain import TaskKind
 from ohmymeme.core.imports import _IMPORT_LOCK
 
@@ -142,9 +143,10 @@ def restore_backup(path, data_dir, cache_dir, database, tick):
                 tick(index, total)
         try:
             for index, name in enumerate(files, len(files) + 2):
-                source, destination = (
-                    files_dir / Path(name).name,
-                    Path(cache_dir) / Path(name).name,
+                basename = Path(name).name
+                source = files_dir / basename
+                destination = resolve_in(cache_dir, basename) or (
+                    Path(cache_dir) / basename
                 )
                 if destination.exists():
                     if destination.read_bytes() != source.read_bytes():

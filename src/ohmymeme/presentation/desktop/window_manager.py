@@ -58,6 +58,7 @@ from ohmymeme.core.adapters.fetch_policy import (
     FetchPolicy,
     validate_image_bytes,
 )
+from ohmymeme.core.assets import is_safe_dir
 from ohmymeme.core.imports import ImportBytes, ImportPath
 from ohmymeme.integrations.imports import adb_qq, qqnt, telegram
 from ohmymeme.integrations.platform.clipboard import (
@@ -779,11 +780,7 @@ class _LegacyJsApi:
         self._webui.hide()
 
     def _find_meme_file(self, filename: str) -> str:
-        cache_dir = self._cfg.cache_dir
-        for root, _, files in os.walk(cache_dir):
-            if filename in files:
-                return os.path.join(root, filename)
-        return ""
+        return find_meme_file(self._webui, filename)
 
 
 class _LegacySettingsApi:
@@ -2339,6 +2336,15 @@ class WebUI:
 
     # --- 缓存扫描 ---
 
+    def _relative_cache_dir(self, root, cache_dir) -> str:
+        # 扫描目录相对缓存根的 POSIX 目录串，根目录返回空串
+        try:
+            relative = Path(root).resolve().relative_to(Path(cache_dir).resolve())
+        except ValueError:
+            return ""
+        text = relative.as_posix()
+        return "" if text == "." else text
+
     def scan_cache(self):
         """扫描本地缓存目录，将已有文件自动注册到数据库"""
         cache_dir = self._cfg.cache_dir
@@ -2348,6 +2354,10 @@ class WebUI:
             logger.debug(f"scan_cache: cache dir not found {cache_dir}")
             return
         for root, _, files in os.walk(cache_dir):
+            rel_path = self._relative_cache_dir(root, cache_dir)
+            if not is_safe_dir(rel_path):
+                logger.warning(f"scan_cache skip unsafe directory: {root}")
+                continue
             for fname in files:
                 ext = os.path.splitext(fname)[1].lower()
                 if ext not in allowed_ext:
@@ -2359,7 +2369,7 @@ class WebUI:
                 stem = os.path.splitext(fname)[0]
                 if ext == ".gif" and os.path.isfile(os.path.join(root, stem + ".webp")):
                     continue
-                if self._library.has_meme_filename(fname):
+                if self._library.has_meme_filename(fname, rel_path):
                     continue
                 try:
                     result = self._container.create_import_service(

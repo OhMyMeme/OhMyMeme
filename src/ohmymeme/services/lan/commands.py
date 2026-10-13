@@ -4,7 +4,6 @@ import base64
 import binascii
 import hashlib
 import hmac
-import os
 import sqlite3
 from pathlib import Path
 
@@ -36,17 +35,11 @@ def _safe_fname(name) -> bool:
 
 
 def _find_meme_file(filename: str, config=None):
-    """在缓存目录递归查找表情文件。"""
-    cache_dir = (config or get_config()).cache_dir
-    direct = cache_dir / filename
-    if direct.exists() and direct.is_file():
-        return direct
-    for root, _, files in os.walk(cache_dir):
-        if filename in files:
-            full = os.path.join(root, filename)
-            if os.path.isfile(full):
-                return full
-    return None
+    """按数据库记录的相对目录查找表情文件，缺失时递归兜底。"""
+    cfg = config or get_config()
+    row = get_db().get_by_filename(filename)
+    rel_path = (row or {}).get("rel_path") or ""
+    return AssetPaths(cfg.data_dir, cfg.cache_dir).locate(filename, rel_path)
 
 
 def _import_bytes(data: bytes, filename: str) -> dict:

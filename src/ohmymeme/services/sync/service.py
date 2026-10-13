@@ -23,7 +23,7 @@ from ohmymeme.app.remote_mutation_coordinator import (
     RemoteMutationLease,
 )
 from ohmymeme.app.remote_mutation_errors import RemoteMutationWorkerError
-from ohmymeme.core.assets import AssetPaths
+from ohmymeme.core.assets import AssetPaths, locate_in, resolve_in
 from ohmymeme.core.config import Config, get_config
 from ohmymeme.core.database import MemeDB, get_db
 from ohmymeme.core.imports import ImageImportService, ImportPath
@@ -399,7 +399,7 @@ def list_remote_orphans(bk, remote_root) -> list:
 # ─── 多线程工作函数 ───
 
 
-def _push_worker(entries, remote_root, cache_dir, remote_memes):
+def _push_worker(entries, remote_root, cache_dir, remote_memes, rel_paths=None):
     """单线程批量上传一批文件"""
     runtime = _runtime()
     if runtime is None or runtime.lease is None:
@@ -418,8 +418,12 @@ def _push_worker(entries, remote_root, cache_dir, remote_memes):
     try:
         for entry in entries:
             fname = entry["filename"]
-            local_file = cache_dir / fname
-            fsize = local_file.stat().st_size if local_file.exists() else 0
+            local_file = locate_in(cache_dir, fname, (rel_paths or {}).get(fname, ""))
+            fsize = (
+                local_file.stat().st_size
+                if local_file is not None and local_file.exists()
+                else 0
+            )
             local_hash = entry["sha256"]
             remote_entry = remote_memes.get(fname)
             rem_path = remote_root.rstrip("/") + "/" + REMOTE_MEME_DIR + "/" + fname
@@ -433,7 +437,7 @@ def _push_worker(entries, remote_root, cache_dir, remote_memes):
                     local_results["confirmed"].append(fname)
                     _increment_sync_progress(files_add=1)
                     continue
-            if not local_file.exists():
+            if local_file is None or not local_file.exists():
                 local_results["errors"] += 1
                 local_results["failed"].append(
                     {"filename": fname, "status": "error", "error": "本地文件缺失"}
@@ -477,13 +481,27 @@ def _push_worker(entries, remote_root, cache_dir, remote_memes):
 
 
 def _push_worker_with_barrier(
-    lease: RemoteMutationLease, entries, remote_root, cache_dir, remote_memes
+    lease: RemoteMutationLease,
+    entries,
+    remote_root,
+    cache_dir,
+    remote_memes,
+    rel_paths=None,
 ):
     _validate_worker_lease(lease)
     try:
-        return _push_worker(entries, remote_root, cache_dir, remote_memes)
+        return _push_worker(entries, remote_root, cache_dir, remote_memes, rel_paths)
     finally:
         lease.worker_done()
+
+
+def _rel_path_map():
+    # 目录信息只从数据库来，供 push 精确定位缓存文件
+    try:
+        rows = _runtime_db().get_all(0, 999999)
+    except Exception:
+        return {}
+    return {row["filename"]: (row.get("rel_path") or "") for row in rows}
 
 
 def _heartbeat_data(local, remote_memes, confirmed):
@@ -589,13 +607,13 @@ def _pull_worker(entries, remote_root, cache_dir, db):
             if (
                 local_entry
                 and local_entry.get("sha256") == rentry.get("sha256")
-                and (cache_dir / fname).exists()
+                and resolve_in(cache_dir, fname).exists()
             ):
                 local_results["skipped"] += 1
                 _increment_sync_progress(files_add=1)
                 continue
             rem_path = remote_root.rstrip("/") + "/" + REMOTE_MEME_DIR + "/" + fname
-            local_path = cache_dir / fname
+            local_path = resolve_in(cache_dir, fname)
             fsize = rentry.get("file_size", 0)
             backup_path = None
             if local_path.exists():
@@ -819,11 +837,14 @@ def _push_impl(delete_remote: bool = None) -> dict:
             raise SyncError("local manifest is empty, nothing to push")
 
     # 计算总文件数和字节数
+    rel_paths = _rel_path_map()
     files_total = len(local["memes"])
     bytes_total = 0
     for entry in local["memes"]:
-        fp = cache_dir / entry["filename"]
-        if fp.exists():
+        fp = locate_in(
+            cache_dir, entry["filename"], rel_paths.get(entry["filename"], "")
+        )
+        if fp is not None and fp.exists():
             bytes_total += fp.stat().st_size
 
     runtime = _runtime()
@@ -874,6 +895,7 @@ def _push_impl(delete_remote: bool = None) -> dict:
                         remote_root,
                         cache_dir,
                         remote_memes,
+                        rel_paths,
                     )
                     for ch in chunks
                 ]
@@ -887,6 +909,7 @@ def _push_impl(delete_remote: bool = None) -> dict:
                         remote_root,
                         cache_dir,
                         remote_memes,
+                        rel_paths,
                     )
                     for ch in chunks
                 ]
@@ -1133,8 +1156,8 @@ def _pull_with_commit(remove_local, cancelled=None):
             row = database.get_by_filename(filename)
             if row:
                 database.delete_meme(row["id"])
-            path = assets.cache_dir / filename
-            if path.exists():
+            path = assets.locate(filename, (row or {}).get("rel_path") or "")
+            if path is not None and path.exists():
                 path.unlink()
                 results["removed_local"] += 1
             thumbnail = assets.thumbnail_dir / filename
@@ -1295,7 +1318,7 @@ def _legacy_pull(remove_local: bool = None) -> dict:
                     row = db.get_by_filename(fname)
                     if row:
                         db.delete_meme(row["id"])
-                    local_path = cache_dir / fname
+                    local_path = resolve_in(cache_dir, fname)
                     if local_path.exists():
                         try:
                             local_path.unlink()

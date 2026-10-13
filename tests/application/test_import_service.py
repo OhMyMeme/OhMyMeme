@@ -301,6 +301,34 @@ def test_register_existing_path_uses_the_same_manifest_transaction(tmp_path):
     assert calls == [True]
 
 
+def test_register_existing_paths_in_subdirectories_keep_same_basename(tmp_path):
+    # Given: two different images sharing a basename in separate cache subdirectories
+    db = FakeDb()
+    cache_dir = tmp_path / "cache"
+    first = cache_dir / "alpha" / "same.png"
+    second = cache_dir / "beta" / "same.png"
+    first.parent.mkdir(parents=True)
+    second.parent.mkdir(parents=True)
+    first.write_bytes(_png_bytes(2, 1))
+    second.write_bytes(_png_bytes(3, 1))
+    assets = AssetPaths(tmp_path, cache_dir)
+    service = ImageImportService(db, assets, lambda: None)
+
+    # When: cache scanning registers each resident file
+    first_result = service.register_existing_path(ImportPath(first, "same.png"))
+    second_result = service.register_existing_path(ImportPath(second, "same.png"))
+
+    # Then: both rows survive with their own rel_path and resolve to their own file
+    assert len(first_result.imported_ids) == 1
+    assert len(second_result.imported_ids) == 1
+    rows = list(db.rows.values())
+    assert sorted(row["rel_path"] for row in rows) == ["alpha", "beta"]
+    for row in rows:
+        resolved = assets.resolve(row["filename"], row["rel_path"])
+        assert resolved is not None and resolved.exists()
+    assert not first.exists() and not second.exists()
+
+
 def test_isolated_path_bytes_and_batch_import_scenario(tmp_path):
     # Given: isolated path and byte sources with a shared import service
     source = tmp_path / "path-source.png"

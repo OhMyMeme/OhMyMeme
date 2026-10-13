@@ -23,8 +23,8 @@ class MemeDbLibraryPort:
     def has_hash(self, file_hash: str) -> bool:
         return self._database.get_by_hash(file_hash) is not None
 
-    def has_filename(self, filename: str) -> bool:
-        return self._database.get_by_filename(filename) is not None
+    def has_filename(self, filename: str, rel_path: str | None = None) -> bool:
+        return self._database.get_by_filename(filename, rel_path) is not None
 
     def search(
         self,
@@ -172,4 +172,5 @@ class MemeDbLibraryPort:
             width=row.get("width") or 0,
             height=row.get("height") or 0,
             mime_type=row.get("mime_type") or "",
+            rel_path=row.get("rel_path") or "",
         )

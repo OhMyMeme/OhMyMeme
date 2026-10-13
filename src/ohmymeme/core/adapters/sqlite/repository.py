@@ -47,6 +47,7 @@ class MemeRecord:
     perceptual_hash: str | None
     created_at: str
     updated_at: str
+    rel_path: str
 
     def legacy_row(self) -> dict[str, int | str | None]:
         return {
@@ -64,6 +65,7 @@ class MemeRecord:
             "perceptual_hash": self.perceptual_hash,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
+            "rel_path": self.rel_path,
         }
 
 
@@ -219,6 +221,7 @@ class SqliteMemeRepository:
             row["perceptual_hash"],
             str(row["created_at"]),
             str(row["updated_at"]),
+            str(row["rel_path"]),
         )
 
     @staticmethod

@@ -15,6 +15,7 @@ class LibraryMemeRow:
     width: int
     height: int
     mime_type: str
+    rel_path: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -36,7 +37,7 @@ class LibraryPersistencePort(Protocol):
 
     def has_hash(self, file_hash: str) -> bool: ...
 
-    def has_filename(self, filename: str) -> bool: ...
+    def has_filename(self, filename: str, rel_path: str | None = None) -> bool: ...
 
     def search(
         self,
