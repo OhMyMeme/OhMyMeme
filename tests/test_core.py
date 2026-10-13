@@ -1287,6 +1287,21 @@ class TestDatabase(unittest.TestCase):
         rows = {row["id"]: row["rel_path"] for row in self.db.search(limit=10)}
         self.assertEqual(rows, {first: "a", second: "b"})
 
+    def test_backup_restore_roundtrip_migrates_candidate(self):
+        # 候选库预迁移与恢复后迁移必须走真实迁移入口（回归 _migrate 缺失崩溃）
+        mid = self.db.add_meme("roundtrip.png", file_hash="hash-rt", rel_path="folder")
+        backup_path = self.tmp_dir / "backup.db"
+        self.db.backup_to(str(backup_path))
+        target = MemeDB(self.tmp_dir / "target.db")
+        try:
+            target.prepare_restore_source(str(backup_path))
+            target.restore_from(str(backup_path))
+            row = target.get_by_filename("roundtrip.png")
+            self.assertEqual(row["id"], mid)
+            self.assertEqual(row["rel_path"], "folder")
+        finally:
+            target.close()
+
 
 class TestAssetPathSafety(unittest.TestCase):
     def setUp(self):

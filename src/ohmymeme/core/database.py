@@ -103,6 +103,10 @@ class MemeDB:
     def _get_conn(self) -> sqlite3.Connection:
         return self._adapter.connection()
 
+    def _migrate(self, conn: sqlite3.Connection):
+        """对给定连接补齐 schema 与迁移列（候选备份库与恢复后的活动库共用）"""
+        self._adapter._upgrade(conn)
+
     def _init_db(self):
         self._adapter.open()
 
