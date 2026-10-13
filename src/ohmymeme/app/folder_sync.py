@@ -9,7 +9,11 @@ from pathlib import Path
 from ohmymeme.core.assets import is_safe_dir
 from ohmymeme.core.database import MemeDB
 
-from .folder_moves import collection_rel_path
+from .folder_moves import (
+    collection_rel_path,
+    converge_duplicate_names,
+    converge_memberships,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -37,7 +41,7 @@ class FolderRebuilder:
     - renamed：目录改名语义预留键，本阶段恒为 0
     - members：本次新增的分组成员关联数
     - removed：本次移除的分组成员关联数
-    - stale_skipped：跳过并记账的条目数（非法目录、符号链接、重名文件、读写失败）
+    - stale_skipped：跳过并记账的条目数（非法目录、符号链接、读写失败、同名多行歧义）
     """
 
     def __init__(
@@ -81,9 +85,9 @@ class FolderRebuilder:
         return summary
 
     def _scan(self):
-        # 聚合目录集合与「文件名 -> 直接所在目录」，跳过非法目录、符号链接与遍历错误
+        # 聚合目录集合与「(直接所在目录, 文件名) -> 路径」，跳过非法目录与符号链接
         directories: set[str] = set()
-        disk_files: dict[str, str] = {}
+        disk_files: dict[tuple[str, str], str] = {}
         skipped = 0
 
         def on_error(_error: OSError) -> None:
@@ -115,39 +119,42 @@ class FolderRebuilder:
                 if os.path.islink(path):
                     skipped += 1
                     continue
-                previous = disk_files.get(name)
+                previous = disk_files.get((rel_dir, name))
                 if previous is None:
-                    disk_files[name] = rel_dir
-                elif previous != rel_dir:
-                    logger.warning(
-                        "目录重建忽略重名文件 %s（已归属 %s，忽略 %s）",
-                        name,
-                        previous,
-                        rel_dir,
-                    )
-                    skipped += 1
+                    disk_files[(rel_dir, name)] = path
         return directories, disk_files, skipped
 
-    def _locations(self) -> dict[str, tuple[int, str]]:
-        # 建立 文件名 -> (最早 id, rel_path)，重复文件名取最早 id 并记日志
-        locations: dict[str, tuple[int, str]] = {}
+    def _locations(self):
+        # 建立 (filename, rel_path) -> id 精确表，另按文件名归集各行供搬家自愈判定
+        exact: dict[tuple[str, str], int] = {}
+        rows: dict[str, list[tuple[int, str]]] = {}
         for meme_id, filename, rel_path in self._db.meme_locations():
-            if filename in locations:
-                logger.warning("目录重建跳过重复文件名 %s（保留最早 id）", filename)
-                continue
-            locations[filename] = (meme_id, rel_path)
-        return locations
+            exact[(filename, rel_path)] = meme_id
+            rows.setdefault(filename, []).append((meme_id, rel_path))
+        return exact, rows
 
     def _align_rel_paths(self, disk_files, locations):
-        # 按文件名匹配 DB 行并对齐 rel_path，返回 目录 -> 成员 id 与变更计数
+        # 先按 (filename, rel_path) 精确匹配，再回退「该文件名只有一行」的搬家自愈
+        exact, rows = locations
         members: dict[str, set[int]] = {}
+        assigned: set[int] = set()
         aligned = 0
         skipped = 0
-        for filename, rel_dir in disk_files.items():
-            located = locations.get(filename)
-            if located is None:
+        for rel_dir, filename in disk_files:
+            meme_id = exact.get((filename, rel_dir))
+            stored = rel_dir
+            if meme_id is None:
+                entries = rows.get(filename)
+                if not entries:
+                    continue
+                if len(entries) != 1:
+                    # 同一文件名多行时绝不猜测，交给重名收敛处理
+                    skipped += 1
+                    continue
+                meme_id, stored = entries[0]
+            if meme_id in assigned:
+                skipped += 1
                 continue
-            meme_id, stored = located
             if stored != rel_dir:
                 try:
                     self._db.update_meme(meme_id, rel_path=rel_dir)
@@ -155,6 +162,7 @@ class FolderRebuilder:
                     skipped += 1
                     continue
                 aligned += 1
+            assigned.add(meme_id)
             members.setdefault(rel_dir, set()).add(meme_id)
         return members, aligned, skipped
 
@@ -252,3 +260,37 @@ class FolderRebuilder:
             self._rebuild_manifest()
         except (OSError, sqlite3.Error):
             summary["stale_skipped"] += 1
+
+
+class FolderSyncService:
+    """把重名/多对多收敛与目录重建组合成一条可复用的目录同步管线。
+
+    rebuild() 返回的键与 FolderRebuilder.run() 一致，另含收敛函数计数：
+    - renamed：重名文件在磁盘原位改名并同步 DB 的数量
+    - stale_skipped：收敛跳过的条目数（并入重建器的同名键）
+    """
+
+    def __init__(
+        self,
+        config,
+        db: MemeDB,
+        rebuild_manifest: Callable[[], object] | None = None,
+    ) -> None:
+        self._config = config
+        self._db = db
+        self._rebuild_manifest = rebuild_manifest
+
+    def rebuild(self) -> dict:
+        """执行一次目录同步管线，返回只含非零项的变更汇总"""
+        cache_dir = self._config.cache_dir
+        names = converge_duplicate_names(cache_dir, self._db)
+        converge = converge_memberships(cache_dir, self._db)
+        rebuild = FolderRebuilder(
+            cache_dir,
+            self._db,
+            self._rebuild_manifest,
+        ).run()
+        summary = {**converge, **rebuild}
+        summary["renamed"] = summary.get("renamed", 0) + names["renamed"]
+        summary["stale_skipped"] = summary.get("stale_skipped", 0) + names["skipped"]
+        return {key: value for key, value in summary.items() if value}

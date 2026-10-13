@@ -1,6 +1,7 @@
 # pyright: basic
 
-from ohmymeme.app.folder_sync import FolderRebuilder
+from ohmymeme.app.folder_moves import converge_duplicate_names
+from ohmymeme.app.folder_sync import FolderRebuilder, FolderSyncService
 from ohmymeme.core.config import Config
 from ohmymeme.core.database import MemeDB
 
@@ -212,3 +213,70 @@ def test_removed_directory_clears_ghost_members_but_keeps_group(tmp_path):
     assert group in db.derived_collection_ids()
     assert _member_ids(db, group) == []
     assert summary["removed"] == 1
+
+
+def test_folder_sync_service_converges_rebuilds_and_reports(tmp_path):
+    # Given: 两个不同目录下的同名文件与记录调用的 manifest 注入
+    config, cache_dir, db = _setup(tmp_path)
+    first = _place(cache_dir, db, "alpha", "same.png", "a" * 64)
+    second = _place(cache_dir, db, "beta", "same.png", "b" * 64)
+    calls = []
+    service = FolderSyncService(config, db, lambda: calls.append(True))
+
+    # When: 执行一次目录同步管线
+    summary = service.rebuild()
+
+    # Then: 重名被收敛、两文件各归所在派生分组、manifest 注入只调用一次
+    assert summary["renamed"] == 1
+    assert summary["created"] == 2
+    assert summary["members"] == 2
+    groups = _groups(db)
+    assert _member_ids(db, groups["alpha"][0]) == [first]
+    assert _member_ids(db, groups["beta"][0]) == [second]
+    assert calls == [True]
+
+    # Then: 再次执行无变更且不再重建 manifest
+    assert service.rebuild() == {}
+    assert calls == [True]
+
+
+def test_same_basename_in_different_directories_both_become_members(tmp_path):
+    # Given: 两个不同目录下的同名文件（旧库残留的重名行）
+    _config, cache_dir, db = _setup(tmp_path)
+    first = _place(cache_dir, db, "alpha", "same.png", "hash-a")
+    second = _place(cache_dir, db, "beta", "same.png", "hash-b")
+
+    # When: 先收敛重名，再跑目录重建
+    converged = converge_duplicate_names(cache_dir, db)
+    FolderRebuilder(cache_dir, db).run()
+
+    # Then: 两个文件各自成为所在目录分组的成员（修复前会丢掉一个）
+    assert converged == {"renamed": 1, "skipped": 0}
+    groups = _groups(db)
+    assert _member_ids(db, groups["alpha"][0]) == [first]
+    assert _member_ids(db, groups["beta"][0]) == [second]
+    assert db.get_by_id(first)["filename"] == "same.png"
+    assert db.get_by_id(second)["rel_path"] == "beta"
+    assert db.get_by_id(second)["filename"] != "same.png"
+
+
+def test_manifest_declares_converged_same_basename_files(tmp_path, monkeypatch):
+    # Given: 两个不同目录下的同名文件，先收敛重名再重建目录
+    config, cache_dir, db = _setup(tmp_path)
+    _place(cache_dir, db, "alpha", "same.png", "a" * 64)
+    _place(cache_dir, db, "beta", "same.png", "b" * 64)
+    converge_duplicate_names(cache_dir, db)
+    FolderRebuilder(cache_dir, db).run()
+    monkeypatch.setattr("ohmymeme.core.manifest.get_config", lambda: config)
+    monkeypatch.setattr("ohmymeme.core.manifest.get_db", lambda: db)
+
+    # When: manifest 重建
+    from ohmymeme.core.manifest import build
+
+    memes = build()
+
+    # Then: 两条都进 manifest，各自带自己的目录，不再丢一个
+    assert sorted((m["filename"], m["dir"]) for m in memes) == [
+        ("b" * 24 + ".png", "beta"),
+        ("same.png", "alpha"),
+    ]

@@ -1,9 +1,14 @@
+import sys
 from pathlib import Path
 
 import pytest
 
-from ohmymeme.app.container import Container
-from ohmymeme.core.domain import TaskKind
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from plugin_fixtures import install_official  # noqa: E402
+
+from ohmymeme.app.container import Container  # noqa: E402
+from ohmymeme.core.domain import TaskKind  # noqa: E402
 
 
 def test_containers_isolate_config_database_and_manifest(tmp_path):
@@ -37,6 +42,7 @@ def test_container_routes_lan_through_its_operation_coordinator(tmp_path):
 
 def test_container_shutdown_reports_a_running_lan_service(tmp_path):
     container = Container(tmp_path / "app")
+    install_official(container.config.data_dir, "transport.lan")
     # worker 冷启动允许一次重试，避免负载下首次绑定失败误报
     if not container.lan.start(0, ""):
         container.lan.stop()

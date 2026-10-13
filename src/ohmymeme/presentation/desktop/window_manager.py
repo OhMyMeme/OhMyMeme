@@ -49,8 +49,6 @@ try:
 except ImportError:
     HAS_BOTTLE = False
 
-from ohmymeme.app.folder_moves import converge_memberships
-from ohmymeme.app.folder_sync import FolderRebuilder
 from ohmymeme.app.folder_watch import FolderWatch
 from ohmymeme.app.remote_mutation_coordinator import (
     RemoteMutationBusyError,
@@ -2348,14 +2346,14 @@ class WebUI:
         text = relative.as_posix()
         return "" if text == "." else text
 
-    def scan_cache(self):
-        """扫描本地缓存目录，将已有文件自动注册到数据库"""
+    def scan_cache(self) -> int:
+        """扫描本地缓存目录，把已有文件注册到数据库，返回本次新增条数"""
         cache_dir = self._cfg.cache_dir
         allowed_ext = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
         added = 0
         if not cache_dir.exists():
             logger.debug(f"scan_cache: cache dir not found {cache_dir}")
-            return
+            return 0
         for root, _, files in os.walk(cache_dir):
             rel_path = self._relative_cache_dir(root, cache_dir)
             if not is_safe_dir(rel_path):
@@ -2384,23 +2382,18 @@ class WebUI:
         if added:
             logger.info(f"缓存扫描完成: 新增 {added} 个文件")
         self._library.rebuild_manifest()
+        return added
 
     def _rebuild_folder_grouping(self) -> dict:
-        """收敛多对多归属并按磁盘目录重建派生分组，返回非零变更汇总"""
-        converge = converge_memberships(self._cfg.cache_dir, self._container.db)
-        rebuild = FolderRebuilder(
-            self._cfg.cache_dir,
-            self._container.db,
-            self._container.build_manifest,
-        ).run()
-        return {key: value for key, value in {**converge, **rebuild}.items() if value}
+        """收敛重名与多对多归属并按磁盘目录重建派生分组，返回非零变更汇总"""
+        return self._container.folders.rebuild()
 
     def rescan_cache(self) -> bool:
         """手动/启动重扫：扫描新文件后把目录对齐成派生分组"""
-        self.scan_cache()
+        added = self.scan_cache()
         summary = self._rebuild_folder_grouping()
-        if summary:
-            logger.info(f"重扫目录重建完成: {summary}")
+        if added or summary:
+            logger.info(f"重扫目录重建完成: 新增 {added} 个文件 {summary}")
         return True
 
     def _start_folder_watch(self):
@@ -2419,14 +2412,14 @@ class WebUI:
     def _folder_watch_job(self):
         """目录监控触发的扫描与重建，串行在监控工作线程执行，单次失败不致命"""
         try:
-            self.scan_cache()
+            added = self.scan_cache()
             summary = self._rebuild_folder_grouping()
         except Exception as e:
             logger.warning(f"目录监控重建失败: {e}")
             return
-        if not summary:
+        if not added and not summary:
             return
-        logger.info(f"目录监控重建完成: {summary}")
+        logger.info(f"目录监控重建完成: 新增 {added} 个文件 {summary}")
         _webview_adapter(self).evaluate_main(
             "refreshMemes();refreshTags();refreshCollections();"
         )

@@ -3,6 +3,7 @@
 import pytest
 
 from ohmymeme.app.manifest_service import ManifestService, ManifestValidationError
+from ohmymeme.core.config import Config
 from ohmymeme.core.manifest_format import ManifestService as CoreManifestService
 
 
@@ -118,3 +119,64 @@ def test_both_manifest_implementations_reject_unsafe_directory():
             service.parse_data(_data(4, "../up"))
 
         assert raised.value.code == "unsafe_dir"
+
+
+class _ManifestDb:
+    """build() 所需的最小假数据库。"""
+
+    def __init__(self, rows):
+        self._rows = rows
+
+    def search(self, keyword="", tags=None, limit=999999, collection_id=None):
+        return list(self._rows)
+
+    def get_collections(self):
+        return []
+
+    def delete_collection(self, collection_id):
+        pass
+
+
+def _build_memes(tmp_path, monkeypatch, rows):
+    # 用最小假库驱动 build()，返回写出的 memes 列表
+    from ohmymeme.core.manifest import build
+
+    config = Config(tmp_path / "config.json", tmp_path / "data")
+    monkeypatch.setattr("ohmymeme.core.manifest.get_config", lambda: config)
+    monkeypatch.setattr("ohmymeme.core.manifest.get_db", lambda: _ManifestDb(rows))
+    return build()
+
+
+def test_build_declares_distinct_directories_for_distinct_filenames(tmp_path, monkeypatch):
+    # Given: 两个不同目录下的不同文件名（收敛后的常态）
+    rows = [
+        {"id": 1, "filename": "one.png", "rel_path": "alpha"},
+        {"id": 2, "filename": "two.png", "rel_path": "beta"},
+    ]
+
+    # When: manifest 重建
+    memes = _build_memes(tmp_path, monkeypatch, rows)
+
+    # Then: 两条都进 manifest，各自带自己的目录
+    assert sorted((m["filename"], m["dir"]) for m in memes) == [
+        ("one.png", "alpha"),
+        ("two.png", "beta"),
+    ]
+
+
+def test_build_guards_unconverged_duplicate_names(tmp_path, monkeypatch, caplog):
+    # Given: 未收敛的同名两行，分处不同目录且深度并列
+    import logging
+
+    rows = [
+        {"id": 3, "filename": "dup.png", "rel_path": "alpha"},
+        {"id": 7, "filename": "dup.png", "rel_path": "beta"},
+    ]
+
+    # When: 未收敛就直接重建 manifest
+    with caplog.at_level(logging.WARNING, "ohmymeme.core.manifest"):
+        memes = _build_memes(tmp_path, monkeypatch, rows)
+
+    # Then: 只声明最小 id 的一条并告警，避免远端扁平目录互相覆盖
+    assert [(m["filename"], m["dir"]) for m in memes] == [("dup.png", "alpha")]
+    assert any("同名未收敛" in message for message in caplog.messages)

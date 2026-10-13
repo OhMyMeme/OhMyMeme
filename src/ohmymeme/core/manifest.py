@@ -93,6 +93,30 @@ def _pick_deeper(candidate, current):
     return candidate_id < current_id
 
 
+def _guard_duplicate_names(order, selected):
+    # 防御：重名收敛失败时同名多行只声明最深/最小 id 一条，避免远端扁平目录互相覆盖
+    grouped: dict[str, list[tuple[str, str]]] = {}
+    for key in order:
+        grouped.setdefault(key[1], []).append(key)
+    guarded = []
+    warned = set()
+    for key in order:
+        peers = grouped[key[1]]
+        if len(peers) == 1:
+            guarded.append(key)
+            continue
+        winner = peers[0]
+        for other in peers[1:]:
+            if _pick_deeper(selected[other], selected[winner]):
+                winner = other
+        if key == winner:
+            guarded.append(key)
+        elif key[1] not in warned:
+            warned.add(key[1])
+            logger.warning("manifest 同名未收敛，仅声明一条: %s", key[1])
+    return guarded
+
+
 def build():
     """从数据库重建完整索引并写入磁盘。"""
     db = get_db()
@@ -101,16 +125,17 @@ def build():
     selected = {}
     order = []
     for row in rows:
-        filename = row["filename"]
-        current = selected.get(filename)
+        key = (_row_dir(row), row["filename"])
+        current = selected.get(key)
         if current is None:
-            selected[filename] = row
-            order.append(filename)
+            selected[key] = row
+            order.append(key)
         elif _pick_deeper(row, current):
-            selected[filename] = row
+            selected[key] = row
     memes = []
-    for sort_order, filename in enumerate(order):
-        row = selected[filename]
+    for sort_order, key in enumerate(_guard_duplicate_names(order, selected)):
+        filename = key[1]
+        row = selected[key]
         dir_path = _row_dir(row)
         file_path = assets.locate(filename, dir_path)
         mtime = ""

@@ -5,7 +5,7 @@ import os
 import sqlite3
 from pathlib import Path
 
-from ohmymeme.core.assets import is_safe_dir, is_safe_filename, locate_in
+from ohmymeme.core.assets import is_safe_dir, is_safe_filename, locate_in, resolve_in
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +86,56 @@ def _unique_name(directory: Path, filename: str, file_hash: str) -> str:
         if not (directory / candidate).exists():
             return candidate
         index += 1
+
+
+def _duplicate_target_name(directory, filename, file_hash, meme_id) -> str:
+    # 同目录唯一名：有哈希走 24/32/全量前缀，无哈希用 id，仍冲突追加递增后缀
+    if file_hash:
+        return _unique_name(directory, filename, file_hash)
+    stem, ext = os.path.splitext(filename)
+    base = f"{stem}-{meme_id}"
+    index = 0
+    while True:
+        candidate = f"{base}{ext}" if index == 0 else f"{base}-{index}{ext}"
+        if not (directory / candidate).exists():
+            return candidate
+        index += 1
+
+
+def converge_duplicate_names(cache_dir, db) -> dict:
+    # 重复 basename 收敛：每组保留最小 id 的行，其余行在原目录改名并同步 DB
+    renamed = 0
+    skipped = 0
+    for filename, entries in db.duplicate_filenames():
+        if len(entries) < 2:
+            continue
+        for meme_id, rel_path, file_hash in entries[1:]:
+            source = resolve_in(cache_dir, filename, rel_path)
+            if source is None or not source.is_file():
+                skipped += 1
+                continue
+            try:
+                target_name = _duplicate_target_name(
+                    source.parent, filename, file_hash, meme_id
+                )
+                destination = source.parent / target_name
+                os.replace(source, destination)
+            except OSError:
+                skipped += 1
+                continue
+            try:
+                db.update_meme(meme_id, filename=target_name)
+            except (OSError, sqlite3.Error):
+                try:
+                    os.replace(destination, source)
+                except OSError:
+                    logger.warning("重名收敛回滚失败: %s", destination)
+                skipped += 1
+                continue
+            renamed += 1
+    if renamed or skipped:
+        logger.info("重名文件收敛完成: 重命名 %d 个，跳过 %d 个", renamed, skipped)
+    return {"renamed": renamed, "skipped": skipped}
 
 
 def move_meme_file(cache_dir, db, meme_id, target_rel) -> str | None:

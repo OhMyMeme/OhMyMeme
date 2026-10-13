@@ -363,8 +363,9 @@ tests/
 - **真源**：`cache_dir` 下的子目录即分组，文件的所在目录即归属分组；`memes.rel_path`（POSIX 相对路径，根 `""`）是唯一归属记录，目录派生分组以 `collections.derived=1` 标记。虚拟分组 -2/-3/-4 不落盘
 - **解析入口**：`core/assets.py` 的 `is_safe_dir`（允许多层目录，段长 ≤64、总长 ≤255、拒绝非法字符/点开头绝对路径）、`AssetPaths.resolve/locate`；渲染侧保留「先直连、失败递归」兜底。目录信息只从 DB 取，不从 URL/请求参数取（`_safe_serve_filename`/`_safe_fname`/`_safe_remote_fname` 仍只接受 basename）
 - **重建器** `app/folder_sync.py::FolderRebuilder`：扫描 `cache_dir` 目录树（跳过 `thumbnails`/符号链接/非法目录）→ 按 `name+parent` 对齐既有分组（缺则新建 `derived=1`；同名手工分组就地标记为派生）→ 目录层级按深度镜像（不 clamp 3 层）→ 成员 = 磁盘上直接位于该目录的文件（覆盖式；目录为空不删分组）→ `rel_path` 按磁盘实际位置自愈（外部搬家）→ 目录消失时清幽灵成员但保留分组。只读磁盘、只写 DB，幂等，容忍占用/重名（记账 `stale_skipped`）
-- **监控** `app/folder_watch.py::FolderWatch` + `core/ports/fs_watch.py::FsWatcherPort` + `integrations/platform/fs_watch.py`（watchdog）：去抖 1.5s 合并事件、单工作线程串行执行、job 运行期事件在本轮结束后补跑一轮；watcher 不可用时按 60s 低频兜底重扫。`WebUI.start/stop` 接线，`rescan_cache`（启动/手动重扫）触发「扫描 → 收敛 → 重建」并按需 `refreshMemes/refreshTags/refreshCollections` 刷新前端
+- **监控** `app/folder_watch.py::FolderWatch` + `core/ports/fs_watch.py::FsWatcherPort` + `integrations/platform/fs_watch.py`（watchdog）：去抖 1.5s 合并事件、单工作线程串行执行、job 运行期事件在本轮结束后补跑一轮；watcher 不可用时按 60s 低频兜底重扫。`WebUI.start/stop` 接线，`rescan_cache`（启动/手动重扫）触发「扫描 → 收敛 → 重建」，**扫描新增数或重建变更任一非零即刷新前端**（同步/远程收到的文件即使落在根目录也会即时显示）
 - **收敛** `app/folder_moves.py::converge_memberships`：旧多对多成员一次性按「最早加入」（最小 rowid）收敛为唯一归属并移动文件，其余关系丢弃
+- **重名收敛** `app/folder_moves.py::converge_duplicate_names`：不同目录的重复 basename 保留最小 id 的行，其余在磁盘上追加内容哈希后缀改名并同步 DB（只改名不删除）；`FolderSyncService` 在每次重建前先收敛，重建器/manifest 不再按 filename 丢弃重名文件
 - **安全边界**：只移动不删除用户文件（删除仅回收空目录，含子目录则拒绝）；所有目标路径经 `is_safe_dir`/`is_safe_filename` 校验并确认位于 `cache_dir` 内；`build_manifest()` 跳过空派生分组
 
 ### 主窗口 UI/UX

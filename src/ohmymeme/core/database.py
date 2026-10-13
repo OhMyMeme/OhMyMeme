@@ -802,6 +802,21 @@ class MemeDB:
         ).fetchall()
         return [(r[0], r[1], r[2] or "") for r in rows]
 
+    def duplicate_filenames(self) -> List[Tuple[str, List[Tuple[int, str, str]]]]:
+        """返回同名多行的 (filename, [(id, rel_path, file_hash)])，按 id 升序"""
+        conn = self._get_conn()
+        rows = conn.execute(
+            "SELECT filename, id, rel_path, file_hash FROM memes "
+            "WHERE filename IN (SELECT filename FROM memes GROUP BY filename "
+            "HAVING COUNT(*) > 1) ORDER BY id ASC"
+        ).fetchall()
+        grouped: dict = {}
+        for filename, meme_id, rel_path, file_hash in rows:
+            grouped.setdefault(filename, []).append(
+                (meme_id, rel_path or "", file_hash or "")
+            )
+        return list(grouped.items())
+
     def meme_memberships(self) -> List[Tuple[int, int, int]]:
         """返回全部 (meme_id, collection_id, rowid)，供旧多对多按最早加入收敛"""
         conn = self._get_conn()

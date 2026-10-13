@@ -2,7 +2,11 @@
 
 import os
 
-from ohmymeme.app.folder_moves import FolderMover, converge_memberships
+from ohmymeme.app.folder_moves import (
+    FolderMover,
+    converge_duplicate_names,
+    converge_memberships,
+)
 from ohmymeme.app.library import LibraryService
 from ohmymeme.core.adapters.sqlite.library import MemeDbLibraryPort
 from ohmymeme.core.config import Config
@@ -265,3 +269,63 @@ def test_converge_memberships_keeps_earliest_and_is_idempotent(tmp_path):
     # Then: a second run changes nothing
     again = converge_memberships(cache_dir, db)
     assert again == {"kept": 0, "moved": 0, "removed": 0, "failed": 0}
+
+
+def test_converge_duplicate_names_renames_later_rows_in_place(tmp_path):
+    # Given: 两个不同目录下的同名文件，内容不同
+    cache_dir, db, _mover, service = _service(tmp_path)
+    first = _place(cache_dir, db, "alpha", "same.png", "a" * 64)
+    second = _place(cache_dir, db, "beta", "same.png", "b" * 64)
+
+    # When: 重名收敛
+    summary = converge_duplicate_names(cache_dir, db)
+
+    # Then: 最早 id 保留原名，另一行在原目录改用 24 位哈希前缀并同步 DB
+    assert summary == {"renamed": 1, "skipped": 0}
+    assert db.get_by_id(first)["filename"] == "same.png"
+    row = db.get_by_id(second)
+    assert row["filename"] == "b" * 24 + ".png"
+    assert row["rel_path"] == "beta"
+    assert (cache_dir / "alpha" / "same.png").read_bytes() == b"content-" + b"a" * 64
+    assert (cache_dir / "beta" / ("b" * 24 + ".png")).read_bytes() == (
+        b"content-" + b"b" * 64
+    )
+
+    # Then: 名字唯一后幂等，再次运行零变更
+    assert converge_duplicate_names(cache_dir, db) == {"renamed": 0, "skipped": 0}
+
+
+def test_converge_duplicate_names_keeps_same_content_rows(tmp_path):
+    # Given: 同名同内容的两行，分处不同目录
+    cache_dir, db, _mover, service = _service(tmp_path)
+    first = _place(cache_dir, db, "alpha", "same.png", "a" * 64)
+    second = _place(cache_dir, db, "beta", "same.png", "a" * 64)
+
+    # When: 重名收敛
+    summary = converge_duplicate_names(cache_dir, db)
+
+    # Then: 两行都保留，只有后一条改名，两份文件都还在
+    assert summary == {"renamed": 1, "skipped": 0}
+    names = {db.get_by_id(first)["filename"], db.get_by_id(second)["filename"]}
+    assert names == {"same.png", "a" * 24 + ".png"}
+    assert (cache_dir / "alpha" / "same.png").is_file()
+    assert (cache_dir / "beta" / ("a" * 24 + ".png")).is_file()
+    assert db.get_by_id(first)["rel_path"] == "alpha"
+    assert db.get_by_id(second)["rel_path"] == "beta"
+
+
+def test_converge_duplicate_names_falls_back_to_id_without_hash(tmp_path):
+    # Given: 同名两行且都没有内容哈希
+    cache_dir, db, _mover, service = _service(tmp_path)
+    _first = _place(cache_dir, db, "", "same.png", "")
+    second = _place(cache_dir, db, "beta", "same.png", "")
+
+    # When: 重名收敛
+    summary = converge_duplicate_names(cache_dir, db)
+
+    # Then: 无哈希时用 id 生成唯一名且文件仍在原目录
+    assert summary == {"renamed": 1, "skipped": 0}
+    assert db.get_by_id(second)["filename"] == f"same-{second}.png"
+    assert db.get_by_id(second)["rel_path"] == "beta"
+    assert (cache_dir / "beta" / f"same-{second}.png").is_file()
+    assert (cache_dir / "same.png").is_file()

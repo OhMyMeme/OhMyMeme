@@ -24,6 +24,7 @@ from ohmymeme.services.lifecycle import LifecycleResources, LifecycleService
 from ohmymeme.services.sync.service import SyncService
 
 from .folder_moves import FolderMover
+from .folder_sync import FolderSyncService
 from .library import LibraryService
 from .operation_coordinator import OperationCoordinator
 from .pull_commit_service import PullCommitService
@@ -76,6 +77,7 @@ class Container:
             mutation_coordinator=self.remote_mutations,
             folder_mover=FolderMover(self.config.cache_dir, self.db),
         )
+        self.folders = FolderSyncService(self.config, self.db, self.build_manifest)
         self.settings = Settings(self.config, is_auto_start_enabled, set_auto_start)
         self.plugins = PluginRegistry(
             tuple(

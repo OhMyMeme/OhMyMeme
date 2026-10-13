@@ -167,3 +167,47 @@ def test_rescan_cache_triggers_folder_rebuild():
     # Then: 先扫描再重建，返回形状保持 bool
     assert result is True
     assert calls == ["scan", "rebuild"]
+
+
+class _FakeAdapter:
+    """记录 evaluate_main 脚本的假 pywebview 边界。"""
+
+    def __init__(self):
+        self.calls = []
+
+    def evaluate_main(self, script):
+        self.calls.append(script)
+
+
+def test_folder_watch_job_refreshes_when_only_new_files_added():
+    # Given: 扫描报出新增文件而重建汇总为空（新文件落在根目录）
+    from ohmymeme.presentation.desktop.window_manager import WebUI
+
+    webui = object.__new__(WebUI)
+    adapter = _FakeAdapter()
+    webui._pywebview = adapter
+    webui.scan_cache = lambda: 2
+    webui._rebuild_folder_grouping = lambda: {}
+
+    # When: 监控任务执行一次
+    WebUI._folder_watch_job(webui)
+
+    # Then: 仍然刷新前端，新表情立即可见
+    assert adapter.calls == ["refreshMemes();refreshTags();refreshCollections();"]
+
+
+def test_folder_watch_job_skips_refresh_without_changes():
+    # Given: 新增为 0 且重建汇总为空
+    from ohmymeme.presentation.desktop.window_manager import WebUI
+
+    webui = object.__new__(WebUI)
+    adapter = _FakeAdapter()
+    webui._pywebview = adapter
+    webui.scan_cache = lambda: 0
+    webui._rebuild_folder_grouping = lambda: {}
+
+    # When: 监控任务执行一次
+    WebUI._folder_watch_job(webui)
+
+    # Then: 不做无意义刷新
+    assert adapter.calls == []
