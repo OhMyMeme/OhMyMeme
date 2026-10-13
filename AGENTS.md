@@ -56,10 +56,15 @@ JsApi / SettingsApi → SQLite (WAL) + 本地缓存 + 远端同步
 src/              # 源码根与固定运行时静态资产
   ohmymeme/       # 唯一 Python 业务包
     app/          # CLI 入口、Container、Catalog 与 Settings
+      folder_moves.py  # 应用内分组操作 → 文件/目录移动、唯一命名、回滚与旧多对多收敛
+      folder_sync.py   # 目录重建器：扫描 cache_dir 对齐 derived 分组与 rel_path
+      folder_watch.py  # 文件系统事件去抖/串行/兜底协调器
     core/         # 纯领域值/规则、Config、Crypto、SQLite、资产、导入和 Manifest
+      ports/      # 领域端口（含 fs_watch.py：FsWatcherPort 抽象）
       plugins/    # 插件 manifest、contracts、ports、policy、registry 与运行时边界
     services/     # 更新、同步与局域网服务
     integrations/ # 平台能力与外部导入适配器
+      platform/fs_watch.py # watchdog 适配器，实现 FsWatcherPort
     presentation/ # pywebview、Bottle 与前端源码
   wechat_keyfinder/ # 微信密钥提取 C++ 辅助二进制源码（CMake 构建）
   ohmymeme/presentation/frontend/ # 两窗口前端源码（Vue 3 + Naive UI）
@@ -108,6 +113,9 @@ tests/
   test_startup.py # pytest 风格: 全生命周期集成测试
   test_phash.py   # pytest 风格: 感知哈希(pHash)算法单元测试 (需 PIL)
   test_import_concurrency.py # pytest 风格: _do_import 并发去重 (同图1条/异图都可导)
+  application/test_folder_{sync,moves,watch}.py # pytest 风格: 目录重建器幂等/移动语义回滚/监控去抖串行兜底
+  application/test_manifest_v4.py # pytest 风格: manifest v4 dir 与 deepest 去重
+  application/test_backup_dirs.py # pytest 风格: 备份子目录相对路径往返与旧扁平包兼容
   frontend/meme_cache.test.ts # vitest: useMemes 连续缓存模型纯逻辑（分页/裁剪/远跳/代次/重试/pin）
   frontend/main_window_virtual.test.ts # vitest: MainWindow 虚拟网格接线桩（全局槽位/自研 marquee/自动滚动与补页/drop/取消代次/saving/footer 重试/回顶/手势禁用/卸载；mock 手动挂载区间）
   frontend/grid_interaction.test.ts # vitest: gridInteraction 纯函数（框选矩形/XOR/槽位/速度曲线/落点顺序）
@@ -178,7 +186,9 @@ tests/
 - `MemeDB.add_tags_to_memes(meme_ids, tags)`: 批量合并追加标签（get-or-create + `INSERT OR IGNORE`，不清空各表情已有标签），返回实际存在的表情数；先过滤出实际存在的 meme id（外键开启时对缺失 id 写 `meme_tags` 会整批失败），批量写包 try/rollback/re-raise；供 JsApi `batch_add_tags` 使用
 - `MemeDB.add_memes_to_collection(meme_ids, collection_id)` / `MemeDB.move_memes_to_collection(meme_ids, from_ids, to_id)`: 批量加组/移动的单事务实现（先校验表情 id 与目标分组存在，写入失败 rollback 后抛出）；按 `INSERT OR IGNORE` 实际新增关联计数（重复加入目标不计）；move 仅纳入实际属于 `from_ids` 子树的成员（非成员不受删除或移动影响），从子树删除后再加入目标，提交前级联清理源子树内变空的分组（迭代删除无成员且无子分组的叶子空组直到不动点，支持子组先空父组后空；仅限 from_ids 范围，子树外空分组保留；两处 FK 均 ON DELETE CASCADE，故只删叶子防波及）；供 JsApi `batch_add_to_collection`/`batch_move_to_collection` 使用（JsApi 负责目标解析/创建与「不能移入源分组自身或其子分组」校验——`create_collection` 会复用同名顶层分组，故该校验在目标解析后统一执行；move 成功后无条件重建 manifest——`moved==0` 时成员关系仍可能变化，如成员已在目标、仅从源移除）
 - `memes.sort_order`: 自定义排序（拖拽更新），默认 0，查询 `ORDER BY sort_order ASC, updated_at DESC, id ASC`
-- `collections.parent_id`: 多级分组支持（最多 3 层），`NULL` 为顶层分组
+- `memes.rel_path`: 相对 `cache_dir` 的 POSIX 目录串，`''` 表示根目录（即「未分类」）。目录即分组的归属真源：解析/渲染/同步/备份均以 `rel_path` 为准，`(rel_path, filename)` 语义唯一（旧库重复 basename 由重建器按磁盘实测对齐）
+- `collections.derived`: `1` 表示目录派生分组。用途：豁免 `build_manifest()` 对空分组的删除（空派生分组保留，空手工分组仍删）；`mark_collection_derived`/`derived_collection_ids` 供重建器维护
+- `collections.parent_id`: 嵌套分组，`NULL` 为顶层分组；手工创建限 1 层子分组，目录派生分组按磁盘目录深度镜像（允许多层）
 - `meme_collections.sort_order`: 分组内成员自定义排序
 - `recent_uses`: `meme_id` + `used_at`，复制时 `INSERT OR REPLACE`，按 `used_at DESC` 取最近使用
 
@@ -187,7 +197,7 @@ tests/
 - 密钥字段 (ftp_password, s3_secret_key 等) 用 Fernet 加密存储
 - 全局单例: `get_config()`, `get_db()`
 - `hotkey_show_at_mouse` 默认 `false`，控制 Windows 上全局热键显示隐藏主面板时是否按鼠标位置放置
-- `cache_dir`（表情包图片目录）可自定义：配置键 `cache_dir` 非空时 `Config.cache_dir` 返回该路径，否则默认 `data_dir/cache`；设置页「存储位置」通过 `SettingsApi.pick_storage_dir`/`apply_storage_dir` 切换，`apply_storage_dir` 可选把旧目录文件递归迁移（跳过 `thumbnails`）；**切换后旧文件不再可见**，故未迁移时必须确保文件已存在于新目录；`_storage_dir_validation` 拒绝相对/相同/上下级目录以及 `data_dir`/`thumbnail_dir` 及其上下级（受保护路径）；DB/缩略图/manifest 仍留在 `data_dir`，数据库只存文件名，文件在新目录时按 basename 自动解析；`reset_settings` 恢复默认时保留 `cache_dir`。迁移为**后台三阶段幂等**设计（避免跨盘长拷贝时进程被杀导致分裂状态）：①复制阶段源只读（`O_EXCL` 排他写入，dst 已存在且大小一致视为已复制跳过——幂等；失败/取消仅清理本次新副本，源完好无分裂，不回滚）；②写配置（唯一切换点，此后新目录已完整）；③删源（失败仅残留旧目录冗余，不阻断）。迁移开始写 `data_dir/storage_migration.json` 清单、完成后删除；`main.py` 启动时若检测到未完成清单则后台幂等续跑（强杀/断电后重启自愈）。取消由 move 回滚改为删新副本，消除回滚自身失败风险
+- `cache_dir`（表情包图片目录）可自定义：配置键 `cache_dir` 非空时 `Config.cache_dir` 返回该路径，否则默认 `data_dir/cache`；设置页「存储位置」通过 `SettingsApi.pick_storage_dir`/`apply_storage_dir` 切换，`apply_storage_dir` 可选把旧目录文件递归迁移（跳过 `thumbnails`）；**切换后旧文件不再可见**，故未迁移时必须确保文件已存在于新目录；`_storage_dir_validation` 拒绝相对/相同/上下级目录以及 `data_dir`/`thumbnail_dir` 及其上下级（受保护路径）；DB/缩略图/manifest 仍留在 `data_dir`，数据库存 `rel_path` + 文件名，文件在新目录时按相对路径解析（历史扁平文件由「先直连、失败递归」兜底）；`reset_settings` 恢复默认时保留 `cache_dir`。迁移由 `core/recovery.py` 的 `StorageRecovery` 执行（进度 marker `data_dir/.ohmymeme-storage-recovery.json`，互斥锁 `data_dir/.ohmymeme-storage-recovery.lock`）：清单条目用 `source.relative_to(source_root)` 记录相对路径，复制时 `destination.parent.mkdir(parents=True)` 重建目录，**天然保留目录结构**（跳过 `thumbnails` 与 marker）。阶段推进 `prepared → files_copied → metadata_committing → db_committed`（每步原子更新 marker）；`Container` 构建时 `recover_before_database` 检测到未完成 marker 即后台幂等续跑（强杀/断电后重启自愈）。已知限制：迁移只收集文件、不收集空目录，空派生分组可能在迁移后重建前消失
 
 ### 同步
 - manifest 文件: `meme-index.json`
@@ -206,6 +216,7 @@ tests/
 - **push 动态 manifest 维护**: `push()` 上传过程中每 `_HEARTBEAT_INTERVAL`（5s）用「远端已有 + 本次已确认上传」快照增量更新远端 manifest（`_build_push_manifest` + `_upload_manifest_data`，失败仅告警不中断）；部分失败中断前也上传该快照（避免远端有文件却无有效 manifest）；成功路径在合并远端独有项后补入已上传但不在本地清单的项（去重 guard），保本地被清空等边角。manifest 只列确认上传成功的文件，不产生幻影条目
 - **孤儿清理互斥与进度**: `cleanup_remote_orphans(delete=True)` 删除前非阻塞获取 `_sync_run_lock`（被 push/pull 占用时返回「同步正在进行中」，绝不并发删除）；删除循环复用 `_sync_state`（`direction="delete"`，更新 current_file/files_done/files_total/progress，状态 deleting→done），前端复用 `#sync-progress-overlay` 轮询展示；扫描（delete=False）不互斥
 - **远端文件名校验**: `_safe_remote_fname()` 拒绝路径穿越/绝对路径/隐藏名；`_fetch_remote_memes` 解析远端 manifest 时过滤不安全文件名（含非 dict 条目），`_pull_worker` 下载前二次校验
+- **manifest v4 与目录落盘**: `ManifestProjection.to_data()` 写 `version: 4`，每个表情带 `dir`（POSIX 相对 `cache_dir`，根 `""`）；同 `filename` 只声明一次（最深 `rel_path`、并列取最小 id），空派生分组不被清理删除（空手工分组仍删）。`parse_data` 兼容读 2/3/4（缺 `dir` 视为根），非法 `dir` 报 `unsafe_dir`；v2/v3 远端由 collections 树按最深分组推导 `dir`。pull 目标 = `resolve(filename, dir)` 且替换前 `mkdir(parents=True)`，journal 条目补 `dir`（version 1 加法扩展，旧 journal 按根恢复），非法 `dir` 条目跳过并计数（结果新增 `skipped` 键，加法扩展）。`_apply_remote_collections` 并集建组（含嵌套层），同一文件名只归层级最深的分组。**旧客户端读 v4 会拒绝整份 manifest（`unsupported_version`，同步报解析失败）；暂不发版，实现直接写 v4、不做过渡版本**
 - **S3 后端 OSS 兼容**: boto3 客户端固定 `signature_version='s3'`（V2 签名，boto3 的 V4 与 chunked encoding 强耦合，OSS 不支持）；寻址方式由 `s3_addressing_style` 配置控制（默认 `"virtual"`，可选 `"path"`），映射到 `BotoConfig(s3={"addressing_style": ...})`；阿里云 OSS 仅支持 virtual-hosted style（bucket 作子域名），path-style 请求被拒绝；设置页 S3 表单「寻址方式」下拉框切换
 
 ### 更新
@@ -226,7 +237,7 @@ tests/
 - **设备确认（连接前置）**: 客户端握手后发 `device_info` 帧（`{name,model,os,ver}`，手机 Build.MODEL/MANUFACTURER/versionName）；桌面端 `_cmd_device_info` 弹窗展示设备信息，用户允许/拒绝后回 `{ok, approved, allow_secret_config}`；**未确认期间其他命令挂起**（`confirmed` Event，等待超时 60s 后拒），无确认回调（测试/无 UI）默认放行；`confirm_device()` 由 JS 回传批准结果（`pending_confirm` 记录 + `threading.Event`）；WebUI 主窗口 `showLanDeviceConfirm()` 弹窗 → `JsApi.lan_confirm_device` 回传
 - **命令**: `pull_manifest` / `push_manifest`（复用 sync 的 `_apply_remote_order`/`_apply_remote_collections`）/ `pull_file` / `push_file`（base64 传输）/ `get_config` / `send_config` / `device_info` / `ping`
 - **配置同步（双向，电脑为权威源）**: `get_config` 由手机拉取、`send_config` 由手机推送；两端均剔除 `_SECRET_KEYS`（FTP/S3/R2/WebDAV 密码等）；设置页「允许密钥传输」开关（`lan_set_allow_secret_config`，仅内存生效）开启后配置同步才包含密钥字段，开启前弹窗警示「请勿在公共网络或不信任的网络进行此操作！」；`device_info` 确认响应携带 `allow_secret_config` bool，手机端据此动态显示密钥拉取/推送按钮
-- **文件安全（与手机端对称）**: `_safe_fname` 拒绝路径穿越/绝对路径；`push_file` 四重校验：文件名安全 → 字节 ≤`MAX_FILE_SIZE`（64MB）→ 可选 `sha256` 与本地计算一致 → `_import_bytes` 先解码校验宽高>0 合法才写盘；**不合法字节绝不落盘**（杜绝孤儿缓存文件）；合法图片按 SHA-256 去重后存 `cache_dir/{hash[:16]}{ext}` 并入库
+- **文件安全（与手机端对称）**: `_safe_fname` 拒绝路径穿越/绝对路径；`push_file` 四重校验：文件名安全 → 字节 ≤`MAX_FILE_SIZE`（64MB）→ 可选 `sha256` 与本地计算一致 → `_import_bytes` 先解码校验宽高>0 合法才写盘；**不合法字节绝不落盘**（杜绝孤儿缓存文件）；合法图片按 SHA-256 去重后存 `cache_dir/{hash[:16]}{ext}` 并入库（固定落根目录 `rel_path=""`，落根后由用户在本机归类）
 - **生命周期**: 设置页开关临时启动（重启默认关，不写入 config）；`lan_port`/`lan_secret` 持久化（`lan_secret` 加密存储）；`main.py` `shutdown()` 兜底 `lan.stop()`
 
 ### 本地 HTTP 安全加固
@@ -260,25 +271,25 @@ tests/
 - **check_update 必须静默** — GitHub API 失败不阻塞启动
 
 ### 缓存扫描 (rescan_cache)
-- 遍历 `cache_dir`，对每个非 `thumbnails/` 子目录的图片文件:
-  1. 按文件名查 DB (`get_by_filename`) 跳过已存在
+- 递归遍历 `cache_dir`（跳过 `thumbnails` 与不安全目录），对每个图片文件:
+  1. 按 `(rel_path, filename)` 查 DB (`has_meme_filename`) 跳过已存在
   2. SHA-256 哈希（64KB 分块）
   3. 按哈希查 DB (`get_by_hash`) 跳过重复内容
-- **双重去重** — 文件名去重防止每次启动重复注册，哈希去重防止同图不同名重复
+- **双重去重** — `(rel_path, filename)` 去重防止每次启动重复注册（同目录同名才算重复，不同分组下同名文件互不顶掉），哈希去重防止同图不同名重复。扫描负责登记新文件（含 `rel_path`）；`rescan_cache` 在扫描后追加「收敛旧多对多 → 重建目录派生分组」
 - `_do_import`（拖入/导入对话框）同样有哈希去重，且文件重命名为 `{hash[:16]}{ext}`
 - **感知哈希相似去重**（`download_original_image` 单图导入路径）：`memes.perceptual_hash` 列（TEXT 存 16 进制，旧库自动 ALTER 迁移）持久化每张图的 64 位感知哈希（`_perceptual_hash`，8x8 可分离 DCT pHash，比均值哈希对浅色/低信息图判别力更强）。导入时哈希未命中则 `_find_similar_candidates` **只算新图 phash + 从 DB 读存量 phash 比对**（整数 XOR，微秒级），`perceptual_hash` 为空的旧库行惰性回填：缺失 ≤`_PHASH_SYNC_BACKFILL_MAX`(5) 同步回填，超过则丢后台线程（`_PHASH_BACKFILLING` 防重入，start 异常复位），本次只比对已填的。`_build_cache_index` 一次性构建文件索引避免逐行 walk（仅在有缺失时执行）。汉明距离 `_PHASH_SIMILAR_DIST<=12` 视为近似，**全库比对无截断漏检**。命中候选时将文件复制到独立临时文件登记 `_PENDING_SIMILAR`（token 随机、TTL 300s 过期时在 pop/next-register 时删除临时文件），返回 `similar_pending`，前端 `SimilarImportDialog` 弹窗让用户选：保留新图 / 保留旧图 / 跳过（discard）/ 都保留（keep_both），经 `JsApi.resolve_similar_import(token, action)` 决定导入或放弃。哈希精确命中返回 `duplicate` 提示「已存在」。`_do_import`/`scan_cache` 新建时写入 `perceptual_hash`（`add_meme` 内部转 hex，规避 64 位溢出 SQLite INTEGER）。两条单图交互路径都启用：`download_original_image`（URL 拖放/下载原图）与 `/api/upload/`（File 拖放，单张时走 `_import_with_similar_decision`）；批量路径（多文件拖放/文件夹/同步 pull/LAN）不做感知去重（多文件走 `_do_import` 避免逐个打断）。`_do_import` 去重关键区（`get_by_hash`检查→copy2→`add_meme`→回查）由模块级 `_IMPORT_LOCK` 串行化：并发拖入完全相同字节的图也不产生重复记录（测试 `test_import_concurrency.py`）
 - **导入限制**：`config.py` 常量 `_IMPORT_MAX_PX=2560`（最长边）/`_IMPORT_MAX_BYTES=20MiB`，超过即拒绝接收；覆盖 `_do_import`、`scan_cache`、同步 `_pull_worker`、LAN `_import_bytes` 四类接收路径，跳过超限文件并计数（前端 toast 提示）
-- **文件夹导入** (`JsApi.import_folder`)：FOLDER 对话框 → `os.walk` 递归收集图片（扩展名过滤）→ **后台线程导入**（`start_import_job` + `_IMPORT_JOB_STATE`，前端 `ImportProgressOverlay` 300ms 轮询进度条 + 取消，取消时 `progress_cb` 返回 False 中断 `_do_import`，保留实际进度）→ `make_collection`（前端导入菜单「自动创建分组」勾选，默认开）时以文件夹名 `create_collection` + 批量 `add_to_collection`（同名分组复用，重复导入并入）。`import_memes`（文件对话框）同样后台化，走同一 job；`import_from_clipboard`（剪贴板，通常单张瞬时）保持同步返回 id。`_do_import` 提供可选 `progress_cb`（逐文件回调，返回 False 中断）
+- **文件夹导入** (`JsApi.import_folder`)：FOLDER 对话框 → `os.walk` 递归收集图片（扩展名过滤）→ **后台线程导入**（`start_import_job` + `_IMPORT_JOB_STATE`，前端 `ImportProgressOverlay` 300ms 轮询进度条 + 取消，取消时 `progress_cb` 返回 False 中断 `_do_import`，保留实际进度）→ `make_collection`（前端导入菜单「自动创建分组」勾选，默认开）时以文件夹名 `create_collection` + 批量 `add_to_collection`（同名分组复用，重复导入并入）；文件夹名不是合法单段目录名（含 `/`、空、等于 `thumbnails`）时跳过建组，文件留在根目录。`import_memes`（文件对话框）同样后台化，走同一 job；`import_from_clipboard`（剪贴板，通常单张瞬时）保持同步返回 id。`_do_import` 提供可选 `progress_cb`（逐文件回调，返回 False 中断）
 - **渠道自动分组**：3 个入库渠道导入后调 `WebUI.ensure_import_collection(ids, 固定名)` 自动归入固定名分组——TG→「Telegram」、抖音→「抖音」、微信→「微信」；同一渠道不同时间导入复用同名分组。QQ（导出 ZIP 到外部）、QQNT（提取到输出文件夹）不入库故不建组。`create_collection` 现为「先按 name+parent_id 查已存在→返回既有 id，否则 INSERT」——**不再产生重复空分组**（仓库同名字段多次导入只一个分组，成员靠 meme_collections 的 PRIMARY KEY 去重），测试 `test_ensure_collection_same_name_reused`/`empty_args`
 
 ### 本地备份与恢复 (backup.py)
 - **定位**: 仅 PC 间整库迁移（导出 ZIP → 拷贝 → 恢复），手动触发，不做增量/自动清理/加密包；不碰手机 LAN 端
-- **备份** (`create_backup`): 打包 cache_dir 全部原图（跳过 thumbnails，文件名即 hash 前缀跨机稳定）+ memes.db（`MemeDB.backup_to`，sqlite backup API 保证 WAL 一致快照）+ meme-index.json + backup.json 清单（app 版本/导出时间/文件数）；ZIP_STORED 不压缩（图片已是压缩格式）；先写 .tmp 再 os.replace 原子落盘。包结构：`db/memes.db`、`files/<文件名>`、`meme-index.json`、`backup.json`
-- **恢复** (`restore_backup`): 仅允许空库（`has_any_data()`——memes/collections/tags/favorites 任一有数据即非空，含 stego 载体行与空分组；SettingsApi 前置校验，落库前 `restore_from` 锁内复查）；恢复 worker 全程持有 `_IMPORT_LOCK`（与 `_do_import`/同步 pull 同锁），恢复期间导入请求阻塞等待；`create_backup` 与 `apply_storage_dir` 均校验备份目录与 cache_dir 不得相同/互为嵌套（防备份递归自包含）；ZIP 安全限制（成员数 ≤100k 且不得重名、单成员解压 ≤64MB、总解压 ≤20GB、仅 STORED/DEFLATED）；解包到 `data_dir/backup_restore_tmp` staging，成员名安全校验（防路径穿越，只取 files/ 下 basename）+ 文件数与 backup.json 核对（防不完整包）→ **候选库先在隔离连接上 `MemeDB.prepare_restore_source`（integrity_check + 必需表存在性 + `_migrate` 预迁移），通过后才移动缓存文件**（记录本次新增文件，`restore_from` 失败即回滚删除；同名覆盖文件内容一致无需还原）→ `MemeDB.restore_from` 经 backup API 原子替换库内容 + `_migrate` 补齐旧版本缺失列 + 重设 WAL → `build_manifest()`；staging 任一步失败自动清理，不留半成品
+- **备份** (`create_backup`): 打包 cache_dir 全部原图（跳过 thumbnails，文件名即 hash 前缀跨机稳定）+ memes.db（`MemeDB.backup_to`，sqlite backup API 保证 WAL 一致快照）+ meme-index.json + backup.json 清单（app 版本/导出时间/文件数）；ZIP_STORED 不压缩（图片已是压缩格式）；先写 .tmp 再 os.replace 原子落盘。同名守卫按相对路径去重（目录化后相对路径才是唯一身份，重复视为防御性异常）。包结构：`db/memes.db`、`files/<rel_path>/<filename>`（POSIX 相对路径，保留分组目录结构；根目录文件为 `files/<filename>`）、`meme-index.json`、`backup.json`
+- **恢复** (`restore_backup`): 仅允许空库（`has_any_data()`——memes/collections/tags/favorites 任一有数据即非空，含 stego 载体行与空分组；SettingsApi 前置校验，落库前 `restore_from` 锁内复查）；恢复 worker 全程持有 `_IMPORT_LOCK`（与 `_do_import`/同步 pull 同锁），恢复期间导入请求阻塞等待；`create_backup` 与 `apply_storage_dir` 均校验备份目录与 cache_dir 不得相同/互为嵌套（防备份递归自包含）；ZIP 安全限制（成员数 ≤100k 且不得重名、单成员解压 ≤64MB、总解压 ≤20GB、仅 STORED/DEFLATED）；解包到 `data_dir` 下临时 staging，成员名逐段安全校验（`is_safe_dir`+`is_safe_filename`，防路径穿越；旧扁平包 `files/x.png` 的相对目录视为根）+ 文件数与 backup.json 核对（防不完整包）→ **候选库先在隔离连接上 `MemeDB.prepare_restore_source`（integrity_check + 必需表存在性 + `_migrate` 预迁移），通过后才移动缓存文件**（按相对路径落盘并逐级建目录，新建目录失败回滚；记录本次新增文件与目录，`restore_from` 失败即删文件并回收空目录；同名覆盖文件内容一致无需还原）→ `MemeDB.restore_from` 经 backup API 原子替换库内容 + `_migrate` 补齐旧版本缺失列 + 重设 WAL → `build_manifest()`；staging 任一步失败自动清理，不留半成品
 - **备份目录**: config `backup_dir`（空=默认 data_dir/backups），设置页选择立即生效（校验可创建/可写）
 - **SettingsApi**: `backup_get_info`/`backup_pick_dir`/`backup_create`/`backup_delete`（文件名白名单校验防穿越）/`backup_pick_zip`/`backup_restore`/`backup_progress`；后台线程 + 前端 300ms 轮询进度（`_BACKUP_STATE`，与存储迁移同模式），恢复成功后自动 build_manifest
 - **设置页 UI**: 独立「备份与恢复」导航分组（日志与关于之间）：备份目录选择、立即备份、备份列表（文件名/大小/删除，删除走 showConfirm 危险确认）、从 ZIP 恢复（pick_zip → showConfirm → 恢复）；`backup-progress-overlay` 进度弹窗（运行中不可关闭，完成后"关闭"按钮 + Esc）；列入 _SETTINGS_OVERLAY_IDS 做 Tab 焦点陷阱
-- **测试**: TestBackup 覆盖创建/列表/删除（thumbnails 排除、路径穿越拒绝）、恢复元数据保真（tags/收藏/分组）、孤儿保留与同名覆盖、非空库拒绝（零落盘 + staging 清理）、非法包/非 ZIP（BadZipFile 上抛由 worker 捕获）/文件数不符
+- **测试**: TestBackup 覆盖创建/列表/删除（thumbnails 排除、路径穿越拒绝）、恢复元数据保真（tags/收藏/分组）、孤儿保留与同名覆盖、非空库拒绝（零落盘 + staging 清理）、非法包/非 ZIP（BadZipFile 上抛由 worker 捕获）/文件数不符、子目录相对路径往返（落盘结构 + DB `rel_path`）、旧扁平包（`files/x.png`）按根兼容恢复
 
 ### 剪贴板 (GIF/WebP 直接传送)
 - `_copy_gif_windows` 同时写入三个剪贴板格式:
@@ -300,18 +311,19 @@ tests/
 - **不能移除 XOR 降级** — 无 `cryptography` 时系统崩溃
 
 ### Sync pull 集合合并
-- `_apply_remote_collections` 以**并集**方式合并远端分组，不清除本地已有成员
-- 远端 manifest 中的 `collections` 用文件名关联（非 ID），跨设备稳定
+- `_apply_remote_collections` 以**并集**方式合并远端分组（含嵌套层），不清除本地已有成员；同一文件名只归层级最深的分组，与「目录唯一归属」一致
+- 远端 manifest 中的 `collections` 用文件名关联（非 ID），跨设备稳定；v4 下每个表情另带 `dir`，pull 落盘以 `dir` 为准、v2/v3 远端缺省时由分组树按最深推导
 - `_apply_remote_order` 按远端 manifest 的 `memes` 顺序重排本地 `sort_order`（`reorder_memes`），确保 pull 后本地显示顺序与云端一致，再次 push 不致覆盖云端排序
 
 ### 排序同步闭环
 - 排序相关的 `reorder_memes`/`reorder_collections`/`reorder_collection_members` 经 LibraryService 更新 DB 后即调 `build_manifest()`，本地 `meme-index.json` 保持最新。`reorder_memes` 与 `reorder_collection_members` 支持部分 id 置换：保留有效 id 集合在当前全序中的位置集合，按请求顺序回填，并在锁内单事务将整个作用域编号为 `0..N-1`；全局作用于全部 memes，分组仅作用于该分组直接成员。空列表或全部无效 id 不修改数据，重复 id 保留首次出现，更新时间不变；全量有效列表保持原行为。`reorder_collections` 不采用此置换语义。
-- push：末尾 `build_manifest()` 按 DB 当前 `sort_order` 重建并上传，云端 manifest 顺序反映本地排序
+- push：末尾 `build_manifest()` 按 DB 当前 `sort_order` 重建并上传，云端 manifest 顺序反映本地排序（写 v4，每个表情带 `dir`，同 `filename` 按最深 `rel_path` 只声明一次）
 - pull：`_apply_remote_order` 按云端 manifest 顺序回写本地 `sort_order`，实现双向闭环
 
 ### Manifest
-- `build()` 递归遍历嵌套分组树，空分组自动 `delete_collection`
-- 远端 manifest 中的 `collections` 以嵌套格式存储（`name`/`filenames`/`children`），version 2 旧格式启动时自动转换
+- `build()` 递归遍历嵌套分组树，空手工分组自动 `delete_collection`；`derived=1` 的空派生分组豁免保留（用户目录不因空而被删）
+- manifest 当前写 `version: 4`：每个表情带 `dir`（POSIX 相对路径，根 `""`），同 `filename` 只声明一次（最深 `rel_path`、并列取最小 id）；`parse_data` 兼容读 2/3/4（缺 `dir` 一律视为根），未知字段宽容
+- 远端 manifest 中的 `collections` 以嵌套格式存储（`name`/`filenames`/`children`），v2 旧格式启动时自动转换；非法 `dir` 报 `unsafe_dir` 拒绝整份 manifest；旧客户端读 v4 报 `unsupported_version`（暂不发版）
 
 ### 自定义排序
 - `memes.sort_order` 字段存储全局展示顺序；前端可拖拽排序在全部/未分类视图走全局 `sort_order`，正 ID 分组（含子分组）内成员顺序存 `meme_collections.sort_order`（与 `canReorder()` 资格一致：未搜索、未按标签筛选）
@@ -331,14 +343,29 @@ tests/
 - `search()` 带 `collection_id` 时按成员 `sort_order ASC, m.updated_at DESC, m.id ASC` 排序（子查询取该 meme 在目标分组内的 sort_order）；成员排序值并列时先按更新时间倒序，再按 id 升序。
 - 拖拽后通过 `ignoreClick` 抑制误触发的 `click`（防止误复制），下一次 `pointerdown` 时重置
 
-### 多级分组（最多 3 层）
-- `collections.parent_id` 自引用实现嵌套
-- `create_subcollection(name, parent_id)` 自动检查深度（`get_collection_depth`），超出 2 层拒绝
+### 多级分组（手工 1 层 / 目录派生按磁盘深度）
+- `collections.parent_id` 自引用实现嵌套；**手工创建仍限 1 层子分组**，**目录派生分组按磁盘目录深度镜像（允许多层）**
+- `create_subcollection(name, parent_id)` 自动检查深度（`get_collection_depth`），超出 2 层拒绝（仅约束手工创建，不约束派生分组）
+- 分组名必须能直接作为合法单段目录名（`is_valid_group_name`：非空、无 `/`、≠`thumbnails`、`is_safe_dir` 通过），否则拒绝
+- **加入分组 = 物理移动**：`FolderMover.move_meme` 用 `os.replace` 把文件移动到分组目录；目标已存在同名文件时用内容哈希的更长前缀（24/32/全量，仍冲突则追加 `-N`）生成唯一名并同步 DB `filename`；先移动后写 DB，DB 写入失败把文件移回（回滚）。「从分组移出」= 移回根目录（`rel_path=""`），同样移动 + 回滚
+- **创建/编辑分组**：`create_collection`/`set_collection_members` 先建目录再逐文件移入（名单内移入、名单外原成员移回根目录），任一失败回滚本次全部移动并清理本次新建的空目录
+- **删除分组**：直接成员移回父目录后删除空目录；目录含子目录或非空（`rmdir` 失败）则拒绝并回滚
+- **改名分组**：目录原子改名（`rename_dir`）后改分组名并批量更新子树 `rel_path` 前缀（`update_rel_path_prefix`）；目标目录已存在则拒绝，任一步失败回滚。应用内改名即目录改名，两者同步
+- **磁盘侧改名/删除由重建器对齐**：新建目录建新组、消失目录的旧组清空保留（不删除分组）；组身份跟随（重命名检测）为后续增强
+- **旧多对多一次性收敛**：`converge_memberships` 对旧库中同一表情的多条分组关系按「最早加入」（最小 rowid）保留唯一归属并移动文件，其余关系丢弃（重扫/监控触发重建时执行）
 - **分组名自然排序回退**：`MemeDB.get_collections`/`get_child_collections` 仅按 `sort_order ASC` 查询后用 Python `_name_sort_key` 稳定排序——`sort_order` 相同（未拖拽）时数字段按整数（1,2,10 而非 1,10,2）、中文按拼音（`pypinyin` 惰性导入，缺失时退回原名小写码点序），替代原 SQL `ORDER BY name` 的二进制码点序
 - 顶层分组在 `#colbar` 渲染为 tab，选中后展开子分组
 - `#tagbar`/`#colbar` 横向溢出：细滚动条可见（`scrollbar-width: thin` + 5px webkit 样式），`initHScroll(barId)` 把滚轮竖向增量转成 `scrollLeft`（按 `deltaMode` 归一化），`DOMContentLoaded` 时对两个栏各绑定一次
 - 分组内右键空白区域 → 新建子分组
 - 右键表情包 → 加入分组 → 弹窗列出当前大分组下的子分组
+
+### 目录分组（文件系统作为分组真源）
+- **真源**：`cache_dir` 下的子目录即分组，文件的所在目录即归属分组；`memes.rel_path`（POSIX 相对路径，根 `""`）是唯一归属记录，目录派生分组以 `collections.derived=1` 标记。虚拟分组 -2/-3/-4 不落盘
+- **解析入口**：`core/assets.py` 的 `is_safe_dir`（允许多层目录，段长 ≤64、总长 ≤255、拒绝非法字符/点开头绝对路径）、`AssetPaths.resolve/locate`；渲染侧保留「先直连、失败递归」兜底。目录信息只从 DB 取，不从 URL/请求参数取（`_safe_serve_filename`/`_safe_fname`/`_safe_remote_fname` 仍只接受 basename）
+- **重建器** `app/folder_sync.py::FolderRebuilder`：扫描 `cache_dir` 目录树（跳过 `thumbnails`/符号链接/非法目录）→ 按 `name+parent` 对齐既有分组（缺则新建 `derived=1`；同名手工分组就地标记为派生）→ 目录层级按深度镜像（不 clamp 3 层）→ 成员 = 磁盘上直接位于该目录的文件（覆盖式；目录为空不删分组）→ `rel_path` 按磁盘实际位置自愈（外部搬家）→ 目录消失时清幽灵成员但保留分组。只读磁盘、只写 DB，幂等，容忍占用/重名（记账 `stale_skipped`）
+- **监控** `app/folder_watch.py::FolderWatch` + `core/ports/fs_watch.py::FsWatcherPort` + `integrations/platform/fs_watch.py`（watchdog）：去抖 1.5s 合并事件、单工作线程串行执行、job 运行期事件在本轮结束后补跑一轮；watcher 不可用时按 60s 低频兜底重扫。`WebUI.start/stop` 接线，`rescan_cache`（启动/手动重扫）触发「扫描 → 收敛 → 重建」并按需 `refreshMemes/refreshTags/refreshCollections` 刷新前端
+- **收敛** `app/folder_moves.py::converge_memberships`：旧多对多成员一次性按「最早加入」（最小 rowid）收敛为唯一归属并移动文件，其余关系丢弃
+- **安全边界**：只移动不删除用户文件（删除仅回收空目录，含子目录则拒绝）；所有目标路径经 `is_safe_dir`/`is_safe_filename` 校验并确认位于 `cache_dir` 内；`build_manifest()` 跳过空派生分组
 
 ### 主窗口 UI/UX
 - **折叠侧边栏分组可辨识**：`CollectionTreeNode.vue` 在折叠态（`collapsed`）以 `.tree-avatar`（26px 圆角块，取分组名首 1-2 字符，`avatarText` computed）替代统一文件夹图标，active 行高亮；展开态保持原图标
@@ -352,8 +379,8 @@ tests/
 - **CollectionBuilder 分组下拉（Naive `NAutoComplete`）**：名称输入框聚焦即展开候选（`:get-show` = 聚焦且候选非空）；输入非空时首项为「名称」创建新分组（`render-label` 显示「创建新分组」提示），其余为顶层正 ID 分组；选择创建项走 `createNew`（保留已输入名称），选择已有分组走 `selectCollection`（加载成员并回填名称）；`selectedName` 与输入框显示值保持一致避免 watch 误判手动改名；`#cb-dropdown`/`.cb-dd-*` 自绘下拉已移除
 
 ### 未分类（虚拟分组）
-- **`collection_id = -4`** 标识「未分类」虚拟分组：展示未加入任何分组的表情包（`meme_collections` 无记录），**不写入 DB/manifest，动态生成**
-- `MemeDB.search()/count()` 新增 `uncategorized_only` 参数（`NOT EXISTS` 于 `meme_collections`），`search_memes` 中 `collection_id == -4` 路由到该参数，同时过滤隐写载体
+- **`collection_id = -4`** 标识「未分类」虚拟分组：即**根目录文件**（`memes.rel_path = ''`，不在任何分组目录下），**不写入 DB/manifest，动态生成**
+- `MemeDB.search()/count()` 的 `uncategorized_only` 参数（`meme_collections` 无记录，`NOT EXISTS`）判定，`search_memes` 中 `collection_id == -4` 路由到该参数，同时过滤隐写载体；目录模型下重建器已把目录归属写入成员关系，`NOT EXISTS` 与「不在任何分组目录」等价
 - `get_init_data`/`get_collections` 按配置 `show_uncategorized`（默认开）决定是否追加 `-4` 条目（`get_collections` 中放于 `-2`/`-3` 之后）；设置页「分组显示 → 显示未分类分组」开关（`s-show-uncategorized`），保存到 `save_settings` 的 `show_uncategorized`
 - 前端走通用集合渲染路径：计数为 0 时自动隐藏（`MainWindow.vue` 过滤 `count === 0` 的分组）；可拖拽排序（复用全局 `sort_order`，走 `reorder_memes` 持久化，`canReorder()` 对 -4 返回 true）；无特殊右键菜单
 - 未分类集合内的删除/加入分组等操作经 `refreshCollections` 后计数自动刷新，全部归类后 `-4` 从标签栏消失

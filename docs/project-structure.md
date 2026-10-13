@@ -74,21 +74,26 @@ OhMyMeme/
 │   │   │   ├── bootstrap.py                       启动流程、参数和生命周期
 │   │   │   ├── catalog.py                         表情、标签、分组查询协调
 │   │   │   ├── container.py                        应用对象组装和资源所有权
+│   │   │   ├── folder_moves.py                     分组操作的文件/目录移动、唯一命名与回滚
+│   │   │   ├── folder_sync.py                      目录重建器：对齐派生分组与 rel_path
+│   │   │   ├── folder_watch.py                     文件系统事件去抖/串行/兜底协调器
 │   │   │   └── settings.py                         应用设置访问
 │   │   ├── cli/                                   独立命令行入口
 │   │   │   ├── __init__.py
 │   │   │   └── douyin_dl.py                        抖音下载 CLI
 │   │   ├── core/                                  核心领域和基础设施
 │   │   │   ├── __init__.py
-│   │   │   ├── assets.py                           数据、缓存、缩略图和 Manifest 路径
+│   │   │   ├── assets.py                           数据、缓存、缩略图和 Manifest 路径解析与目录安全校验
 │   │   │   ├── config.py                           JSON 配置、默认值和密钥字段
 │   │   │   ├── crypto.py                           Fernet 及降级加密
 │   │   │   ├── database.py                         SQLite 表、查询、标签、分组和排序
 │   │   │   ├── domain/                             严格类型领域值、纯规则和稳定错误
 │   │   │   ├── gif_stego.py                        GIF 隐写编码、解码和原图恢复
 │   │   │   ├── imports.py                          图片校验、去重、导入事务
-│   │   │   ├── manifest.py                         meme-index.json 生成、恢复和投影
-│   │   │   └── plugins/                            插件清单、契约、策略、注册和运行时边界
+│   │   │   ├── manifest.py                         meme-index.json（v4，含 dir）生成、恢复和投影
+│   │   │   ├── plugins/                            插件清单、契约、策略、注册和运行时边界
+│   │   │   └── ports/                              领域端口定义
+│   │   │       └── fs_watch.py                     文件系统监听抽象端口（FsWatcherPort）
 │   │   ├── integrations/                          平台和第三方软件适配
 │   │   │   ├── __init__.py
 │   │   │   ├── imports/                            外部表情包导入器
@@ -102,6 +107,7 @@ OhMyMeme/
 │   │   │   └── platform/                           操作系统能力适配
 │   │   │       ├── __init__.py
 │   │   │       ├── clipboard.py                    剪贴板和 GIF/WebP/PNG 复制
+│   │   │       ├── fs_watch.py                     watchdog 文件系统监听适配器
 │   │   │       ├── hotkey.py                       全局快捷键及降级方案
 │   │   │       ├── native_drag.py                  Windows 原生文件拖拽
 │   │   │       ├── system.py                       开机自启和系统路径操作
@@ -229,7 +235,12 @@ OhMyMeme/
 │   ├── app/
 │   │   └── test_container.py                        Container 对象图和生命周期
 │   ├── application/
-│   │   └── test_import_service.py                   导入事务、去重和 Manifest 投影
+│   │   ├── test_backup_dirs.py                      备份子目录相对路径往返与旧扁平包兼容
+│   │   ├── test_folder_moves.py                     分组文件/目录移动、唯一命名与回滚
+│   │   ├── test_folder_sync.py                      目录重建器幂等、空派生豁免与 rel_path 自愈
+│   │   ├── test_folder_watch.py                     目录监控去抖/串行/兜底
+│   │   ├── test_import_service.py                   导入事务、去重和 Manifest 投影
+│   │   └── test_manifest_v4.py                      manifest v4 dir 与 deepest 去重
 │   ├── architecture/
 │   │   └── test_package_boundaries.py               包依赖方向和旧入口约束
 │   ├── core/
@@ -240,6 +251,8 @@ OhMyMeme/
 │   │   └── test_desktop_bottle_security.py           Bottle 安全边界
 │   ├── protocol/
 │   │   └── test_lan_v1_protocol.py                   LAN v1 协议 oracle
+│   ├── recovery/
+│   │   └── test_storage_recovery.py                 存储迁移 marker 阶段与相对路径保真
 │   ├── frontend/                                     Vitest 前端契约（jsdom）
 │   │   ├── grid_interaction.test.ts                  gridInteraction 纯函数（框选/槽位/速度/落点顺序）
 │   │   ├── main_window_virtual.test.ts               MainWindow 虚拟网格拖拽、框选与 footer 重试/回顶/手势禁用/卸载接线桩（mock 手动挂载区间）
@@ -299,7 +312,7 @@ OhMyMeme/
 %LOCALAPPDATA%/OhMyMeme/                         数据库、缓存、缩略图和 Manifest
 ```
 
-数据库保存表情元数据，图片通常位于 `cache/`，缩略图位于 `thumbnails/`，同步索引为 `meme-index.json`。
+数据库保存表情元数据与相对目录 `rel_path`；图片位于 `cache/`，其子目录即分组（根目录为「未分类」），可在文件系统直接整理；缩略图位于 `thumbnails/`（扁平，不随分组目录化）；同步索引为 `meme-index.json`（version 4，每个表情带 `dir`）。
 
 ## 依赖方向
 

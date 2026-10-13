@@ -1,8 +1,8 @@
 # 目录即分组（文件系统作为分组真源）规划
 
-状态：S1–S2 已实施并提交（2026-10-13）；S3（manifest v4/同步落盘）与 S4（备份/迁移/LAN）未开始。实施前置条件：本计划中的两个能力损失已获用户接受。
+状态：S1–S4 已实施（2026-10-13）。实施前置条件：本计划中的两个能力损失已获用户接受。
 
-在实施完成前，`README.md`、`AGENTS.md`、`docs/project-structure.md` 中的现行分组与同步描述仍然有效，不得提前改写。
+S1–S4 已落地，`README.md`、`AGENTS.md`、`docs/project-structure.md` 的分组与同步描述已同步为「目录即分组」模型（S5 文档同步）。
 
 ## 实施记录（2026-10-13）
 
@@ -11,7 +11,17 @@
 - S2b（重建器）：`collections.derived` 列、`FolderRebuilder`（多层目录镜像、成员以磁盘为准、空派生分组豁免、目录消失清幽灵成员、`rel_path` 自愈）；提交 `0058b03d`；顺带修复 `MemeDB._migrate` 缺失导致的备份恢复崩溃（`e3c5356a`）。
 - S2c1（移动语义）：`folder_moves`（移动/唯一命名/回滚/收敛）、`LibraryService` 全部应用内分组操作改为文件移动（加入/创建/改名/删除/移出），名称校验（合法单段且≠`thumbnails`）；提交 `7f7e7194`。
 - S2c2（接线）：`FolderWatch` 去抖/串行/兜底协调器，`WebUI.start/stop` 生命周期接线，`rescan_cache` 触发「扫描→收敛→重建」并按需刷新 UI；提交 `78a91ced`。
+- S3（manifest v4 与 pull 落盘）：`ManifestMeme.dir`（根 `""`）、`ManifestProjection.to_data()` 升到 `version: 4`、`parse_data` 兼容读 2/3/4（缺 `dir` 视为根），非法 `dir` 拒绝（`unsafe_dir`）；`build()` 每个表情带 `dir`，同 `filename` 只声明一次（最深 `rel_path`、并列取最小 id）；pull journal 条目补 `dir`（version 1 加法扩展）、目标 = `resolve(filename, dir)` 且替换前 `mkdir(parents=True)`，非法 `dir` 跳过并计数（结果新增 `skipped` 键），v2/v3 远端无 `dir` 时由 collections 树按最深分组推导；`_apply_remote_collections` 并集建嵌套组且同一文件名只归最深分组；提交 `700be1e9`。
+- S4（备份、迁移与 LAN）：备份改为 `files/<rel_path>/<filename>`（POSIX），同名守卫改相对路径去重，恢复逐段校验（`is_safe_dir`+`is_safe_filename`）并按相对路径落盘，旧扁平包（`files/x.png`）继续按根恢复；LAN `push_file` 固定落根目录（`_safe_fname` 仍只接受 basename）；存储迁移沿用 `core/recovery.py` 的 `StorageRecovery`（marker `.ohmymeme-storage-recovery.json`，清单按相对路径天然保留目录结构）；提交 `23ebad90`。
 - 行为说明：应用自身移动文件同样会触发监听，重建幂等（预期，无抑制逻辑）；watcher 不可用时按 60s 低频兜底重扫；磁盘目录改名在重建器中表现为「新目录建新组、旧组清空保留」，组身份跟随（按需重命名检测）留待后续。
+
+## 后续增强 / 已知取舍
+
+1. **磁盘目录改名的组身份跟随**：在资源管理器中直接改名目录时，重建器按 `name + parent` 对齐，表现为「新目录建新组、旧组清空保留」（旧组不删除、成员清空）。跨名称的重命名检测（把旧组身份迁移到新目录、保留分组 id 与收藏/排序）为后续增强；应用内改名已通过目录改名 + `rel_path` 前缀批量更新实现双向同步。
+2. **pull 落盘后 `rel_path` 由重建器自愈**：pull 把新文件按 `dir` 落盘，写入 DB 的 `rel_path` 依赖随后的重建器对齐（启动/手动重扫或监控触发）；落盘与 DB 归属在同一次重扫内收敛，属已知行为。
+3. **存储迁移不保留空目录**：`StorageRecovery` 只收集文件，迁移后空目录丢失，空派生分组可能在迁移后重建前消失（重建器会保留分组、清空成员），属已知限制。
+4. **v4 旧客户端不兼容**：旧客户端 `parse_data` 对 `version: 4` 报 `unsupported_version`，同步报「远端 manifest 解析失败」。按决策暂不发版，直接写 v4、不做过渡版本。
+5. **`core/manifest_format.py` 副本仅标注废弃未删除**：活动实现为 `app/manifest_service.py`；副本保留同步维护，docstring 标注废弃，待后续清理。
 
 ## 目标
 
