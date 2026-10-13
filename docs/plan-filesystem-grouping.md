@@ -1,8 +1,17 @@
 # 目录即分组（文件系统作为分组真源）规划
 
-状态：规划已确认方向（2026-10-13），尚未实施。实施前置条件：本计划中的两个能力损失已获用户接受。
+状态：S1–S2 已实施并提交（2026-10-13）；S3（manifest v4/同步落盘）与 S4（备份/迁移/LAN）未开始。实施前置条件：本计划中的两个能力损失已获用户接受。
 
 在实施完成前，`README.md`、`AGENTS.md`、`docs/project-structure.md` 中的现行分组与同步描述仍然有效，不得提前改写。
+
+## 实施记录（2026-10-13）
+
+- S1（`rel_path` 与统一解析入口）：`memes.rel_path` 迁移、`is_safe_dir`/`AssetPaths.resolve/locate`、21 处扁平拼接改走解析、`scan_cache` 写相对目录；提交 `7f8fef01`。
+- S2a（实时监控抽象）：`FsWatcherPort` + watchdog 适配器（`requirements.txt`、PyInstaller/Nuitka 收集、package-smoke 禁令收窄）；提交 `e0a872c8`。
+- S2b（重建器）：`collections.derived` 列、`FolderRebuilder`（多层目录镜像、成员以磁盘为准、空派生分组豁免、目录消失清幽灵成员、`rel_path` 自愈）；提交 `0058b03d`；顺带修复 `MemeDB._migrate` 缺失导致的备份恢复崩溃（`e3c5356a`）。
+- S2c1（移动语义）：`folder_moves`（移动/唯一命名/回滚/收敛）、`LibraryService` 全部应用内分组操作改为文件移动（加入/创建/改名/删除/移出），名称校验（合法单段且≠`thumbnails`）；提交 `7f7e7194`。
+- S2c2（接线）：`FolderWatch` 去抖/串行/兜底协调器，`WebUI.start/stop` 生命周期接线，`rescan_cache` 触发「扫描→收敛→重建」并按需刷新 UI；提交 `78a91ced`。
+- 行为说明：应用自身移动文件同样会触发监听，重建幂等（预期，无抑制逻辑）；watcher 不可用时按 60s 低频兜底重扫；磁盘目录改名在重建器中表现为「新目录建新组、旧组清空保留」，组身份跟随（按需重命名检测）留待后续。
 
 ## 目标
 
