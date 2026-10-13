@@ -3,6 +3,7 @@ import threading
 
 import pytest
 from PIL import Image
+from plugin_fixtures import install_official
 
 from ohmymeme.app.library import LibraryService
 from ohmymeme.app.remote_mutation_coordinator import (
@@ -209,12 +210,14 @@ def test_sync_pushes_to_loopback_webdav_with_worker_barrier(
 ):
     # Given: a Container-bound library and an actual loopback WebDAV listener
     from ohmymeme.app.container import Container
+
     from .local_remote_servers import LocalWebDavServer
 
     server = LocalWebDavServer(tmp_path / "fixture")
     server.start()
     container = Container(tmp_path / "app")
     try:
+        install_official(container.config.data_dir, "sync.webdav")
         container.config.set("sync_type", "webdav")
         container.config.set("webdav_url", f"http://127.0.0.1:{server.port}")
         container.config.save()
