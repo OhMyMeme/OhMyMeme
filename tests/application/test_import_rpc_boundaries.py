@@ -12,6 +12,7 @@ from ohmymeme.app.runtime_imports import RuntimeImportWorker
 from ohmymeme.integrations.imports import qqnt, telegram, wechat
 from ohmymeme.presentation.desktop import import_workers
 from ohmymeme.presentation.desktop import window_manager as desktop
+from ohmymeme.presentation.desktop.api import legacy
 from sync_backend_fixtures import config_record
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,7 +43,7 @@ def _shell(monkeypatch, response):
     worker.query.return_value = response
     monkeypatch.setattr(import_workers, "get_import_worker", Mock(return_value=worker))
     dialog = Mock()
-    monkeypatch.setattr(desktop, "_webview_adapter", lambda _: dialog)
+    monkeypatch.setattr(legacy, "_webview_adapter", lambda _: dialog)
     return desktop._LegacySettingsApi(webui, None), config, worker, dialog
 
 

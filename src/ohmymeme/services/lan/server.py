@@ -681,14 +681,16 @@ class LanServer:
         return self._confirm_device(approved, confirm_id)
 
     def _confirm_device(self, approved: bool, confirm_id: str = ""):
+        # 精确确认一次；缺失、过期或已处理的请求明确返回失败。
         if not confirm_id:
-            return
+            return False
         with self._confirm_lock:
             entry = self._pending_confirms.get(confirm_id)
-            if entry is None:
-                return
+            if entry is None or entry["done"].is_set():
+                return False
             entry["approved"] = bool(approved)
             entry["done"].set()
+            return True
 
     def get_status(self):
         """返回当前服务器状态。"""
@@ -793,7 +795,8 @@ def confirm_device(approved: bool, confirm_id: str = ""):
     with _lan_lock:
         current = _server
     if current is not None:
-        current._confirm_device(approved, confirm_id)
+        return current._confirm_device(approved, confirm_id)
+    return False
 
 
 def get_lan_ip(plugin_runtime=None) -> str:

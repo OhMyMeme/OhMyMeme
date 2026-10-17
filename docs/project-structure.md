@@ -8,6 +8,8 @@
 - `[legacy]`：保留用于兼容，但不是当前主要入口
 - `[local]`：本地工具、缓存或 Agent 工作状态
 
+本次按 2026-10-17 源码及 P4/P5 工作树静态核对，不代表真实 Frozen/GitHub/设备 LAN 已验收。三份插件计划的历史目标/测试记录不能替代当前代码证据；现行实施授权与阶段记录见 `AGENTS.md` 顶部及 `docs/plugin-decoupling-implementation.md`。
+
 ## 文件树
 
 ```text
@@ -32,13 +34,16 @@ OhMyMeme/
 │   ├── sync.webdav/                               WebDAV 官方同步插件（源码与打包输入）
 │   └── transport.lan/                             局域网官方传输插件（源码与打包输入）
 ├── docs/                                         [source]
-│   ├── plugin-distribution-plan.md                官方插件按需分发与导入方案（GitHub / 本地 ZIP）
-│   ├── plugin-runtime-plan.md                     子进程插件体系落地计划与实施状态
+│   ├── plugin-decoupling-implementation.md        当前插件解耦阶段执行记录
+│   ├── plugin-distribution-plan.md                历史按需分发方案及现行差异（GitHub / 本地 ZIP）
+│   ├── plugin-platform-plan.md                    后续完整平台目标（SDK/清单 v2 等未全部实现）
+│   ├── plugin-runtime-plan.md                     历史子进程方案/当时记录，顶部校正当前基线
 │   ├── plugin-ui-injection-plan.md                插件 UI 注入点规划（声明式 + iframe，已实施）
 │   ├── project-structure.md                       本项目结构地图
 │   └── wechat_keyfinder_protocol.md               Python 与微信 C++ 辅助程序协议
 ├── fixtures/                                     [test]
 │   └── plugin-parity/                             插件边界与 parity 离线 fixture
+│       ├── frozen-staging/                         历史 staging，须按当前分发再生成，不是真实冻结验收
 │       ├── inventory-invalid.json                  Todo1 inventory 失效样例
 │       ├── settings-ui-baseline.html               历史设置窗口 HTML 基线（仅固定 SVG/文案与历史兼容证据，不参与生产或构建）
 │       ├── docs-invalid/                           Todo16 固定文档失效样例
@@ -53,6 +58,8 @@ OhMyMeme/
 │   ├── package_smoke.py                           打包布局和发布契约验证
 │   ├── plugin_docs_check.py                        固定插件文档/入口/边界离线校验
 │   ├── plugin_packaging.py                        九包元数据/ZIP 打包/开发安装与 source/frozen 验证
+│   ├── build_notice_bundle.py                     历史 Todo14 许可生成/校验（依赖缺失 .omo 输入）
+│   ├── plugin_license_matrix.py                   许可矩阵校验；现行分发范围/哈希待再生成
 │   ├── hooks/                                    PyInstaller GTK 自定义 hook
 │   │   ├── hook-gi.repository.Soup.py
 │   │   └── hook-gi.repository.WebKit2.py
@@ -69,6 +76,7 @@ OhMyMeme/
 │   ├── ohmymeme/                                  唯一正式 Python 业务包
 │   │   ├── __init__.py                            版本号和包元信息
 │   │   ├── __main__.py                            python -m ohmymeme 入口
+│   │   ├── plugin_worker.py                       独立插件 worker 启动入口
 │   │   ├── app/                                   应用层和组合根
 │   │   │   ├── __init__.py
 │   │   │   ├── bootstrap.py                       启动流程、参数和生命周期
@@ -77,13 +85,21 @@ OhMyMeme/
 │   │   │   ├── folder_moves.py                     分组操作的文件/目录移动、唯一命名与回滚
 │   │   │   ├── folder_sync.py                      目录重建器：对齐派生分组与 rel_path
 │   │   │   ├── folder_watch.py                     文件系统事件去抖/串行/兜底协调器
+│   │   │   ├── library.py                          图库写入、排序与物理目录移动编排
+│   │   │   ├── backup.py                           本地备份/恢复应用服务
+│   │   │   ├── legacy_imports.py                   宿主旧导入调用形状适配，不持有插件算法
+│   │   │   ├── runtime_imports.py                  导入 RPC、宿主 sink、昵称和外部导出协调
+│   │   │   ├── manifest_service.py                 兼容导出 core/manifest_format.py 的类型/解析器
+│   │   │   ├── pull_commit_service.py              pull 文件替换、journal v2、提交期望与恢复
+│   │   │   ├── operation_coordinator.py             任务准入、取消、资源排空与关闭
+│   │   │   ├── remote_mutation_coordinator.py       持久写入 lease、互斥和修订协调
 │   │   │   └── settings.py                         应用设置访问
 │   │   ├── cli/                                   独立命令行入口
 │   │   │   ├── __init__.py
 │   │   │   └── douyin_dl.py                        抖音下载 CLI
 │   │   ├── core/                                  核心领域和基础设施
 │   │   │   ├── __init__.py
-│   │   │   ├── assets.py                           数据、缓存、缩略图和 Manifest 路径解析与目录安全校验
+│   │   │   ├── assets.py                           共享资产路径、缓存根原位 rebind 与路径校验
 │   │   │   ├── config.py                           JSON 配置、默认值和密钥字段
 │   │   │   ├── crypto.py                           Fernet 及降级加密
 │   │   │   ├── database.py                         SQLite 表、查询、标签、分组和排序
@@ -91,19 +107,24 @@ OhMyMeme/
 │   │   │   ├── gif_stego.py                        GIF 隐写编码、解码和原图恢复
 │   │   │   ├── imports.py                          图片校验、去重、导入事务
 │   │   │   ├── manifest.py                         meme-index.json（v4，含 dir）生成、恢复和投影
+│   │   │   ├── manifest_format.py                  唯一格式校验/不可变投影，读 2/3/4、写 4
+│   │   │   ├── recovery.py                         存储切换 marker、原图/空目录迁移与恢复
 │   │   │   ├── plugins/                            插件清单、契约、策略、注册和运行时边界
+│   │   │   │   ├── registry.py                     PluginCatalog 无副作用状态及固定身份 registry
+│   │   │   │   ├── import_runtime.py               插件共享导入运行时基础代码（宿主构建收集）
+│   │   │   │   └── runtime/                        manager/channel/worker/进程树、安装事务、GitHub 与 UI 声明
 │   │   │   └── ports/                              领域端口定义
 │   │   │       └── fs_watch.py                     文件系统监听抽象端口（FsWatcherPort）
 │   │   ├── integrations/                          平台和第三方软件适配
 │   │   │   ├── __init__.py
 │   │   │   ├── imports/                            外部表情包导入器
 │   │   │   │   ├── __init__.py
-│   │   │   │   ├── abogus.py                       抖音 ABogus 签名算法
+│   │   │   │   ├── abogus.py                       兼容代理，算法位于 source.douyin 插件
 │   │   │   │   ├── adb_qq.py                       手机 QQ ADB 导入
-│   │   │   │   ├── douyin.py                       抖音 API、Cookie、下载和导入
-│   │   │   │   ├── qqnt.py                         PC QQNT 收藏表情提取
-│   │   │   │   ├── telegram.py                     Telegram 解密、转换、去重和导入
-│   │   │   │   └── wechat.py                       微信数据库解密、下载和导入
+│   │   │   │   ├── douyin.py                       抖音插件兼容命名代理
+│   │   │   │   ├── qqnt.py                         兼容接口与宿主昵称缓存，提取算法在插件
+│   │   │   │   ├── telegram.py                     Telegram 插件兼容命名代理
+│   │   │   │   └── wechat.py                       宿主 helper 缓存/哈希/offsets 策略与兼容 ABI
 │   │   │   └── platform/                           操作系统能力适配
 │   │   │       ├── __init__.py
 │   │   │       ├── clipboard.py                    剪贴板和 GIF/WebP/PNG 复制
@@ -116,28 +137,39 @@ OhMyMeme/
 │   │   │   ├── __init__.py
 │   │   │   ├── desktop/                            pywebview、Bottle 和桌面 API
 │   │   │   │   ├── __init__.py
-│   │   │   │   ├── bottle_app.py                   Bottle 应用和路由注册
-│   │   │   │   ├── import_workers.py                后台导入任务协调
+│   │   │   │   ├── bottle_app.py                   localhost 响应/请求钩子与应用创建适配
+│   │   │   │   ├── import_workers.py                兼容导出 app/legacy_imports 的宿主适配
 │   │   │   │   ├── media.py                         图片和缩略图服务
 │   │   │   │   ├── security.py                      Host、Origin 和安全响应头校验
-│   │   │   │   ├── window_manager.py                JsApi/SettingsApi façade 和窗口生命周期
+│   │   │   │   ├── window_manager.py                窗口生命周期与装配；兼容重导出旧 API 名称
 │   │   │   │   ├── api/                             对外桥接 API
 │   │   │   │   │   ├── __init__.py
+│   │   │   │   │   ├── legacy.py                    实际 Bridge 执行体，不回指窗口模块
+│   │   │   │   │   ├── shared.py                    共享日志缓冲、原生适配和辅助能力
+│   │   │   │   │   ├── facade_base.py               公共契约验证与插件资格门控
+│   │   │   │   │   ├── main_facade.py               主窗口固定 Bridge 表面
+│   │   │   │   │   ├── settings_facade.py           设置窗口固定 Bridge 表面
+│   │   │   │   │   ├── facades.py                   兼容导出两窗口 façade
+│   │   │   │   │   ├── pywebview_adapter.py         显式原生窗口/对话框边界
 │   │   │   │   │   ├── lan.py                       LAN API
 │   │   │   │   │   ├── memes.py                     表情、标签、收藏和分组 API
 │   │   │   │   │   ├── settings.py                  设置窗口 API
+│   │   │   │   │   ├── plugin_dispatch.py           固定导入动作校验/运行时分派
+│   │   │   │   │   ├── ui_contributions.py          固定九条宿主 UI 投影校验
 │   │   │   │   │   └── sync.py                      同步 API
 │   │   │   │   └── routes/                          Bottle HTTP 路由
 │   │   │   │       ├── __init__.py
-│   │   │   │       ├── contributors.py              贡献者头像代理
-│   │   │   │       ├── media.py                     图片和资源路由
-│   │   │   │       ├── pages.py                     HTML 页面路由
+│   │   │   │       ├── contributors.py              贡献者 SVG 路由和固定白底转换辅助
+│   │   │   │       ├── media.py                     图片、缩略图和资源路由
+│   │   │   │       ├── pages.py                     HTML 入口与静态文件兜底路由
+│   │   │   │       ├── plugins.py                   实际注册插件目录/安装/重载/GitHub/UI 等 HTTP 路由
 │   │   │   │       └── upload.py                    上传和导入路由
 │   │   │   └── frontend/                            前端源码
-│   │   │       ├── shared/                          两窗口共用的主题、设计 token 与文本转义
+│   │   │       ├── shared/                          两窗口共用主题/token/文本工具及插件状态实现
 │   │   │       │   ├── tokens.ts                    Radix Colors 原生色阶与 CSS 变量注入
 │   │   │       │   ├── naive-theme.ts               Naive UI 深色主题覆写（读取 tokens.ts）
 │   │   │       │   ├── theme.css                    两窗口共用非颜色变量（圆角/阴影/过渡）
+│   │   │       │   ├── plugin-state.ts              各窗口状态实例、can_use 门控、错误重试与事件/聚焦刷新
 │   │   │       │   └── markdown.ts                  转义与受控 Markdown 渲染
 │   │   │       ├── main/                            Vue 3 + Naive UI 主窗口
 │   │   │       │   ├── app/
@@ -212,9 +244,9 @@ OhMyMeme/
 │   │       │   └── server.py                         UDP/TCP 服务和设备确认
 │   │       └── sync/                                 远程同步服务
 │   │           ├── __init__.py
-│   │           ├── backends.py                       FTP/S3/R2/WebDAV 后端
+│   │           ├── backends.py                       后端 RPC 适配、宿主 staging 与会话清理
 │   │           ├── planning.py                       远端 Manifest 应用计划
-│   │           └── service.py                        push/pull、进度和远端清理
+│   │           └── service.py                        push/pull、实例进度/锁、pull 提交与远端清理
 │   ├── resources/                                   运行时资源
 │   │   ├── OhMyMeme.mp4                             启动动画
 │   │   ├── icon.ico                                 Windows 图标
@@ -240,6 +272,8 @@ OhMyMeme/
 │   │   ├── test_folder_sync.py                      目录重建器幂等、空派生豁免与 rel_path 自愈
 │   │   ├── test_folder_watch.py                     目录监控去抖/串行/兜底
 │   │   ├── test_import_service.py                   导入事务、去重和 Manifest 投影
+│   │   ├── test_pull_metadata_commit.py             生产 pull 元数据单事务和 journal 提交判据
+│   │   ├── test_storage_rebind.py                   共享资产路径切换与既有消费者跟随
 │   │   └── test_manifest_v4.py                      manifest v4 dir 与 deepest 去重
 │   ├── architecture/
 │   │   └── test_package_boundaries.py               包依赖方向和旧入口约束
@@ -256,6 +290,8 @@ OhMyMeme/
 │   ├── frontend/                                     Vitest 前端契约（jsdom）
 │   │   ├── grid_interaction.test.ts                  gridInteraction 纯函数（框选/槽位/速度/落点顺序）
 │   │   ├── main_window_virtual.test.ts               MainWindow 虚拟网格拖拽、框选与 footer 重试/回顶/手势禁用/卸载接线桩（mock 手动挂载区间）
+│   │   ├── plugin_state.test.ts                      插件 can_use、失败关闭、刷新事件与原因文案
+│   │   ├── plugin_ui.test.js                         插件入口、网络门控与管理页直接单测
 │   │   └── meme_cache.test.ts                        useMemes 连续缓存模型（分页/裁剪/代次/pin）
 │   ├── fixtures/
 │   │   ├── grid_slot_probe.cjs                       全局槽位同源探针（读 gridInteraction.ts）
@@ -267,18 +303,13 @@ OhMyMeme/
 │   ├── test_douyin_dl.py                             抖音下载 CLI
 │   ├── test_lan.py                                   LAN 发现、握手、文件和配置
 │   ├── test_package_smoke.py                         打包布局和发布契约
+│   ├── test_plugin_catalog.py                        安装/配置意图/有效启用/依赖状态
+│   ├── test_plugin_runtime_lifecycle.py              超时、取消和版本变更的进程/会话回收
 │   ├── test_startup.py                               启动、窗口和前端静态契约
 │   ├── test_sync.py                                  同步、Manifest 和失败恢复
 │   ├── test_tg_stickers.py                           Telegram 解密、转换和去重
 │   ├── test_updater.py                               更新缓存、下载和后台任务
 │   └── test_webdav_backend.py                        WebDAV 后端
-├── .omo/                                            [local] Agent 计划和验证状态
-│   ├── boulder.json                                 工作计划状态
-│   ├── plans/                                       architecture-optimization 等计划
-│   ├── drafts/                                      计划草稿
-│   ├── notepads/                                    决策、问题和验证记录
-│   ├── start-work/                                  启动状态和 evidence ledger
-│   └── run-continuation/                            Agent 会话续接 JSON
 ├── .git/                                            [local] Git 历史、索引和 GitButler 状态
 ├── .venv/                                           [local] Python 虚拟环境
 ├── node_modules/                                    [local] npm 依赖
@@ -290,6 +321,11 @@ OhMyMeme/
 ├── README.md                                       项目介绍和快速开始
 ├── HISTORY.md                                      版本历史
 ├── LICENSE                                         项目许可证
+├── NOTICE                                          既有许可/署名索引（保留，现行范围待重核）
+├── LICENSES/                                        许可正文和本地 helper 来源映射（保留）
+├── THIRD-PARTY-NOTICES/                              既有第三方许可材料/证据（保留，不代表新发布批准）
+├── requirements.txt                                宿主与共享插件基础依赖过渡
+├── requirements-test-plugins.txt                   旧插件探针测试的显式 editable 依赖
 ├── .gitignore                                      Git 忽略规则
 ├── environment.yml                                 Conda 环境依赖
 ├── mise.toml                                       工具链和项目任务
@@ -314,6 +350,10 @@ OhMyMeme/
 
 数据库保存表情元数据与相对目录 `rel_path`；图片位于 `cache/`，其子目录即分组（根目录为「未分类」），可在文件系统直接整理；缩略图位于 `thumbnails/`（扁平，不随分组目录化）；同步索引为 `meme-index.json`（version 4，每个表情带 `dir`）。
 
+`Container.assets` 由既有导入 sink、FolderMover、原子文件仓储等共享。存储切换先排空 watcher，再在单次 mutation lease 中迁移/持久化并 rebind 同一 assets，最后恢复监听；独立 Path/AssetPaths 不会自动跟随。`StorageRecovery` 的 marker v1 可选 dirs 保留合法空目录，旧 marker 兼容；manifest 仍不序列化空派生叶子，不能将本地空目录迁移误称为远端空目录同步。
+
+生产 pull 使用 `app/pull_commit_service.py` 的 `.ohmymeme-pull-recovery.json` journal v2，记录完整元数据期望和旧文件位置备份；DB 一次提交目录/顺序/唯一分组。旧 v1 的 metadata_committing 模糊窗口保留现场并报错，不因同名行存在就认定成功。当前 DB 身份、manifest v4 与 LAN v1 保持不变。
+
 ## 依赖方向
 
 ```text
@@ -330,17 +370,19 @@ app/container.py
 
 主窗口 Vue 代码只能通过 `frontend/main/shared/bridge.ts` 调用 Python API，设置窗口只能通过 `frontend/settings-vue/shared/bridge.ts`；两个入口分别由 `vite.config.ts` 与 `vite.settings.config.ts` 构建为 `src/webui/dist/ohmymeme.js` 和 `src/webui/dist/settings-vue.js`，共用 `frontend/shared/` 的 Naive 主题与设计 token。`src/webui/` 和 `src/resources/` 是运行时静态资源，不是 Python 包。
 
+`Container.build_manifest`/写回调持实例 RLock，显式把 DB/assets 交给 `core/manifest.py`；格式解析只在 `core/manifest_format.py`，应用层兼容导出不再复制实现。`SyncService` 持实例进度及进度锁，旧全局 getter/模块状态仅兼容未绑定入口。`window_manager.py::build_bottle_app` 调用 `routes/plugins.py::register_plugin_routes`，插件 HTTP 实现已移出窗口内联；这不是清空整个 window_manager 的承诺。
+
 ## 官方插件重组边界
 
 `config/plugin-manifest.json` 是唯一的 canonical 清单，固定九个 provider 的顺序和 `ohmymeme.plugins.v1` 入口点：`source.qqnt`/`ohmymeme_plugin_qqnt:create_plugin`、`source.telegram`/`ohmymeme_plugin_telegram:create_plugin`、`source.douyin`/`ohmymeme_plugin_douyin:create_plugin`、`source.wechat`/`ohmymeme_plugin_wechat:create_plugin`、`sync.ftp`/`ohmymeme_plugin_sync_ftp:create_plugin`、`sync.s3`/`ohmymeme_plugin_sync_s3:create_plugin`、`sync.r2`/`ohmymeme_plugin_sync_r2:create_plugin`、`sync.webdav`/`ohmymeme_plugin_sync_webdav:create_plugin`、`transport.lan`/`ohmymeme_plugin_lan:create_plugin`。完整可复制的入口点见 [README 的官方插件扩展边界](../README.md#官方插件扩展边界)。
 
 零参数 `create_plugin()` 每次都返回独立状态实例。宿主拥有 SQLite、缓存、manifest、Config、UI、原生能力与 LAN 安全边界；插件仅接收窄配置、限域密钥和 operation 临时目录，不接收持久 Config、缓存或存储路径。`OperationCoordinator 管理 provider 的启动、取消和资源回收`，所以线程、子进程、socket、临时目录、数据库连接和持久写入仍由宿主创建、登记、drain 和关闭。
 
-九包源码位于 `plugins/`，`scripts/plugin_packaging.py` 比较 source/frozen staging 的模块、入口元数据、manifest 与许可证文件，并生成发布 ZIP（`--pack-zips`）、执行开发安装（`--install-dev`）与仓库 `plugins/<id>/plugin.json` 门禁。source/frozen staging 一致性只覆盖源码、入口元数据与 staging，不等同于对最终冻结可执行文件的实际构建验证。`scripts/plugin_docs_check.py` 使用 inventory 和固定文档事实检查这些声明，负例位于 `fixtures/plugin-parity/inventory-invalid.json`、`fixtures/plugin-parity/docs-invalid/README.md` 与 `fixtures/plugin-parity/docs-conflicting-nonfeatures/README.md`。
+九包源码位于 `plugins/`，打包器提供源码/元数据检查、ZIP 生成（`--pack-zips`）、开发安装（`--install-dev`）及显式输入的 source/frozen staging 比较。旧 frozen-staging 只作历史 fixture，需按现行交付再生成，不能证明真实冻结启动。`scripts/plugin_docs_check.py` 的历史 inventory/固定断言与本轮事实需单独收口，负例仍保留于 `fixtures/plugin-parity/inventory-invalid.json`、`fixtures/plugin-parity/docs-invalid/README.md` 与 `fixtures/plugin-parity/docs-conflicting-nonfeatures/README.md`。
 
-官方插件不随冻结产物/安装包分发，也不随应用启动自动加载：在设置「插件」中从 GitHub 仓库（公开仓库根目录 `plugins/{plugin-id}/` 契约）或本地 ZIP 导入后才可用（`core/plugins/runtime/github_source.py` + `seeding` 安装事务），未导入时相关入口隐藏或返回原失败哨兵；旧 `origin=="bundled"` 平铺种子副本启动时清理。发布 ZIP 由 `--pack-zips` 生成并随 Release 附件发布。
+官方插件不随冻结产物/安装包分发，也不随启动自动种子：设置中从 GitHub 仓库或 ZIP 导入（`github_source.py` + `seeding` 事务），旧 bundled 平铺副本启动清理。`PluginCatalog` 只读状态区分配置意图、有效启用和待重启，`can_use` 还检查依赖/兼容；前端 `shared/plugin-state.ts` 对初始/失败关闭入口，管理页保留候选。可用不代表 worker 已启动；旧同步类型不可用时不清配置。ZIP 由 `--pack-zips` 生成，正式 `build.yml` 仅上传 artifact，nightly 才自动附 prerelease；没有正式 Release 自动附包承诺。
 
-许可证和发布范围由 `docs/plugin-license-matrix.json`、`NOTICE`、`LICENSES/` 与 `THIRD-PARTY-NOTICES/` 记录。外部下载的微信 helper 及其 CMake/OpenSSL 输入不随制品交付；本地 helper 源码映射不构成外部 helper EXE 的来源到二进制可复现性证明。
+宿主仍供应 boto3/botocore、cryptography、curl_cffi 等基础依赖，`runtime_modules` 是显式过渡契约而非插件私有依赖安装；R2 自持实现不再跨包 import S3，`gmssl` 仍排除于冻结构建，不承诺抖音可用。许可证材料与 `docs/plugin-license-matrix.json` 必须保留；其旧 `.omo/evidence/pluginized-recomposition-parity/` 研究/环境输入当前不可用，矩阵/frozen 范围需再生成，不是当前发布批准。外部微信 helper 及其 CMake/OpenSSL 输入不随制品交付，本地源码映射不构成外部 EXE 来源-二进制证明。
 
 不提供 marketplace 或不受信任插件沙箱。
 第三方插件仅支持本地 ZIP 安装、卸载与重启生效的启用管理。UI 侧开放声明式 UI 注入白名单（插件 `ui.json` 只声明导入区行与插件详情面板，字段类型受宿主白名单约束并整条校验），以及插件详情页沙箱 iframe（显式加载、CSP、postMessage 动作 allowlist）；不提供任意 HTML/JS 注入宿主 DOM、动态 provider 发现或动态 Bridge。

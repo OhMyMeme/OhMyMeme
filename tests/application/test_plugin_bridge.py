@@ -18,6 +18,7 @@ from ohmymeme.core.plugins.manifest import (
 from ohmymeme.core.plugins.registry import PluginRegistry
 from ohmymeme.presentation.desktop import import_workers
 from ohmymeme.presentation.desktop import window_manager as desktop
+from ohmymeme.presentation.desktop.api import legacy
 
 
 @pytest.fixture
@@ -55,7 +56,7 @@ def shell(monkeypatch):
         _decode_stego=Mock(),
     )
     dialog = Mock()
-    monkeypatch.setattr(desktop, "_webview_adapter", lambda _webui: dialog)
+    monkeypatch.setattr(legacy, "_webview_adapter", lambda _webui: dialog)
     return desktop.SettingsApi(webui, None), webui, dialog
 
 
@@ -280,7 +281,9 @@ def test_pick_tg_tdata_requires_active_worker_before_legacy_helper(
     path.mkdir()
     dialog.file_dialog.return_value = (str(path),)
     legacy_validator = Mock(return_value=True)
-    monkeypatch.setattr(desktop.telegram, "is_valid_tdata", legacy_validator)
+    from ohmymeme.integrations.imports import telegram
+
+    monkeypatch.setattr(telegram, "is_valid_tdata", legacy_validator)
 
     assert api.pick_tg_tdata() == {"ok": False}
     assert lookup.call_args.args[1] == "source.telegram"

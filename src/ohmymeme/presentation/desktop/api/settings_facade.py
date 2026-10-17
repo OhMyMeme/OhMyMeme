@@ -3,6 +3,7 @@
 from ohmymeme.core.schemas.bridge import SETTINGS_BRIDGE_CONTRACT
 
 from .facade_base import FacadeBase
+from .legacy import _LegacySettingsApi
 
 
 class SettingsBridgeFacade(FacadeBase):
@@ -11,8 +12,7 @@ class SettingsBridgeFacade(FacadeBase):
     _surface = "settings"
 
     def __init__(self, webui, settings) -> None:
-        from ..window_manager import _LegacySettingsApi
-
+        # 直接绑定 API 实现，不经窗口模块回指。
         self._legacy = _LegacySettingsApi(webui, settings)
         self._contract = SETTINGS_BRIDGE_CONTRACT
         self._webui = webui
@@ -22,10 +22,9 @@ class SettingsBridgeFacade(FacadeBase):
         self._sync = self._legacy._sync
 
     def _ensure_legacy(self):
+        # 兼容测试及旧调用方绕过构造函数的实例。
         if hasattr(self, "_legacy"):
             return
-        from ..window_manager import _LegacySettingsApi
-
         legacy = _LegacySettingsApi.__new__(_LegacySettingsApi)
         legacy.__dict__.update(self.__dict__)
         self._legacy = legacy

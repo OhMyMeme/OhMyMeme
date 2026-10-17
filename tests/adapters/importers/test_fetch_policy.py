@@ -346,8 +346,10 @@ def test_storage_settings_image_download_uses_policy_and_cleans_staging(monkeypa
     api = object.__new__(window_manager.JsApi)
     api._cfg = Config()
     api._webui = webui
-    monkeypatch.setattr(window_manager, "_FETCH_POLICY", ImagePolicy())
-    monkeypatch.setattr(window_manager, "_check_connectivity", lambda: {"ok": True})
+    from ohmymeme.presentation.desktop.api import legacy
+
+    monkeypatch.setattr(legacy, "_FETCH_POLICY", ImagePolicy())
+    monkeypatch.setattr(legacy, "_check_connectivity", lambda: {"ok": True})
 
     result = api.download_original_image("https://public.example/image.png")
 

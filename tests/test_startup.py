@@ -309,12 +309,12 @@ def test_successful_native_drag_requests_hide_only_for_hotkey_session(monkeypatc
 
 
 def test_successful_copy_requests_hide_only_for_hotkey_session(monkeypatch, tmp_path):
-    import ohmymeme.presentation.desktop.window_manager as webui_module
+    from ohmymeme.presentation.desktop.api import legacy
 
     ui = _fake_webui(True, tmp_path)
     monkeypatch.setattr(ui._api._catalog, "get_meme_filename", lambda _meme_id: "meme.png")
     monkeypatch.setattr(ui._api, "_find_meme_file", lambda filename: filename)
-    monkeypatch.setattr(webui_module, "copy_image_to_clipboard", lambda path: True)
+    monkeypatch.setattr(legacy, "copy_image_to_clipboard", lambda path: True)
     monkeypatch.setattr(ui, "_run_on_gui", lambda delay, func: func())
 
     ui.show()

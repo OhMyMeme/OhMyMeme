@@ -1,4 +1,5 @@
 from pathlib import Path
+from threading import Lock
 
 INDEX_FILENAME = "meme-index.json"
 RECOVERY_MARKER_FILENAME = ".import-recovery.json"
@@ -70,9 +71,14 @@ class AssetPaths:
 
     def __init__(self, data_dir, cache_dir=None):
         self.data_dir = Path(data_dir)
+        self.storage_switch_lock = Lock()
         self.cache_dir = (
             Path(cache_dir) if cache_dir is not None else self.data_dir / "cache"
         )
+
+    def rebind_cache(self, cache_dir):
+        # 调用方排空写操作后原位重绑定，保留所有既有消费者的对象引用。
+        self.cache_dir = Path(cache_dir)
 
     @property
     def thumbnail_dir(self):

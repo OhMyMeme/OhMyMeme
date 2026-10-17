@@ -2,8 +2,143 @@
 
 import threading
 import time
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
 
 from ohmymeme.app.folder_watch import FolderWatch
+
+
+class _ManualTimer:
+    # 手动触发的 timer，不启动真实计时线程。
+    def __init__(self, interval, callback):
+        # 保存退避延时和回调以便精确断言。
+        self.interval = interval
+        self.callback = callback
+        self.cancelled = False
+
+    def start(self):
+        # 测试由 fire 显式推进时钟。
+        pass
+
+    def cancel(self):
+        # 停止后模拟 timer 不再执行。
+        self.cancelled = True
+
+    def fire(self):
+        # 只触发尚未取消的计时器。
+        if not self.cancelled:
+            self.callback()
+
+
+def test_busy_job_retries_without_another_event(tmp_path, monkeypatch):
+    # mutation busy 后没有新 FS 事件，也会由复用 timer 的退避补跑。
+    from ohmymeme.app.remote_mutation_coordinator import RemoteMutationBusyError
+
+    monkeypatch.setattr("ohmymeme.app.folder_watch.threading.Timer", _ManualTimer)
+    job = Mock(side_effect=[RemoteMutationBusyError("library-state"), None])
+    watch = FolderWatch(tmp_path, job)
+    watch._running = True
+    watch._run_job()
+    timer = watch._debounce_timer
+    assert timer is not None
+    assert timer.interval >= 1
+    assert job.call_count == 1
+    timer.fire()
+    assert watch._wake.is_set()
+    watch._wake.clear()
+    watch._run_job()
+    assert job.call_count == 2
+    assert watch._retry_delay == 0
+    assert watch._debounce_timer is None
+    watch.stop()
+
+
+def test_publish_failure_retries_without_new_fs_event(tmp_path, monkeypatch):
+    # manifest_pending 与 watcher 退避组合，发布失败无需新事件即可恢复。
+    from ohmymeme.app.folder_sync import FolderSyncService
+
+    monkeypatch.setattr("ohmymeme.app.folder_watch.threading.Timer", _ManualTimer)
+    publish = Mock(side_effect=[OSError("manifest failed"), None])
+    folders = FolderSyncService(SimpleNamespace(cache_dir=tmp_path), Mock(), publish)
+    folders._rebuild = Mock(side_effect=[{"renamed": 1}, {}])
+    watch = FolderWatch(tmp_path, folders.rebuild)
+    watch._running = True
+    watch._run_job()
+    assert folders._manifest_pending
+    watch._debounce_timer.fire()
+    watch._wake.clear()
+    watch._run_job()
+    assert publish.call_count == 2
+    assert not folders._manifest_pending
+    watch.stop()
+
+
+def test_failed_job_backoff_is_capped_and_warning_is_not_repeated(
+    tmp_path, monkeypatch, caplog
+):
+    # 永久错误不会忙循环刷 warning，重试延时始终封顶 60 秒。
+    monkeypatch.setattr("ohmymeme.app.folder_watch.threading.Timer", _ManualTimer)
+    watch = FolderWatch(tmp_path, Mock(side_effect=OSError("offline")))
+    watch._running = True
+    intervals = []
+    for _ in range(10):
+        watch._run_job()
+        timer = watch._debounce_timer
+        intervals.append(timer.interval)
+        timer.fire()
+        watch._wake.clear()
+    assert intervals == sorted(intervals)
+    assert intervals[-1] == 60
+    assert (
+        sum(
+            "目录监控任务失败" in record.message and record.levelname == "WARNING"
+            for record in caplog.records
+        )
+        == 1
+    )
+    watch.stop()
+
+
+def test_stop_cancels_retry_and_late_failure_does_not_reschedule(tmp_path, monkeypatch):
+    # stop 取消重试 timer；job 中途 stop 后的异常也不能重新调度。
+    monkeypatch.setattr("ohmymeme.app.folder_watch.threading.Timer", _ManualTimer)
+    job = Mock(side_effect=OSError("offline"))
+    watch = FolderWatch(tmp_path, job)
+    watch._running = True
+    watch._run_job()
+    timer = watch._debounce_timer
+    watch.stop()
+    assert timer.cancelled
+    timer.fire()
+    watch._run_job()
+    assert job.call_count == 1
+    assert watch._debounce_timer is None
+
+    def stopped_job():
+        # 模拟 job 停止自身后才冒出异常。
+        watch.stop()
+        raise OSError("late failure")
+
+    watch._job = stopped_job
+    watch._stopping = False
+    watch._running = True
+    watch._wake.clear()
+    watch._run_job()
+    assert watch._debounce_timer is None
+
+
+def test_webui_watch_failure_propagates_for_retry():
+    # WebUI 不吞掉管线异常，交给 FolderWatch 统一节流与重试。
+    from ohmymeme.presentation.desktop.window_manager import WebUI
+
+    webui = object.__new__(WebUI)
+    webui._container = SimpleNamespace(
+        folders=SimpleNamespace(scan_and_rebuild=Mock(side_effect=OSError("publish")))
+    )
+    with pytest.raises(OSError, match="publish"):
+        webui._folder_watch_job()
 
 
 class _FakeWatcher:
@@ -158,8 +293,17 @@ def test_rescan_cache_triggers_folder_rebuild():
 
     calls = []
     webui = object.__new__(WebUI)
-    webui.scan_cache = lambda: calls.append("scan")
-    webui._rebuild_folder_grouping = lambda: calls.append("rebuild") or {}
+    webui._scan_cache_root = lambda root: calls.append("scan") or 0
+
+    def pipeline(scan):
+        # 假管线仍按固定根扫描后重建。
+        added = scan(None)
+        calls.append("rebuild")
+        return added, {}
+
+    webui._container = SimpleNamespace(
+        folders=SimpleNamespace(scan_and_rebuild=pipeline)
+    )
 
     # When: 调用重扫
     result = WebUI.rescan_cache(webui)
@@ -186,8 +330,10 @@ def test_folder_watch_job_refreshes_when_only_new_files_added():
     webui = object.__new__(WebUI)
     adapter = _FakeAdapter()
     webui._pywebview = adapter
-    webui.scan_cache = lambda: 2
-    webui._rebuild_folder_grouping = lambda: {}
+    webui._scan_cache_root = Mock()
+    webui._container = SimpleNamespace(
+        folders=SimpleNamespace(scan_and_rebuild=Mock(return_value=(2, {})))
+    )
 
     # When: 监控任务执行一次
     WebUI._folder_watch_job(webui)
@@ -203,8 +349,10 @@ def test_folder_watch_job_skips_refresh_without_changes():
     webui = object.__new__(WebUI)
     adapter = _FakeAdapter()
     webui._pywebview = adapter
-    webui.scan_cache = lambda: 0
-    webui._rebuild_folder_grouping = lambda: {}
+    webui._scan_cache_root = Mock()
+    webui._container = SimpleNamespace(
+        folders=SimpleNamespace(scan_and_rebuild=Mock(return_value=(0, {})))
+    )
 
     # When: 监控任务执行一次
     WebUI._folder_watch_job(webui)

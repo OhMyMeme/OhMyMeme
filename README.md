@@ -4,6 +4,8 @@
 
 插件解耦与架构改造的范围、阶段状态及验证边界见 [执行记录](docs/plugin-decoupling-implementation.md)。
 
+本文描述当前源码及本轮工作树实现，不等于发布验收：真实冻结产物启动、真实 GitHub 仓库导入及真实设备 LAN 联调仍须另有证据。历史 staging、许可证矩阵和旧计划中的通过记录不能替代这些验收。
+
 ### **QQ交流群：891636253**
 
 ![picture](https://raw.githubusercontent.com/OhMyMeme/OhMyMeme/refs/heads/dev/resource/picture.gif)
@@ -32,14 +34,14 @@
 - **本地缓存** — 缩略图+原图双层缓存，离线可用
 - **缓存扫描** — 启动时自动扫描缓存目录（含各分组子目录），已有文件无需重复导入；按相对路径 + SHA-256 双重去重
 - **导入限制** — 拒绝接收超过 2K 分辨率（最长边 2560px）或超过 20MB 的表情，跳过并提示
-- **自定义存储位置** — 设置页可更换表情包图片存放目录，切换时可选自动迁移现有文件（保留分组目录结构）；跨卷迁移会校验副本哈希，并在启动时恢复未完成的变更
+- **自定义存储位置** — 设置页可更换表情包图片存放目录，切换时可选迁移原图与合法空目录；先停止并排空目录监控，再发布共享资产路径的新根，跨卷复制校验哈希。未完成变更按持久阶段在启动时恢复，不承诺任意失败均自动前滚
 - **同步进度条** — 上传/下载实时显示进度、速度、当前文件，支持后台运行
 - **本地备份与恢复** — 设置页一键导出全量备份 ZIP（原图 + 数据库，标签/收藏/分组/排序随库保留，不压缩省时间），备份内按相对路径保留分组目录结构，可选备份目录与备份列表管理；新设备空库一键恢复（兼容旧版扁平备份包），仅 PC 间迁移
 - **远程同步** — FTP / S3 / R2 / WebDAV 多端同步
 - **局域网互联** — 与同一局域网内的手机版 OhMyMeme 配对，互相同步表情包与配置（UDP 发现 + 密钥握手 + AES-GCM 加密会话）
 - **手机导入** — ADB 一键从 Android 手机拉取 QQ 表情包缓存并打包 ZIP（自动识别主存储与外置 TF 卡路径）
 - **电脑版 QQ 提取** — 从 PC 版 QQ（QQNT）本地缓存批量提取收藏表情（可复用模块，见下）
-- **Telegram 表情导入** — 从 Telegram Desktop 本地缓存解密提取表情包（WebP 直取、WebM 无损转 WebP 且保留透明通道，自动跳过动态表情的静态重复版），支持手动指定 tdata 目录并记忆
+- **Telegram 表情导入** — 从 Telegram Desktop 本地缓存解密提取表情包（WebP 直取、WebM 有损 q80 转 WebP 且保留透明通道，自动跳过动态表情的静态重复版），支持手动指定 tdata 目录并记忆
 - **微信表情导入** — 从微信电脑版缓存提取收藏表情（Windows，需微信正在运行）：C++ 辅助二进制提取进程内存密钥 → AES-CBC 解密表情数据库 → CDN 下载并校验 MD5；支持多账号选择，二进制发布时校验 SHA-256 防篡改（发布版内置真实哈希，未配置时默认拒绝执行）
 - **危险操作** — 设置页一键清空本地或云端全部数据（需双重确认）
 - **无边框窗口** — 自定义标题栏，鼠标拖拽移动
@@ -66,12 +68,15 @@
 - 宿主拥有 SQLite、缓存、manifest、Config、UI、原生能力与 LAN 安全边界；这包括数据库写入、缩略图/缓存、manifest 提交、WebView/Bridge、剪贴板/拖拽/窗口，以及 LAN 认证、审批、加密和命令白名单。
 - 插件仅接收窄配置、限域密钥和 operation 临时目录，不接收持久 Config、缓存或存储路径。Telegram passcode、抖音 Cookie 和同步凭据仅在本次 operation 内可用，输出先由宿主脱敏后再交给 UI。
 - OperationCoordinator 管理 provider 的启动、取消和资源回收；宿主创建 operation、注册线程/进程/socket，并在 drain 后清理临时目录，插件只通过窄端口提交结果或执行网络/导入职责。
-- `scripts/plugin_packaging.py` 校验官方包的 source/frozen staging 一致性，并提供 `--pack-zips`（生成 `OhMyMeme-plugin-<id>-v<version>.zip` 发布附件）与 `--install-dev`（按真实安装事务装入指定 data_dir），同时门禁仓库内 `plugins/<id>/plugin.json` 与 canonical 清单一致。source/frozen staging 一致性只覆盖源码、入口元数据与 staging，不等同于对最终冻结可执行文件的实际构建验证；可核查的范围以打包与许可证证据报告为准。
+- `scripts/plugin_packaging.py` 提供源码/元数据检查、`--pack-zips`（生成 `OhMyMeme-plugin-<id>-v<version>.zip`）与 `--install-dev`（按真实安装事务装入指定 data_dir），并保留显式 staging 输入的 source/frozen parity 检查。旧 `fixtures/plugin-parity/frozen-staging` 是历史证据，不是当前冻结产物；依赖它的报告须按现行分发重新生成，不能据此声称真实冻结运行通过。
 - 九个 provider 的 parity 基线只允许 ids、timestamps、temporary paths、thread ordering 差异；`scripts/plugin_docs_check.py` 读取 Todo1 inventory、canonical manifest 和三份架构文档，防止文档脱离当前入口和边界；`fixtures/plugin-parity/docs-invalid/` 与 `fixtures/plugin-parity/docs-conflicting-nonfeatures/` 分别覆盖缺失事实和矛盾非功能声明。
-- 许可证、来源和发布范围见 `docs/plugin-license-matrix.json`、`NOTICE`、`LICENSES/` 与 `THIRD-PARTY-NOTICES/`。外部下载的微信 helper 及其 CMake/OpenSSL 输入不随制品交付；本地 helper 源码映射不构成外部 helper EXE 的来源到二进制可复现性证明。
+- 许可证、来源和历史发布范围见 `docs/plugin-license-matrix.json`、`NOTICE`、`LICENSES/` 与 `THIRD-PARTY-NOTICES/`；材料及现有校验脚本均保留。旧 Todo14 生成链依赖当前缺失的 `.omo/evidence/pluginized-recomposition-parity/` 输入，现行宿主基础依赖与独立插件 ZIP 的范围和哈希需再生成，现存矩阵不是当前发布批准。外部下载的微信 helper 及其 CMake/OpenSSL 输入不随制品交付；本地 helper 源码映射不构成外部 helper EXE 的来源到二进制可复现性证明。
 - 这是固定官方包的重组边界，不提供 marketplace 或不受信任插件沙箱。
 - 官方插件不随安装包（冻结产物与各平台安装包）分发、也不随应用启动自动加载：首次使用在设置「插件」中从 GitHub 仓库导入（推荐，默认匹配当前版本 tag，失败回落 HEAD，直连失败经 GitHub 镜像重试）或选择官方插件 ZIP 导入，安装后仍由独立 worker 进程运行；未导入时对应导入/同步/LAN 入口隐藏或返回原有失败哨兵。旧版本平铺种子的 `bundled` 副本会在启动时清理，需重新导入。
 - 第三方插件仅支持本地 ZIP 安装、卸载与重启生效的启用管理；也不接收动态 Bridge、任意 HTML/JS 注入或任意执行能力。UI 仅限声明式 UI 注入白名单（`ui.json`）与插件详情页沙箱 iframe。
+- 插件目录查询 `/api/plugins` 无启动副作用。`enabled`/`configured_enabled` 表示保存的启用意图，`effective_enabled` 是本进程启动时生效的状态，差异由 `pending_restart` 提示；只有已安装、依赖/兼容满足且本进程有效启用时 `can_use` 才为真，不代表 worker 已启动。两窗口共用 `frontend/shared/plugin-state.ts` 的实现、各自持有状态；初始或请求失败不放行业务入口，有失败重试，安装/卸载/重载/回退及保存后同窗刷新，跨窗通过可见/聚焦重取而非轮询。管理页仍列出全部可安装官方项及不可用原因。
+- 导入行（含第三方注入）、LAN 区及其状态/IP 查询、同步后端选项均按 `can_use` 门控；旧同步类型不可用时保留配置但隐藏可操作表单/按钮，无可用同步插件时隐藏自动同步选项。主窗口远端菜单与启动 `run_auto_sync` 还要求所选 `sync_type` 对应后端可用。
+- 当前是**宿主供应共享基础依赖的过渡方案**：`requirements.txt`、构建脚本和插件 `runtime_modules` 显式声明/检查 boto3、botocore、cryptography、curl_cffi 等；插件代码独立交付不等于依赖已完全从宿主剥离。冻结构建仍排除 `gmssl`，抖音插件会报告依赖缺失，不应承诺冻结版导入可用。
 
 `plugins/source.qqnt` 是实际 QQNT 算法包，入口为 `ohmymeme_plugin_qqnt:create_plugin`（`ohmymeme.plugins.v1`）。实例通过 operation 临时目录和 `ImportSink` 工作；昵称缓存、用户输出路径、外部导出覆盖校验、线程和数据库生命周期均属于宿主。旧 `ohmymeme.integrations.imports.qqnt` 保留兼容接口。完整九包源码、仓库 `plugin.json` 与发布 ZIP 由 `scripts/plugin_packaging.py` 统一校验。
 
@@ -142,17 +147,21 @@ mise run build-frontend   # 依次构建两个窗口 → src/webui/dist/{ohmymem
 
 ### 同步与 LAN 实现包
 
-`plugins/sync.ftp`、`plugins/sync.s3`、`plugins/sync.r2`、`plugins/sync.webdav` 分别持有真实 FTP/FTPS、S3/OSS、R2 和 WebDAV 网络实现。四包的 `ohmymeme.plugins.v1` 入口分别为 `sync.ftp = ohmymeme_plugin_sync_ftp:create_plugin`、`sync.s3 = ohmymeme_plugin_sync_s3:create_plugin`、`sync.r2 = ohmymeme_plugin_sync_r2:create_plugin`、`sync.webdav = ohmymeme_plugin_sync_webdav:create_plugin`。宿主 `RemoteBackendPort` 适配器接收旧配置，验证后只投递不可变配置 record 与操作限域的密钥读取器；每个线程/连接有独立实例，关闭后撤销密钥并清理临时文件。上传和下载通过宿主临时投影，插件不接收持久缓存路径。R2 仅依赖 S3 包的纯网络代码，不通过 S3 provider 选路，禁用 S3 不会改选或替代 R2。
+`plugins/sync.ftp`、`plugins/sync.s3`、`plugins/sync.r2`、`plugins/sync.webdav` 分别持有真实 FTP/FTPS、S3/OSS、R2 和 WebDAV 网络实现。四包的 `ohmymeme.plugins.v1` 入口分别为 `sync.ftp = ohmymeme_plugin_sync_ftp:create_plugin`、`sync.s3 = ohmymeme_plugin_sync_s3:create_plugin`、`sync.r2 = ohmymeme_plugin_sync_r2:create_plugin`、`sync.webdav = ohmymeme_plugin_sync_webdav:create_plugin`。宿主 `RemoteBackendPort` 适配器接收旧配置，验证后只投递不可变配置 record 与操作限域的密钥读取器；每个线程/连接有独立实例，关闭后撤销密钥并清理临时文件。上传和下载通过宿主临时投影，插件不接收持久缓存路径。R2 包已持有自己的网络实现，不再跨包 import S3 插件；仍使用宿主提供的 boto3/botocore，不通过 S3 provider 选路。
 
 `plugins/transport.lan` 的入口为 `transport.lan = ohmymeme_plugin_lan:create_plugin`，只负责 socket 字节 I/O、UDP 发现与多接口源地址选择。宿主保留 LAN v1 帧限额/解析、HMAC/PBKDF2/AES-GCM、重放策略、设备审批、命令白名单、文件校验和持久化。listeners、sessions 和等待任务先注册到 `OperationCoordinator`；关闭 socket 会唤醒阻塞读，挂起会话在 deadline 报告中保持可见，真正退出前不会释放宿主状态 lease。启停不持久化，默认不分享密钥。
 
-`Container.sync`、`Container.lan` 与旧模块入口实际经 registry 选择这些包；缺失、禁用、描述符/入口不兼容均拒绝，固定 Bridge/UI 不变。配置错误（包括 bool 冒充 int）在加载 provider 或访问网络前报告具体字段；不再把无效超时/寻址配置悄悄转换为默认值。`docs/plugin-{sync,lan}-config-matrix.json` 与 `scripts/plugin_{sync,lan}.py` 用真实包和声明的回环 fixture 校验此边界。九包可用 `mise exec -- python scripts/plugin_packaging.py --install-editable-official` 配合九个包路径离线安装到当前环境；`--source` 会实际导入源码和 frozen staging 的工厂，比较模块哈希、入口元数据和 manifest 原始字节，不访问网络。
+`Container.sync`、`Container.lan` 经运行时加载已安装包，`PluginCatalog` 统一判断可用资格；缺失、禁用、描述符/入口不兼容均拒绝，固定 Bridge/UI 不变。配置错误（包括 bool 冒充 int）在加载 provider 或访问网络前报告具体字段；不再把无效超时/寻址配置悄悄转换为默认值。`docs/plugin-{sync,lan}-config-matrix.json` 与 `scripts/plugin_{sync,lan}.py` 是离线/回环 fixture 的证据入口，不是本轮真实服务或设备验收。editable 安装仅供显式开发/旧测试，不是用户 ZIP 安装的前提；`--source` 需显式提供 staging 等输入，其工厂探针不等于冻结可执行文件运行。
+
+`Container.build_manifest`/写入回调使用本实例可重入锁，并显式传入 DB 与资产路径；`core/manifest_format.py` 是唯一格式/解析实现，`app/manifest_service.py` 仅兼容导出。`SyncService` 持有实例进度和进度锁，旧模块级变量只供兼容入口。生产 pull 由 `PullCommitService` 管理文件替换与 journal v2，`MemeDB.apply_remote_pull_metadata` 单事务提交文件目录、元数据、排序和唯一分组；恢复对照完整提交期望而非仅凭同名行，旧 v1 模糊提交窗口会保留日志并报错，需人工核验。该内部 journal 升级不改变 manifest v4、当前 DB 身份或 LAN v1 协议。
 
 ### 固定插件兼容边界
 
 设置页通过只读 `/api/plugin-ui` 消费 `src/webui/plugin-ui.json` 的九个固定宿主 UI 投影。`api/ui_contributions.py` 逐字段严格校验既有 label/icon/screen/handler、action 参数 schema 与进度映射，设置窗口先整体校验该投影且设置加载成功后才挂载外壳并绑定原来源行和同步面板；SVG、布局、取消/结果和 Bridge 公开签名不变。UI 数据由 `scripts/plugin_ui_dispatch.py --write-host --actions docs/plugin-action-matrix.json` 从 Todo6 固定矩阵生成，再运行 `mise exec -- npm run build:settings` 构建设置窗口产物；`--check` 核对矩阵、schema、fixture、宿主 JSON 产物与现用 Vue 消费接线，不证明冻结制品或浏览器运行结果。固定投影之外，插件 UI 仅经声明式 UI 注入白名单（`ui.json`：导入区行、详情面板，字段类型受白名单约束）与详情页沙箱 iframe（显式加载、严格 CSP、postMessage 动作 allowlist）接入；不加载任意插件 HTML 到宿主 DOM，不支持额外字段、动态 Bridge/DOM 注入；UI 记录不进入 Config，手机版 QQ/ADB 仍在边界外。
 
-桌面 Bridge 的四个导入入口（QQNT、Telegram、抖音、微信）经宿主 `HostDispatcher`、`PluginRegistry` 与 `HostActionAdapter` 调度，保留原方法、参数默认值、成功/取消对象及进度字段。当前内置适配器继续调用已有实现；显式缺失、禁用或不兼容的 provider 仅返回该方法的旧失败哨兵，不改用其他 provider。同步与 LAN 保持宿主固定动作映射，手机版 QQ/ADB 不参与插件分派。
+插件目录、安装/卸载/重载/回退、GitHub 和 UI 路由的实现位于 `presentation/desktop/routes/plugins.py`，由 `window_manager.py::build_bottle_app` 注册；窗口模块不再保留第二份内联插件路由。
+
+桌面 Bridge 的四个导入入口（QQNT、Telegram、抖音、微信）经固定 dispatcher 与 `app/runtime_imports.py` 进入 worker RPC，保留原方法、参数默认值、成功/取消对象及进度字段。宿主保留 sink、昵称缓存、外部导出和资源协调，不直接 import 已安装插件执行算法；显式缺失、禁用或不兼容仅返回该方法的失败哨兵，不改用其他 provider。同步与 LAN 保持宿主固定动作映射，手机版 QQ/ADB 不参与插件分派。
 
 `docs/plugin-abi-matrix.json` 与 `docs/plugin-action-matrix.json` 固定现有契约及调用方，可用 `mise exec -- python scripts/plugin_abi_matrix.py --check --abi docs/plugin-abi-matrix.json --actions docs/plugin-action-matrix.json --report <报告路径>` 离线核对。适配器属于宿主，不作为插件上下文传递；官方插件在独立 worker 进程中运行，只接收对应操作参数和窄端口，不接收完整 Config、WebUI、数据库或宿主持久目录。此边界不支持任意命令、动态 Bridge 方法、任意脚本贡献或市场；不受信任代码沙箱不提供，插件详情页 iframe 仅为受限沙箱。
 
@@ -235,7 +244,7 @@ python -m ohmymeme
 | **下载完毕提示** | 下载完成后弹窗告知结果 |
 | **从手机导入** | 通过 ADB 从 Android 手机拉取 QQ 表情包缓存并打包为 ZIP（设置页「导入」列表项，点击即开始） |
 | **从电脑导入** | 从 PC 版 QQ（QQNT）本地缓存提取收藏表情（向导式：环境检查/选账号/输出位置/进度汇总） |
-| **Telegram 导入** | 从 Telegram Desktop 本地缓存解密提取表情包（WebP/WebM，WebM 需 ffmpeg 无损转 WebP 且保留透明通道，自动跳过与动态表情重复的静态版；未自动检测到目录时可手动指定 tdata 并记忆） |
+| **Telegram 导入** | 从 Telegram Desktop 本地缓存解密提取表情包（WebP/WebM，WebM 需 ffmpeg 有损 q80 转 WebP 且保留透明通道，自动跳过与动态表情重复的静态版；未自动检测到目录时可手动指定 tdata 并记忆） |
 | **抖音导入** | 通过抖音网页版 API 下载自定义表情包（需粘贴登录 Cookie，WebP 原格式保存） |
 | **微信导入** | 从微信电脑版缓存提取收藏表情（Windows，需微信运行）：辅助二进制提取密钥 → 解密数据库 → CDN 下载校验；支持多账号选择；发布版含二进制 SHA-256 防篡改（未配置真实哈希时拒绝执行） |
 | **危险操作** | 一键清空本地/云端全部表情包（需输入 confirm 双重确认） |
@@ -349,6 +358,8 @@ python scripts/build.py --linux --installer-only --package appimage
 
 输出目录: `dist/`。冻结包内的运行时资源固定位于 `ohmymeme/webui`、`ohmymeme/resources`、`ohmymeme/adb-help.txt`、`ohmymeme/config/offsets.json` 和 `ohmymeme/config/plugin-manifest.json`。
 
+插件 ZIP 发布渠道须区分：`.github/workflows/build.yml` 生成 ZIP 并上传 **Actions artifact**，没有自动附加到正式 Release 的步骤；`.github/workflows/nightly.yml` 则收集插件 ZIP 并上传到 `nightly` prerelease 附件。正式 Release 如需 ZIP 附件，仍须另行上传或补发布流程，不能把 artifact 等同于 Release 附件。
+
 ## 外部兼容契约
 
 以下内容属于升级与互操作契约，目录整理不得改变：用户数据仍位于 `%APPDATA%/OhMyMeme/config.json` 与 `%LOCALAPPDATA%/OhMyMeme/`，数据库、缓存、缩略图和 `meme-index.json` 的含义不变；远程同步仍使用 `{root}/memes/` 与 `{root}/meme-index.json`（远端保持扁平 `memes/`，不改为远端目录树），manifest 升级为 version 4：在原有文件名关联的分组格式上，每个表情新增 `dir`（相对 `cache_dir` 的目录，根为 `""`），下载时按目录落回本地分组子目录、同名冲突只取层级最深的分组；**旧客户端无法读取 version 4（会拒绝整份 manifest 并报解析失败），此为已知的破坏性变更，当前直接写 v4、暂不发版过渡**；局域网仍使用 UDP 发现、TCP 明文握手和 AES-GCM 数据帧，默认不传输密钥配置；更新器仍只选择稳定版 release，并保留既有安装包文件名、平台架构和升级入口。目录名称变化只影响源码和冻结包内部位置，不改变这些用户数据、协议、URL、manifest 或升级合同。
@@ -405,7 +416,7 @@ CI 会自动运行上述统一质量门禁。
 ## 实现要点
 
 ### 启动时序
-启动分两阶段：首先 `get_init_data()` 秒开渲染数据库数据，随后执行 `rescan_cache()` → `run_auto_sync()` → `check_update()`。**动画开启时动画播放期间即并行加载**（动画天然覆盖桥接稳定时间，无 300ms 延时）；**动画关闭时降级 300ms 延时**（桥接稳定需要）。**先 rescan 再 sync**（文件与 DB 一致后再对比远端）。
+启动先由 `get_init_data()` 渲染数据库数据，后台执行 `rescan_cache()`，再读取插件状态和选定同步类型，仅后端 `can_use` 时调用 `run_auto_sync()`；更新检测与后台工作并行，不依赖同步成功。**动画开启时动画播放期间即并行加载**；**动画关闭时降级 300ms 延时**。**先 rescan 再 sync**（文件与 DB 一致后再对比远端）。
 
 ### 缓存去重
 扫描缓存目录（含分组子目录）时**双重去重**：按相对路径 + 文件名查 DB 防止每次启动重复注册（不同分组下的同名文件互不顶掉），按 SHA-256 哈希查 DB 防止同图不同名重复。导入（拖入/对话框）同样有哈希去重。
@@ -420,10 +431,10 @@ Windows 上 GIF 复制同时写入三个剪贴板格式：`CF_DIB`（首帧 BMP�
 加密优先使用 `cryptography.fernet.Fernet`，不可用时降级为 `hashlib.pbkdf2_hmac` + XOR + base64。**不能移除 XOR 降级**，否则无 `cryptography` 时系统崩溃。
 
 ### Sync 集合合并
-`pull` 时远端分组以**并集**方式合并到本地已有分组（不清除本地成员）。远端 manifest 中的 `collections` 用文件名关联（非 ID），跨设备稳定；v4 下按每个表情的 `dir` 落盘，同名只归层级最深的分组。
+远端 manifest 中的 `collections` 用文件名关联（非 ID）；v4 下按每个表情的 `dir` 落盘。生产 pull 的元数据事务更新本次表情的唯一目录归属与顺序，不清空无关本地表情/分组；旧 `_apply_remote_collections` 并集合并辅助入口仍供兼容/LAN 调用，不能用它代称整个生产 pull 提交链。
 
 ### Manifest 自动清理
-构建 `meme-index.json` 时，若某**手工**分组无成员则自动删除该分组并跳过写入，防止空分组累积到远端；**目录派生分组（对应磁盘目录）即使为空也保留**，避免用户的空目录被同步逻辑删掉。
+构建 `meme-index.json` 时，空叶子手工分组在发布成功后从 DB 删除；空派生分组不从 DB 删除，但无成员也无子项时仍跳过序列化。因此本地存储迁移保留空目录，不代表空目录已随远端 manifest 同步。
 
 ### 整理模式反馈
 整理模式（标题栏单开关）同时承担点选、框选与拖拽换位：单击/回车勾选、当前挂载真卡的空白框选、已加载卡片拖拽调整顺序、点击不复制；底部悬浮工具栏提供全选（按当前筛选全量选择）/ 取消选择 / 批量删除与退出。`canReorder()` 仅在未搜索、未按标签筛选，当前为全部/未分类/普通分组（含子分组），且已开启整理模式时允许排序。虚拟网格卡片保持等宽等高，行距由卡高和 10px 间隙确定；框选限当前挂载已加载区域，滚动取消；拖拽通过边缘自动滚动到新挂载真卡，提交扩展连续窗口的完整顺序。选择 id 不随缓存淘汰丢失；长拖期间受保护缓存可临时超过常规 2000 项，结束后回收。此时普通表情卡最终为 `scale(0.95)`，带 3px `var(--gray-7)` 描边和 3px 偏移，并以独立 `rotate` 属性作轻微快速晃动；正在拖拽、FLIP 让位、列表加载入场和文件夹卡均不晃动，系统减少动态效果偏好会禁用该动画。独立拖动预览使用最终 `translate(...) scale(0.90)`，真实槽位保持等尺寸占位，保留现有透明度、阴影和 FLIP 效果，变换不得叠加。开启工具栏整理开关时沿用现有入场反馈；仅明确关闭该开关时保留当前卡片，以动画退场。搜索、标签筛选、切换分组或进入虚拟分组导致的资格变化均按普通刷新处理，不播放退场动画。不支持跨视口连续框选、修饰键选择语义或键盘拖拽；已有 Enter/Space 勾选与全选按钮可作为键盘替代。部分已加载表情的排序采用位置保持的置换语义：只交换传入表情原先占用的槽位，未传入项的位置不变；后端以单事务规范化整个全局或分组作用域的排序编号。
@@ -445,4 +456,6 @@ Windows 上 GIF 复制同时写入三个剪贴板格式：`CF_DIB`（首帧 BMP�
 
 GPL-3.0
 
-`docs/plugin-license-matrix.json` 记录宿主、九个官方分发、QQNT/ABogus 来源、本地微信 helper 源码映射、14 个 Python 分发及发布范围。`scripts/build_notice_bundle.py --write --report <报告路径>` 会在当前官方 staging 已通过校验后重建 notice bundle，并材料化矩阵中的源码/frozen 哈希；`hash_policy` 明确源码、文档、pyproject 和 staging 元数据使用 UTF-8/LF 规范化，而许可、NOTICE、RECORD 和二进制继续逐字节哈希。canonical `plugin-manifest.json` 保持精确 LF 原始字节校验。其 `license-evidence.json` 绑定实际 METADATA、完整许可/NOTICE/署名、RECORD/WHEEL/SBOM、PyPI 轮子摘要和 SHA-256。legacy `License` 元数据保留原样，只有基于完整文本的 `evidence_expression` 用于发布记录。根 `NOTICE` 是人可读索引，`LICENSES/wechat-keyfinder-local-source.json` 仅把根 GPL 和本地 `0.6.3` tag 映射到 C++ 源码，不声称外部 helper 二进制绑定。`scripts/plugin_license_matrix.py --check --schema schemas/plugin/license-matrix.schema.json --matrix docs/plugin-license-matrix.json --report <报告路径>` 不加载 provider 或运行构建；缺失/变更 bundle、RECORD 映射、轮子摘要、未知分发、NOASSERTION 的已交付运行时或错误外部范围均返回 `REJECTED`。冻结构建携带 `ohmymeme/LICENSE`、`NOTICE`、`LICENSES/` 与 `THIRD-PARTY-NOTICES/`；`curl_cffi` 是有完整分发级证据的已交付轮子，`gmssl` 因无完整许可证正文被排除，抖音 provider 因此保留原有 `provider_unavailable` 哨兵。运行时下载的微信 helper 及其 CMake/OpenSSL 输入不随制品交付；helper 二进制需另有来源-二进制证明后才能作为发布内容。
+`docs/plugin-license-matrix.json`、`NOTICE`、`LICENSES/` 和 `THIRD-PARTY-NOTICES/` 保留既有许可证、署名、来源与分发级记录；它们不因插件拆包而失效或可随意删除，但源码/依赖变化后不能沿用旧哈希作为新发布批准。`scripts/build_notice_bundle.py` 与 `scripts/plugin_license_matrix.py` 仍保留，旧生成链依赖缺失的 `.omo` Todo14 研究/环境证据与历史 frozen staging，需恢复可审计输入并重界定“宿主制品 + 独立插件 ZIP”范围后再生成校验；本轮文档同步未执行这些工具。
+
+现有 `hash_policy` 保留源码/文档/pyproject/staging 元数据的 UTF-8/LF 规范化与许可、NOTICE、RECORD、二进制的逐字节边界，canonical `plugin-manifest.json` 仍按精确 LF 原始字节校验。不得把 legacy `License` 元数据伪造成 PEP 639 证明，也不得把历史 wheel RECORD/WHEEL/SBOM 记录表述为当前冻结运行或上游 link-map 证明。构建脚本仍要求携带 `ohmymeme/LICENSE`、`NOTICE`、`LICENSES/` 与 `THIRD-PARTY-NOTICES/`，仍排除缺少完整许可证正文的 `gmssl`。本地微信 helper 源码映射不是外部下载 EXE 的来源-二进制证明，helper 及其 CMake/OpenSSL 输入不随制品交付。

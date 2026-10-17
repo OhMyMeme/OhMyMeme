@@ -5,7 +5,13 @@ import os
 import sqlite3
 from pathlib import Path
 
-from ohmymeme.core.assets import is_safe_dir, is_safe_filename, locate_in, resolve_in
+from ohmymeme.core.assets import (
+    AssetPaths,
+    is_safe_dir,
+    is_safe_filename,
+    locate_in,
+    resolve_in,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -241,8 +247,14 @@ class FolderMover:
     """把分组操作映射为 cache_dir 内的文件与目录移动。"""
 
     def __init__(self, cache_dir, db) -> None:
-        self._cache_dir = Path(cache_dir)
+        self._assets = cache_dir if isinstance(cache_dir, AssetPaths) else None
+        self._root = None if self._assets is not None else Path(cache_dir)
         self._db = db
+
+    @property
+    def _cache_dir(self):
+        # 应用实例共享 assets；独立调用仍支持显式固定根。
+        return self._assets.cache_dir if self._assets is not None else self._root
 
     def collection_rel_path(self, collection_id) -> str:
         return collection_rel_path(self._db, collection_id)

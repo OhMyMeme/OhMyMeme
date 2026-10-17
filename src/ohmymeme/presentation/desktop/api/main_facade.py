@@ -3,6 +3,7 @@
 from ohmymeme.core.schemas.bridge import MAIN_BRIDGE_CONTRACT
 
 from .facade_base import FacadeBase
+from .legacy import _LegacyJsApi
 
 
 class MainBridgeFacade(FacadeBase):
@@ -11,8 +12,7 @@ class MainBridgeFacade(FacadeBase):
     _surface = "main"
 
     def __init__(self, webui, catalog, settings) -> None:
-        from ..window_manager import _LegacyJsApi
-
+        # 直接绑定 API 实现，不经窗口模块回指。
         self._legacy = _LegacyJsApi(webui, catalog, settings)
         self._contract = MAIN_BRIDGE_CONTRACT
         self._webui = webui
@@ -23,10 +23,9 @@ class MainBridgeFacade(FacadeBase):
         self._find_meme_file = self._legacy._find_meme_file
 
     def _ensure_legacy(self):
+        # 兼容测试及旧调用方绕过构造函数的实例。
         if hasattr(self, "_legacy"):
             return
-        from ..window_manager import _LegacyJsApi
-
         legacy = _LegacyJsApi.__new__(_LegacyJsApi)
         legacy.__dict__.update(self.__dict__)
         self._legacy = legacy

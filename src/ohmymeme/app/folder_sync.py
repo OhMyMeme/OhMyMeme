@@ -4,10 +4,12 @@ import logging
 import os
 import sqlite3
 from collections.abc import Callable
+from contextlib import nullcontext
 from pathlib import Path
 
 from ohmymeme.core.assets import is_safe_dir
 from ohmymeme.core.database import MemeDB
+from ohmymeme.core.imports import ImageImportService, ImportPath
 
 from .folder_moves import (
     collection_rel_path,
@@ -275,22 +277,153 @@ class FolderSyncService:
         config,
         db: MemeDB,
         rebuild_manifest: Callable[[], object] | None = None,
+        assets=None,
+        mutation_coordinator=None,
+        import_service_factory=None,
+        decode_stego=None,
     ) -> None:
         self._config = config
         self._db = db
         self._rebuild_manifest = rebuild_manifest
+        self._assets = assets
+        self._mutation_coordinator = mutation_coordinator
+        self._import_service_factory = import_service_factory
+        self._stego_decoder = decode_stego
+        self._manifest_pending = False
 
     def rebuild(self) -> dict:
         """执行一次目录同步管线，返回只含非零项的变更汇总"""
-        cache_dir = self._config.cache_dir
+        return self._run_pipeline(None)[1]
+
+    def scan_and_rebuild(self, scan=None):
+        # 兼容显式扫描回调；生产路径由本服务持有扫描实现。
+        return self._run_pipeline(scan if scan is not None else self.scan_root)
+
+    def _run_pipeline(self, scan):
+        # admission 后固定根，扫描与收敛共用一次非重入 mutation。
+        admission = (
+            self._mutation_coordinator.mutation("library.folder.scan")
+            if self._mutation_coordinator is not None
+            else nullcontext(None)
+        )
+        with admission as lease:
+            cache_dir = (
+                self._assets.cache_dir
+                if self._assets is not None
+                else self._config.cache_dir
+            )
+            changed = False
+            try:
+                added = scan(cache_dir) if scan is not None else 0
+                self._manifest_pending |= bool(added)
+                try:
+                    summary = self._rebuild(cache_dir)
+                except Exception:
+                    self._manifest_pending = True
+                    raise
+                self._manifest_pending |= self._has_changes(summary)
+                changed = self._manifest_pending
+                if self._manifest_pending and self._rebuild_manifest is not None:
+                    self._rebuild_manifest()
+                    self._manifest_pending = False
+                    if not added and not summary:
+                        summary = {"manifest_published": 1}
+                return added, summary
+            finally:
+                if lease is not None and (changed or self._manifest_pending):
+                    lease.commit()
+
+    def _has_changes(self, summary):
+        # 跳过/失败计数不是持久变更，不因此反复发布。
+        return any(
+            summary.get(key, 0)
+            for key in (
+                "renamed",
+                "moved",
+                "removed",
+                "created",
+                "updated",
+                "aligned",
+                "members",
+            )
+        )
+
+    def relative_cache_dir(self, root, cache_dir):
+        # 缓存根内返回 POSIX 相对目录；根外或不可访问目录返回 None。
+        return _relative_dir(root, Path(cache_dir))
+
+    def _decode_stego(self, data):
+        # 保持旧扫描入口的容错解码；仅把还原后的字节交给导入服务。
+        try:
+            return self._stego_decoder(data)
+        except Exception as error:
+            logger.warning("缓存扫描隐写解码失败: %s", error)
+            return None
+
+    def scan_root(self, cache_dir):
+        # 调用方已准入；整个扫描固定一个根与一个 raw import service。
+        cache_dir = Path(cache_dir)
+        if not cache_dir.is_dir() or (
+            self._import_service_factory is None and self._assets is None
+        ):
+            return 0
+        decoder = self._decode_stego if self._stego_decoder is not None else None
+        service = (
+            self._import_service_factory(decoder)
+            if self._import_service_factory is not None
+            else ImageImportService(
+                self._db, self._assets, self._rebuild_manifest, decoder
+            )
+        )
+        allowed_ext = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"}
+        added = 0
+        failures = []
+        for root, directories, files in os.walk(cache_dir, onerror=failures.append):
+            rel_path = self.relative_cache_dir(root, cache_dir)
+            if rel_path is None or not is_safe_dir(rel_path):
+                directories[:] = []
+                continue
+            directories[:] = [
+                name
+                for name in directories
+                if name != _SKIPPED_DIR_NAME
+                and is_safe_dir(f"{rel_path}/{name}" if rel_path else name)
+            ]
+            for filename in files:
+                path = Path(root) / filename
+                extension = path.suffix.lower()
+                if extension not in allowed_ext:
+                    continue
+                if extension == ".gif" and path.with_suffix(".webp").is_file():
+                    continue
+                if self._db.get_by_filename(filename, rel_path) is not None:
+                    continue
+                try:
+                    result = service.register_existing_path(ImportPath(path, filename))
+                    added += len(result.imported_ids)
+                    self._manifest_pending |= bool(result.imported_ids)
+                except Exception as error:
+                    failures.append(error)
+                    logger.debug("缓存扫描跳过 %s: %s", filename, error)
+        if failures:
+            raise OSError(f"缓存扫描未完成（{len(failures)} 项）: {failures[0]}")
+        if added:
+            logger.info("缓存扫描完成: 新增 %d 个文件", added)
+        return added
+
+    def _rebuild(self, cache_dir):
+        # 仅使用 admission 后取得的固定根，不重新获取 mutation。
         names = converge_duplicate_names(cache_dir, self._db)
+        self._manifest_pending |= bool(names["renamed"])
         converge = converge_memberships(cache_dir, self._db)
+        self._manifest_pending |= self._has_changes(converge)
         rebuild = FolderRebuilder(
             cache_dir,
             self._db,
-            self._rebuild_manifest,
         ).run()
-        summary = {**converge, **rebuild}
+        summary = dict(converge)
+        for key, value in rebuild.items():
+            summary[key] = summary.get(key, 0) + value
         summary["renamed"] = summary.get("renamed", 0) + names["renamed"]
         summary["stale_skipped"] = summary.get("stale_skipped", 0) + names["skipped"]
         return {key: value for key, value in summary.items() if value}

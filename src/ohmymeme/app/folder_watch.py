@@ -44,12 +44,15 @@ class FolderWatch:
         self._fallback_timer = None
         self._running = False
         self._stopping = False
+        self._retry_delay = 0.0
 
     def start(self) -> bool:
         """启动监听与工作线程；监听不可用时启用兜底。重复调用幂等"""
         with self._lock:
             if self._running:
                 return True
+            if self._thread is not None and self._thread.is_alive():
+                raise RuntimeError("目录监控任务尚未排空")
             self._running = True
             self._stopping = False
             self._wake.clear()
@@ -64,7 +67,7 @@ class FolderWatch:
             self._start_fallback()
         return started
 
-    def stop(self) -> None:
+    def stop(self) -> bool:
         """停监听、停兜底并回收工作线程；幂等，stop 后不再调度"""
         with self._lock:
             self._stopping = True
@@ -76,7 +79,6 @@ class FolderWatch:
             fallback_timer = self._fallback_timer
             self._fallback_timer = None
             thread = self._thread
-            self._thread = None
         if debounce_timer is not None:
             debounce_timer.cancel()
         if fallback_timer is not None:
@@ -89,6 +91,19 @@ class FolderWatch:
         self._wake.set()
         if thread is not None and thread is not threading.current_thread():
             thread.join(_JOIN_TIMEOUT)
+        drained = thread is None or not thread.is_alive()
+        if drained:
+            with self._lock:
+                if self._thread is thread:
+                    self._thread = None
+        return drained
+
+    def rebind(self, cache_dir):
+        # 仅已停止并排空的监听器可以切根，不与旧任务重叠。
+        with self._lock:
+            if self._running or (self._thread is not None and self._thread.is_alive()):
+                raise RuntimeError("目录监控任务尚未排空")
+            self._cache_dir = Path(cache_dir)
 
     def notify(self) -> None:
         """监听回调：去抖合并窗口内的多次事件为一次任务调度"""
@@ -156,9 +171,30 @@ class FolderWatch:
             self._run_job()
 
     def _run_job(self) -> None:
-        # 执行一次任务；异常只告警，绝不杀死工作线程
+        # 失败复用去抖 timer 做封顶退避；持续失败仅首次告警。
+        with self._lock:
+            if self._stopping:
+                return
         try:
             self._job()
+            with self._lock:
+                self._retry_delay = 0.0
             logger.debug("目录监控任务执行完成")
         except Exception as e:
-            logger.warning("目录监控任务失败（忽略，下轮重试）: %s", e)
+            with self._lock:
+                first_failure = not self._retry_delay
+                self._retry_delay = min(
+                    60.0, self._retry_delay * 2 or max(1.0, self._debounce)
+                )
+                if (
+                    self._running
+                    and not self._stopping
+                    and self._debounce_timer is None
+                    and not self._wake.is_set()
+                ):
+                    timer = threading.Timer(self._retry_delay, self._on_debounce)
+                    timer.daemon = True
+                    self._debounce_timer = timer
+                    timer.start()
+            log = logger.warning if first_failure else logger.debug
+            log("目录监控任务失败（退避后重试）: %s", e)

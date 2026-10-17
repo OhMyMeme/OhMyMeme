@@ -1,9 +1,115 @@
 # pyright: basic
 
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
 from ohmymeme.app.folder_moves import converge_duplicate_names
 from ohmymeme.app.folder_sync import FolderRebuilder, FolderSyncService
 from ohmymeme.core.config import Config
 from ohmymeme.core.database import MemeDB
+
+
+@pytest.mark.parametrize("phase", ["names", "memberships"])
+def test_convergence_alone_publishes_once(tmp_path, monkeypatch, phase):
+    # 只有收敛阶段改变持久状态时，外层也必须统一发布一次。
+    config, cache_dir, db = _setup(tmp_path)
+    publish = Mock()
+    names = {"renamed": int(phase == "names"), "skipped": 0}
+    members = {"moved": int(phase == "memberships"), "removed": 0}
+    monkeypatch.setattr(
+        "ohmymeme.app.folder_sync.converge_duplicate_names", Mock(return_value=names)
+    )
+    monkeypatch.setattr(
+        "ohmymeme.app.folder_sync.converge_memberships", Mock(return_value=members)
+    )
+    rebuilder = Mock()
+    rebuilder.return_value.run.return_value = {"removed": 0}
+    monkeypatch.setattr("ohmymeme.app.folder_sync.FolderRebuilder", rebuilder)
+    service = FolderSyncService(config, db, publish)
+    service.rebuild()
+    publish.assert_called_once_with()
+    rebuilder.assert_called_once_with(cache_dir, db)
+    assert not service._manifest_pending
+
+
+def test_publish_failure_is_pending_without_further_changes(tmp_path, monkeypatch):
+    # 第一次发布失败后，即使下轮各阶段都无变更也必须重试发布。
+    config, _, db = _setup(tmp_path)
+    publish = Mock(side_effect=[OSError("publish failed"), None])
+    monkeypatch.setattr(
+        "ohmymeme.app.folder_sync.converge_duplicate_names",
+        Mock(
+            side_effect=[
+                {"renamed": 1, "skipped": 0},
+                {"renamed": 0, "skipped": 0},
+                {"renamed": 0, "skipped": 0},
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        "ohmymeme.app.folder_sync.converge_memberships", Mock(return_value={})
+    )
+    monkeypatch.setattr(FolderRebuilder, "run", Mock(return_value={}))
+    service = FolderSyncService(config, db, publish)
+    with pytest.raises(OSError, match="publish failed"):
+        service.rebuild()
+    assert service._manifest_pending
+    assert service.rebuild() == {"manifest_published": 1}
+    assert not service._manifest_pending
+    assert publish.call_count == 2
+    assert service.rebuild() == {}
+    assert publish.call_count == 2
+
+
+def test_scan_owns_one_raw_service_and_decoder(tmp_path, monkeypatch):
+    # 应用层扫描固定一个 raw service，传入解码器并保留原路径过滤。
+    config, cache_dir, db = _setup(tmp_path)
+    (cache_dir / "group").mkdir()
+    for name in ("one.png", "two.png", "pair.gif", "pair.webp", "skip.txt"):
+        (cache_dir / "group" / name).write_bytes(b"fixture")
+    (cache_dir / "thumbnails").mkdir()
+    (cache_dir / "thumbnails" / "skip.png").write_bytes(b"fixture")
+    service = Mock()
+    service.register_existing_path.return_value = SimpleNamespace(imported_ids=(1,))
+    factory = Mock(return_value=service)
+    decode = Mock(return_value=b"original")
+    publish = Mock()
+    folders = FolderSyncService(
+        config, db, publish, import_service_factory=factory, decode_stego=decode
+    )
+    monkeypatch.setattr(folders, "_rebuild", Mock(return_value={}))
+    assert folders.scan_and_rebuild() == (3, {})
+    factory.assert_called_once()
+    decoder = factory.call_args.args[0]
+    assert decoder(b"STG3") == b"original"
+    decode.assert_called_once_with(b"STG3")
+    paths = [
+        call.args[0].path for call in service.register_existing_path.call_args_list
+    ]
+    assert {path.name for path in paths} == {"one.png", "two.png", "pair.webp"}
+    assert all(path.parent == cache_dir / "group" for path in paths)
+    publish.assert_called_once_with()
+
+
+def test_scan_decoder_failure_retains_old_none_sentinel(tmp_path):
+    # 旧扫描入口会把任意隐写解码错误转换为 None，而非放行载体。
+    config, cache_dir, db = _setup(tmp_path)
+    (cache_dir / "one.gif").write_bytes(b"fixture")
+    factory = Mock()
+    factory.return_value.register_existing_path.return_value = SimpleNamespace(
+        imported_ids=()
+    )
+    folders = FolderSyncService(
+        config,
+        db,
+        Mock(),
+        import_service_factory=factory,
+        decode_stego=Mock(side_effect=RuntimeError("bad stego")),
+    )
+    folders.scan_and_rebuild()
+    assert factory.call_args.args[0](b"STG3") is None
 
 
 def _setup(tmp_path):

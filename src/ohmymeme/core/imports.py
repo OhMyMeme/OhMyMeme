@@ -129,12 +129,16 @@ class ImageImportService:
     ) -> None:
         self._db = db
         self._assets = assets
-        self._cache_dir = assets.cache_dir
         self._files = AtomicFileRepository(assets)
         self._build_manifest = build_manifest
         self._stego_decoder = stego_decoder or _decode_stego
         self._lock = _IMPORT_LOCK
         self._mutation_coordinator = mutation_coordinator
+
+    @property
+    def _cache_dir(self):
+        # 根由共享 assets 持有；coordinator 或导入锁保证单次操作内不会切换。
+        return self._assets.cache_dir
 
     def import_path(self, request: ImportPath) -> ImportResult:
         return self.import_batch((request,))

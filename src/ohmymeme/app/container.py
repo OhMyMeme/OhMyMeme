@@ -10,7 +10,7 @@ from ohmymeme.core.adapters.sqlite.library import MemeDbLibraryPort
 from ohmymeme.core.assets import AssetPaths, ResourceLocator
 from ohmymeme.core.config import Config
 from ohmymeme.core.database import MemeDB
-from ohmymeme.core.imports import HostImportSink, ImageImportService
+from ohmymeme.core.imports import HostImportSink, ImageImportService, _decode_stego
 from ohmymeme.core.manifest import build as build_manifest
 from ohmymeme.core.plugins.manifest import CANONICAL_PROVIDERS
 from ohmymeme.core.plugins.registry import PluginCatalog
@@ -76,9 +76,19 @@ class Container:
             MemeDbLibraryPort(self.db),
             self.build_manifest,
             mutation_coordinator=self.remote_mutations,
-            folder_mover=FolderMover(self.config.cache_dir, self.db),
+            folder_mover=FolderMover(self.assets, self.db),
         )
-        self.folders = FolderSyncService(self.config, self.db, self.build_manifest)
+        self.folders = FolderSyncService(
+            self.config,
+            self.db,
+            self.build_manifest,
+            assets=self.assets,
+            mutation_coordinator=self.remote_mutations,
+            import_service_factory=lambda decoder: self.create_import_service(
+                decoder, coordinated=False
+            ),
+            decode_stego=_decode_stego,
+        )
         self.settings = Settings(self.config, is_auto_start_enabled, set_auto_start)
         disabled = self.config.get("disabled_plugins", None)
         disabled = set(disabled) if isinstance(disabled, (list, tuple)) else set()
@@ -120,6 +130,14 @@ class Container:
             plugin_runtime=self.plugin_runtime,
         )
         self.recovery.finish_manifest(self.build_manifest)
+
+    def rebind_storage(self, lease):
+        # 已持 mutation 的调用方原位发布新根；不重新 admission。
+        from ohmymeme.core.imports import _IMPORT_LOCK
+
+        self.remote_mutations.validate_lease(lease)
+        with _IMPORT_LOCK:
+            self.assets.rebind_cache(self.config.cache_dir)
 
     def build_manifest(self) -> None:
         # 串行化本实例的数据库投影与发布，保持导入和恢复立即提交

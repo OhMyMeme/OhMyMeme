@@ -8,6 +8,8 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
+from .assets import is_safe_dir
+
 _MARKER_NAME = ".ohmymeme-storage-recovery.json"
 _LOCK_NAME = ".ohmymeme-storage-recovery.lock"
 _PROCESS_LOCK = threading.Lock()
@@ -84,11 +86,13 @@ class StorageRecovery:
             "target_root": str(target_root),
             "move_files": bool(move_files),
             "entries": [],
+            "dirs": [],
         }
         self._write_record()
         if not move_files:
             return
         try:
+            self._record["dirs"] = self._plan_dirs(self._cache_root, target_root)
             self._record["entries"] = self._plan_entries(self._cache_root, target_root)
         except OSError as error:
             self._record["phase"] = "collision"
@@ -101,6 +105,7 @@ class StorageRecovery:
         record = self._require_record()
         source_root, target_root = self._roots(record)
         target_root.mkdir(parents=True, exist_ok=True)
+        self._create_dirs(record, target_root)
         for entry in record["entries"]:
             source = source_root / entry["relative"]
             destination = target_root / entry["relative"]
@@ -177,6 +182,7 @@ class StorageRecovery:
             return True
 
     def _plan_entries(self, source_root, target_root):
+        # 文件计划继续保持既有格式；缩略图不属于本地原图迁移。
         entries = []
         for source in source_root.rglob("*"):
             if (
@@ -186,6 +192,8 @@ class StorageRecovery:
             ):
                 continue
             relative = source.relative_to(source_root)
+            if "thumbnails" in relative.parts:
+                continue
             destination = target_root / relative
             if destination.exists():
                 raise OSError(f"storage destination exists: {relative}")
@@ -200,7 +208,39 @@ class StorageRecovery:
             )
         return entries
 
+    def _plan_dirs(self, source_root, target_root):
+        # optional dirs 只服务本地迁移，包含空分组与非空分组的父目录。
+        directories = []
+        for source in source_root.rglob("*"):
+            relative = source.relative_to(source_root)
+            if (
+                not source.is_dir()
+                or source.is_symlink()
+                or "thumbnails" in relative.parts
+                or not is_safe_dir(relative.as_posix())
+            ):
+                continue
+            destination = target_root / relative
+            if destination.exists() and not destination.is_dir():
+                raise OSError(f"storage destination exists: {relative}")
+            directories.append({"relative": relative.as_posix(), "created": False})
+        return sorted(directories, key=lambda entry: entry["relative"].count("/"))
+
+    def _create_dirs(self, record, target_root):
+        # 只记录本事务实际创建的目录，旧 marker 无 dirs 时保持原行为。
+        for entry in record.get("dirs", []):
+            destination = target_root / entry["relative"]
+            try:
+                destination.mkdir()
+            except FileExistsError:
+                if not destination.is_dir():
+                    raise
+            else:
+                entry["created"] = True
+                self._write_record()
+
     def _rollback_before_database(self):
+        # 文件回滚后仅回收本事务创建且仍为空的目标目录。
         record = self._require_record()
         source_root, target_root = self._roots(record)
         for entry in reversed(record["entries"]):
@@ -212,11 +252,19 @@ class StorageRecovery:
                     os.replace(destination, source)
             elif destination.exists():
                 destination.unlink()
+        for entry in reversed(record.get("dirs", [])):
+            if entry["created"]:
+                try:
+                    (target_root / entry["relative"]).rmdir()
+                except OSError:
+                    pass
         self._clear_record()
 
     def _forward_files(self):
+        # Config 已提交后前滚，连同 optional 空目录恢复目标布局。
         record = self._require_record()
         source_root, target_root = self._roots(record)
+        self._create_dirs(record, target_root)
         for entry in record["entries"]:
             source = source_root / entry["relative"]
             destination = target_root / entry["relative"]
@@ -261,6 +309,15 @@ class StorageRecovery:
         try:
             record = json.loads(self.marker_path.read_text(encoding="utf-8"))
             if record["version"] != 1 or not isinstance(record["entries"], list):
+                raise KeyError
+            directories = record.get("dirs", [])
+            if not isinstance(directories, list) or any(
+                not isinstance(entry, dict)
+                or not is_safe_dir(entry.get("relative"))
+                or not entry["relative"]
+                or type(entry.get("created")) is not bool
+                for entry in directories
+            ):
                 raise KeyError
             return record
         except (json.JSONDecodeError, KeyError, OSError, TypeError) as error:
@@ -325,8 +382,11 @@ class StorageRecovery:
 
     @staticmethod
     def _same_volume(source, destination):
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        return os.stat(source.parent).st_dev == os.stat(destination.parent).st_dev
+        # 制定计划不创建目录，避免尚未记账的副作用影响回滚归属。
+        parent = destination.parent
+        while not parent.exists():
+            parent = parent.parent
+        return os.stat(source.parent).st_dev == os.stat(parent).st_dev
 
     @staticmethod
     def _lock_file(handle):
