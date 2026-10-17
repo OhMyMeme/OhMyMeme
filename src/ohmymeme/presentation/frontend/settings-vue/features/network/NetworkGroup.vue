@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { ref, computed, onMounted, onUnmounted, watch } from 'vue'
+import { ref, computed, onUnmounted, watch } from 'vue'
 import type { Ref } from 'vue'
 import { NCheckbox, NSelect, NInput, NInputNumber, NButton, NModal, NProgress, useDialog } from 'naive-ui'
 import { api } from '../../shared/bridge'
 import { settings, markDirty, showToast, collectSync, validateSync, resetSignal, toInt, screenLabel } from '../../shared/store'
 import { getPluginUI, pluginUILabel, pluginProgressValue } from '../../shared/plugin-ui'
+import { usePluginState } from '../../../shared/plugin-state'
 
 // 解包桥接返回值（api 可能返回 Promise 或同步值）
 async function call(method: string, ...args: unknown[]): Promise<any> {
@@ -12,6 +13,9 @@ async function call(method: string, ...args: unknown[]): Promise<any> {
 }
 
 const dialog = useDialog()
+const pluginState = usePluginState()
+const { error: pluginError, refresh: retryPlugins } = pluginState
+const lanAvailable = computed(() => pluginState.canUse('transport.lan'))
 
 // ===== LAN 状态 =====
 const lanEnable = ref(false)
@@ -22,8 +26,11 @@ let lanPollTimer: ReturnType<typeof setInterval> | null = null
 
 // 刷新 LAN 状态并按运行态启动/停止轮询
 async function refreshLanStatus() {
+  if (!lanAvailable.value) return
   const r = await call('lan_get_status')
+  if (!lanAvailable.value) return
   const ip = await call('lan_get_ip')
+  if (!lanAvailable.value) return
   if (r) {
     lanSecretConfig.value = r.allow_secret_config === true
     lanEnable.value = r.status === 'running'
@@ -48,6 +55,7 @@ async function refreshLanStatus() {
   lanStatusMode.value = 'ok'
   if (lanPollTimer) clearInterval(lanPollTimer)
   lanPollTimer = setInterval(async () => {
+    if (!lanAvailable.value) return
     const r2 = await call('lan_get_status')
     if (!r2 || r2.status !== 'running') {
       if (lanPollTimer) { clearInterval(lanPollTimer); lanPollTimer = null }
@@ -58,6 +66,7 @@ async function refreshLanStatus() {
 
 // 开关 LAN 服务（立即生效，不写配置）
 async function toggleLan(v: boolean) {
+  if (!lanAvailable.value) return
   lanEnable.value = v
   if (v) {
     const r = await call('lan_start', toInt(settings.lan_port, 17852), settings.lan_secret || '')
@@ -74,10 +83,12 @@ async function toggleLan(v: boolean) {
 
 // 开关密钥传输（仅本次会话内存生效，需二次确认）
 async function toggleLanSecretConfig(v: boolean) {
+  if (!lanAvailable.value) return
   if (v) {
     const ok = await confirmDialog('允许密钥传输', '请勿在公共网络或不信任的网络进行此操作！\n\n开启后配置同步将包含 FTP/S3/R2/WebDAV 等密钥字段，密钥将明文传输给局域网内配对设备。\n仅本次会话有效，不写入配置。是否继续？')
     if (!ok) { lanSecretConfig.value = false; return }
   }
+  if (!lanAvailable.value) return
   lanSecretConfig.value = v
   const r = await call('lan_set_allow_secret_config', v === true)
   if (r && r.allow_secret_config !== undefined) lanSecretConfig.value = r.allow_secret_config
@@ -106,7 +117,7 @@ const syncTypeOptions = computed<{ label: string; value: string }[]>(() => {
   if (!ui) return options
   for (const screen of SYNC_SCREENS) {
     const row = ui.contributions.find((item) => item.screen === screen)
-    if (row) options.push({ label: row.label, value: screen })
+    if (row && pluginState.canUse(row.provider)) options.push({ label: row.label, value: screen })
   }
   return options
 })
@@ -117,13 +128,14 @@ function selectedScreen(): string | null {
   const ui = getPluginUI()
   if (!ui) return null
   const found = ui.contributions.find((row) => row.provider.startsWith('sync.') && row.screen === t)
-  return found ? found.screen : null
+  return found && pluginState.canUse(found.provider) ? found.screen : null
 }
 const showFtp = computed(() => selectedScreen() === 'ftp')
 const showS3 = computed(() => selectedScreen() === 's3')
 const showR2 = computed(() => selectedScreen() === 'r2')
 const showWebdav = computed(() => selectedScreen() === 'webdav')
-const showSyncExtra = computed(() => !!(settings.sync_type || ''))
+const showSyncExtra = computed(() => selectedScreen() !== null)
+const hasSync = computed(() => syncTypeOptions.value.length > 1)
 
 const s3AddrOptions = [
   { label: '虚拟主机型 (Virtual-hosted)', value: 'virtual' },
@@ -143,9 +155,11 @@ const testing = ref(false)
 
 // 测试同步连接：sync_test 返回字符串（'ok' 表示成功），不是 {ok} 对象
 async function testSync() {
+  if (!showSyncExtra.value) return
   const sync = collectSync()
   if (!validateSync(sync)) return
   await call('save_settings', sync)
+  if (!showSyncExtra.value) return
   testing.value = true
   const r = await call('sync_test')
   testing.value = false
@@ -154,9 +168,11 @@ async function testSync() {
 
 // 检查同步状态：真实方法为 check_sync_status，返回同步差异明细
 async function checkSyncStatus() {
+  if (!showSyncExtra.value) return
   const sync = collectSync()
   if (!validateSync(sync)) return
   await call('save_settings', sync)
+  if (!showSyncExtra.value) return
   const r = await call('check_sync_status')
   if (!r || !r.ok) { syncStatus.value = '检查失败: ' + ((r && r.error) || '未知错误'); return }
   if (r.synced) {
@@ -176,7 +192,9 @@ let orphanFiles: any[] = []
 const orphanStatus = ref('')
 const orphanDeleteDisabled = ref(true)
 
+// 仅对可用的选定同步后端扫描孤儿文件。
 async function scanOrphans() {
+  if (!showSyncExtra.value) return
   orphanStatus.value = '扫描中...'
   const r = await call('get_remote_orphans', false)
   if (!r || !r.ok) { orphanStatus.value = '扫描失败: ' + ((r && r.error) || '未知错误'); return }
@@ -185,7 +203,9 @@ async function scanOrphans() {
   orphanDeleteDisabled.value = orphanFiles.length === 0
 }
 
+// 仅对可用的选定同步后端删除已扫描孤儿。
 async function deleteOrphans() {
+  if (!showSyncExtra.value) return
   if (!orphanFiles.length) return
   const r = await call('get_remote_orphans', true)
   if (!r || !r.ok) { orphanStatus.value = '删除失败: ' + ((r && r.error) || '未知错误'); return }
@@ -260,11 +280,14 @@ async function doSyncWithProgress(
   doneKey: SyncDoneKey,
   busy: Ref<boolean>,
 ) {
+  if (!showSyncExtra.value) return
   const sync = collectSync()
   if (!validateSync(sync)) return
   const warnOk = await showUploadWarning()
   if (!warnOk) return
+  if (!showSyncExtra.value) return
   await call('save_settings', collectSync())
+  if (!showSyncExtra.value) return
 
   const wantProgress = settings[progressKey] !== false
   const wantDone = settings[doneKey] !== false
@@ -342,8 +365,15 @@ function hideSyncDone() {
 // 恢复默认后刷新 LAN 状态（reset 里已停止 LAN 并关闭密钥传输）
 watch(resetSignal, () => { refreshLanStatus() })
 
-onMounted(() => {
-  refreshLanStatus()
+// LAN 不可用时不查询状态或 IP，也不保留运行态轮询。
+watch(lanAvailable, (available) => {
+  if (lanPollTimer) { clearInterval(lanPollTimer); lanPollTimer = null }
+  if (available) void refreshLanStatus()
+  else { lanEnable.value = false; lanSecretConfig.value = false; lanStatusText.value = '' }
+}, { immediate: true })
+// 同步能力撤销后停止该面板的进度轮询，不继续调用旧后端。
+watch(showSyncExtra, (available) => {
+  if (!available && syncPollTimer) { clearInterval(syncPollTimer); syncPollTimer = null }
 })
 onUnmounted(() => {
   if (lanPollTimer) clearInterval(lanPollTimer)
@@ -353,7 +383,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="section">
+  <div v-if="pluginError" role="alert">{{ pluginError }} <NButton size="small" @click="retryPlugins">重试</NButton></div>
+  <div v-if="lanAvailable" class="section">
     <div class="section-title">{{ screenLabel('lan') || '局域网互联' }}</div>
     <p style="font-size:11.5px;color:var(--gray-11);margin-bottom:10px;line-height:1.6">与手机版 OhMyMeme 在同一局域网内配对，互相同步表情包与配置</p>
     <div class="form-group">
@@ -391,12 +422,12 @@ onUnmounted(() => {
     <div class="s-net-status" :class="{ 'status-ok': lanStatusMode === 'ok', 'status-error': lanStatusMode === 'error' }" style="font-size:11.5px;margin-top:6px;line-height:1.8">{{ lanStatusText }}</div>
   </div>
 
-  <div class="section">
+  <div v-if="hasSync" class="section">
     <div class="section-title">云端同步</div>
-    <div class="check-row">
+    <div v-if="hasSync" class="check-row">
       <NCheckbox :checked="settings.sync_auto_fetch_index === true" @update:checked="(v) => { settings.sync_auto_fetch_index = v; markDirty() }">启动时自动获取远端索引</NCheckbox>
     </div>
-    <div class="check-row" style="margin-bottom:12px">
+    <div v-if="hasSync" class="check-row" style="margin-bottom:12px">
       <NCheckbox :checked="settings.sync_auto_sync === true" @update:checked="(v) => { settings.sync_auto_sync = v; markDirty() }">启动时自动同步</NCheckbox>
     </div>
 
@@ -404,6 +435,7 @@ onUnmounted(() => {
       <label>存储类型</label>
       <NSelect :value="settings.sync_type || ''" :options="syncTypeOptions" @update:value="(v) => { settings.sync_type = String(v ?? ''); markDirty() }" />
     </div>
+    <p v-if="settings.sync_type && !showSyncExtra" role="status">所选同步插件当前不可用，原配置已保留。请前往插件页查看原因。</p>
 
     <div v-show="showSyncExtra">
       <div class="check-row">

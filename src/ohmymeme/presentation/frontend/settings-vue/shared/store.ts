@@ -3,6 +3,7 @@ import type { MessageApi } from 'naive-ui'
 import type { SettingsData, SettingsPatch } from '../../main/shared/generated/bridge'
 import { api, bridgeReady } from './bridge'
 import { loadPluginUI } from './plugin-ui'
+import { notifyPluginStateChanged } from '../../shared/plugin-state'
 
 // 可编辑设置表单：以生成的 SettingsData 为唯一键集合，允许空值以便编辑期过渡
 // （不是 Record<string, any>，避免 TS4111 与拼写漂移）
@@ -124,6 +125,7 @@ export async function save(): Promise<void> {
     ...sync,
   }
   await api('save_settings', patch)
+  notifyPluginStateChanged()
   showToast('设置已保存')
   dirty.value = false
 }

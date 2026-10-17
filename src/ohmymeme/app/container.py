@@ -13,7 +13,7 @@ from ohmymeme.core.database import MemeDB
 from ohmymeme.core.imports import HostImportSink, ImageImportService
 from ohmymeme.core.manifest import build as build_manifest
 from ohmymeme.core.plugins.manifest import CANONICAL_PROVIDERS, canonical_descriptor
-from ohmymeme.core.plugins.registry import PluginRegistry
+from ohmymeme.core.plugins.registry import PluginCatalog, PluginRegistry
 from ohmymeme.core.plugins.runtime import PluginRuntimeManager, seeding
 from ohmymeme.core.recovery import StorageRecovery
 from ohmymeme.integrations.platform.hotkey import GlobalHotkey
@@ -83,7 +83,8 @@ class Container:
             tuple(
                 canonical_descriptor(provider_id)
                 for provider_id, _, _ in CANONICAL_PROVIDERS
-            )
+            ),
+            discovered_entry_points=(),
         )
         disabled = self.config.get("disabled_plugins", None)
         disabled = set(disabled) if isinstance(disabled, (list, tuple)) else set()
@@ -92,6 +93,8 @@ class Container:
             - disabled
         )
         self.plugin_runtime = PluginRuntimeManager(self.config.data_dir)
+        self.plugin_catalog = PluginCatalog(self.config, self.plugin_runtime)
+        self.plugin_runtime.catalog = self.plugin_catalog
         try:
             seeding.purge_legacy_bundled(self.config.data_dir)
         except Exception:

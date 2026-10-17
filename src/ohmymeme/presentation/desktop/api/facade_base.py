@@ -9,7 +9,12 @@ from ohmymeme.core.schemas.bridge import (
     SettingsPatch,
 )
 
-from .plugin_dispatch import ACTIONS, compatibility_dispatcher
+from .plugin_dispatch import (
+    ACTIONS,
+    IMPORT_ACTIONS,
+    SYNC_PROVIDERS,
+    compatibility_dispatcher,
+)
 
 
 class FacadeBase:
@@ -31,6 +36,27 @@ class FacadeBase:
                 for value in checked
             )
             if method in ACTIONS[self._surface]:
+                webui = getattr(self, "_webui", None)
+                catalog = getattr(
+                    getattr(webui, "_container", None), "plugin_catalog", None
+                )
+                provider = None
+                if method in IMPORT_ACTIONS:
+                    provider = IMPORT_ACTIONS[method][0]
+                elif method.startswith("lan_") and method not in (
+                    "lan_stop",
+                    "lan_get_status",
+                ):
+                    provider = "transport.lan"
+                elif method != "lan_confirm_device":
+                    cfg = getattr(self, "_cfg", None)
+                    provider = (
+                        SYNC_PROVIDERS.get(cfg.get("sync_type", ""))
+                        if cfg is not None
+                        else None
+                    )
+                if catalog is not None and provider is not None:
+                    catalog.require(provider)
                 if not hasattr(self, "_plugin_dispatcher"):
                     webui = getattr(self, "_webui", None)
                     self._plugin_dispatcher = compatibility_dispatcher(

@@ -343,6 +343,7 @@ const wrappers: VueWrapper[] = []
 describe('MainWindow 虚拟网格拖拽接线', () => {
   beforeEach(() => {
     vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ plugins: [] }) })))
     document.body.innerHTML = ''
     mockVirtua.range = [0, 0]
     mockVirtua.hasHandle = true
@@ -440,6 +441,21 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     await button.trigger('click')
     await nextTick()
   }
+
+  it.each([false, true])('gates remote menu and startup auto sync by selected provider can_use=%s', async (usable) => {
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ plugins: [{ id: 'sync.ftp', can_use: usable }, { id: 'sync.s3', can_use: true }] }) })))
+    const handlers = baseHandlers(() => [])
+    handlers['get_settings'] = () => ({ sync_type: 'ftp' })
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    const { NDropdown } = await import('naive-ui')
+    const menu = wrapper.findComponent(NDropdown)
+    const keys = (menu.props('options') as { key?: string }[]).map(option => option.key)
+    expect(keys.includes('sync_upload')).toBe(usable)
+    expect(keys.includes('sync_download')).toBe(usable)
+    expect(calls.some(call => call.method === 'run_auto_sync')).toBe(usable)
+    expect(calls.some(call => call.method === 'rescan_cache')).toBe(true)
+  })
 
   it('moves a mounted card to an absolute slot and persists the full window', async () => {
     const items = () => makeRange(1, 40)

@@ -1,6 +1,7 @@
 """PyWebView 现代化 UI 窗口管理器 + JS API"""
 
 import binascii
+import json
 import logging
 import os
 import platform
@@ -8,6 +9,8 @@ import socket
 import tempfile
 import threading
 import time
+import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 
 # WSL 环境强制软件渲染（必须在导入 webview/GUI 之前设置）
@@ -61,7 +64,7 @@ from ohmymeme.core.adapters.fetch_policy import (
 )
 from ohmymeme.core.assets import is_safe_dir
 from ohmymeme.core.imports import ImportBytes, ImportPath
-from ohmymeme.integrations.imports import adb_qq, qqnt, telegram
+from ohmymeme.integrations.imports import adb_qq, qqnt
 from ohmymeme.integrations.platform.clipboard import (
     convert_image_mode_1,
     convert_image_mode_2,
@@ -1808,6 +1811,16 @@ class WebUI:
             if isinstance(cache, dict):
                 cache.pop(plugin_id, None)
 
+    # 变更磁盘版本前停止新调用和当前监听，结束后推进目录代次。
+    @contextmanager
+    def _plugin_change(self, plugin_id, reason):
+        if not isinstance(plugin_id, str) or not plugin_id:
+            raise ValueError("plugin id required")
+        if plugin_id == "transport.lan":
+            self._container.lan.stop()
+        with self._container.plugin_runtime.plugin_change(plugin_id, reason):
+            yield
+
     def _on_hotkey_change(self, new_hotkey: str):
         if self._on_hotkey_change_cb:
             self._on_hotkey_change_cb(new_hotkey)
@@ -1914,6 +1927,8 @@ class WebUI:
                         "versions": row["versions"],
                     }
                 )
+            for row in rows:
+                row.update(self._container.plugin_catalog.status(row["id"]))
             return {"plugins": rows}
 
         @app.route("/api/plugins/install", method="POST")
@@ -1940,8 +1955,10 @@ class WebUI:
                         if not chunk:
                             break
                         handle.write(chunk)
-                entry = seeding.install_plugin(self._cfg.data_dir, temp)
-                self._container.plugin_runtime.stop_plugin(entry["id"], "install")
+                with zipfile.ZipFile(temp) as package:
+                    plugin_id = seeding._read_plugin_meta(package)["id"]
+                with self._plugin_change(plugin_id, "install"):
+                    entry = seeding.install_plugin(self._cfg.data_dir, temp)
                 self._drop_worker_cache(entry["id"])
                 return {
                     "ok": True,
@@ -1949,6 +1966,9 @@ class WebUI:
                     "version": entry["version"],
                 }
             except seeding.PluginSeedError as error:
+                bottle.response.status = 400
+                return {"ok": False, "error": str(error)}
+            except (OSError, ValueError, KeyError, zipfile.BadZipFile) as error:
                 bottle.response.status = 400
                 return {"ok": False, "error": str(error)}
             finally:
@@ -1966,11 +1986,11 @@ class WebUI:
             payload = bottle.request.json or {}
             plugin_id = payload.get("id")
             try:
-                seeding.uninstall_plugin(self._cfg.data_dir, plugin_id)
+                with self._plugin_change(plugin_id, "uninstall"):
+                    seeding.uninstall_plugin(self._cfg.data_dir, plugin_id)
             except seeding.PluginSeedError as error:
                 bottle.response.status = 400
                 return {"ok": False, "error": str(error)}
-            self._container.plugin_runtime.stop_plugin(plugin_id, "uninstall")
             self._drop_worker_cache(plugin_id)
             return {"ok": True}
 
@@ -1979,7 +1999,12 @@ class WebUI:
             # 重载 = 停止 worker，下次动作按磁盘版本重新加载
             payload = bottle.request.json or {}
             plugin_id = payload.get("id")
-            self._container.plugin_runtime.stop_plugin(plugin_id, "reload")
+            try:
+                with self._plugin_change(plugin_id, "reload"):
+                    pass
+            except (ValueError, RuntimeError) as error:
+                bottle.response.status = 400
+                return {"ok": False, "error": str(error)}
             return {"ok": True}
 
         @app.route("/api/plugins/rollback", method="POST")
@@ -1989,13 +2014,13 @@ class WebUI:
 
             payload = bottle.request.json or {}
             try:
-                entry = seeding.activate_version(
-                    self._cfg.data_dir, payload.get("id"), payload.get("version")
-                )
+                with self._plugin_change(payload.get("id"), "rollback"):
+                    entry = seeding.activate_version(
+                        self._cfg.data_dir, payload.get("id"), payload.get("version")
+                    )
             except seeding.PluginSeedError as error:
                 bottle.response.status = 400
                 return {"ok": False, "error": str(error)}
-            self._container.plugin_runtime.stop_plugin(entry["id"], "rollback")
             self._drop_worker_cache(entry["id"])
             return {"ok": True, "version": entry["version"]}
 
@@ -2058,8 +2083,8 @@ class WebUI:
                 fetched = github_source.fetch_plugin(
                     repo, ref, plugin_id, app_version=__version__
                 )
-                entry = github_source.install_plugin(self._cfg.data_dir, fetched)
-                self._container.plugin_runtime.stop_plugin(entry["id"], "install")
+                with self._plugin_change(plugin_id, "install"):
+                    entry = github_source.install_plugin(self._cfg.data_dir, fetched)
                 self._drop_worker_cache(entry["id"])
                 return {
                     "ok": True,
@@ -2081,8 +2106,6 @@ class WebUI:
             # 聚合已装插件的声明式贡献；无效 ui.json 只隔离该插件
             from ohmymeme.core.plugins.runtime import seeding, ui_injection
 
-            disabled = self._cfg.get("disabled_plugins", None)
-            disabled = set(disabled) if isinstance(disabled, (list, tuple)) else set()
             contributions = []
             for row in seeding.installed_plugins(self._cfg.data_dir):
                 try:
@@ -2096,8 +2119,7 @@ class WebUI:
                     contributions.append(
                         {
                             "provider": row["id"],
-                            "available": True,
-                            "enabled": row["id"] not in disabled,
+                            **self._container.plugin_catalog.status(row["id"]),
                             "injection": injection,
                         }
                     )
@@ -2112,11 +2134,10 @@ class WebUI:
             provider = payload.get("provider")
             name = payload.get("name")
             arguments = payload.get("payload") or {}
-            disabled = self._cfg.get("disabled_plugins", None)
-            disabled = set(disabled) if isinstance(disabled, (list, tuple)) else set()
-            if provider in disabled:
+            status = self._container.plugin_catalog.status(provider)
+            if not status["can_use"]:
                 bottle.response.status = 403
-                return {"ok": False, "error": "provider_disabled"}
+                return {"ok": False, "error": status["reason"]}
             try:
                 injections = ui_injection.read_contributions(
                     self._cfg.data_dir, provider
@@ -2147,11 +2168,10 @@ class WebUI:
             from ohmymeme.core.plugins.runtime import ui_config, ui_injection
 
             provider = bottle.request.query.get("provider") or ""
-            disabled = self._cfg.get("disabled_plugins", None)
-            disabled = set(disabled) if isinstance(disabled, (list, tuple)) else set()
-            if provider in disabled:
+            status = self._container.plugin_catalog.status(provider)
+            if not status["can_use"]:
                 bottle.response.status = 403
-                return {"ok": False, "error": "provider_disabled"}
+                return {"ok": False, "error": status["reason"]}
             try:
                 injections = ui_injection.read_contributions(
                     self._cfg.data_dir, provider
@@ -2170,11 +2190,10 @@ class WebUI:
             payload = bottle.request.json or {}
             provider = payload.get("provider")
             values = payload.get("values") or {}
-            disabled = self._cfg.get("disabled_plugins", None)
-            disabled = set(disabled) if isinstance(disabled, (list, tuple)) else set()
-            if provider in disabled:
+            status = self._container.plugin_catalog.status(provider)
+            if not status["can_use"]:
                 bottle.response.status = 403
-                return {"ok": False, "error": "provider_disabled"}
+                return {"ok": False, "error": status["reason"]}
             try:
                 injections = ui_injection.read_contributions(
                     self._cfg.data_dir, provider
@@ -2194,6 +2213,7 @@ class WebUI:
             from ohmymeme.core.plugins.runtime import seeding, ui_injection
 
             try:
+                self._container.plugin_catalog.require(plugin_id)
                 entry = seeding.resolve_plugin(self._cfg.data_dir, plugin_id)
                 injections = ui_injection.load_contributions(entry["package_dir"])
             except Exception:

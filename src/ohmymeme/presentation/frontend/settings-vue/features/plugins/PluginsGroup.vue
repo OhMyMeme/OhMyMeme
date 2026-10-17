@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { ref, reactive, computed, onMounted, onUnmounted } from 'vue'
+import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { NButton, NCheckbox, NInput, NInputNumber, NSelect, NTag, NUpload, useDialog } from 'naive-ui'
 import type { UploadFileInfo } from 'naive-ui'
 import { showToast, markDirty, disabledPlugins } from '../../shared/store'
+import { usePluginState, notifyPluginStateChanged, pluginStatusText } from '../../../shared/plugin-state'
+import type { PluginState } from '../../../shared/plugin-state'
 import type {
   PluginIframeInjection,
   PluginInjection,
@@ -14,7 +16,7 @@ import type {
 const dialog = useDialog()
 
 // ===== 本地类型（列表/注入投影的运行时形状） =====
-interface PluginRow {
+interface PluginRow extends PluginState {
   id: string
   label: string
   kind: string
@@ -57,6 +59,8 @@ interface GithubPreview {
 
 // 插件列表与其声明式 UI 投影
 const plugins = ref<PluginRow[]>([])
+const pluginState = usePluginState()
+const { error: pluginError } = pluginState
 const contributions = ref<PluginUIContribution[]>([])
 // 版本回退下拉的当前选择（按插件 id）
 const rollbackSel = reactive<Record<string, string>>({})
@@ -83,6 +87,7 @@ const githubOptions = computed<{ label: string; value: string }[]>(() =>
 
 const KIND_LABELS: Record<string, string> = { source: '导入来源', sync: '同步', transport: '传输' }
 
+// 统一展示请求错误。
 function errMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
@@ -103,7 +108,10 @@ function confirmDialog(title: string, content: string): Promise<boolean> {
 
 // 从 enabledState 派生禁用插件 id 列表并写入共享 ref
 function syncDisabled() {
-  disabledPlugins.value = Object.keys(enabledState).filter((id) => !enabledState[id])
+  disabledPlugins.value = [...new Set([
+    ...disabledPlugins.value.filter((id) => !(id in enabledState)),
+    ...Object.keys(enabledState).filter((id) => !enabledState[id]),
+  ])]
 }
 
 // 该 provider 的声明式注入项（详情面板/iframe）
@@ -142,32 +150,45 @@ function enumOptions(field: PluginInjectionField): { label: string; value: strin
   return (field.options || []).map((option) => ({ label: option, value: option }))
 }
 
-// 拉取插件列表与 UI 投影并初始化状态
-async function initPanel() {
-  cleanupAllIframes()
+// 同步列表并保留尚未保存的启用编辑，不把配置意图当成本进程状态。
+function syncPluginRows() {
+  const previous = new Map(plugins.value.map((plugin) => [plugin.id, plugin.configured_enabled ?? plugin.enabled]))
+  plugins.value = pluginState.plugins.value.map((plugin) => ({
+    ...plugin, versions: [...(plugin.versions || [])], missing_modules: [...(plugin.missing_modules || [])],
+    label: plugin.label || plugin.id, kind: plugin.kind || '', origin: plugin.origin || '',
+    version: plugin.version || '', enabled: plugin.configured_enabled ?? plugin.enabled === true,
+  }))
+  for (const plugin of plugins.value) {
+    if (!(plugin.id in enabledState) || enabledState[plugin.id] === previous.get(plugin.id)) enabledState[plugin.id] = plugin.enabled
+    if (canRollback(plugin)) rollbackSel[plugin.id] = plugin.version
+  }
+  for (const id of Object.keys(openDetails)) {
+    if (!pluginState.canUse(id)) { cleanupIframes(id); openDetails[id] = false }
+  }
+}
+
+// 拉取声明式 UI 投影；失败时不保留旧动作。
+async function loadContributions() {
   try {
-    const [pluginsResp, uiResp] = await Promise.all([
-      fetch('/api/plugins', { credentials: 'same-origin' }),
-      fetch('/api/plugins/ui', { credentials: 'same-origin' }),
-    ])
-    if (!pluginsResp.ok) throw new Error(String(pluginsResp.status))
-    const data: { plugins?: PluginRow[] } = await pluginsResp.json()
+    const uiResp = await fetch('/api/plugins/ui', { credentials: 'same-origin' })
     const uiData: { contributions?: PluginUIContribution[] } = uiResp.ok ? await uiResp.json() : {}
     contributions.value = uiData.contributions || []
-    plugins.value = data.plugins || []
-    Object.keys(enabledState).forEach((k) => delete enabledState[k])
-    Object.keys(openDetails).forEach((k) => delete openDetails[k])
-    Object.keys(detailData).forEach((k) => delete detailData[k])
-    plugins.value.forEach((p) => {
-      enabledState[p.id] = p.enabled
-      if (canRollback(p)) rollbackSel[p.id] = p.version
-    })
-    syncDisabled()
   } catch (_) {
-    plugins.value = []
     contributions.value = []
   }
 }
+
+// 事务完成后同窗刷新，跨窗通过可见/聚焦重取；重试亦使用此入口。
+async function initPanel() {
+  cleanupAllIframes()
+  Object.keys(openDetails).forEach((key) => delete openDetails[key])
+  Object.keys(detailData).forEach((key) => delete detailData[key])
+  notifyPluginStateChanged()
+  await pluginState.refresh()
+  await loadContributions()
+}
+
+watch(pluginState.revision, () => { syncPluginRows(); void loadContributions() })
 
 // 启用开关变更：更新派生禁用列表并标脏
 function onToggleEnabled(id: string, value: boolean) {
@@ -280,6 +301,7 @@ async function reloadPlugin(pluginId: string) {
     })
     if (!resp.ok) throw new Error(String(resp.status))
     showToast('插件已重载，下次使用时按磁盘版本启动')
+    await initPanel()
   } catch (error) {
     showToast('重载失败：' + errMessage(error))
   }
@@ -305,6 +327,7 @@ async function rollbackPlugin(pluginId: string) {
 
 // 执行声明式动作（详情面板按钮/iframe 调用共用）
 async function callDeclaredAction(provider: string, name: string, payload: Record<string, unknown>): Promise<unknown> {
+  if (!pluginState.canUse(provider)) throw new Error('插件当前不可用，请查看插件状态')
   const resp = await fetch('/api/plugins/ui/action', {
     method: 'POST', credentials: 'same-origin',
     headers: { 'Content-Type': 'application/json' },
@@ -346,6 +369,7 @@ async function loadPanelValues(provider: string): Promise<Record<string, unknown
 
 // 展开/收起某 provider 的详情；展开时拉取 panel 配置
 async function toggleDetail(provider: string) {
+  if (!pluginState.canUse(provider)) return
   if (openDetails[provider]) {
     cleanupIframes(provider)
     openDetails[provider] = false
@@ -416,6 +440,7 @@ const iframeListeners: Record<string, Array<(e: MessageEvent) => void>> = {}
 
 // 挂载沙箱 iframe：固定 postMessage 协议 + 速率/体积限制 + 动作 allowlist
 function mountIframe(provider: string, frame: FrameView, holder: HTMLElement) {
+  if (!pluginState.canUse(provider)) return
   if (frame.loaded) return
   frame.loaded = true
   const injection = frame.injection
@@ -464,7 +489,7 @@ function cleanupAllIframes() {
   Object.keys(iframeListeners).forEach((provider) => cleanupIframes(provider))
 }
 
-onMounted(initPanel)
+onMounted(() => { syncPluginRows(); void loadContributions() })
 onUnmounted(cleanupAllIframes)
 defineExpose({ initPanel })
 
@@ -485,7 +510,8 @@ function setFieldValue(panel: PanelView, key: string, value: string | number | b
 <template>
   <div class="section">
     <div class="section-title">插件</div>
-    <p style="font-size:11.5px;color:var(--gray-11);margin-bottom:10px;line-height:1.6">官方插件不再随应用分发，可从 GitHub 仓库导入（推荐）或通过「选择插件安装包」从文件导入 ZIP。导入后在独立进程运行，禁用或启用后<b>重启应用</b>生效；禁用的插件不会加载，也不会出现在对应导入/同步入口。第三方插件同样通过本地 ZIP 包安装（安装前会再次确认），重载后按磁盘版本启动。</p>
+    <p style="font-size:11.5px;color:var(--gray-11);margin-bottom:10px;line-height:1.6">官方插件不随应用分发，可从 GitHub 仓库或本地 ZIP 导入；第三方插件仅支持本地 ZIP。可用插件在使用时按需启动独立进程。启用/禁用需保存并<b>重启应用</b>生效，本进程有效状态见各插件说明。重载会停止旧进程，下次使用时按磁盘版本启动。</p>
+    <div v-if="pluginError" role="alert">{{ pluginError }} <NButton size="small" @click="initPanel">重试</NButton></div>
     <div style="display:flex;gap:8px;margin-bottom:8px;align-items:center">
       <NUpload
         v-model:file-list="installFiles"
@@ -526,9 +552,10 @@ function setFieldValue(panel: PanelView, key: string, value: string | number | b
           <span class="plugin-info">
             <span class="plugin-name">{{ plugin.label }}</span>
             <span class="plugin-meta">{{ plugin.id }} · {{ metaText(plugin) }}</span>
+            <span class="plugin-meta" role="status">{{ pluginStatusText(plugin) }}</span>
           </span>
           <span class="plugin-actions">
-            <NButton v-if="hasDetail(plugin.id)" size="small" @click="toggleDetail(plugin.id)">{{ openDetails[plugin.id] ? '收起' : '详情' }}</NButton>
+            <NButton v-if="hasDetail(plugin.id) && pluginState.canUse(plugin.id)" size="small" @click="toggleDetail(plugin.id)">{{ openDetails[plugin.id] ? '收起' : '详情' }}</NButton>
             <template v-if="plugin.available !== false">
               <template v-if="canRollback(plugin)">
                 <NSelect

@@ -18,6 +18,7 @@ import TagEditor from '../features/tags/TagEditor.vue'
 import UpdateDialog from '../features/updates/UpdateDialog.vue'
 import type { Meme } from '../shared/types'
 import { api } from '../shared/bridge'
+import { usePluginState, syncProvider } from '../../shared/plugin-state'
 import { NButton, NInput, NTag, NModal, NSpin, NDropdown, useMessage, type DropdownDividerOption, type DropdownGroupOption, type DropdownOption, type DropdownRenderOption } from 'naive-ui'
 import { ArrowUpDown, ArrowUp, PanelLeft, X, Heart, Folder, ImagePlus, Check, Ellipsis, CloudUpload, CloudDownload, RefreshCw, Settings } from '@lucide/vue'
 import { lanConfirmVisible, lanConfirmDevice, confirmLanDevice, onLanConfirmShowChange } from '../features/lan/showLanDeviceConfirm'
@@ -38,6 +39,31 @@ const { state, search, ensureRange, slot, loadedSlice, setLoadedSlice, pinLoaded
 const ctx = useContextMenu()
 const cb = useCollectionBuilder()
 const message = useMessage()
+const pluginState = usePluginState()
+const selectedSyncType = ref('')
+const canSync = computed(() => pluginState.canUse(syncProvider(selectedSyncType.value)))
+let syncSettingsRequest: Promise<void> | null = null
+
+// 插件快照刷新时同步读取选定后端，失败不沿用旧配置放行。
+function refreshSyncConfiguration(): Promise<void> {
+  if (syncSettingsRequest) return syncSettingsRequest
+  selectedSyncType.value = ''
+  syncSettingsRequest = (async () => {
+    try {
+      const settings = await api('get_settings')
+      if (!windowUnmounted && settings && typeof settings === 'object' && !Array.isArray(settings)) {
+        selectedSyncType.value = typeof settings['sync_type'] === 'string' ? settings['sync_type'] : ''
+      }
+    } catch {
+      selectedSyncType.value = ''
+    } finally {
+      syncSettingsRequest = null
+    }
+  })()
+  return syncSettingsRequest
+}
+
+watch(pluginState.revision, () => { void refreshSyncConfiguration() })
 
 // ── 虚拟网格：固定卡片尺寸 + 行级 Virtualizer（folder-grid 不虚拟化，作为头块计入 startMargin） ──
 // 卡片等宽等高：列数由容器宽按最小卡宽 112px / 间隙 10px 推导，卡高先用几何推导再由真实卡尺寸校准
@@ -1226,10 +1252,12 @@ function onImportDone() {
 const syncOverlay = ref<InstanceType<typeof SyncOverlay> | null>(null)
 
 function syncUpload() {
+  if (!canSync.value) return
   syncOverlay.value?.start('sync_push', '上传中', 'show_upload_progress', 'show_upload_done')
 }
 
 function syncDownload() {
+  if (!canSync.value) return
   syncOverlay.value?.start('sync_pull', '下载中', 'show_download_progress', 'show_download_done')
 }
 
@@ -1246,19 +1274,23 @@ function rescanCache() {
 }
 
 // 标题栏「更多」菜单：同步 / 维护 / 应用三类，非同类之间以分割线分隔
-const titleMenuOptions: DropdownMixedOption[] = [
+const titleMenuOptions = computed<DropdownMixedOption[]>(() => [
+  ...(canSync.value ? [
   { label: '上传到远端', key: 'sync_upload', icon: () => h(CloudUpload, { size: 16 }) },
   { label: '从远端下载', key: 'sync_download', icon: () => h(CloudDownload, { size: 16 }) },
-  { type: 'divider', key: 'menu-divider-sync' },
+  { type: 'divider' as const, key: 'menu-divider-sync' },
+  ] : []),
+  ...(pluginState.error.value ? [{ label: '插件状态加载失败，重试', key: 'plugins_retry', icon: () => h(RefreshCw, { size: 16 }) }] : []),
   { label: '重新扫描', key: 'rescan', icon: () => h(RefreshCw, { size: 16 }) },
   { type: 'divider', key: 'menu-divider-rescan' },
   { label: '设置', key: 'settings', icon: () => h(Settings, { size: 16 }) },
-]
+])
 
 function onTitleMenuSelect(key: string | number) {
   const action = String(key)
   if (action === 'sync_upload') syncUpload()
   else if (action === 'sync_download') syncDownload()
+  else if (action === 'plugins_retry') void pluginState.refresh()
   else if (action === 'rescan') rescanCache()
   else if (action === 'settings') openSettings()
 }
@@ -1885,7 +1917,10 @@ function logBridgeIssue(method: string, detail = '') {
   const runBackground = async () => {
     if (windowUnmounted) return
     if ((await api('rescan_cache')) === null) logBridgeIssue('rescan_cache')
-    const autoSync = await api('run_auto_sync')
+    await pluginState.refresh()
+    await refreshSyncConfiguration()
+    if (windowUnmounted) return
+    const autoSync = canSync.value ? await api('run_auto_sync') : null
     if (windowUnmounted) return
     if (autoSync && typeof autoSync === 'object' && !Array.isArray(autoSync)) {
       const error = (autoSync as Record<string, unknown>)['error']

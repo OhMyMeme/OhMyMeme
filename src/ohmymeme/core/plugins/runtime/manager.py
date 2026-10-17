@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from pathlib import Path
 
 from ohmymeme.core.plugins.runtime import process_tree, protocol, seeding
@@ -114,7 +115,9 @@ class RuntimeSyncSession:
                 return
             self._closed = True
         try:
-            self._worker.call("sync.close", {"session_id": self.session_id}, timeout=15.0)
+            self._worker.call(
+                "sync.close", {"session_id": self.session_id}, timeout=15.0
+            )
         except (ChannelClosed, RpcError):
             pass
         finally:
@@ -351,6 +354,9 @@ class PluginRuntimeManager:
         self._crashes = {}
         self._lock = threading.RLock()
         self._closed = False
+        self.catalog = None
+        self._changing = set()
+        self._load_failures = {}
         self._heartbeat = threading.Thread(
             target=self._heartbeat_loop, name="plugin-runtime-heartbeat", daemon=True
         )
@@ -362,9 +368,17 @@ class PluginRuntimeManager:
 
     # 确保插件 worker 已就绪，必要时启动或重启
     def ensure(self, plugin_id):
+        catalog = getattr(self, "catalog", None)
+        if catalog is not None:
+            try:
+                catalog.require(plugin_id)
+            except ValueError as error:
+                raise PluginRuntimeError("provider_unavailable", str(error)) from error
         with self._lock:
             if self._closed:
                 raise PluginRuntimeError("runtime_closed")
+            if plugin_id in getattr(self, "_changing", ()):
+                raise PluginRuntimeError("plugin_changing", plugin_id)
             quarantine = self._quarantine.get(plugin_id)
             if quarantine is not None and time.monotonic() < quarantine[1]:
                 raise PluginRuntimeError("plugin_quarantined", quarantine[0])
@@ -381,6 +395,8 @@ class PluginRuntimeManager:
             lock = self._worker_locks.setdefault(plugin_id, threading.Lock())
         with lock:
             with self._lock:
+                if plugin_id in getattr(self, "_changing", ()):
+                    raise PluginRuntimeError("plugin_changing", plugin_id)
                 worker = self._workers.get(plugin_id)
                 if (
                     worker is not None
@@ -449,6 +465,8 @@ class PluginRuntimeManager:
             raise PluginRuntimeError("handshake_timeout", plugin_id)
         if not worker.ready_ok:
             self._stop_worker(worker, "plugin_load_failed", intentional=True)
+            with self._lock:
+                self._load_failures[plugin_id] = spec.get("active", spec.get("version"))
             raise PluginRuntimeError("plugin_load_failed", worker.ready_error)
         worker.last_activity = time.monotonic()
         return worker
@@ -890,6 +908,38 @@ class PluginRuntimeManager:
         if worker is not None:
             self._stop_worker(worker, reason, intentional=True)
         return True
+
+    # 只读运行态，不创建 worker。
+    def is_running(self, plugin_id):
+        with self._lock:
+            worker = self._workers.get(plugin_id)
+            return bool(
+                worker and worker.ready_ok and not worker.closed and not worker.stopping
+            )
+
+    # 加载失败在显式重载或版本变化前保持不可用，避免反复启动。
+    def load_failed(self, plugin_id, version):
+        with self._lock:
+            return self._load_failures.get(plugin_id, object()) == version
+
+    # 磁盘版本变化期间禁止新调用，先关闭旧 worker 再切换。
+    @contextmanager
+    def plugin_change(self, plugin_id, reason):
+        with self._lock:
+            if plugin_id in self._changing:
+                raise PluginRuntimeError("plugin_changing", str(plugin_id))
+            self._changing.add(plugin_id)
+            lock = self._worker_locks.setdefault(plugin_id, threading.Lock())
+        try:
+            with lock:
+                self.stop_plugin(plugin_id, reason)
+                yield
+        finally:
+            with self._lock:
+                self._changing.discard(plugin_id)
+                self._load_failures.pop(plugin_id, None)
+            if self.catalog is not None:
+                self.catalog.invalidate()
 
     # 关闭全部 worker 与后台线程
     def shutdown(self):
