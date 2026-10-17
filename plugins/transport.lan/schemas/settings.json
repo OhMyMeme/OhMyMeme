@@ -1,0 +1,8 @@
+{
+  "type": "object", "additionalProperties": false,
+  "properties": {
+    "port": {"type": "integer", "minimum": 0, "maximum": 65535, "default": 17852, "title": "监听端口"},
+    "secret": {"type": "string", "default": "", "x-secret": true, "title": "共享连接密钥"},
+    "hostname": {"type": "string", "default": "", "maxLength": 128, "title": "广播设备名称（留空使用系统名称）"}
+  }
+}

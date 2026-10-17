@@ -1,0 +1,11 @@
+{
+  "type": "object", "additionalProperties": false,
+  "required": ["status", "port", "ip", "start_time", "approved_peers", "pending_devices", "allow_secret_config", "last_error"],
+  "properties": {
+    "status": {"type": "string"}, "port": {"type": "integer"}, "ip": {"type": "string"},
+    "start_time": {"type": "integer"}, "last_error": {"type": "string"},
+    "allow_secret_config": {"type": "boolean"},
+    "approved_peers": {"type": "array", "items": {"type": "object"}},
+    "pending_devices": {"type": "array", "items": {"type": "object"}}
+  }
+}

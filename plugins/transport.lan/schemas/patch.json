@@ -1,0 +1,11 @@
+{
+  "type": "object", "additionalProperties": false,
+  "properties": {
+    "port": {"type": "integer", "minimum": 0, "maximum": 65535},
+    "hostname": {"type": "string", "maxLength": 128},
+    "secret": {"type": "object", "additionalProperties": false, "required": ["operation"], "properties": {
+      "operation": {"type": "string", "enum": ["set", "keep", "clear"]},
+      "value": {"type": "string", "x-secret": true}
+    }}
+  }
+}
