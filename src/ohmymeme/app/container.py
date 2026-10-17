@@ -12,6 +12,7 @@ from ohmymeme.core.config import Config
 from ohmymeme.core.database import MemeDB
 from ohmymeme.core.imports import HostImportSink, ImageImportService, _decode_stego
 from ohmymeme.core.manifest import build as build_manifest
+from ohmymeme.core.plugins.isolated_runtime import IsolatedRuntime, Supervisor
 from ohmymeme.core.plugins.manifest import CANONICAL_PROVIDERS
 from ohmymeme.core.plugins.registry import PluginCatalog
 from ohmymeme.core.plugins.runtime import PluginRuntimeManager, seeding
@@ -23,6 +24,7 @@ from ohmymeme.services.lan.server import LanServer
 from ohmymeme.services.lifecycle import LifecycleResources, LifecycleService
 from ohmymeme.services.sync.service import SyncService
 
+from .extension_host import ExtensionHost
 from .folder_moves import FolderMover
 from .folder_sync import FolderSyncService
 from .library import LibraryService
@@ -118,6 +120,32 @@ class Container:
         self._last_shutdown = None
         self._close_lock = threading.Lock()
         self.operations = OperationCoordinator(self._retry_shutdown)
+        self.extensions = ExtensionHost(
+            self.config, self.operations, self.create_import_sink
+        )
+        self.extensions.legacy_change = self.plugin_runtime.plugin_change
+        runtime = IsolatedRuntime(
+            self.resource_locator.webui_dir.parent / "worker-runtime"
+        )
+
+        def extension_request(plugin_id, generation, method, params):
+            # 通道身份和代次由监管器绑定，不由插件参数选择。
+            return self.extensions.worker_call(
+                plugin_id, method, params, generation=generation
+            )
+
+        def extension_notification(plugin_id, generation, method, params):
+            # 仅转交当前任务的公共进度/日志通知。
+            self.extensions.worker_notify(
+                plugin_id, method, params, generation=generation
+            )
+
+        executor = Supervisor(
+            runtime,
+            on_request=extension_request,
+            on_notification=extension_notification,
+        )
+        self.extensions.attach_executor(executor, runtime)
         self.lan = LanServer(
             sync_service=self.sync,
             coordinator=self.operations,
@@ -223,6 +251,7 @@ class Container:
             if window is not None:
                 window.hide()
             return report
+        self.extensions.shutdown()
         self.plugin_runtime.shutdown()
         if resources is None:
             try:

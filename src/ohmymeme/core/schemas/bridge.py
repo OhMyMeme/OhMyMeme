@@ -74,6 +74,71 @@ class JsonStringModel(RootModel[str]):
     model_config = ConfigDict(frozen=True, strict=True)
 
 
+class PluginBridgeFailure(BridgeModel):
+    """Stable error envelope without exception text or input values."""
+
+    ok: Literal[False]
+    error: Literal["contract_violation", "extension_error"]
+
+
+class PluginListSuccess(BridgeModel):
+    """Generic extension catalog response."""
+
+    api_version: Literal[2]
+    plugins: list[JsonObject]
+
+
+class PluginInvokeSuccess(BridgeModel):
+    """Generic request action response."""
+
+    ok: Literal[True]
+    result: JsonValue
+
+
+class PluginTaskSuccess(BridgeModel):
+    """Generic task snapshot response."""
+
+    ok: Literal[True]
+    task: JsonObject
+
+
+class PluginConfigGetSuccess(BridgeModel):
+    """Plugin-owned schema and masked draft settings."""
+
+    ok: Literal[True]
+    settings_schema: JsonObject = Field(alias="schema")
+    values: JsonObject
+
+
+class PluginConfigPatchSuccess(BridgeModel):
+    """Masked settings after a validated update."""
+
+    ok: Literal[True]
+    values: JsonObject
+
+
+class PluginListResponse(RootModel[PluginListSuccess | PluginBridgeFailure]):
+    """Extension catalog result envelope."""
+
+
+class PluginInvokeResponse(RootModel[PluginInvokeSuccess | PluginBridgeFailure]):
+    """Extension request result envelope."""
+
+
+class PluginTaskResponse(RootModel[PluginTaskSuccess | PluginBridgeFailure]):
+    """Extension task result envelope."""
+
+
+class PluginConfigGetResponse(RootModel[PluginConfigGetSuccess | PluginBridgeFailure]):
+    """Extension configuration draft envelope."""
+
+
+class PluginConfigPatchResponse(
+    RootModel[PluginConfigPatchSuccess | PluginBridgeFailure]
+):
+    """Extension configuration update envelope."""
+
+
 class Meme(BridgeModel):
     """Main-window meme card DTO."""
 
@@ -395,7 +460,11 @@ class BridgeContract:
         except ValueError as error:
             raise BridgeContractError(method, "output", str(error)) from error
         if isinstance(validated, BaseModel):
-            return validated.model_dump(mode="json", exclude_none=True)
+            return validated.model_dump(
+                mode="json",
+                exclude_none=method not in PLUGIN_BRIDGE_SPECS,
+                by_alias=True,
+            )
         return validated
 
     @property
@@ -726,13 +795,36 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         specs[name] = _spec(_BOOL, False, *argument_map.get(name, empty))
     for name in {"refresh_memes", "refresh_tags", "refresh_collections"}:
         specs[name] = _spec(_NONE, None, *argument_map.get(name, empty))
+    specs.update(PLUGIN_BRIDGE_SPECS)
     return specs
+
+
+PLUGIN_BRIDGE_SPECS = {
+    "plugin_list": _spec(TypeAdapter(PluginListResponse)),
+    "plugin_invoke": _spec(
+        TypeAdapter(PluginInvokeResponse), None, _STRING, _STRING, _JSON_OBJECT
+    ),
+    "plugin_task_start": _spec(
+        TypeAdapter(PluginTaskResponse), None, _STRING, _STRING, _JSON_OBJECT
+    ),
+    "plugin_task_get": _spec(TypeAdapter(PluginTaskResponse), None, _STRING),
+    "plugin_task_cancel": _spec(TypeAdapter(PluginTaskResponse), None, _STRING),
+    "plugin_config_get": _spec(TypeAdapter(PluginConfigGetResponse), None, _STRING),
+    "plugin_config_patch": _spec(
+        TypeAdapter(PluginConfigPatchResponse), None, _STRING, _JSON_OBJECT
+    ),
+}
 
 
 MAIN_BRIDGE_CONTRACT = BridgeContract(_build_specs())
 SETTINGS_BRIDGE_CONTRACT = BridgeContract(_build_specs(True))
 BRIDGE_CONTRACT = MAIN_BRIDGE_CONTRACT
 BRIDGE_SCHEMA_MODELS = (
+    PluginListResponse,
+    PluginInvokeResponse,
+    PluginTaskResponse,
+    PluginConfigGetResponse,
+    PluginConfigPatchResponse,
     BridgeError,
     BridgeInvocation,
     BridgeEnvelope,

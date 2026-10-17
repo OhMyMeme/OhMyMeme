@@ -295,6 +295,7 @@ def build_pyinstaller(target=None):
             + sep
             + PLUGIN_MANIFEST_TARGET,
             "--hidden-import", "ohmymeme.app.bootstrap",
+            "--collect-data", "ohmymeme_plugin_sdk",
             "--hidden-import", "ohmymeme.core.plugins.import_runtime",
             "--collect-all", "boto3",
             "--collect-all", "botocore",

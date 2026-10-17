@@ -1,8 +1,8 @@
 # 宿主零专属插件内容：实施记录
 
 ## Steps
-- [ ] R0：全文件归属与接口冻结
-- [ ] R1：SDK v2、配置、动作与任务公共边界
+- [x] R0：全文件归属与接口冻结
+- [x] R1：SDK v2、配置、动作与任务公共边界
 - [ ] R2：独立 worker、依赖 payload 与隔离原型
 - [ ] R3：Telegram 完整纵向迁移
 - [ ] R4：其他来源及手机版 QQ 迁移
@@ -86,3 +86,15 @@ DB 身份、图库 manifest v4、备份及 LAN 对外 v1 暂保持；SDK/内部 
 ## 执行结果
 
 R0：完成基线/归属清单与上述通用接口静态复核，读取 PyPA/CPython/PyInstaller/VS Code 及 PBS 官方资料；选用独立运行时，不把宿主供依赖作为终态。未运行测试/构建/真实原型。R1/R2 实现正在按冻结接口分工；尚未满足的阶段保持未勾选。
+
+### R1：公共边界已接通
+
+独立标准库 SDK2 提供描述符、有限 schema、注册/动作/上下文、协议与独立执行器。PackageStore 与旧安装链共用 installed.json 和状态锁，配置分命名空间保存、显式 set/clear/keep、旧字节归档及幂等迁移。ExtensionHost 通过 OperationCoordinator 准入并在握手前登记进程租约；回调只接受活动任务和绑定通道身份。两窗口通用 Bridge、HTTP 和设置窗口扩展入口消费这些能力。
+
+直接相关 SDK/任务/配置/安装存储/宿主/图库回调/运行时单元组合 301 项通过；窗口装配、路由和 Bridge 相关组合 100 项通过。前端通用扩展 Vitest 14 项、类型检查通过。此处数字为不同选择集，不声称互不重叠或完整门禁。未知合成插件已通过真实 sink 写入隔离 SQLite、图片缓存与 manifest；旧 SDK1 路径只用于尚未迁移的调用方，R7 必删。
+
+### R2：本机隔离原型已执行，交付链尚待收口
+
+批准的临时目录 `C:/Users/abbey/AppData/Local/Temp/opencode/sdk2-r2-9436` 保存三份原生探针报告及 library-report.json。显式复制本机 mise CPython 3.12.14 的独立解释器/stdlib（不含 site-packages），为每个探针分别选择本地依赖库存；worker 使用 -I -S，不读取 .pth、官方 editable、宿主源码或邻包。Telegram IGE/CTR 固定向量和 PNG/WebP 编解码通过；S3、R2 各自 boto3/botocore 模型及 Stubber 本地路径通过，未访问云服务。模块实际来源均为本探针 payload。未知合成来源还经真实进程和公共 callback 完成隔离 Container 的 SQLite/缓存/manifest 提交。
+
+以上是本机原型，不是发布 wheel 来源/锁定依赖闭包、冻结包、真实安装或 Telegram 全生产路径验证。当前执行器明确拒绝 parallel；Windows 冻结宿主缺独立 native launcher 时 fail-closed。跨平台 runtime 制品、完整交付物化/许可链及异常进程树真实验证未完成，因此 R2 保持未勾选；不能用原型通过替代所有完成条件。

@@ -136,6 +136,51 @@ export type Items = JsonValue[];
 export type Limit = number;
 export type Offset = number;
 export type Total = number;
+export type Error1 = "contract_violation" | "extension_error";
+export type Ok3 = false;
+/**
+ * Extension configuration draft envelope.
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "PluginConfigGetResponse".
+ */
+export type PluginConfigGetResponse = PluginConfigGetSuccess | PluginBridgeFailure;
+export type Ok4 = true;
+/**
+ * Extension configuration update envelope.
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "PluginConfigPatchResponse".
+ */
+export type PluginConfigPatchResponse = PluginConfigPatchSuccess | PluginBridgeFailure;
+export type Ok5 = true;
+/**
+ * Extension request result envelope.
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "PluginInvokeResponse".
+ */
+export type PluginInvokeResponse = PluginInvokeSuccess | PluginBridgeFailure;
+export type Ok6 = true;
+/**
+ * Extension catalog result envelope.
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "PluginListResponse".
+ */
+export type PluginListResponse = PluginListSuccess | PluginBridgeFailure;
+export type ApiVersion = 2;
+export type Plugins = {
+  [k: string]: JsonValue;
+}[];
+/**
+ * Extension task result envelope.
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "PluginTaskResponse".
+ */
+export type PluginTaskResponse = PluginTaskSuccess | PluginBridgeFailure;
+export type Ok7 = true;
 export type Depth = number;
 export type Id4 = number;
 export type Name4 = string;
@@ -444,6 +489,79 @@ export interface Page {
   total: Total;
 }
 /**
+ * Stable error envelope without exception text or input values.
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "PluginBridgeFailure".
+ */
+export interface PluginBridgeFailure {
+  error: Error1;
+  ok: Ok3;
+}
+/**
+ * Plugin-owned schema and masked draft settings.
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "PluginConfigGetSuccess".
+ */
+export interface PluginConfigGetSuccess {
+  ok: Ok4;
+  schema: Schema;
+  values: Values;
+}
+export interface Schema {
+  [k: string]: JsonValue;
+}
+export interface Values {
+  [k: string]: JsonValue;
+}
+/**
+ * Masked settings after a validated update.
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "PluginConfigPatchSuccess".
+ */
+export interface PluginConfigPatchSuccess {
+  ok: Ok5;
+  values: Values1;
+}
+export interface Values1 {
+  [k: string]: JsonValue;
+}
+/**
+ * Generic request action response.
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "PluginInvokeSuccess".
+ */
+export interface PluginInvokeSuccess {
+  ok: Ok6;
+  result: JsonValue;
+}
+/**
+ * Generic extension catalog response.
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "PluginListSuccess".
+ */
+export interface PluginListSuccess {
+  api_version: ApiVersion;
+  plugins: Plugins;
+}
+/**
+ * Generic task snapshot response.
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "PluginTaskSuccess".
+ */
+export interface PluginTaskSuccess {
+  ok: Ok7;
+  task: Task;
+}
+export interface Task {
+  [k: string]: JsonValue;
+}
+/**
  * Collection search DTO returned by the add-to-group dialog.
  *
  * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
@@ -597,4 +715,14 @@ export interface SettingsPatch {
 export interface Tag {
   count: Count1;
   name: Name5;
+}
+
+export interface PluginBridgeApi {
+  plugin_config_get(plugin_id: string): Promise<PluginConfigGetResponse>;
+  plugin_config_patch(plugin_id: string, patch: JsonObjectModel): Promise<PluginConfigPatchResponse>;
+  plugin_invoke(plugin_id: string, action: string, arguments_: JsonObjectModel): Promise<PluginInvokeResponse>;
+  plugin_list(): Promise<PluginListResponse>;
+  plugin_task_cancel(task_id: string): Promise<PluginTaskResponse>;
+  plugin_task_get(task_id: string): Promise<PluginTaskResponse>;
+  plugin_task_start(plugin_id: string, action: string, arguments_: JsonObjectModel): Promise<PluginTaskResponse>;
 }

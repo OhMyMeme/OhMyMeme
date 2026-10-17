@@ -9,8 +9,10 @@ import os
 import shutil
 import tempfile
 import zipfile
+from functools import wraps
 from pathlib import Path
 
+from ohmymeme.core.config import _config_lock
 from ohmymeme.core.plugins.manifest import (
     CANONICAL_BY_ID,
     CANONICAL_PROVIDERS,
@@ -37,6 +39,16 @@ class PluginSeedError(RuntimeError):
 # 用户插件根目录
 def plugins_dir(data_dir):
     return Path(data_dir) / "plugins"
+
+
+def _state_mutation(callback):
+    # SDK1 过渡写入也使用 SDK2 的同一状态锁，避免并发丢失其他插件。
+    @wraps(callback)
+    def mutate(data_dir, *args, **kwargs):
+        with _config_lock(plugins_dir(data_dir) / STATE_FILENAME):
+            return callback(data_dir, *args, **kwargs)
+
+    return mutate
 
 
 # 读取插件状态；缺失或损坏时返回空状态
@@ -169,6 +181,7 @@ def _validate_meta(meta):
 
 
 # 把暂存目录原子切换为版本目录并写入状态记录
+@_state_mutation
 def _commit_version(data_dir, meta, temp_dir, version_key, source=None):
     plugin_id = meta["id"]
     state = read_state(data_dir)
@@ -302,6 +315,7 @@ def install_prepared(data_dir, meta, populate, version_key, source=None):
 
 
 # 清理旧版平铺种子记录与其目录，返回被清理的插件 ID
+@_state_mutation
 def purge_legacy_bundled(data_dir):
     state = read_state(data_dir)
     entries = dict(state.get("plugins") or {})
@@ -321,6 +335,7 @@ def purge_legacy_bundled(data_dir):
 
 
 # 卸载插件并移除其目录
+@_state_mutation
 def uninstall_plugin(data_dir, plugin_id):
     state = read_state(data_dir)
     entries = dict(state.get("plugins") or {})
@@ -333,6 +348,7 @@ def uninstall_plugin(data_dir, plugin_id):
 
 
 # 切换活动版本（回滚/前进）；版本必须已安装
+@_state_mutation
 def activate_version(data_dir, plugin_id, version):
     if not _valid_version(version):
         raise PluginSeedError("invalid_version", str(version))

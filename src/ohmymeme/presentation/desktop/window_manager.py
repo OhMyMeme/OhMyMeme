@@ -118,6 +118,7 @@ from .api.shared import (
 from .bottle_app import create_bottle_app, install_security_hooks
 from .import_workers import import_paths
 from .media import find_meme_file, thumbnail_path
+from .routes.extensions import register_extension_routes
 from .routes.pages import STATIC_MIME_TYPES
 from .routes.plugins import register_plugin_routes
 from .routes.upload import UPLOAD_BODY_LIMIT, read_upload_body
@@ -222,6 +223,10 @@ class WebUI:
         self._window = None
         self._settings_window = None
         self._pywebview = PyWebViewAdapter(webview if HAS_WEBVIEW else None, self)
+        extensions = getattr(container, "extensions", None)
+        if extensions is not None:
+            extensions.services.bind_dialog(self._extension_dialog)
+            extensions.on_library_changed = self._extension_library_changed
         self._port = self._find_free_port()
         self._bottle_thread = None
         self._api = JsApi(self, self._library, container.settings)
@@ -239,6 +244,43 @@ class WebUI:
         self._silent_start = silent_start
         self._decode_stego = _try_decode_stego
         self._folder_watch = None
+
+    def _extension_dialog(self, method, arguments):
+        # 具体来源决定字段与流程，窗口只提供通用原生选择/确认能力。
+        role = "settings" if self._pywebview.settings_window() is not None else "main"
+        if method == "confirm":
+            approved = self._pywebview.confirm(
+                role,
+                str(arguments.get("title", "确认")),
+                str(arguments.get("message", "")),
+            )
+            if approved is None:
+                raise RuntimeError("dialog_unavailable")
+            return {"approved": approved}
+        kinds = {"directory": "folder", "file": "open", "save": "save"}
+        kind = kinds.get(arguments.get("kind", "directory"))
+        if kind is None:
+            raise ValueError("dialog_kind_invalid")
+        filters = arguments.get("filters", [])
+        if not isinstance(filters, list) or any(
+            not isinstance(item, str) for item in filters
+        ):
+            raise ValueError("dialog_filters_invalid")
+        selected = self._pywebview.file_dialog(
+            role,
+            kind,
+            allow_multiple=arguments.get("multiple") is True,
+            file_types=tuple(filters),
+        )
+        if isinstance(selected, str):
+            selected = [selected]
+        return {"paths": list(selected or [])}
+
+    def _extension_library_changed(self):
+        # 成功提交后通知公共图库刷新，不根据插件动作名称猜测完成。
+        self._pywebview.evaluate_main(
+            "refreshMemes();refreshCollections();refreshTags();"
+        )
 
     def _init_lan(self):
         from ohmymeme.services import lan
@@ -456,7 +498,7 @@ class WebUI:
             raise ValueError("plugin id required")
         if plugin_id == "transport.lan":
             self._container.lan.stop()
-        with self._container.plugin_runtime.plugin_change(plugin_id, reason):
+        with self._container.extensions.change(plugin_id, reason):
             yield
 
     def _on_hotkey_change(self, new_hotkey: str):
@@ -475,6 +517,7 @@ class WebUI:
 
         pages.register_page_routes(self, app, bottle)
         register_plugin_routes(self, app, bottle)
+        register_extension_routes(self, app, bottle)
 
         contributors.register_contributor_routes(self, app, bottle)
         media.register_media_routes(self, app, bottle)

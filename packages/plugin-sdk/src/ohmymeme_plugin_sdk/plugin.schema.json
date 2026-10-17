@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OhMyMeme SDK2 描述符结构；解析器另校验路径、schema 子集及交叉引用",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "version", "display_name", "engines", "runtime", "actions"],
+  "properties": {
+    "schema_version": {"type": "integer", "enum": [2]},
+    "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z0-9][a-z0-9_-]*)*$"},
+    "version": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$"},
+    "display_name": {"type": "string", "minLength": 1, "maxLength": 120},
+    "engines": {
+      "type": "object", "additionalProperties": false, "required": ["host_api"],
+      "properties": {
+        "host_api": {
+          "type": "object", "additionalProperties": false, "required": ["min", "max_exclusive"],
+          "properties": {
+            "min": {"type": "integer", "minimum": 1},
+            "max_exclusive": {"type": "integer", "minimum": 2}
+          }
+        }
+      }
+    },
+    "runtime": {
+      "type": "object", "additionalProperties": false, "required": ["entry_point", "payloads"],
+      "properties": {
+        "entry_point": {
+          "type": "object", "additionalProperties": false, "required": ["group", "name", "value"],
+          "properties": {
+            "group": {"type": "string", "enum": ["ohmymeme.plugins.v2"]},
+            "name": {"type": "string", "minLength": 1},
+            "value": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*:create_plugin$"}
+          }
+        },
+        "payloads": {
+          "type": "array", "minItems": 1,
+          "items": {
+            "type": "object", "additionalProperties": false, "required": ["tag", "root"],
+            "properties": {
+              "tag": {"type": "string", "pattern": "^[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+$"},
+              "root": {"type": "string", "minLength": 1},
+              "lock_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+            }
+          }
+        }
+      }
+    },
+    "settings": {
+      "type": "object", "additionalProperties": false, "required": ["version", "schema"],
+      "default": {"version": 1, "schema": {"type": "object", "properties": {}, "additionalProperties": false}},
+      "properties": {
+        "version": {"type": "integer", "minimum": 1},
+        "schema": {"type": ["object", "string"]}
+      }
+    },
+    "actions": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "execution", "input_schema", "result_schema", "uses"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z][a-z0-9_.-]*$"},
+          "execution": {"type": "string", "enum": ["request", "task"]},
+          "input_schema": {"type": ["object", "string"]},
+          "result_schema": {"type": ["object", "string"]},
+          "uses": {"type": "array", "items": {"type": "string", "minLength": 1}},
+          "task": {
+            "type": "object", "additionalProperties": false,
+            "required": ["cancellable", "concurrency", "resources"],
+            "properties": {
+              "cancellable": {"type": "boolean"},
+              "concurrency": {"type": "string", "enum": ["single", "parallel"]},
+              "resources": {"type": "array", "items": {"type": "string", "enum": ["library.read", "library.write", "config.write"]}}
+            }
+          }
+        }
+      }
+    },
+    "services": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "protocol", "version", "open_schema", "uses"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z][a-z0-9_.-]*$"},
+          "protocol": {"type": "string", "enum": ["object-store"]},
+          "version": {"type": "integer", "enum": [1]},
+          "open_schema": {"type": ["object", "string"]},
+          "uses": {"type": "array", "items": {"type": "string", "minLength": 1}}
+        }
+      }
+    },
+    "contributes": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "slot", "label", "view", "actions"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z][a-z0-9_.-]*$"},
+          "slot": {"type": "string", "enum": ["imports", "settings", "menus"]},
+          "label": {"type": "string", "minLength": 1, "maxLength": 120},
+          "icon": {"type": "string", "minLength": 1},
+          "view": {
+            "type": "object", "additionalProperties": false, "required": ["kind", "entry"],
+            "properties": {
+              "kind": {"type": "string", "enum": ["iframe"]},
+              "entry": {"type": "string", "minLength": 1}
+            }
+          },
+          "actions": {"type": "array", "items": {"type": "string", "minLength": 1}}
+        }
+      }
+    },
+    "resources": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "path"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 128},
+          "path": {"type": "string", "minLength": 1},
+          "sha256": {"type": "string", "pattern": "^[a-fA-F0-9]{64}$"}
+        }
+      }
+    },
+    "migrations": {
+      "type": "array",
+      "items": {
+        "type": "object", "additionalProperties": false,
+        "required": ["id", "from", "rules"],
+        "properties": {
+          "id": {"type": "string", "minLength": 1, "maxLength": 128},
+          "from": {"type": "string", "enum": ["legacy-flat-config-v1"]},
+          "rules": {
+            "type": "array", "minItems": 1,
+            "items": {
+              "type": "object", "additionalProperties": false,
+              "required": ["source", "target", "secret"],
+              "properties": {
+                "source": {"type": "string", "minLength": 1},
+                "target": {"type": "string", "minLength": 1},
+                "secret": {"type": "boolean"}
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

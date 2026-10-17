@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
@@ -47,7 +48,7 @@ class ResourceInventory:
 @dataclass(frozen=True, slots=True)
 class OperationSnapshot:
     task_id: TaskId
-    kind: TaskKind
+    kind: TaskKind | str
     state: TaskState
     progress: float
     error: str | None
@@ -101,19 +102,24 @@ class InvalidOperationProgressError(Exception):
 
 @dataclass(frozen=True, slots=True)
 class OperationNotFoundError(Exception):
-    task_kind: TaskKind
+    task_kind: TaskKind | str
 
     @override
     def __str__(self) -> str:
-        return f"operation_not_found:{self.task_kind.value}"
+        return f"operation_not_found:{self.task_kind}"
 
 
-def parse_task_kind(task_kind: TaskKind | str) -> TaskKind:
+def parse_task_kind(task_kind: TaskKind | str) -> TaskKind | str:
+    # 保留内建类型，仅接纳带规范 UUID 的插件任务完整 key。
     if isinstance(task_kind, TaskKind):
         return task_kind
     try:
         return TaskKind(task_kind)
     except ValueError:
+        identifier = r"[a-z][a-z0-9]*(?:[._-][a-z0-9]+)*"
+        uuid = r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}"
+        if re.fullmatch(rf"plugin:{identifier}:{identifier}:{uuid}", task_kind):
+            return task_kind
         raise UnsupportedTaskKindError(task_kind) from None
 
 

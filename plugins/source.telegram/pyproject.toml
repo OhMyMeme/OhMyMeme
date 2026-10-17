@@ -7,12 +7,9 @@ name = "ohmymeme-plugin-telegram"
 version = "0.1.0"
 description = "OhMyMeme Telegram source plugin"
 requires-python = ">=3.12"
-dependencies = ["cryptography>=41.0.0", "Pillow>=10.0.0"]
+dependencies = ["cryptography>=41.0.0", "Pillow>=10.0.0", "tgcrypto>=1.2.5"]
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
-
-[project.optional-dependencies]
-fast-crypto = ["tgcrypto>=1.2.5"]
 
 [project.entry-points."ohmymeme.plugins.v1"]
 "source.telegram" = "ohmymeme_plugin_telegram:create_plugin"

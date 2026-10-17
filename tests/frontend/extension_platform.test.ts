@@ -1,0 +1,356 @@
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { defineComponent, h } from 'vue'
+import { flushPromises, mount } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
+import ExtensionSlot from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionSlot.vue'
+import ExtensionManager from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionManager.vue'
+import { createExtensionState, extensionStatus, notifyExtensionsChanged } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
+import type { ExtensionPlugin } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
+
+const id = 'unknown.' + Math.random().toString(36).slice(2)
+const inputField = 'field_' + Math.random().toString(36).slice(2)
+const secretField = 'secret_' + Math.random().toString(36).slice(2)
+const action = 'action_' + Math.random().toString(36).slice(2)
+const taskAction = 'task_' + Math.random().toString(36).slice(2)
+const path = '/api/extensions/' + encodeURIComponent(id)
+const taskId = 'opaque/task?one'
+const taskPath = '/api/extensions/tasks/' + encodeURIComponent(taskId)
+const wrappers: VueWrapper[] = []
+
+// 使用原生元素替代 Naive 展示外壳，不启动浏览器或 HTTP。
+const stubs = {
+  Button: defineComponent({ props: ['disabled'], setup: (props, { slots }) => () => h('button', { disabled: props['disabled'] }, slots['default']?.()) }),
+  Modal: defineComponent({ props: ['show'], emits: ['update:show'], setup: (props, { slots }) => () => props['show'] ? h('section', { role: 'dialog' }, slots['default']?.()) : null }),
+  Input: defineComponent({ props: ['value'], emits: ['update:value'], setup: (props, { emit }) => () => h('textarea', { value: props['value'], onInput: (e: Event) => emit('update:value', (e.target as HTMLTextAreaElement).value) }) }),
+}
+
+// 每个测试使用随机未知身份及输入字段，证明没有固定 provider 消费。
+function plugin(overrides: Partial<ExtensionPlugin> = {}): ExtensionPlugin {
+  return {
+    id, label: 'Unknown extension', version: '2.3', schema_version: 2, can_use: true,
+    descriptor: {
+      settings: { schema: { type: 'object', properties: { [inputField]: { type: 'string' }, [secretField]: { type: 'string', 'x-secret': true } } } },
+      actions: [{ id: action, execution: 'request' }, { id: taskAction, execution: 'task' }, { id: 'not_contributed', execution: 'request' }],
+      contributes: [{ id: 'arbitrary-view', slot: 'imports', label: 'Unknown contribution', view: { kind: 'iframe', entry: 'ui/index.html' }, actions: [action, taskAction] }],
+    }, ...overrides,
+  }
+}
+
+// 模拟冻结的 v2 API 响应。
+function response(data: unknown) { return { ok: true, status: 200, json: async () => data } }
+function task(state = 'running', cancelRequested = false) { return { task_id: taskId, plugin_id: id, action_id: taskAction, generation: 9, state, cancel_requested: cancelRequested, progress: {}, result: null, error: null } }
+function mockApi(plugins = [plugin()]) {
+  const fetcher = vi.fn(async (url: string, options?: RequestInit): Promise<ReturnType<typeof response>> => {
+    if (url === '/api/extensions') return response({ api_version: 2, plugins })
+    if (url === path + '/settings') return response({ ok: true, schema: plugin().descriptor!.settings!.schema, values: { [inputField]: 'sample', [secretField]: { configured: true } } })
+    if (url === path + '/invoke') {
+      const body = JSON.parse(String(options?.body))
+      return response({ ok: true, result: body.action === taskAction ? task() : { [inputField]: body.arguments[inputField] } })
+    }
+    if (url === taskPath || url === taskPath + '/cancel') return response({ ok: true, task: task('running', url.endsWith('/cancel')) })
+    if (url === '/api/extensions/install' || url === path + '/uninstall') return response({ ok: true, plugin: id, version: '2.3' })
+    throw new Error('unexpected endpoint: ' + url)
+  })
+  vi.stubGlobal('fetch', fetcher)
+  return fetcher
+}
+
+// 挂载组件并确保最终清理全局事件。
+function slot() {
+  const wrapper = mount(ExtensionSlot, { props: { slot: 'imports' }, global: { stubs } })
+  wrappers.push(wrapper)
+  return wrapper
+}
+
+// 模拟当前 frame 的消息，null origin 不承担身份认证。
+function send(source: Window, data: unknown) { window.dispatchEvent(new MessageEvent('message', { source, origin: 'null', data })) }
+// 脱离文档的 jsdom iframe 没有 contentWindow，提供独立窗口身份桩。
+function mockFrame(iframe: HTMLIFrameElement) {
+  const source = { postMessage: vi.fn() } as unknown as Window
+  Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: source })
+  return { source, post: vi.mocked(source.postMessage) }
+}
+async function opened(wrapper: VueWrapper) {
+  await flushPromises()
+  await wrapper.get('button.import-row').trigger('click')
+  await flushPromises()
+  const iframe = wrapper.get('iframe').element as HTMLIFrameElement
+  const { source, post } = mockFrame(iframe)
+  send(source, { type: 'ready', sdk: 2 })
+  await flushPromises()
+  return { iframe, source, post }
+}
+
+afterEach(() => {
+  wrappers.splice(0).forEach(wrapper => wrapper.unmount())
+  vi.restoreAllMocks()
+  vi.unstubAllGlobals()
+})
+
+describe('通用 v2 扩展状态', () => {
+  it('fails closed during refresh/errors, retries and rejects stale snapshots', async () => {
+    const state = createExtensionState()
+    expect(state.canUse(plugin())).toBe(false)
+    // 未加载时也必须保持关闭。
+    let resolveOld: (value: ReturnType<typeof response>) => void = () => {}
+    const fetcher = vi.fn().mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+      .mockResolvedValueOnce(response({ api_version: 2, plugins: [plugin({ can_use: false })] }))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce(response({ api_version: 2, plugins: [plugin()] }))
+    vi.stubGlobal('fetch', fetcher)
+    const old = state.refresh()
+    expect(state.canUse(plugin())).toBe(false)
+    await state.refresh()
+    resolveOld(response({ api_version: 2, plugins: [plugin()] }))
+    await old
+    expect(state.plugins.value[0]?.can_use).toBe(false)
+    await state.refresh()
+    expect(state.error.value).toBe('offline')
+    expect(state.canUse(plugin())).toBe(false)
+    await state.refresh()
+    expect(state.canUse(state.plugins.value[0]!)).toBe(true)
+  })
+
+  it('lists SDK1/runtime_missing without allowing contributed UI', async () => {
+    mockApi([plugin({ can_use: false, reason: 'runtime_missing' }), plugin({ id: 'other', schema_version: 1 })])
+    const wrapper = slot()
+    await flushPromises()
+    expect(wrapper.find('button.import-row').exists()).toBe(false)
+    expect(extensionStatus(plugin({ schema_version: 1 }))).toContain('upgrade_required')
+    expect(extensionStatus(plugin({ reason: 'runtime_missing', can_use: false }))).toContain('runtime_missing')
+  })
+
+  it('rejects malformed descriptors, wrong API versions and unsafe frame entries', async () => {
+    const bad = plugin()
+    bad.descriptor!.contributes[0]!.view.entry = '../escape.html'
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ api_version: 2, plugins: [bad] }))
+      .mockResolvedValueOnce(response({ api_version: 1, plugins: [plugin()] }))
+    vi.stubGlobal('fetch', fetcher)
+    const state = createExtensionState()
+    await state.refresh()
+    expect(state.error.value).toContain('无效')
+    await state.refresh()
+    expect(state.plugins.value).toEqual([])
+  })
+})
+
+describe('通用贡献 iframe 协议', () => {
+  it('loads no plugin code initially; explicit click initializes SDK2 and invokes declared unknown actions', async () => {
+    const fetcher = mockApi()
+    const wrapper = slot()
+    await flushPromises()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(fetcher.mock.calls.map(call => call[0])).toEqual(['/api/extensions'])
+    const { iframe, source, post } = await opened(wrapper)
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts')
+    expect(iframe.getAttribute('src')).toBe(path + '/ui/ui/index.html')
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'init', sdk: 2, settings: { [inputField]: 'sample', [secretField]: { configured: true } }, actions: expect.arrayContaining([expect.objectContaining({ id: action })]) }), '*')
+    send(source, { type: 'call', request_id: 'one', name: action, arguments: { [inputField]: 'new' } })
+    await flushPromises()
+    expect(JSON.parse(String(fetcher.mock.calls.find(call => call[0] === path + '/invoke')?.[1]?.body))).toEqual({ action, arguments: { [inputField]: 'new' } })
+    expect(post).toHaveBeenLastCalledWith({ type: 'result', request_id: 'one', result: { [inputField]: 'new' } }, '*')
+  })
+
+  it('rejects a foreign window, pre-handshake calls and actions outside contribution allowlist', async () => {
+    const fetcher = mockApi()
+    const wrapper = slot()
+    await flushPromises()
+    await wrapper.get('button.import-row').trigger('click')
+    await flushPromises()
+    const { source, post } = mockFrame(wrapper.get('iframe').element as HTMLIFrameElement)
+    send(source, { type: 'call', request_id: 'early', name: action })
+    send(window, { type: 'ready', sdk: 2 })
+    expect(post).not.toHaveBeenCalled()
+    send(source, { type: 'ready', sdk: 1 })
+    expect(post).not.toHaveBeenCalled()
+    send(source, { type: 'ready', sdk: 2 })
+    send(source, { type: 'call', request_id: 'bad', name: 'not_contributed' })
+    send(window, { type: 'call', request_id: 'foreign', name: action })
+    await flushPromises()
+    expect(post).toHaveBeenLastCalledWith({ type: 'error', request_id: 'bad', error: 'action_not_allowed' }, '*')
+    expect(fetcher.mock.calls.some(call => call[0].endsWith('/invoke'))).toBe(false)
+  })
+
+  it('owns only tasks started in this frame; cancel remains nonterminal and close never accepts old tasks', async () => {
+    const fetcher = mockApi()
+    const wrapper = slot()
+    const first = await opened(wrapper)
+    send(first.source, { type: 'task.get', request_id: 'foreign-task', task_id: taskId })
+    await flushPromises()
+    expect(first.post).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'error', error: 'task_not_owned' }), '*')
+    send(first.source, { type: 'call', request_id: 'start', name: taskAction, arguments: {} })
+    await flushPromises()
+    send(first.source, { type: 'task.cancel', request_id: 'cancel', task_id: taskId })
+    await flushPromises()
+    expect(first.post).toHaveBeenLastCalledWith({ type: 'result', request_id: 'cancel', result: task('running', true) }, '*')
+    send(first.source, { type: 'task.get', request_id: 'get', arguments: { task_id: taskId } })
+    await flushPromises()
+    expect(fetcher.mock.calls.some(call => call[0] === taskPath)).toBe(true)
+    await wrapper.get('section[role=dialog] button').trigger('click')
+    expect(fetcher.mock.calls.filter(call => call[0] === taskPath + '/cancel')).toHaveLength(2)
+    const second = await opened(wrapper)
+    send(second.source, { type: 'task.get', request_id: 'old', task_id: taskId })
+    await flushPromises()
+    expect(second.post).toHaveBeenLastCalledWith(expect.objectContaining({ error: 'task_not_owned' }), '*')
+  })
+
+  it('cancels late-started tasks and suppresses replies after close or refresh', async () => {
+    const fetcher = mockApi()
+    const wrapper = slot()
+    const { source, post } = await opened(wrapper)
+    let finish: (value: ReturnType<typeof response>) => void = () => {}
+    fetcher.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    send(source, { type: 'call', request_id: 'late', name: taskAction })
+    await wrapper.get('section[role=dialog] button').trigger('click')
+    finish(response({ ok: true, result: task() }))
+    await flushPromises()
+    expect(fetcher.mock.calls.some(call => call[0] === taskPath + '/cancel')).toBe(true)
+    expect(post.mock.calls.some(call => (call[0] as { request_id?: string }).request_id === 'late')).toBe(false)
+    const next = await opened(wrapper)
+    send(next.source, { type: 'call', request_id: 'active', name: taskAction })
+    await flushPromises()
+    notifyExtensionsChanged()
+    await flushPromises()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(fetcher.mock.calls.filter(call => call[0] === taskPath + '/cancel')).toHaveLength(2)
+  })
+
+  it('isolates two concurrent frames even when they belong to the same plugin', async () => {
+    mockApi()
+    const one = slot()
+    const two = slot()
+    const first = await opened(one)
+    const second = await opened(two)
+    send(first.source, { type: 'call', request_id: 'start', name: taskAction })
+    await flushPromises()
+    send(second.source, { type: 'task.cancel', request_id: 'steal', task_id: taskId })
+    await flushPromises()
+    expect(second.post).toHaveBeenLastCalledWith(expect.objectContaining({ error: 'task_not_owned' }), '*')
+    expect(first.post.mock.calls.some(call => (call[0] as { request_id?: string }).request_id === 'steal')).toBe(false)
+  })
+
+  it('refreshes on focus/visibility without timers and revokes old replies while loading', async () => {
+    const fetcher = mockApi()
+    const wrapper = slot()
+    await opened(wrapper)
+    const before = fetcher.mock.calls.length
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flushPromises()
+    expect(fetcher.mock.calls.length).toBe(before + 2)
+  })
+
+  it('retries failed settings without mounting code, and rejects task generations replaced by the server', async () => {
+    const fetcher = mockApi()
+    const wrapper = slot()
+    await flushPromises()
+    fetcher.mockRejectedValueOnce(new Error('settings unavailable'))
+    await wrapper.get('button.import-row').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.get('[role=alert]').text()).toContain('settings unavailable')
+    await wrapper.get('[role=alert] button').trigger('click')
+    await flushPromises()
+    const { source, post } = mockFrame(wrapper.get('iframe').element as HTMLIFrameElement)
+    send(source, { type: 'ready', sdk: 2 })
+    send(source, { type: 'call', request_id: 'start', name: taskAction })
+    await flushPromises()
+    fetcher.mockResolvedValueOnce(response({ ok: true, task: { ...task(), generation: 10 } }))
+    send(source, { type: 'task.get', request_id: 'replaced', task_id: taskId })
+    await flushPromises()
+    expect(post).toHaveBeenLastCalledWith({ type: 'error', request_id: 'replaced', error: 'invalid_task' }, '*')
+  })
+
+  it('does not cancel completed tasks, and modal dismissal revokes pending request replies', async () => {
+    const fetcher = mockApi()
+    const wrapper = slot()
+    const { source, post } = await opened(wrapper)
+    fetcher.mockResolvedValueOnce(response({ ok: true, result: task('completed') }))
+    send(source, { type: 'call', request_id: 'finished', name: taskAction })
+    await flushPromises()
+    let finish: (value: ReturnType<typeof response>) => void = () => {}
+    fetcher.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    send(source, { type: 'call', request_id: 'pending', name: action })
+    wrapper.findComponent(stubs.Modal).vm.$emit('update:show', false)
+    await flushPromises()
+    finish(response({ ok: true, result: 'late' }))
+    await flushPromises()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(post.mock.calls.some(call => (call[0] as { request_id?: string }).request_id === 'pending')).toBe(false)
+    expect(fetcher.mock.calls.some(call => call[0] === taskPath + '/cancel')).toBe(false)
+  })
+})
+
+describe('通用扩展管理实际入口', () => {
+  it('revokes iframe sessions as soon as uninstall starts, before the HTTP transaction finishes', async () => {
+    const fetcher = mockApi()
+    const wrapper = slot()
+    const manager = mount(ExtensionManager, { global: { stubs } })
+    wrappers.push(manager)
+    const { source } = await opened(wrapper)
+    send(source, { type: 'call', request_id: 'start', name: taskAction })
+    await flushPromises()
+    let finish: (value: ReturnType<typeof response>) => void = () => {}
+    const base = fetcher.getMockImplementation()!
+    fetcher.mockImplementation((url, options) => url === path + '/uninstall' ? new Promise(resolve => { finish = resolve }) : base(url, options))
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await manager.findAll('button').find(button => button.text() === '卸载')!.trigger('click')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(manager.text()).not.toContain('已卸载')
+    expect(fetcher.mock.calls.some(call => call[0] === taskPath + '/cancel')).toBe(true)
+    finish(response({ ok: true }))
+    await flushPromises()
+  })
+
+  it('keeps SDK1 and broken-runtime packages visible and still offers real ZIP installation', async () => {
+    const old = plugin({ id: 'legacy.' + id, schema_version: 1, can_use: false })
+    delete old.label
+    delete old.descriptor
+    const missing = plugin({ can_use: false, reason: 'runtime_missing' })
+    delete missing.descriptor
+    mockApi([old, missing])
+    const wrapper = mount(ExtensionManager, { global: { stubs } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.text()).toContain('upgrade_required')
+    expect(wrapper.text()).toContain('runtime_missing')
+    expect((wrapper.get('input[type=file]').element as HTMLInputElement).disabled).toBe(false)
+    expect(wrapper.findAll('article')).toHaveLength(2)
+    expect((wrapper.findAll('article')[0]!.findAll('button')[0]!.element as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('installs ZIP bytes, edits schema JSON with secret operations, refreshes and uninstalls', async () => {
+    const fetcher = mockApi([plugin({ can_use: false, reason: 'runtime_missing' })])
+    const wrapper = mount(ExtensionManager, { global: { stubs } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.text()).toContain('runtime_missing')
+    const bytes = new Uint8Array([80, 75, 3, 4]).buffer
+    const file = new File(['zip'], 'unknown.zip', { type: 'application/zip' })
+    Object.defineProperty(file, 'arrayBuffer', { value: vi.fn(async () => bytes) })
+    const input = wrapper.get('input[type=file]')
+    Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
+    await input.trigger('change')
+    await flushPromises()
+    expect(fetcher.mock.calls.find(call => call[0] === '/api/extensions/install')?.[1]?.body).toBe(bytes)
+    await wrapper.findAll('button').find(button => button.text() === '查看 / 编辑配置')!.trigger('click')
+    await flushPromises()
+    const editor = wrapper.get('textarea')
+    expect(JSON.parse((editor.element as HTMLTextAreaElement).value)).toEqual({ [inputField]: 'sample', [secretField]: { operation: 'keep' } })
+    expect(wrapper.text()).toContain('configured')
+    await editor.setValue(JSON.stringify({ [inputField]: 'changed', [secretField]: { operation: 'set', value: 'new-secret' } }))
+    await wrapper.findAll('button').find(button => button.text() === '保存配置')!.trigger('click')
+    await flushPromises()
+    const save = fetcher.mock.calls.find(call => call[0] === path + '/settings' && call[1]?.method === 'POST')
+    expect(JSON.parse(String(save?.[1]?.body))).toEqual({ [inputField]: 'changed', [secretField]: { operation: 'set', value: 'new-secret' } })
+    expect(wrapper.find('textarea').exists()).toBe(false)
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await wrapper.findAll('button').find(button => button.text() === '卸载')!.trigger('click')
+    await flushPromises()
+    expect(fetcher.mock.calls.some(call => call[0] === path + '/uninstall')).toBe(true)
+    expect(fetcher.mock.calls.every(call => call[0].startsWith('/api/extensions'))).toBe(true)
+  })
+})

@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable
 from threading import Lock, Thread, current_thread
 from time import monotonic
@@ -71,7 +72,7 @@ class OperationCoordinator:
 
     def __init__(self, on_leases_released: Callable[[], None] | None = None) -> None:
         self._lock = Lock()
-        self._records: dict[TaskKind, OperationRecord] = {}
+        self._records: dict[TaskKind | str, OperationRecord] = {}
         self._sequence = 0
         self._accepting = True
         self._shutdown_requested = False
@@ -80,21 +81,35 @@ class OperationCoordinator:
         self._on_leases_released = on_leases_released
 
     def start(
-        self, task_kind: TaskKind | str, worker: Callable[[OperationContextPort], None]
+        self,
+        task_kind: TaskKind | str,
+        worker: Callable[[OperationContextPort], None],
+        *,
+        group: str | None = None,
     ) -> OperationSnapshot:
+        # 插件按声明资源组准入，内建任务保留既有分组和幂等语义。
         kind = parse_task_kind(task_kind)
+        if isinstance(kind, TaskKind):
+            if group is not None:
+                raise ValueError("builtin_task_group_override")
+            group = _MUTEX_GROUPS[kind]
+        elif group is None:
+            group = kind
+        elif not re.fullmatch(
+            r"[a-z][a-z0-9._-]*(?::[A-Za-z0-9][A-Za-z0-9._-]*)*", group
+        ):
+            raise ValueError("invalid_operation_group")
         with self._lock:
             if not self._accepting:
                 raise OperationClosedError()
             current = self._records.get(kind)
             if current is not None and is_active(current):
                 return self._snapshot(current)
-            group = _MUTEX_GROUPS[kind]
             for record in self._records.values():
-                if _MUTEX_GROUPS[record.kind] == group and is_active(record):
+                if record.group == group and is_active(record):
                     raise OperationBusyError(group)
             self._sequence += 1
-            record = OperationRecord(TaskId(f"{kind.value}:{self._sequence}"), kind)
+            record = OperationRecord(TaskId(f"{kind}:{self._sequence}"), kind, group)
             record.state = TaskState.RUNNING
             record.thread = Thread(
                 target=self._run, args=(record, worker), daemon=False

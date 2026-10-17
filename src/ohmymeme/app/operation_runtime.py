@@ -21,9 +21,13 @@ from .operations import (
 class OperationRecord:
     """Mutable state is confined to one coordinator lock."""
 
-    def __init__(self, task_id: TaskId, kind: TaskKind) -> None:
+    def __init__(
+        self, task_id: TaskId, kind: TaskKind | str, group: str | None = None
+    ) -> None:
+        # 由同一记录持有任务身份、资源组及原有生命周期状态。
         self.task_id = task_id
         self.kind = kind
+        self.group = group
         self.state = TaskState.PENDING
         self.progress = 0.0
         self.error: str | None = None

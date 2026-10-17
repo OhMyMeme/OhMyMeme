@@ -26,7 +26,7 @@ def install_security_hooks(app, bottle, port: int):
         bottle.response.headers["Referrer-Policy"] = "no-referrer"
         # 插件详情沙箱 iframe 需要允许同源嵌入，其余响应保持 DENY
         frame_asset = (
-            bottle.request.path.startswith("/api/plugins/")
+            bottle.request.path.startswith(("/api/plugins/", "/api/extensions/"))
             and "/ui/" in bottle.request.path
         )
         bottle.response.headers["X-Frame-Options"] = (

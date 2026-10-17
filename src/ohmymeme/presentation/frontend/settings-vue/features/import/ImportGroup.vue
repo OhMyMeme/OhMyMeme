@@ -11,6 +11,7 @@ import QqntWizard from './QqntWizard.vue'
 import TelegramWizard from './TelegramWizard.vue'
 import DouyinWizard from './DouyinWizard.vue'
 import WechatWizard from './WechatWizard.vue'
+import ExtensionSlot from '../plugins/ExtensionSlot.vue'
 
 // 五个固定导入行的向导引用
 const qqRef = ref<InstanceType<typeof QqWizard> | null>(null)
@@ -235,4 +236,5 @@ watch(pluginState.revision, initImportSources)
   <TelegramWizard ref="tgRef" />
   <DouyinWizard ref="dyRef" />
   <WechatWizard ref="wechatRef" />
+  <ExtensionSlot slot="imports" />
 </template>

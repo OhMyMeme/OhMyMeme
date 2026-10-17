@@ -52,6 +52,9 @@ class PluginCatalog:
             if not isinstance(meta, dict):
                 row["reason"] = "plugin_metadata_invalid"
                 return row
+            if meta.get("schema_version") == 2:
+                row["reason"] = "managed_by_sdk2"
+                return row
             row["version"] = spec["version"]
             api = meta.get("api_version", PLUGIN_API_VERSION)
             if type(api) is not int or api != PLUGIN_API_VERSION:

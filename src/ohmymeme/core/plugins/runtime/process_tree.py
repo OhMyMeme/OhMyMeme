@@ -23,20 +23,51 @@ def spawn_worker(argv, env, cwd=None):
     else:
         kwargs["start_new_session"] = True
     process = subprocess.Popen(argv, **kwargs)
+    if os.name != "nt":
+        process._ohmymeme_pgid = process.pid
     _assign_job(process)
     return process
+
+
+# 为 64 位 Windows 句柄声明正确的 ctypes 参数宽度。
+def _kernel32():
+    import ctypes
+    from ctypes import wintypes
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    signatures = {
+        "CreateJobObjectW": ([wintypes.LPVOID, wintypes.LPCWSTR], wintypes.HANDLE),
+        "SetInformationJobObject": (
+            [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD],
+            wintypes.BOOL,
+        ),
+        "OpenProcess": (
+            [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD],
+            wintypes.HANDLE,
+        ),
+        "AssignProcessToJobObject": ([wintypes.HANDLE, wintypes.HANDLE], wintypes.BOOL),
+        "TerminateJobObject": ([wintypes.HANDLE, wintypes.UINT], wintypes.BOOL),
+        "CloseHandle": ([wintypes.HANDLE], wintypes.BOOL),
+    }
+    for name, (arguments, result) in signatures.items():
+        function = getattr(kernel, name)
+        function.argtypes = arguments
+        function.restype = result
+    return kernel
 
 
 # 把 Windows 子进程加入 KILL_ON_JOB_CLOSE 的 Job Object
 def _assign_job(process):
     if os.name != "nt":
         return
+    kernel32 = None
+    job = None
+    handle = None
     try:
         import ctypes
         from ctypes import wintypes
 
-        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-        kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+        kernel32 = _kernel32()
         job = kernel32.CreateJobObjectW(None, None)
         if not job:
             return
@@ -71,43 +102,50 @@ def _assign_job(process):
         # JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
         info.BasicLimitInformation.LimitFlags = 0x2000
         # JobObjectExtendedLimitInformation = 9
-        kernel32.SetInformationJobObject(
+        configured = kernel32.SetInformationJobObject(
             job, 9, ctypes.byref(info), ctypes.sizeof(info)
         )
+        if not configured:
+            return
         # PROCESS_SET_QUOTA | PROCESS_TERMINATE
         handle = kernel32.OpenProcess(0x0100 | 0x0001, False, process.pid)
         if not handle:
-            kernel32.CloseHandle(job)
             return
-        kernel32.AssignProcessToJobObject(job, handle)
-        kernel32.CloseHandle(handle)
-        _JOB_HANDLES[process.pid] = job
+        if kernel32.AssignProcessToJobObject(job, handle):
+            _JOB_HANDLES[process.pid] = job
+            job = None
     except Exception:
         # Job Object 不可用时回退到 taskkill 整树回收
         return
+    finally:
+        if kernel32 is not None:
+            if handle:
+                kernel32.CloseHandle(handle)
+            if job:
+                kernel32.CloseHandle(job)
 
 
 # 结束 worker 及其后代进程，先温和后强杀
 def kill_tree(process, timeout=5.0):
-    if process.poll() is not None:
-        _JOB_HANDLES.pop(process.pid, None)
-        return
     if os.name == "nt":
         _terminate_windows(process)
     else:
         _signal_posix(process, signal.SIGTERM)
     try:
         process.wait(timeout=timeout)
-        return
     except subprocess.TimeoutExpired:
         pass
-    if os.name == "nt":
+    finally:
+        if os.name != "nt":
+            # 根进程退出不代表其后代退出，继续回收启动时记录的进程组。
+            _signal_posix(process, signal.SIGKILL)
+            if hasattr(process, "_ohmymeme_pgid"):
+                del process._ohmymeme_pgid
+    if os.name == "nt" and process.poll() is None:
         try:
             process.kill()
         except OSError:
             pass
-    else:
-        _signal_posix(process, signal.SIGKILL)
     try:
         process.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -119,12 +157,16 @@ def _terminate_windows(process):
     job = _JOB_HANDLES.pop(process.pid, None)
     if job is not None:
         try:
-            import ctypes
-
-            ctypes.WinDLL("kernel32").TerminateJobObject(job, 1)
-            ctypes.WinDLL("kernel32").CloseHandle(job)
+            kernel32 = _kernel32()
+            try:
+                kernel32.TerminateJobObject(job, 1)
+            finally:
+                kernel32.CloseHandle(job)
         except Exception:
             pass
+        return
+    if process.poll() is not None:
+        # 未登记 Job 时不能对已经退出且可能被复用的 PID 调用 taskkill。
         return
     try:
         subprocess.run(
@@ -138,8 +180,13 @@ def _terminate_windows(process):
 
 # POSIX 向进程组发信号，失败回退单进程
 def _signal_posix(process, sig):
+    group = getattr(process, "_ohmymeme_pgid", None)
     try:
-        os.killpg(os.getpgid(process.pid), sig)
+        if group is None:
+            if process.poll() is not None:
+                return
+            group = os.getpgid(process.pid)
+        os.killpg(group, sig)
     except (ProcessLookupError, PermissionError, OSError):
         try:
             process.send_signal(sig)

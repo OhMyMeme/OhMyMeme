@@ -54,6 +54,7 @@ def routes(tmp_path):
         _cfg=config,
         _html_dir=ROOT / "src/webui",
         _container=SimpleNamespace(
+            extensions=SimpleNamespace(change=runtime.plugin_change),
             plugin_runtime=runtime,
             plugin_catalog=PluginCatalog(config, runtime),
             lan=SimpleNamespace(

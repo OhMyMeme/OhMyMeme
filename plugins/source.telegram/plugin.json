@@ -9,5 +9,5 @@
   "id": "source.telegram",
   "name": "ohmymeme-plugin-telegram",
   "package_root": "ohmymeme_plugin_telegram",
-  "runtime_modules": ["cryptography"]
+  "runtime_modules": ["cryptography", "PIL", "tgcrypto"]
 }

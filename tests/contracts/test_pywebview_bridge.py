@@ -14,6 +14,16 @@ from ohmymeme.presentation.desktop.window_manager import JsApi, SettingsApi
 
 ROOT = Path(__file__).resolve().parents[2]
 
+PLUGIN_METHODS = (
+    "plugin_list",
+    "plugin_invoke",
+    "plugin_task_start",
+    "plugin_task_get",
+    "plugin_task_cancel",
+    "plugin_config_get",
+    "plugin_config_patch",
+)
+
 MAIN_METHODS = (
     "search_memes",
     "count_memes",
@@ -73,7 +83,7 @@ MAIN_METHODS = (
     "move_window",
     "start_window_drag",
     "hide_window",
-)
+) + PLUGIN_METHODS
 
 SETTINGS_METHODS = (
     "check_connectivity",
@@ -138,7 +148,7 @@ SETTINGS_METHODS = (
     "delete_all_cloud",
     "get_remote_orphans",
     "check_sync_status",
-)
+) + PLUGIN_METHODS
 
 
 def test_bridge_baseline_freezes_public_method_names_and_defaults():

@@ -1,0 +1,443 @@
+import copy
+import logging
+import tempfile
+import threading
+import time
+import uuid
+from contextlib import contextmanager, nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+
+from ohmymeme_plugin_sdk import load_descriptor, validate_value
+
+from ohmymeme.core.plugins.package_store import PackageStore
+from ohmymeme.core.plugins.settings_store import PluginSettingsStore
+
+from .extension_services import HostServices
+
+
+class ExtensionHost:
+    # 管理声明式扩展，不认识任何具体来源、字段或包名。
+    def __init__(self, config, coordinator, sink_factory, executor=None, runtime=None):
+        self.config = config
+        self.coordinator = coordinator
+        self.packages = PackageStore(config.data_dir)
+        self.settings = PluginSettingsStore(config.data_dir)
+        self.services = HostServices(sink_factory, self.settings)
+        self.executor = executor
+        self.runtime = runtime
+        self._disabled = frozenset(config.get("disabled_plugins", []) or [])
+        self._lock = threading.RLock()
+        self._changed = threading.Condition(self._lock)
+        self._tasks = {}
+        self._changing = set()
+        self._generations = {}
+        self._failures = {}
+        self._healthy = set()
+        self._closed = False
+        self.legacy_change = None
+        self.on_library_changed = None
+
+    # 解释器缺失不回退宿主，之后可显式装配通用执行器。
+    def attach_executor(self, executor, runtime):
+        self.executor, self.runtime = executor, runtime
+
+    # 只从当前安装版本解析声明，不运行插件。
+    def descriptor(self, plugin_id):
+        spec = self.packages.resolve(plugin_id)
+        root = Path(spec["package_dir"])
+        return spec, root, load_descriptor(root)
+
+    # 静态环境资格与运行健康分开，状态查询不会启动 worker。
+    def status(self, plugin_id):
+        configured = plugin_id not in (self.config.get("disabled_plugins", []) or [])
+        effective = plugin_id not in self._disabled
+        row = {
+            "id": plugin_id,
+            "schema_version": 2,
+            "available": False,
+            "configured_enabled": configured,
+            "effective_enabled": effective,
+            "enabled": configured,
+            "pending_restart": configured != effective,
+            "can_use": False,
+            "environment_compatible": False,
+            "runtime_health": "untested",
+            "reason": "plugin_missing",
+            "generation": self._generations.get(plugin_id, 0),
+        }
+        try:
+            spec, root, descriptor = self.descriptor(plugin_id)
+            row.update(
+                available=True,
+                version=spec["version"],
+                label=descriptor["display_name"],
+                descriptor=descriptor,
+            )
+            if self.runtime is None or self.executor is None:
+                row["reason"] = "runtime_missing"
+                return row
+            self.runtime.resolve_descriptor(descriptor, root)
+            row["environment_compatible"] = True
+            failure = self._failures.get((plugin_id, spec["active"]))
+            if (plugin_id, spec["active"]) in self._healthy:
+                row["runtime_health"] = "ready"
+            if failure:
+                row.update(reason="activation_failed", runtime_health="failed")
+            elif not effective:
+                row["reason"] = "provider_disabled"
+            elif plugin_id in self._changing or self._closed:
+                row["reason"] = "plugin_changing"
+            else:
+                row.update(can_use=True, reason="")
+        except (ValueError, RuntimeError, OSError, KeyError) as error:
+            row["reason"] = getattr(error, "reason", "descriptor_invalid")
+        return row
+
+    # 管理目录依据磁盘状态，不合成固定官方候选。
+    def list_plugins(self):
+        rows = []
+        for entry in self.packages.list():
+            if entry.get("schema_version") != 2:
+                rows.append(dict(entry, can_use=False, reason="upgrade_required"))
+            else:
+                rows.append(dict(entry, **self.status(entry["id"])))
+        return rows
+
+    # 业务执行必须再次核验当前有效版本与资格。
+    def _admit(self, plugin_id, action_id):
+        status = self.status(plugin_id)
+        if not status["can_use"]:
+            raise ValueError(status["reason"])
+        spec, root, descriptor = self.descriptor(plugin_id)
+        action = next(
+            (item for item in descriptor["actions"] if item["id"] == action_id), None
+        )
+        if action is None:
+            raise ValueError("action_not_declared")
+        return spec, root, descriptor, action
+
+    # 请求型动作仍使用同一协调器作用域，避免回调游离于资源清单。
+    def invoke(self, plugin_id, action_id, arguments, timeout=30):
+        ref = self._start(plugin_id, action_id, arguments, "request")
+        self.coordinator.wait(ref["task_id"], timeout)
+        result = self.get_task(ref["task_id"])
+        if result["state"] not in ("completed", "failed", "cancelled"):
+            self.cancel_task(ref["task_id"])
+            raise RuntimeError("request_timeout")
+        if result["error"]:
+            raise RuntimeError(result["error"])
+        if result["state"] == "cancelled":
+            raise RuntimeError("request_cancelled")
+        return result["result"]
+
+    # 长任务先准入和登记清理，再由协调线程启动 worker。
+    def start_task(self, plugin_id, action_id, arguments):
+        return self._start(plugin_id, action_id, arguments, "task")
+
+    # 参数与配置校验只消费插件自己的 schema。
+    def _start(self, plugin_id, action_id, arguments, execution):
+        with self._lock:
+            spec, root, descriptor, action = self._admit(plugin_id, action_id)
+            if action["execution"] != execution:
+                raise ValueError("action_execution_mismatch")
+            if any(
+                scope.plugin_id == plugin_id and scope.active
+                for scope in self._tasks.values()
+            ):
+                raise ValueError("plugin_busy")
+            arguments = validate_value(copy.deepcopy(arguments), action["input_schema"])
+            values = self.settings.read(
+                plugin_id, descriptor["settings"]["schema"], include_secrets=True
+            )
+            validate_value(values, descriptor["settings"]["schema"])
+            key = "plugin:%s:%s:%s" % (plugin_id, action_id, uuid.uuid4())
+            scope = SimpleNamespace(
+                task_id=key,
+                plugin_id=plugin_id,
+                action_id=action_id,
+                package_dir=root,
+                descriptor=descriptor,
+                action=action,
+                generation=self._generations.get(plugin_id, 0),
+                revision=spec["active"],
+                workspace=None,
+                operation=None,
+                handle=None,
+                active=True,
+                arguments=arguments,
+                settings=values,
+                result=None,
+                error=None,
+                progress={},
+                callbacks=0,
+            )
+            scope.cancel_requested = lambda: bool(
+                scope.operation and scope.operation.cancel_requested
+            )
+            self._tasks[key] = scope
+            resources = action.get("task", {}).get("resources", [])
+            if any(
+                resource not in ("library.read", "library.write", "config.write")
+                for resource in resources
+            ):
+                self._tasks.pop(key, None)
+                raise ValueError("resource_group_unsupported")
+            if "library.import@1" in action.get("uses", []) and (
+                execution != "task" or "library.write" not in resources
+            ):
+                self._tasks.pop(key, None)
+                raise ValueError("resource_declaration_required")
+            concurrency = action.get("task", {}).get("concurrency", "single")
+            if concurrency != "single":
+                self._tasks.pop(key, None)
+                raise ValueError("concurrency_unsupported")
+            group = (
+                "library"
+                if any(item.startswith("library.") for item in resources)
+                else "extension:" + plugin_id
+            )
+            try:
+                self.coordinator.start(
+                    key, lambda context: self._run(scope, context), group=group
+                )
+            except BaseException:
+                self._tasks.pop(key, None)
+                raise
+        return self.get_task(key)
+
+    # worker 调用结束不提前回收仍被宿主回调租用的工作目录。
+    def _run(self, scope, operation):
+        scope.operation = operation
+        leases = []
+
+        def register(lease):
+            # 在启动握手阻塞之前登记，关闭超时可回收真实进程树。
+            operation.register_process(lease)
+            operation.register_temp(lease.release)
+            leases.append(lease)
+
+        try:
+            staging = Path(self.config.data_dir) / "plugin-workspaces"
+            staging.mkdir(parents=True, exist_ok=True)
+            workspace = tempfile.TemporaryDirectory(prefix="task-", dir=staging)
+            operation.register_temp(workspace.cleanup)
+            scope.workspace = Path(workspace.name)
+            with self._lock:
+                obsolete = (
+                    scope.generation != self._generations.get(scope.plugin_id, 0)
+                    or scope.plugin_id in self._changing
+                    or self._closed
+                )
+            if operation.cancel_requested or obsolete:
+                self.coordinator.cancel(scope.task_id)
+                return
+            scope.handle = self.executor.start(
+                scope.plugin_id,
+                scope.package_dir,
+                scope.descriptor,
+                scope.generation,
+                register_process=register,
+            )
+            self._healthy.add((scope.plugin_id, scope.revision))
+            scope.result = scope.handle.call(
+                "action.invoke",
+                {
+                    "task_id": scope.task_id,
+                    "action": scope.action_id,
+                    "arguments": scope.arguments,
+                    "settings": scope.settings,
+                    "workspace": str(scope.workspace),
+                    "generation": scope.generation,
+                },
+                timeout=None,
+            )
+            validate_value(scope.result, scope.action["result_schema"])
+        except Exception as error:
+            if operation.cancel_requested:
+                scope.result = None
+                return
+            scope.error = type(error).__name__
+            scope.result = None
+            if scope.handle is None and getattr(error, "reason", None) not in (
+                "worker_busy",
+                "runtime_closed",
+                "plugin_changing",
+            ):
+                self._failures[(scope.plugin_id, scope.revision)] = scope.error
+            raise
+        finally:
+            try:
+                for lease in leases:
+                    lease.release()
+            except Exception:
+                scope.error = "resource_cleanup_failed"
+                scope.result = None
+                raise
+            finally:
+                with self._changed:
+                    scope.active = False
+                    scope.handle = None
+                    scope.arguments = None
+                    scope.settings = None
+                    self._changed.notify_all()
+
+    # 回调身份来自通道，不信任插件自报 plugin_id。
+    def worker_call(self, plugin_id, method, params, generation=None):
+        if method != "callback.call":
+            raise ValueError("callback_not_declared")
+        with self._changed:
+            scope = self._tasks.get(params.get("task_id"))
+            if (
+                scope is None
+                or scope.plugin_id != plugin_id
+                or not scope.active
+                or scope.operation is None
+                or (generation is not None and str(generation) != str(scope.generation))
+                or scope.generation != self._generations.get(plugin_id, 0)
+            ):
+                raise ValueError("inactive_task")
+            scope.callbacks += 1
+        try:
+            result = self.services.dispatch(
+                plugin_id,
+                scope.descriptor,
+                scope,
+                params["service"],
+                params["method"],
+                params.get("arguments", {}),
+            )
+            if params["service"] == "library.import@1" and result.get("imported_ids"):
+                if self.on_library_changed is not None:
+                    try:
+                        self.on_library_changed()
+                    except Exception:
+                        logging.getLogger(__name__).warning("图库提交后的界面通知失败")
+            return result
+        finally:
+            with self._changed:
+                scope.callbacks -= 1
+                self._changed.notify_all()
+
+    # 通用进度不根据动作名或专属 status 字段推断图库变更。
+    def worker_notify(self, plugin_id, method, params, generation=None):
+        with self._lock:
+            scope = self._tasks.get(params.get("task_id"))
+            if (
+                scope is not None
+                and scope.plugin_id == plugin_id
+                and scope.active
+                and (generation is None or str(generation) == str(scope.generation))
+            ):
+                if method == "progress":
+                    scope.progress = copy.deepcopy(params.get("value", {}))
+
+    # 快照只暴露声明动作的公共状态，不返回配置或工作目录。
+    def get_task(self, task_id):
+        with self._lock:
+            scope = self._tasks.get(task_id)
+            if scope is None:
+                raise KeyError("task_missing")
+            snapshot = self.coordinator.query(task_id)
+            return {
+                "task_id": task_id,
+                "plugin_id": scope.plugin_id,
+                "action_id": scope.action_id,
+                "generation": scope.generation,
+                "state": str(snapshot.state),
+                "cancel_requested": snapshot.cancel_requested,
+                "progress": copy.deepcopy(scope.progress),
+                "result": copy.deepcopy(scope.result),
+                "error": scope.error,
+            }
+
+    # 取消只请求停止，实际完成仍以协调器排空结果为准。
+    def cancel_task(self, task_id):
+        with self._lock:
+            scope = self._tasks[task_id]
+            if not scope.active:
+                return self.get_task(task_id)
+            self.coordinator.cancel(task_id)
+            handle = scope.handle
+        if handle is not None:
+            try:
+                handle.call("task.cancel", {"task_id": task_id}, timeout=5)
+            except (OSError, RuntimeError):
+                pass
+        return self.get_task(task_id)
+
+    # 升级和卸载先拒绝新任务并排空旧任务，再变更活动版本。
+    @contextmanager
+    def change(self, plugin_id, reason="change"):
+        with self._lock:
+            if plugin_id in self._changing:
+                raise RuntimeError("plugin_changing")
+            self._changing.add(plugin_id)
+            keys = [
+                key
+                for key, scope in self._tasks.items()
+                if scope.plugin_id == plugin_id and scope.active
+            ]
+        changed = False
+        try:
+            for key in keys:
+                self.cancel_task(key)
+                self.coordinator.wait(key, 10)
+            deadline = time.monotonic() + 10
+            with self._changed:
+                while any(
+                    scope.plugin_id == plugin_id and (scope.active or scope.callbacks)
+                    for scope in self._tasks.values()
+                ):
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise RuntimeError("plugin_busy")
+                    self._changed.wait(remaining)
+            if self.executor is not None:
+                self.executor.stop(plugin_id)
+            legacy = (
+                self.legacy_change(plugin_id, reason)
+                if self.legacy_change
+                else nullcontext()
+            )
+            with legacy:
+                changed = True
+                yield
+        finally:
+            with self._lock:
+                self._changing.discard(plugin_id)
+                if changed:
+                    self._generations[plugin_id] = (
+                        self._generations.get(plugin_id, 0) + 1
+                    )
+                    self._failures = {
+                        key: value
+                        for key, value in self._failures.items()
+                        if key[0] != plugin_id
+                    }
+                    self._healthy = {
+                        key for key in self._healthy if key[0] != plugin_id
+                    }
+
+    # 安装数据和业务运行分离；准备失败不停止现有版本。
+    def install_zip(self, path):
+        with self.packages.prepare_zip(path) as prepared:
+            with self.change(prepared.plugin_id, "install"):
+                return self.packages.commit(prepared)
+
+    # 卸载保留插件数据及已导入图库。
+    def uninstall(self, plugin_id):
+        with self.change(plugin_id, "uninstall"):
+            return self.packages.uninstall(plugin_id)
+
+    # 从现有不可变版本切换，不接受任意磁盘路径。
+    def activate(self, plugin_id, revision):
+        with self.change(plugin_id, "activate"):
+            return self.packages.activate(plugin_id, revision)
+
+    # 退出由容器先排空协调器，之后关闭通用执行器。
+    def shutdown(self):
+        with self._lock:
+            self._closed = True
+        if self.executor is not None:
+            self.executor.shutdown()

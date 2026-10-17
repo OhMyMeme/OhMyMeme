@@ -1,18 +1,42 @@
 """Generate deterministic JSON Schema and shared TypeScript bridge DTOs."""
 
+import inspect
 import json
 import subprocess
 import tempfile
 from argparse import ArgumentParser
 from pathlib import Path
 
-from ohmymeme.core.schemas.bridge import BRIDGE_SCHEMA_MODELS
+from ohmymeme.core.schemas.bridge import BRIDGE_SCHEMA_MODELS, PLUGIN_BRIDGE_SPECS
+from ohmymeme.presentation.desktop.api.facade_base import FacadeBase
 
 ROOT = Path(__file__).resolve().parents[1]
 SCHEMA_PATH = ROOT / "schemas" / "bridge" / "bridge.schema.json"
 DTO_PATHS = (
     ROOT / "src/ohmymeme/presentation/frontend/main/shared/generated/bridge.ts",
 )
+
+
+# 通过公开成员发现方法，继承层级不影响根通用 Bridge surface。
+def _plugin_surface() -> dict:
+    methods = dict(inspect.getmembers(FacadeBase, predicate=inspect.isfunction))
+    surface = {}
+    for name, spec in sorted(PLUGIN_BRIDGE_SPECS.items()):
+        parameters = [
+            parameter
+            for parameter in inspect.signature(methods[name]).parameters
+            if parameter != "self"
+        ]
+        if len(parameters) != len(spec.arguments):
+            raise ValueError("Plugin bridge signature and contract differ")
+        surface[name] = {
+            "arguments": [
+                {"name": parameter, "schema": adapter.json_schema()}
+                for parameter, adapter in zip(parameters, spec.arguments, strict=True)
+            ],
+            "result": spec.result.json_schema()["title"],
+        }
+    return surface
 
 
 def _schema() -> dict:
@@ -30,6 +54,7 @@ def _schema() -> dict:
         "type": "object",
         "additionalProperties": {"$ref": "#/$defs/JsonValue"},
         "$defs": definitions,
+        "x-bridge-methods": _plugin_surface(),
     }
 
 
@@ -56,7 +81,23 @@ def _render_dto(schema_path: Path, main_path: Path) -> bytes:
         cwd=ROOT,
         check=True,
     )
-    dto_bytes = main_path.read_bytes().replace(b"\r\n", b"\n")
+    lines = ["", "export interface PluginBridgeApi {"]
+    for name, method in _plugin_surface().items():
+        arguments = ", ".join(
+            ("arguments_" if argument["name"] == "arguments" else argument["name"])
+            + ": "
+            + (
+                "string"
+                if argument["schema"].get("type") == "string"
+                else "JsonObjectModel"
+            )
+            for argument in method["arguments"]
+        )
+        lines.append(f"  {name}({arguments}): Promise<{method['result']}>;")
+    lines.append("}")
+    dto_bytes = main_path.read_bytes().replace(b"\r\n", b"\n") + (
+        "\n".join(lines) + "\n"
+    ).encode("utf-8")
     main_path.write_bytes(dto_bytes)
     return dto_bytes
 

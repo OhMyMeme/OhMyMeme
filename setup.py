@@ -32,6 +32,7 @@ setup(
     package_dir={"": "src"},
     python_requires=">=3.12",
     install_requires=[
+        "ohmymeme-plugin-sdk>=2,<3",
         "pydantic==2.11.7",
         "watchdog>=4.0.0",
         "pynput>=1.7.6; sys_platform == 'darwin'",

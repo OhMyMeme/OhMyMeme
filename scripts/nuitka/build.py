@@ -244,6 +244,8 @@ def build_nuitka(onefile=False, use_clang=False, target=None):
         )
 
         pkg_opts = [
+            "--include-package=ohmymeme_plugin_sdk",
+            "--include-package-data=ohmymeme_plugin_sdk",
             "--include-module=ohmymeme.core.plugins.import_runtime",
             "--include-package=boto3",
             "--include-package=botocore",

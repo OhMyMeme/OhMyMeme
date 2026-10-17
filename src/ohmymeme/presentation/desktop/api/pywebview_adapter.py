@@ -23,6 +23,8 @@ class Window(Protocol):
         file_types: tuple[str, ...] = (),
     ) -> str | tuple[str, ...] | list[str] | None: ...
 
+    def create_confirmation_dialog(self, title: str, message: str) -> bool: ...
+
 
 class WindowHost(Protocol):
     """Desktop owner that keeps explicit window-role handles."""
@@ -124,6 +126,16 @@ class PyWebViewAdapter:
         except (AttributeError, RuntimeError, TypeError):
             return False
         return True
+
+    def confirm(self, role: WindowRole, title: str, message: str) -> bool | None:
+        """在指定窗口请求通用原生确认，不可用时返回 None。"""
+        window = self.window(role)
+        if window is None:
+            return None
+        try:
+            return bool(window.create_confirmation_dialog(title, message))
+        except (AttributeError, RuntimeError, TypeError):
+            return None
 
     def _window_at(self, index: int) -> Window | None:
         runtime = self._runtime

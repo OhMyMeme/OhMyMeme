@@ -461,7 +461,7 @@ def test_build_plugin_zip_round_trips_through_install(tmp_path):
     ("provider_id", "modules"),
     [
         ("source.qqnt", []),
-        ("source.telegram", ["cryptography"]),
+        ("source.telegram", ["cryptography", "PIL", "tgcrypto"]),
         ("source.douyin", ["curl_cffi", "gmssl"]),
         ("source.wechat", ["cryptography"]),
         ("sync.ftp", []),
@@ -500,9 +500,11 @@ def test_plugin_zip_rejects_invalid_runtime_modules(tmp_path, monkeypatch, modul
 
 
 def test_plugin_runtime_dependency_metadata():
-    # Dependencies use distribution names; accelerated Telegram crypto is optional.
+    # Telegram 当前 IGE 路径必需 tgcrypto，不能伪装成可选加速。
     expected = {
-        "source.telegram": {"cryptography>=41.0.0", "Pillow>=10.0.0"},
+        "source.telegram": {
+            "cryptography>=41.0.0", "Pillow>=10.0.0", "tgcrypto>=1.2.5",
+        },
         "source.douyin": {"curl_cffi>=0.7.4", "gmssl>=3.2.2"},
         "source.wechat": {"cryptography>=41.0.0"},
         "sync.s3": {"boto3>=1.28.0", "botocore>=1.31.0"},
@@ -514,12 +516,10 @@ def test_plugin_runtime_dependency_metadata():
     telegram = packaging._project_data(
         ROOT / "plugins/source.telegram", "source.telegram"
     )
-    assert telegram["project"]["optional-dependencies"] == {
-        "fast-crypto": ["tgcrypto>=1.2.5"]
-    }
-    assert (
-        'tgcrypto>=1.2.5; extra == "fast-crypto"' in telegram["metadata_dependencies"]
-    )
+    assert "fast-crypto" not in telegram["project"].get("optional-dependencies", {})
+    assert "tgcrypto>=1.2.5" in telegram["metadata_dependencies"]
+    meta = json.loads((ROOT / "plugins/source.telegram/plugin.json").read_text("utf-8"))
+    assert meta["runtime_modules"] == ["cryptography", "PIL", "tgcrypto"]
 
 
 @pytest.mark.parametrize("plugin_path", PLUGIN_PATHS)

@@ -2,6 +2,7 @@
 import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue'
 import { NButton, NCheckbox, NInput, NInputNumber, NSelect, NTag, NUpload, useDialog } from 'naive-ui'
 import type { UploadFileInfo } from 'naive-ui'
+import ExtensionManager from './ExtensionManager.vue'
 import { showToast, markDirty, disabledPlugins } from '../../shared/store'
 import { usePluginState, notifyPluginStateChanged, pluginStatusText } from '../../../shared/plugin-state'
 import type { PluginState } from '../../../shared/plugin-state'
@@ -627,4 +628,5 @@ function setFieldValue(panel: PanelView, key: string, value: string | number | b
       </template>
     </div>
   </div>
+  <ExtensionManager />
 </template>

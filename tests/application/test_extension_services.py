@@ -1,0 +1,380 @@
+import hashlib
+import io
+import json
+from contextlib import contextmanager
+from threading import Event
+from types import SimpleNamespace
+
+import pytest
+from PIL import Image
+
+from ohmymeme.app.extension_services import HostServices
+from ohmymeme.app.operation_coordinator import OperationCoordinator
+from ohmymeme.app.operations import ResourceKind
+from ohmymeme.core.assets import AssetPaths
+from ohmymeme.core.database import MemeDB
+from ohmymeme.core.imports import HostImportSink, ImageImportService
+from ohmymeme.core.manifest import build
+from ohmymeme.core.plugins.settings_store import PluginSettingsStore
+
+
+class _Operation:
+    # 纯上下文替身记录 lease 的获取和释放。
+    def __init__(self):
+        self.cancel_requested = False
+        self.leases = []
+
+    # 回调期间保留租约，发生异常也必须释放。
+    @contextmanager
+    def lease(self, resource):
+        self.leases.append(resource)
+        try:
+            yield
+        finally:
+            self.leases.remove(resource)
+
+
+# 所有图片由本地 PIL 生成，不访问用户文件。
+def _png():
+    data = io.BytesIO()
+    Image.new("RGBA", (2, 3), (255, 0, 0, 255)).save(data, "PNG")
+    return data.getvalue()
+
+
+# 使用真正数据库、资产路径、manifest 与导入服务，但不启动应用或 runtime。
+@pytest.fixture
+def host(tmp_path):
+    data = tmp_path / "host"
+    data.mkdir()
+    cache = data / "cache"
+    cache.mkdir()
+    db = MemeDB(data / "memes.db")
+    assets = AssetPaths(data, cache)
+    store = PluginSettingsStore(
+        data,
+        encrypt=lambda value: "encrypted:" + value,
+        decrypt=lambda value: value.removeprefix("encrypted:"),
+    )
+    operation = _Operation()
+    workspace = tmp_path / "workspace"
+    (workspace / "out").mkdir(parents=True)
+    (workspace / "out" / "a.png").write_bytes(_png())
+    package = tmp_path / "package"
+    package.mkdir()
+    uses = ["library.import@1", "config@1", "storage@1", "dialog@1", "resource@1"]
+    action = {"id": "media.collect", "uses": uses}
+    descriptor = {
+        "actions": [action],
+        "settings": {
+            "schema": {
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {
+                    "label": {"type": "string", "default": "default"},
+                    "credential": {"type": "string", "x-secret": True},
+                },
+            }
+        },
+        "resources": [],
+    }
+    scope = SimpleNamespace(
+        workspace=workspace,
+        package_dir=package,
+        action=action,
+        operation=operation,
+        active=True,
+        cancel_requested=lambda: False,
+    )
+    service = ImageImportService(db, assets, lambda: build(db, assets))
+
+    # 工厂本身也必须在数据库 lease 内执行。
+    def sink_factory():
+        assert ResourceKind.DATABASE in operation.leases
+        return HostImportSink(service)
+
+    services = HostServices(sink_factory, store)
+    state = SimpleNamespace(
+        data=data,
+        db=db,
+        assets=assets,
+        store=store,
+        service=service,
+        scope=scope,
+        descriptor=descriptor,
+        services=services,
+    )
+    try:
+        yield state
+    finally:
+        db.close()
+
+
+# 调用时使用宿主绑定的虚构插件身份，不从请求体读取 namespace。
+def _call(host, service, method, arguments, plugin_id="example.unlisted"):
+    return host.services.dispatch(
+        plugin_id, host.descriptor, host.scope, service, method, arguments
+    )
+
+
+# 未知插件通过真实 sink 提交图片，数据库、缓存与 manifest 必须一致。
+def test_unknown_plugin_imports_workspace_image_into_real_library(host):
+    result = _call(
+        host,
+        "library.import@1",
+        "import_batch",
+        {"items": [{"path": "out/a.png", "original_name": "a.png"}]},
+    )
+    rows = host.db.get_all()
+    assert result == {"imported_ids": [rows[0]["id"]], "rejected": 0}
+    assert rows[0]["original_name"] == "a"
+    assert (host.assets.cache_dir / rows[0]["filename"]).read_bytes() == _png()
+    manifest = json.loads(host.assets.manifest_path.read_bytes())
+    assert manifest["memes"][0]["filename"] == rows[0]["filename"]
+    assert host.scope.operation.leases == []
+    assert str(host.assets.cache_dir) not in json.dumps(result)
+
+
+# 无效图片仍由 sink 计为 rejected，adapter 不引入另一套 decoder。
+def test_corrupt_image_rejection_and_decoder_error_belong_to_sink(host):
+    bad = host.scope.workspace / "out" / "bad.png"
+    bad.write_bytes(b"not-a-png")
+    assert _call(
+        host,
+        "library.import@1",
+        "import_batch",
+        {"items": [{"path": "out/bad.png", "original_name": "bad.png"}]},
+    ) == {"imported_ids": [], "rejected": 1}
+
+    # 模拟用户数据触发 sink 内部异常，不允许 adapter 吞掉或改写。
+    def fail_decoder(_data):
+        raise RuntimeError("decoder data failure")
+
+    carrier = io.BytesIO()
+    Image.new("RGB", (1, 1)).save(carrier, "GIF")
+    (host.scope.workspace / "out" / "carrier.gif").write_bytes(
+        carrier.getvalue() + b"STG3"
+    )
+    host.service._stego_decoder = fail_decoder
+    with pytest.raises(RuntimeError, match="decoder data failure"):
+        _call(
+            host,
+            "library.import@1",
+            "import_batch",
+            {"items": [{"path": "out/carrier.gif", "original_name": "a.gif"}]},
+        )
+    assert host.scope.operation.leases == []
+    assert host.db.get_all() == []
+
+
+# 不安全路径与不存在的文件不能抵达真实 sink。
+@pytest.mark.parametrize(
+    "path", ["../outside.png", "/outside.png", "C:/outside.png", "out\\a.png", "x"]
+)
+def test_import_rejects_escape_and_nonfiles(host, path):
+    with pytest.raises(ValueError, match="unsafe_service_path"):
+        _call(
+            host,
+            "library.import@1",
+            "import_batch",
+            {"items": [{"path": path, "original_name": "a.png"}]},
+        )
+    assert host.db.get_all() == []
+    assert not list(host.assets.cache_dir.iterdir())
+
+
+# 符号链接和 Windows junction 的最终目标必须仍在作用域根内。
+def test_import_rejects_resolved_symlink_escape(host, tmp_path, monkeypatch):
+    outside = tmp_path / "outside.png"
+    outside.write_bytes(_png())
+    target = host.scope.workspace / "out" / "escape.png"
+    original = type(target).resolve
+
+    # 模拟已解析的越界链接，不依赖 Windows 创建符号链接的系统权限。
+    def resolve(path, *args, **kwargs):
+        return outside if path == target else original(path, *args, **kwargs)
+
+    monkeypatch.setattr(type(target), "resolve", resolve)
+    with pytest.raises(ValueError, match="unsafe_service_path"):
+        _call(
+            host,
+            "library.import@1",
+            "import_batch",
+            {"items": [{"path": "out/escape.png", "original_name": "a.png"}]},
+        )
+    assert host.db.get_all() == []
+
+
+# 三种失效信号均必须在产生持久变更前拒绝。
+@pytest.mark.parametrize("reason", ["inactive", "cancelled", "operation-cancelled"])
+def test_inactive_or_cancelled_scope_cannot_import(host, reason):
+    if reason == "inactive":
+        host.scope.active = False
+    elif reason == "cancelled":
+        host.scope.cancel_requested = lambda: True
+    else:
+        host.scope.operation.cancel_requested = True
+    with pytest.raises(ValueError, match="operation_(inactive|cancelled)"):
+        _call(
+            host,
+            "library.import@1",
+            "import_batch",
+            {"items": [{"path": "out/a.png", "original_name": "a.png"}]},
+        )
+    assert host.db.get_all() == []
+
+
+# 固定服务和方法仍需当前动作显式声明 uses。
+def test_services_require_uses_and_reject_unknown_methods(host):
+    host.scope.action = {"uses": []}
+    with pytest.raises(ValueError, match="service_not_declared"):
+        _call(host, "config@1", "read", {})
+    host.scope.action = {"uses": ["config@1", "unknown@1"]}
+    with pytest.raises(ValueError, match="unsupported_service_method"):
+        _call(host, "unknown@1", "read", {})
+    with pytest.raises(ValueError, match="unsupported_service_method"):
+        _call(host, "config@1", "execute", {})
+
+
+# schema 和命名空间均来自宿主绑定值，插件只可读取自身明文密钥。
+def test_config_only_changes_own_namespace_and_schema(host):
+    assert _call(host, "config@1", "read", {}) == {"label": "default"}
+    updated = _call(
+        host,
+        "config@1",
+        "patch",
+        {
+            "patch": {
+                "label": "own",
+                "credential": {"operation": "set", "value": "secret"},
+            }
+        },
+    )
+    assert updated == {"label": "own", "credential": "secret"}
+    assert _call(host, "config@1", "read", {}, "example.other") == {"label": "default"}
+    with pytest.raises(ValueError, match="invalid_service_arguments"):
+        _call(host, "config@1", "read", {"plugin_id": "example.other"})
+    with pytest.raises(ValueError, match="Invalid plugin settings"):
+        _call(host, "config@1", "patch", {"patch": {"foreign": "value"}})
+    disk = (host.data / "plugin-data/example.unlisted/settings.json").read_text()
+    assert "encrypted:" in disk
+    assert host.scope.operation.leases == []
+
+
+# KV 独立持久化且可在新 adapter 中重用，不污染配置 schema。
+def test_storage_persists_json_separately_with_namespace_isolation(host):
+    value = {"items": [1, True, None], "nested": {"label": "cached"}}
+    assert _call(host, "storage@1", "put", {"key": "cache", "value": value}) == {
+        "ok": True
+    }
+    host.services = HostServices(lambda: None, host.store)
+    assert _call(host, "storage@1", "get", {"key": "cache"}) == {
+        "found": True,
+        "value": value,
+    }
+    assert _call(host, "storage@1", "get", {"key": "cache"}, "example.other") == {
+        "found": False,
+        "value": None,
+    }
+    assert _call(host, "config@1", "read", {}) == {"label": "default"}
+    assert (host.data / "plugin-data/example.unlisted/kv.json").exists()
+    assert _call(host, "storage@1", "delete", {"key": "cache"}) == {"deleted": True}
+    assert _call(host, "storage@1", "delete", {"key": "cache"}) == {"deleted": False}
+
+
+# 资源解析只返回已声明且摘要匹配的插件安装文件。
+def test_local_resource_checks_declaration_package_and_digest(host):
+    resource = host.scope.package_dir / "tool.bin"
+    resource.write_bytes(b"plugin owned resource")
+    host.descriptor["resources"] = [
+        {
+            "id": "tool",
+            "path": "tool.bin",
+            "sha256": hashlib.sha256(resource.read_bytes()).hexdigest(),
+        }
+    ]
+    assert _call(host, "resource@1", "resolve", {"id": "tool"}) == {
+        "path": str(resource.resolve())
+    }
+    with pytest.raises(ValueError, match="resource_not_declared"):
+        _call(host, "resource@1", "resolve", {"id": "undeclared"})
+    resource.write_bytes(b"changed resource")
+    with pytest.raises(ValueError, match="resource_digest_mismatch"):
+        _call(host, "resource@1", "resolve", {"id": "tool"})
+    host.descriptor["resources"][0]["path"] = "../workspace/out/a.png"
+    with pytest.raises(ValueError, match="unsafe_service_path"):
+        _call(host, "resource@1", "resolve", {"id": "tool"})
+
+
+# 网络资源必须明确拒绝，不能触发下载、安装或启动程序。
+def test_network_resource_is_explicitly_unsupported(host):
+    host.descriptor["resources"] = [{"id": "tool", "url": "https://example.invalid/x"}]
+    with pytest.raises(ValueError, match="unsupported_network_resource"):
+        _call(host, "resource@1", "resolve", {"id": "tool"})
+
+
+# 对话框只转发通用协议，无原生注入时明确不可用。
+def test_dialog_is_injected_and_has_no_source_fields(host):
+    with pytest.raises(ValueError, match="service_unavailable:dialog@1"):
+        _call(host, "dialog@1", "confirm", {"message": "Continue?"})
+    calls = []
+
+    # 记录纯函数对话框请求，不打开任何系统窗口。
+    def dialog(method, arguments):
+        calls.append((method, arguments))
+        return {"confirmed": True}
+
+    host.services = HostServices(lambda: None, host.store, dialog=dialog)
+    assert _call(host, "dialog@1", "confirm", {"message": "Continue?"}) == {
+        "confirmed": True
+    }
+    assert calls == [("confirm", {"message": "Continue?"})]
+    with pytest.raises(ValueError, match="invalid_service_arguments"):
+        _call(host, "dialog@1", "pick_path", {"source": "injected"})
+
+
+# 使用真实协调器证明 sink 回调未完成时 shutdown 仍受数据库 lease 阻挡。
+def test_real_sink_keeps_database_lease_until_manifest_finishes(host):
+    committing = Event()
+    release = Event()
+    coordinator = OperationCoordinator()
+    result = []
+
+    # 让真实导入停在 manifest 提交中，避免用异步结果假装操作已完成。
+    def manifest():
+        committing.set()
+        release.wait()
+        build(host.db, host.assets)
+
+    service = ImageImportService(host.db, host.assets, manifest)
+    services = HostServices(lambda: HostImportSink(service), host.store)
+
+    # 宿主为任务绑定协调器提供的真实 operation 上下文。
+    def worker(context):
+        host.scope.operation = context
+        result.append(
+            services.dispatch(
+                "example.unlisted",
+                host.descriptor,
+                host.scope,
+                "library.import@1",
+                "import_batch",
+                {"items": [{"path": "out/a.png", "original_name": "a.png"}]},
+            )
+        )
+
+    key = "plugin:example.unlisted:media.collect:00000000-0000-0000-0000-000000000001"
+    task = coordinator.start(key, worker, group="library")
+    try:
+        assert committing.wait(timeout=2)
+        report = coordinator.shutdown(timeout=0)
+        assert report.shutdown_blocked
+        assert report.inventory.database_leases == 1
+        assert report.timed_out == (task.task_id,)
+        release.set()
+        assert coordinator.wait(key, timeout=2).inventory.database_leases == 0
+        assert result[0]["rejected"] == 0
+        assert len(result[0]["imported_ids"]) == 1
+        assert not coordinator.shutdown(timeout=1).shutdown_blocked
+    finally:
+        release.set()
+        coordinator.shutdown(timeout=2)
