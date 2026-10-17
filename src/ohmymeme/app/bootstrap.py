@@ -78,7 +78,7 @@ class OhMyMemeApp:
         self._running = True
         try:
             _ensure_vue_frontend()
-            cleanup_stale_temp_files()
+            cleanup_stale_temp_files(self._cfg)
             self._webui = self._factory.create_webui(
                 getattr(self, "_update_debug", False),
                 getattr(self, "_silent_start", False),

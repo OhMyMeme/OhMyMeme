@@ -63,6 +63,8 @@ class PluginCatalog:
             ):
                 row["reason"] = "invalid_runtime_modules"
                 return row
+            if plugin_id == "transport.lan":
+                modules = list(dict.fromkeys([*modules, "cryptography"]))
             missing = [name for name in modules if find_spec(name) is None]
             if missing:
                 row["reason"] = "dependency_missing"

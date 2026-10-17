@@ -370,7 +370,7 @@ app/container.py
 
 主窗口 Vue 代码只能通过 `frontend/main/shared/bridge.ts` 调用 Python API，设置窗口只能通过 `frontend/settings-vue/shared/bridge.ts`；两个入口分别由 `vite.config.ts` 与 `vite.settings.config.ts` 构建为 `src/webui/dist/ohmymeme.js` 和 `src/webui/dist/settings-vue.js`，共用 `frontend/shared/` 的 Naive 主题与设计 token。`src/webui/` 和 `src/resources/` 是运行时静态资源，不是 Python 包。
 
-`Container.build_manifest`/写回调持实例 RLock，显式把 DB/assets 交给 `core/manifest.py`；格式解析只在 `core/manifest_format.py`，应用层兼容导出不再复制实现。`SyncService` 持实例进度及进度锁，旧全局 getter/模块状态仅兼容未绑定入口。`window_manager.py::build_bottle_app` 调用 `routes/plugins.py::register_plugin_routes`，插件 HTTP 实现已移出窗口内联；这不是清空整个 window_manager 的承诺。
+`Container.build_manifest`/写回调持实例 RLock，显式把 DB/assets 交给 `core/manifest.py`；格式解析只在 `core/manifest_format.py`，应用层兼容导出不再复制实现。`SyncService` 持实例进度及进度锁，旧全局 getter/模块状态仅兼容未绑定入口。`window_manager.py::build_bottle_app` 仅创建应用、安装钩子并按序调用各 `routes` 模块注册 HTTP 回调；Bridge 执行体在 `api/legacy.py`，窗口保留同对象兼容别名。
 
 ## 官方插件重组边界
 

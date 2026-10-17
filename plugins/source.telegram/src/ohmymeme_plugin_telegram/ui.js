@@ -1,7 +1,9 @@
 /* Telegram 插件拥有的导入界面控制器。 */
 let tgPollTimer = null;
 
-function openTGImportDialog() {
+function openTGImportDialog(initial) {
+  const tdata = document.getElementById('s-tg-tdata');
+  if (tdata && initial?.values?.tg_tdata_path) tdata.value = initial.values.tg_tdata_path;
   rememberSettingsFocus();
   document.getElementById('tg-import-overlay').style.display = 'flex';
   document.getElementById('tg-config').style.display = 'block';

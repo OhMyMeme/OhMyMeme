@@ -1,5 +1,7 @@
 # pyright: basic
 
+"""保留的 Todo14 证据工具；缺历史研究输入时不能生成现行发布批准。"""
+
 import argparse
 import ast
 import copy

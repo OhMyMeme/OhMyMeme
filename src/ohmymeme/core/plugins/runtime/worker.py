@@ -20,7 +20,7 @@ from ohmymeme.core.plugins.contracts import (
     PluginCapabilities,
     PluginDescriptor,
 )
-from ohmymeme.core.plugins.manifest import ENTRY_POINT_GROUP
+from ohmymeme.core.plugins.manifest import ENTRY_POINT_GROUP, PLUGIN_API_VERSION
 from ohmymeme.core.plugins.network_config import SYNC_CONFIGS, LanTransportConfig
 from ohmymeme.core.plugins.policy import (
     PluginPolicyError,
@@ -318,7 +318,11 @@ class PluginWorker:
         instance = factory()
         provider_id = getattr(instance, "provider_id", None)
         api_version = getattr(instance, "api_version", None)
-        if provider_id != plugin["id"] or type(api_version) is not int:
+        if (
+            provider_id != plugin["id"]
+            or type(api_version) is not int
+            or api_version != PLUGIN_API_VERSION
+        ):
             raise RuntimeError("plugin identity mismatch")
         self._instance = instance
         self._capabilities = frozenset(plugin.get("capabilities") or ())

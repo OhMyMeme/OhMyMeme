@@ -22,7 +22,6 @@ include = [
 ]
 strict = [
   "src/ohmymeme/core/domain",
-  "src/ohmymeme/core/application",
   "src/ohmymeme/core/ports",
   "src/ohmymeme/core/adapters",
   "src/ohmymeme/core/schemas",

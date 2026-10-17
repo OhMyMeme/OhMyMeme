@@ -1,10 +1,10 @@
 # OhMyMeme 完整插件平台规划
 
-日期：2026-10-09。
+原规划日期：2026-10-09；源码基线校正：2026-10-17。
 
-状态：完整实施规划，尚未开始本规划中的业务代码实施。本文中的 SDK、接口名、清单 v2、扩展点和示例均为目标契约，不代表当前程序已经提供。
+状态：后续完整平台的历史规划，M0–M9 的 SDK、清单 v2、动态业务角色、扩展点和示例仍是目标契约，不代表当前程序已经提供。当前 P0–P6 解耦执行和其中已落地的运行时、状态/存储所有权工作，不等于本规划的全部里程碑完成。
 
-本轮交付规划文档，不安装依赖、不改业务代码、不提交或推送。后续按里程碑实施与验收，不能把“已写规划”标记为“平台已完成”。
+“只交付规划文档”是原规划轮次的历史边界，不撤销 [AGENTS 顶部](../AGENTS.md#当前改造授权) 的现行实施授权。后续仍按实际消费方、迁移/恢复和测试推进，不能把“已写规划”或“底座已解耦”标记为“完整平台已完成”。
 
 ## 0. 阅读方式与文档效力
 
@@ -15,6 +15,14 @@
 - 动态业务 provider 注册是本规划的目标；任意 Python 方法调用、动态 pywebview Bridge、宿主 DOM 注入不是目标。开放业务接口与放开内部对象是两件事。
 - 本规划不开展安全审计。能力授权、输入校验和信任提示仅作为平台功能契约设计；不声称现有 worker 能隔离恶意代码。
 
+### 当前基线补充与证据边界
+
+- 官方按需 GitHub/ZIP 安装，启动不种子；第三方管理仍限本地 ZIP 和白名单 UI。不存在公开 `ohmymeme.plugin_sdk`、通用角色注册与本规划全部图库/命令/事件 API，后文示例不应被实现方直接当作当前 ABI。
+- `PluginCatalog` 与两窗共享实现 `frontend/shared/plugin-state.ts` 已统一 `can_use` 门控、失败重试和聚焦/可见刷新；配置意图与进程有效启用分开，`pending_restart` 提示重启，不以状态查询启动 worker。
+- 本轮 P4/P5 工作树已有单份 core manifest 格式、显式 DB/assets 与实例锁、实例同步进度、pull 元数据事务/journal v2、共享资产路径切根、watcher 排空/rebind 和合法空目录迁移。它们保留现行 DB 身份/manifest v4/LAN v1，是可复用底座，不是新 SDK 的验收。
+- 插件依赖仍由宿主供应 boto3/botocore、cryptography、curl_cffi 等共享基础包，`runtime_modules` 只是显式声明/资格检查；`gmssl` 仍排除于冻结构建，不得声称依赖全独立或抖音冻结版可用。
+- 真实 Frozen/GitHub/设备 LAN 尚须独立证据；历史 frozen staging、许可证矩阵与缺失 `.omo` 的 Todo14 生成输入需再生成/重界定范围，保留所有许可材料和脚本。`build.yml` 只上传 ZIP artifact，只有 nightly 流程附 prerelease，不能承诺正式 Release 自动附包。
+
 ## 1. 当前基线与缺口
 
 ### 1.1 可以复用的底座
@@ -22,7 +30,7 @@
 | 已有能力 | 当前证据入口 | 复用方式 |
 | --- | --- | --- |
 | 每插件独立 worker、stdio RPC、握手、心跳、退避、空闲回收、进程树关闭 | [runtime](../src/ohmymeme/core/plugins/runtime/manager.py)、[worker](../src/ohmymeme/core/plugins/runtime/worker.py) | 扩展现有单一运行时，不另建进程内或第二套插件引擎 |
-| 官方种子、第三方 ZIP、活动版本、重载、版本切换 | [seeding](../src/ohmymeme/core/plugins/runtime/seeding.py)、[Bottle 路由](../src/ohmymeme/presentation/desktop/bottle_app.py) | 升级安装事务与元数据，不改变用户数据根 |
+| 官方按需 GitHub/ZIP、第三方 ZIP、活动版本、重载、版本切换 | [seeding](../src/ohmymeme/core/plugins/runtime/seeding.py)、[GitHub 来源](../src/ohmymeme/core/plugins/runtime/github_source.py)、[插件 HTTP 路由](../src/ohmymeme/presentation/desktop/routes/plugins.py) | 复用安装事务和运行时变更门禁，不恢复首启种子 |
 | 主窗口导入注册、四类 UI 贡献、插件 iframe | [UI 声明](../src/ohmymeme/core/plugins/runtime/ui_injection.py)、[导入网关](../src/ohmymeme/presentation/desktop/api/ui_contributions.py) | 形成统一贡献目录和前端 SDK |
 | 私有配置命名空间与 secret 加密保存 | [配置](../src/ohmymeme/core/config.py)、[UI 配置](../src/ohmymeme/core/plugins/runtime/ui_config.py) | 补配置声明、版本迁移和操作级注入 |
 | 图库应用服务、导入 sink、备份、资源 lease、持久写入协调 | [图库](../src/ohmymeme/app/library.py)、[导入](../src/ohmymeme/app/runtime_imports.py)、[任务](../src/ohmymeme/app/operation_coordinator.py) | 通过宿主 SDK 调用这些服务，不复制业务算法 |
@@ -72,12 +80,12 @@
 
 ### 2.3 非目标
 
-- 不替换 Python、Bottle、pywebview、Vue 3 或设置页 vanilla 技术栈。
+- 不替换 Python、Bottle、pywebview、两窗口 Vue 3 + Naive UI 技术栈。
 - 不把应用核心功能或数据库搬到插件，不重构无关目录。
 - 不开放任意 SQL、任意宿主 Python 调用、任意脚本注入或通用 UI DSL。
 - 不新增跨语言运行时、WASM、安全沙箱、签名/审核、付费商城或在线 marketplace。
 - 不要求用户在应用运行期间使用 pip/npm 安装插件依赖，不修改应用或系统共享 Python 环境。
-- 不为了平台化改变既有用户数据路径、同步 manifest、备份 ZIP、LAN 协议或更新合同。
+- 不仅为“平台化”强行改变数据/协议。本轮保留既有 DB 身份、manifest v4、LAN v1、备份与更新合同；未来必要变更可按现行授权实施，但必须有消费方、迁移/恢复与测试，不能将本历史非目标误作永久禁令。
 - 在线索引/市场不是“完整业务能力”的前置条件，若以后需要单独规划。
 
 ## 3. 关键架构决策

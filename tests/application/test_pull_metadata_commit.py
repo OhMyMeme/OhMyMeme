@@ -148,6 +148,30 @@ def _download(data):
     return download
 
 
+def test_replace_failure_cleans_staging_only_after_source_restored(env, monkeypatch):
+    # 回滚成功后清除本轮暂存；清理失败时仍保留 journal 可重试。
+    from ohmymeme.app import pull_commit_service as module
+
+    old, new = _png("red"), _png("blue")
+    _, source = _existing(env, old)
+    replace = module.os.replace
+
+    def fail_stage(source_path, target_path):
+        # 仅注入发布暂存文件的故障，不阻止恢复原始位置。
+        if Path(source_path).name.startswith(".pull-stage-"):
+            raise OSError("replace failed")
+        return replace(source_path, target_path)
+
+    monkeypatch.setattr(module.os, "replace", fail_stage)
+    service = _service(env, env.db.apply_remote_pull_metadata)
+    with pytest.raises(PullCommitError, match="file_replace_failed"):
+        service.commit(ManifestService().parse_data(_manifest(new)), _download(new))
+    assert source.read_bytes() == old
+    assert not service.journal_path.exists()
+    assert not list(env.assets.cache_dir.glob(".pull-stage-*"))
+    assert not list(env.assets.cache_dir.glob(".a.png.pull-*"))
+
+
 def test_production_pull_updates_existing_directory_and_unique_membership(
     env, monkeypatch
 ):

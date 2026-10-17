@@ -37,9 +37,7 @@ window.addEventListener('message', async event => {
     for (const [key, value] of Object.entries(data.theme || {})) {
       if (typeof value === 'string' && value.trim()) document.documentElement.style.setProperty(key, value);
     }
-    const tdata = document.getElementById('s-tg-tdata');
-    if (tdata && data.values?.tg_tdata_path) tdata.value = data.values.tg_tdata_path;
-    try { await importFrameStart?.(); } catch (error) { showToast(error.message || '导入界面初始化失败'); }
+    try { await importFrameStart?.(data); } catch (error) { showToast(error.message || '导入界面初始化失败'); }
     return;
   }
   const request = importFramePending.get(data.id);

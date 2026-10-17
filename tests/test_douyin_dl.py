@@ -4,15 +4,69 @@ import json
 import socket
 import subprocess
 import unittest
-from unittest.mock import Mock
+from types import SimpleNamespace
+from importlib.util import module_from_spec, spec_from_file_location
+from unittest.mock import Mock, patch
 
 import ohmymeme_plugin_douyin as douyin
 import pytest
 
+from ohmymeme.cli import douyin_dl as cli
 from ohmymeme.cli.douyin_dl import gen_random_str, gen_verify_fp, sign_url
 
 
+def test_cli_forwards_download_limit_to_shared_pagination(monkeypatch):
+    # 开发 CLI 不应为少量下载请求读取完整账户列表。
+    from ohmymeme.cli import douyin_dl
+
+    provider = Mock()
+    provider._fetch_sticker_list.return_value = [{"id": str(i)} for i in range(5)]
+    monkeypatch.setattr(
+        douyin_dl, "_plugin", lambda: SimpleNamespace(create_plugin=lambda: provider)
+    )
+    session = object()
+    assert len(douyin_dl.fetch_sticker_list(session, 3)) == 3
+    provider._fetch_sticker_list.assert_called_once_with(session, limit=3)
+
+
+def test_shared_pagination_stops_when_limit_reached(monkeypatch):
+    # 即使远端声明仍有下一页，达到 CLI 上限也不再请求。
+    payload = {
+        "custom_sticker_page_list": {
+            "resources": [
+                {
+                    "stickers": [
+                        {
+                            "id_str": "one",
+                            "static_url": {"url_list": ["https://example.com/a.png"]},
+                        }
+                    ]
+                }
+            ],
+            "has_more": True,
+            "next_cursor": 100,
+        }
+    }
+    request = Mock(
+        return_value=SimpleNamespace(
+            status_code=200, content=json.dumps(payload).encode()
+        )
+    )
+    monkeypatch.setattr(douyin, "_policy_request", request)
+    provider = douyin.create_plugin()
+    assert len(provider._fetch_sticker_list(object(), limit=1)) == 1
+    request.assert_called_once()
+
+
 class TestGenRandomStr(unittest.TestCase):
+    def test_delegates_to_source_plugin(self):
+        # 开发入口仅转交插件实现，不保留随机算法副本
+        with patch.object(
+            douyin, "_gen_random_str", return_value="plugin-value"
+        ) as gen:
+            self.assertEqual(gen_random_str(17), "plugin-value")
+        gen.assert_called_once_with(17)
+
     def test_default_length(self):
         s = gen_random_str()
         self.assertEqual(len(s), 126)
@@ -27,6 +81,14 @@ class TestGenRandomStr(unittest.TestCase):
 
 
 class TestGenVerifyFp(unittest.TestCase):
+    def test_delegates_to_source_plugin(self):
+        # 指纹生成只有插件实现
+        with patch.object(
+            douyin, "_gen_verify_fp", return_value="verify_plugin"
+        ) as gen:
+            self.assertEqual(gen_verify_fp(), "verify_plugin")
+        gen.assert_called_once_with()
+
     def test_format(self):
         fp = gen_verify_fp()
         self.assertTrue(fp.startswith("verify_"))
@@ -67,6 +129,40 @@ class TestGenVerifyFp(unittest.TestCase):
 
 
 class TestSignUrl(unittest.TestCase):
+    def test_delegates_url_params_and_method_unchanged(self):
+        # 保持外部参数形状，签名与编码完整交给插件
+        params = {"aid": "1128", "text": "a&中文"}
+        with patch.object(douyin, "_sign_url", return_value="plugin-url") as sign:
+            self.assertEqual(
+                sign_url("https://example.com/api", params, "POST"), "plugin-url"
+            )
+        sign.assert_called_once_with("https://example.com/api", params, "POST")
+        self.assertEqual(params, {"aid": "1128", "text": "a&中文"})
+
+    def test_real_signing_does_not_mutate_input(self):
+        # 真实本地签名仍不把 msToken 写回调用方参数
+        params = {"aid": "1128"}
+        self.assertIn("msToken=", sign_url("https://example.com/api", params))
+        self.assertEqual(params, {"aid": "1128"})
+
+    def test_cli_import_does_not_load_source_plugin(self):
+        # 独立执行模块定义不触发插件、HTTP 或签名依赖加载
+        spec = spec_from_file_location("douyin_cli_import_probe", cli.__file__)
+        module = module_from_spec(spec)
+        with patch.object(
+            cli.importlib, "import_module", side_effect=AssertionError("eager import")
+        ) as load:
+            spec.loader.exec_module(module)
+        load.assert_not_called()
+
+    def test_missing_source_plugin_explains_development_requirement(self):
+        # 缺源码开发包时不回退到宿主副本或用户 ZIP
+        with patch.object(
+            cli.importlib, "import_module", side_effect=ModuleNotFoundError("missing")
+        ):
+            with self.assertRaisesRegex(RuntimeError, "plugins/source.douyin/src"):
+                sign_url("https://example.com/api", {})
+
     def test_contains_abogus(self):
         params = {"aid": "1128", "device_platform": "webapp"}
         url = sign_url("https://example.com/api", params)

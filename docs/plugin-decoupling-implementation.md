@@ -7,7 +7,7 @@
 - [x] P3：统一插件状态与业务入口门控
 - [x] P4：manifest、容器与同步状态所有权收敛
 - [x] P5：表现层职责迁移与扩展调用收敛
-- [ ] P6：残留清理、文档与交付记录
+- [x] P6：残留清理、文档与交付记录
 
 ## 范围与执行规则
 
@@ -55,3 +55,11 @@ P3：Container 的 PluginCatalog 统一目录、当前有效启用态、依赖�
 P4：manifest 格式唯一实现移到 core，app 只兼容导出；Container 显式注入并以实例 RLock 串行发布，使用唯一临时文件和原子替换。同步进度归实例，旧模块 API 仅在边缘保留，移除无消费者 registry 接线。pull 同一 SQL 事务更新目录、排序和唯一归属；journal v2 保存完整元数据期望，恢复核验 hash/目录/排序/成员而非仅 basename。manifest/格式直接单元 57 passed，pull 专项与既有单元 30 passed；整合后 Container/进度/恢复/边界相关单元 38 passed（这些数字存在重叠，不相加作全项目测试数）。旧 v1 journal 若停在无法判明提交结果的 metadata_committing，保留现场报 legacy_metadata_commit_unknown，不能自动判成功；需人工核验。未运行集成/制品测试。
 
 P5：共享 AssetPaths 原位切根，已有 sink/mover 跟随；切换先排空 watcher，再取得 mutation，失败按 Config 提交状态恢复或前滚；本地迁移保留合法空目录。扫描、收敛与清单发布归 FolderSyncService，watcher 失败使用可取消退避重试，未发布清单保留 pending。存储/目录第一组单元 54 passed、恢复 9 passed；扫描收口后相关单元 49 passed。Bridge 的 128 个执行方法迁入 api/legacy.py，日志与公共辅助单一归属 api/shared.py，Facade 直接依赖实现；窗口兼容导出旧名称，删除设置返回后的死代码。全部 HTTP 回调真实迁入 routes 各模块，build_bottle_app 只创建应用、装钩子并按原顺序注册。上传读体/限额唯一实现在 routes.upload，不为满足位置偏好再复制到 security。桥接相关 unit/mock 90 passed、7 deselected；插件路由相关 33 passed，其他路由 18 passed；补充管理错误输入 3 passed、确认回执 3 passed。重复/过期确认明确返回失败，错误回调携带精确 confirm_id。以上组有重叠，不作全项目测试总数；未运行 GUI/HTTP 服务/真实 worker。
+
+P6：删除旧 pull 不可达体与未消费的 QQ HTML/JS 资源；开发 CLI 惰性复用插件唯一算法，并保留有界分页/下载上限，不冒充用户 ZIP 入口。iframe SDK 只把 init 数据交给插件，Telegram 自己处理 tdata 字段。启动清理改为显式 Config 且只删除宿主拥有的临时索引，不通配用户 tmp 或恢复暂存。补齐实际工厂 ABI 版本拒绝、LAN 宿主协议依赖门控和 pull 回滚暂存清理。修正 README/AGENTS/结构地图及历史方案，移除不存在的类型检查目录；旧证据脚本明确其历史输入范围，保留许可证材料，未伪造新矩阵或批准。P6 直接相关单元检查分组为 22 passed、2 passed、SDK 1 passed，另有确认行为检查；静态 Ruff/Black 通过。两个 Vue 入口已构建更新本地产物，仍有单文件体积警告；这不是 GUI 或制品运行验收。
+
+## 交付边界与后续验证
+
+代码阶段已完成，最终复核仅检查 diff/路径/调用关系与提交内容，未启动额外验收脚本。没有运行完整项目门禁、实际冻结制品、隔离安装进程、GitHub 下载/安装、浏览器或设备 LAN 联调；CI 中新增的隔离 ZIP 入口也没有在本机会话中执行。上述项目不能标记已通过。
+
+保留限制：宿主仍供应明确的共享基础依赖；抖音冻结运行受 gmssl 排除限制；旧 v1 模糊 pull 日志需要核验；历史 .omo 研究输入缺失，许可证/NOTICE/staging 证据需按实际分发范围重新建立。本轮没有构建插件市场、自动依赖安装器或空壳通用平台，也没有为没有消费需求的身份列/格式升级增加迁移。

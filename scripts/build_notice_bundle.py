@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # pyright: basic
-"""Build and verify the byte-exact Todo14 notice bundle."""
+"""历史 Todo14 许可证据生成器；不将旧 staging 视为本轮冻结制品证明。"""
 
 import argparse
 import base64

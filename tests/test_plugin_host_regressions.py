@@ -73,3 +73,20 @@ def test_sync_instances_do_not_share_progress():
     snapshot = first.get_sync_progress()
     snapshot["failed_items"].append({"filename": "not-persisted"})
     assert first.get_sync_progress()["failed_items"] == []
+
+
+def test_startup_cleanup_uses_injected_root_and_preserves_unowned_files(
+    tmp_path, monkeypatch
+):
+    # 清理不混入全局 Config，也不通配删除用户 tmp 或恢复 journal 暂存。
+    monkeypatch.setattr(
+        service, "get_config", Mock(side_effect=AssertionError("global config"))
+    )
+    owned = tmp_path / ".remote-index-test.json"
+    user = tmp_path / "user.tmp"
+    recovery = tmp_path / ".pull-stage-test.tmp"
+    for path in (owned, user, recovery):
+        path.write_bytes(b"data")
+    assert service.cleanup_stale_temp_files(SimpleNamespace(data_dir=tmp_path)) == 1
+    assert not owned.exists()
+    assert user.exists() and recovery.exists()

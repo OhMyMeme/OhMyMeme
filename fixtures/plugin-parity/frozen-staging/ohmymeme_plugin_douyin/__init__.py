@@ -254,12 +254,12 @@ class DouyinProvider(ImportRuntime):
             download_failed=0,
         )
 
-    def _fetch_sticker_list(self, session: requests.Session) -> list:
+    def _fetch_sticker_list(self, session: requests.Session, limit=None) -> list:
         cursor = 0
         has_more = True
         stickers = []
 
-        while has_more:
+        while has_more and (limit is None or len(stickers) < limit):
             if self._check_cancel():
                 return stickers
 

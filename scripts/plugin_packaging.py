@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate and stage the nine official plugin distributions."""
+"""官方 ZIP 打包与显式 staging 检查；历史 fixture 不等于实际冻结运行。"""
 
 import argparse
 import ast

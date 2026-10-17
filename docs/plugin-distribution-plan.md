@@ -1,10 +1,18 @@
 # OhMyMeme 官方插件按需分发与导入方案
 
-日期：2026-10-13。
+原方案日期：2026-10-13；当前事实校正：2026-10-17。
 
-状态：已实施（2026-10-13）。P0–P4 已落地：安装事务与 canonical 身份契约、运行期去种子与 bundled 迁移、GitHub/本地 ZIP 导入、构建与发布链解耦、文档与门禁同步。遗留项：许可证矩阵/NOTICE 证据的 frozen 范围重界定（见第 11 节风险表与第 12 节实施记录）、真实 GitHub 仓库联调证据（需真实网络，发布前手工记录）、第三方仓库 GitHub 导入的补充用例。
+状态：历史分发方案与实施记录。安装事务、去种子、GitHub/本地 ZIP 入口和 ZIP 生成已有实现，**不表示第 9 节全部验收通过**。当前 `build.yml` 仅将 ZIP 上传 Actions artifact，没有正式 Release 附件发布步骤；`nightly.yml` 才上传 nightly prerelease 附件。真实 Frozen/GitHub/设备 LAN、现行许可证范围与证据仍需主会话跟踪。
 
 本规划承接 [完整插件平台规划](plugin-platform-plan.md) 与 [子进程插件体系落地计划](plugin-runtime-plan.md)：只调整官方插件的分发与加载时机，不改变插件平台目标、worker 运行时、九个 canonical 身份/入口 ABI 与宿主编排边界。
+
+## 当前实现与历史目标的区别
+
+- 下文第 1～11 节保留原决策和验收目标，不因勾上“已实施”就证明实际发布。第 12 节是 2026-10-13 当时记录，不替代本轮执行记录；现行行为以源码及 [README](../README.md) 为准。
+- `PluginCatalog` 无副作用查询输出 `configured_enabled/effective_enabled/pending_restart/can_use/reason/missing_modules`；`can_use` 不是 running。两窗 `shared/plugin-state.ts` 已按该资格门控导入、LAN、同步选项和主窗口远端/auto_sync，初始/请求失败不放行、有重试，管理页仍显示可安装项；启停保存后重启生效。
+- 独立包不等于独立依赖环境：宿主仍显式供应 boto3/botocore、cryptography、curl_cffi 等共享基础依赖，插件 `runtime_modules` 用于资格检查；构建继续排除 `gmssl`，抖音在冻结版缺依赖，不承诺导入可用。R2 已移除跨包 import S3 的依赖，未引入运行期 pip 安装。
+- `fixtures/plugin-parity/frozen-staging` 与 `docs/plugin-license-matrix.json` 的旧 frozen 记录属于历史证据；Todo14 生成链所需 `.omo` 输入当前不可用，需恢复可审计输入、按“宿主共享基础依赖 + 独立插件 ZIP”重界定范围并再生成。所有许可证/NOTICE/署名材料与原脚本保留，本轮未运行生成或校验。
+- 生产宿主的 manifest 显式依赖、单份 core 格式、同步实例进度、pull 元数据事务/journal v2，以及共享 assets/watcher 切根与空目录迁移，是本轮工作树中的实现，不改变现行 DB 身份、manifest v4 或 LAN v1，也不构成上述真实发布验收。
 
 ## 1. 目标与范围
 
@@ -28,7 +36,7 @@
 | D06 | 官方导入默认 ref 跟应用版本 | 默认尝试 `v{__version__}` tag，缺失回落 `HEAD` 并提示；用户可显式指定 ref |
 | D07 | 网络复用现有 GitHub 镜像 | 直连失败按 `github.dpik.top → gh.dpik.top → gh-proxy.org → 直连` 重试；仅公开仓库，不引入 token |
 | D08 | 记录来源与内容哈希 | state 记录 `source`（repo/ref/tree sha256）；版本目录 `{version}`（tag）或 `{version}-{sha7}`（分支/sha 导入），同版本不同内容按新版本处理 |
-| D09 | Release 仍附九个官方 ZIP | GitHub 导入为主路径；ZIP 附件作为离线/手动渠道，沿用同一契约 |
+| D09 | 原目标：Release 附九个官方 ZIP | 当前正式构建仅 artifact，nightly 才有 prerelease 附件；正式 Release 仍须另行上传或补流程 |
 | D10 | 迁移清理旧 bundled 副本 | 旧版平铺 `origin=="bundled"` 目录在新构建无法被 worker import；首启清理并提示重新导入，不自动重排、不自动可用 |
 | D11 | 官方包允许卸载 | 用户导入即用户可卸；禁用语义不变（重启生效）；九个 canonical ID/入口 ABI 不变 |
 | D12 | 宿主边界不变 | 编排、manifest/hash/排序/提交、安全与 UI 仍归宿主；插件只承载自身代码与声明 |
@@ -54,7 +62,7 @@
 ### 3.2 本地 ZIP 契约
 
 - 维持现有第三方包约定：ZIP 根 = `plugin.json` + 包目录（子目录形式）+ `LICENSE`（建议）。
-- 官方 ZIP 命名 `OhMyMeme-plugin-{plugin-id}-v{version}.zip`，由发布流水线生成并随 Release 附件发布。
+- 官方 ZIP 命名 `OhMyMeme-plugin-{plugin-id}-v{version}.zip`，由打包器/流水线生成；正式构建上传 artifact，nightly 上传 prerelease 附件，不能承诺正式 Release 自动附包。
 - ZIP 与 GitHub 两种来源共用同一校验与落盘逻辑；官方 ID 一律走 D04 身份校验。
 
 ## 4. GitHub 导入流程
@@ -74,11 +82,11 @@
   - `uninstall_plugin` 支持官方 ID（D11）。
 - `core/plugins/runtime/manager.py`：`_default_resolver` 只解析不再种子；`plugin_missing` 语义不变。
 - 新增 GitHub 下载模块（`core/plugins/runtime/` 内，纯 urllib，不依赖 app 层）：拉取、抽取、限额、镜像重试、缓存；可注入下载器供测试。
-- `presentation/desktop/window_manager.py`
+- 桌面插件路由现位于 `presentation/desktop/routes/plugins.py::register_plugin_routes`，由 `window_manager.py::build_bottle_app` 注册（原内联实现已迁出）
   - `/api/plugins` 去掉种子调用；官方行输出 `installed` 状态（state 有记录且目录存在）。
   - 新增 `/api/plugins/github/inspect|install` 路由。
   - 迁移：首启检测 `origin=="bundled"` 的记录与目录，清理并记录提示；`data_dir/plugins` 空态起步。
-- 未装状态出口：导入行沿用"包缺失即隐藏"（`ImportGroup.rowHidden`）；同步 push/pull、LAN 开关复用现有 `provider_unavailable`/`plugin_missing` 错误；设置页补"官方插件未安装"提示与去「插件」页导入的引导。
+- 状态出口：业务入口消费统一 `can_use`，缺失/依赖不满足/本进程禁用均不显示可操作业务行；查询失败关闭入口并提供重试，旧同步配置保留。管理页仍展示所有官方项和原因；不是只凭 available/enabled 推断可用。
 - 设置页 `PluginsGroup.vue`：两个入口（「从 GitHub 导入」「从文件导入 ZIP」）+ 官方九条常驻列表（未安装/已安装/已禁用 + 安装、卸载、启用/禁用、回滚、预览确认对话框）。
 
 ## 6. 构建与发布链
@@ -90,7 +98,7 @@
 - `scripts/package_smoke.py`：预期文件清单删除插件条目，改为断言"产物不含插件；插件 ZIP 存在于发布附件集合"。
 - `scripts/plugin_license_matrix.py` / `scripts/build_notice_bundle.py`：证据范围从"frozen 官方集"改为"应用制品 + 发布插件 ZIP"双轨，重新生成 `docs/plugin-license-matrix.json`；不改变逐字节/UTF-8 哈希边界。
 - `scripts/plugin_docs_check.py` / `scripts/plugin_abi_matrix.py`：同步文档事实与矩阵输入。
-- CI（`build.yml`/`nightly.yml`）：构建产出并上传 `dist/plugins/*.zip`（Release 附件）；安装包产物不含插件。
+- CI：`build.yml` 产出 `dist/plugins/*.zip` 并上传 Actions artifact；`nightly.yml` 的 nightly-plugins 任务上传 artifact，再由 publish 任务附到 nightly prerelease。安装包排除插件代码是构建定义，真实产物仍需单独检查。
 
 ## 7. 开发与测试
 
@@ -144,7 +152,7 @@
 | zipball 全仓下载偏大（含应用资源） | 归档上限与缓存缓解；如需可另立"按文件稀疏下载"优化 |
 | 许可证证据范围变化引发 REJECTED | P3 先重界定矩阵输入再跑门禁，保留逐字节哈希边界 |
 
-## 12. 实施记录（2026-10-13）
+## 12. 历史实施记录（2026-10-13，非本轮验收）
 
 | 决策 | 落地内容 | 证据入口 |
 | --- | --- | --- |
@@ -156,9 +164,9 @@
 | D06 | GitHub 导入默认 ref：官方仓库先试 `refs/tags/v{当前版本}`，404 回落 `HEAD`；用户可显式指定 | `tests/test_plugin_github.py` |
 | D07 | 直连失败按 `github.dpik.top → gh.dpik.top → gh-proxy.org` 镜像前缀重试；404 不做镜像重试 | 同上 |
 | D08 | 版本目录：tag 导入 `{tag}`；分支/sha 导入 `{version 或 ref_label}-{内容指纹前 7 位}`；state 记录 `source(repo/ref/tree)` | `tests/test_plugin_github.py`、`tests/test_plugin_install.py` |
-| D09 | `--pack-zips` 生成确定性 `OhMyMeme-plugin-<id>-v<version>.zip`；CI（build.yml/nightly.yml）上传并随 nightly prerelease 发布 | `scripts/plugin_packaging.py`、`.github/workflows/` |
+| D09 | `--pack-zips` 生成 `OhMyMeme-plugin-<id>-v<version>.zip`；build.yml 上传 artifact，nightly.yml 另附 nightly prerelease；正式 Release 自动附 ZIP 仍未实现 | `scripts/plugin_packaging.py`、`.github/workflows/` |
 | D10 | `seeding.purge_legacy_bundled` 在 `Container` 初始化时清理 `origin=="bundled"` 记录与目录；不自动重排 | `app/container.py` |
 | D11 | 官方包可卸载；未安装行显示"未安装"且隐藏启停/回滚控件；启用/禁用仍重启生效 | `window_manager.py` `/api/plugins`、设置页插件组 |
 | D12 | 编排、manifest/hash/排序/提交、安全与 UI 仍归宿主；插件只承载自身代码与声明 | 未改动既有边界 |
 
-验证：相关测试 `tests/test_plugin_{install,runtime,github,packaging,ui,ui_injection,enable}`、`tests/test_lan.py`、`tests/integration/test_lan_*.py`、`tests/test_qqnt_runtime.py`、`tests/adapters/importers/test_wechat_runtime.py`、`tests/application/test_plugin_bridge.py`、`tests/test_package_smoke.py` 全部通过；`ruff`/`black`/`basedpyright`/前端 `typecheck`+`vitest`/`package-smoke --contract-only` 通过。真实 GitHub 仓库联调与许可证矩阵 frozen 范围重界定未执行，保留为遗留项。
+当时记录的离线/回环测试及门禁通过仅适用于当时源码与夹具，不证明当前工作树或真实冻结程序通过；本轮未复跑。真实 GitHub 仓库联调、真实 Frozen 和设备 LAN、许可证矩阵 frozen 范围重界定及正式 Release 附 ZIP 流程仍须独立证据。第 9 节保留为待逐项核对的验收目标，而非通过清单。

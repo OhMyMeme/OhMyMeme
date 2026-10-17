@@ -85,6 +85,15 @@ def test_failed_load_is_not_reported_as_ready(catalog):
     assert value.status("source.qqnt")["reason"] == "plugin_load_failed"
 
 
+def test_lan_feature_requires_host_protocol_dependency(catalog, monkeypatch):
+    # 传输插件本身只用标准库，但宿主 LAN 协议缺依赖仍不可使用。
+    value, _, _, _ = catalog
+    monkeypatch.setattr(registry, "find_spec", lambda _: None)
+    row = value.status("transport.lan")
+    assert not row["can_use"]
+    assert row["missing_modules"] == ["cryptography"]
+
+
 def test_bridge_rejects_missing_plugin_before_native_dialog():
     # 原有 Bridge 哨兵保留，但未装插件不再打开文件对话框。
     catalog = Mock()

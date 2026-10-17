@@ -74,6 +74,7 @@ class PullCommitService:
                 self._replace_staged(record)
             except (OSError, sqlite3.Error) as error:
                 self._restore_files(record)
+                self._cleanup(record)
                 self._clear_journal()
                 raise PullCommitError("file_replace_failed") from error
             record["phase"] = "files_replaced"

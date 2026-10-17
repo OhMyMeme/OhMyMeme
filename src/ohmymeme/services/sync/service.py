@@ -1,11 +1,10 @@
-"""云端同步 - FTP / S3 (兼容 R2/MinIO) 实现"""
+"""云端同步编排；网络后端由插件提供，pull 经可恢复提交链执行。"""
 
 import copy
 import hashlib
 import json
 import logging
 import os
-import shutil
 import tempfile
 import threading
 import time
@@ -1216,167 +1215,8 @@ def sync_test() -> str:
 
 
 def _legacy_pull(remove_local: bool = None) -> dict:
-    """远端 -> 本地：下载缺失/变更的表情包和清单（多线程）"""
+    """兼容旧内部入口，转交当前暂存与提交实现。"""
     return _pull_with_commit(remove_local)
-
-    # Legacy implementation retained below only for historical source context.
-    cfg = get_config()
-    if remove_local is None:
-        remove_local = cfg.get("sync_remove_local", False)
-    remote_root = _remote_root(cfg)
-    cache_dir = cfg.cache_dir
-    thumb_dir = cfg.thumbnail_dir
-    max_workers = max(1, min(8, int(cfg.get("sync_threads", 3))))
-    db = get_db()
-
-    if not _sync_run_lock.acquire(blocking=False):
-        raise SyncError("同步正在进行中")
-
-    try:
-        remote_data = download_index()
-        if not remote_data:
-            raise SyncError("no remote manifest available")
-
-        remote_idx = {m["filename"]: m for m in remote_data.get("memes", [])}
-        local_data = load_manifest()
-        local_idx = {m["filename"]: m for m in local_data.get("memes", [])}
-
-        files_total = len(remote_idx)
-        bytes_total = 0
-        for m in remote_data.get("memes", []):
-            bytes_total += m.get("file_size", 0)
-
-        _reset_sync_state("download", files_total, bytes_total)
-        start = time.time()
-        _update_sync_state(status="downloading", start_time=start)
-
-        entries = list(remote_idx.items())
-        if max_workers <= 1 or len(entries) <= 1:
-            chunks = [entries]
-        else:
-            chunks = _chunk_list(entries, min(max_workers, len(entries)))
-
-        aggregated = {
-            "downloaded": 0,
-            "skipped": 0,
-            "errors": 0,
-            "bytes": 0,
-            "failed": [],
-            "created_files": [],
-            "created_meme_ids": [],
-            "overwritten_files": [],
-        }
-        with ThreadPoolExecutor(max_workers=len(chunks)) as executor:
-            runtime = _runtime()
-            if runtime is not None:
-                futures = [
-                    executor.submit(
-                        copy_context().run,
-                        _pull_worker,
-                        ch,
-                        remote_root,
-                        cache_dir,
-                        db,
-                    )
-                    for ch in chunks
-                ]
-            else:
-                futures = [
-                    executor.submit(_pull_worker, ch, remote_root, cache_dir, db)
-                    for ch in chunks
-                ]
-            for future in as_completed(futures):
-                r = future.result()
-                aggregated["downloaded"] += r["downloaded"]
-                aggregated["skipped"] += r["skipped"]
-                aggregated["errors"] += r["errors"]
-                aggregated["bytes"] += r["bytes"]
-                aggregated["failed"].extend(r.get("failed", []))
-                aggregated["created_files"].extend(r.get("created_files", []))
-                aggregated["created_meme_ids"].extend(r.get("created_meme_ids", []))
-                aggregated["overwritten_files"].extend(r.get("overwritten_files", []))
-
-        results = {
-            "downloaded": aggregated["downloaded"],
-            "skipped": aggregated["skipped"],
-            "errors": aggregated["errors"],
-            "removed_local": 0,
-            "failed_files": aggregated["failed"],
-        }
-
-        if aggregated["errors"] > 0:
-            _rollback_pull_changes(db, aggregated)
-            _update_sync_state(failed_items=aggregated["failed"])
-            msg = "%d 个文件下载失败，本地清单仅包含成功项" % aggregated["errors"]
-            logger.warning("sync pull aborted: %s", msg)
-            raise SyncError(msg)
-
-        manifest_path = cfg.data_dir / INDEX_FILENAME
-        manifest_backup = None
-        if manifest_path.exists():
-            fd, backup_name = tempfile.mkstemp(
-                prefix=".manifest.pull-", suffix=".bak", dir=str(cfg.data_dir)
-            )
-            os.close(fd)
-            manifest_backup = Path(backup_name)
-            shutil.copyfile(manifest_path, manifest_backup)
-        try:
-            write_manifest(remote_data)
-        except OSError:
-            if manifest_backup is not None:
-                shutil.copyfile(manifest_backup, manifest_path)
-                manifest_backup.unlink()
-            _rollback_pull_changes(db, aggregated)
-            raise
-
-        try:
-            _apply_remote_metadata(remote_data)
-        except Exception:
-            if manifest_backup is not None:
-                shutil.copyfile(manifest_backup, manifest_path)
-                manifest_backup.unlink()
-            _rollback_pull_changes(db, aggregated)
-            raise
-        if manifest_backup is not None:
-            manifest_backup.unlink()
-
-        if remove_local:
-            for fname in list(local_idx.keys()):
-                if fname not in remote_idx:
-                    row = db.get_by_filename(fname)
-                    if row:
-                        db.delete_meme(row["id"])
-                    local_path = resolve_in(cache_dir, fname)
-                    if local_path.exists():
-                        try:
-                            local_path.unlink()
-                            results["removed_local"] += 1
-                        except Exception:
-                            pass
-                    thumb_path = thumb_dir / fname
-                    if thumb_path.exists():
-                        try:
-                            thumb_path.unlink()
-                        except Exception:
-                            pass
-
-        _discard_pull_backups(aggregated)
-
-        _update_sync_state(
-            status="done",
-            progress=100,
-            files_done=files_total,
-            bytes_done=bytes_total,
-            results=results,
-            failed_items=results["failed_files"],
-        )
-        logger.info("sync pull done: %s", results)
-        return results
-    except Exception as e:
-        _update_sync_state(status="error", error=str(e))
-        raise
-    finally:
-        _sync_run_lock.release()
 
 
 def pull(remove_local: bool = None, cancelled=None) -> dict:
@@ -1481,21 +1321,22 @@ def _cleanup_remote_orphans_impl(delete: bool = False) -> dict:
         bk.close()
 
 
-def cleanup_stale_temp_files() -> int:
-    """清理中断遗留的临时文件（.remote-* / *.tmp，含 cache 目录），返回清理数量。"""
-    cfg = get_config()
+def cleanup_stale_temp_files(config=None) -> int:
+    """仅清理宿主数据目录内明确归属同步和清单写入的临时文件。"""
+    cfg = config if config is not None else get_config()
     count = 0
-    for base in (cfg.data_dir, cfg.cache_dir):
-        if not base.exists():
-            continue
-        for p in base.iterdir():
-            if not p.is_file():
-                continue
-            name = p.name
-            if name.startswith(".remote-") or name.endswith(".tmp"):
-                try:
-                    p.unlink()
-                    count += 1
-                except Exception:
-                    pass
+    if not cfg.data_dir.exists():
+        return count
+    for p in cfg.data_dir.iterdir():
+        name = p.name
+        owned = (
+            name.startswith((".remote-index-", ".remote-merged-"))
+            and name.endswith(".json")
+        ) or (name.startswith(INDEX_FILENAME + ".") and name.endswith(".tmp"))
+        if p.is_file() and owned:
+            try:
+                p.unlink()
+                count += 1
+            except OSError:
+                pass
     return count

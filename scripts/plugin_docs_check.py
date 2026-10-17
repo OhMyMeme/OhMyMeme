@@ -1,5 +1,7 @@
 # pyright: basic
 
+"""历史 Todo16 文档证据校验；需显式旧 inventory，不是现行发布验收。"""
+
 import argparse
 import hashlib
 import json

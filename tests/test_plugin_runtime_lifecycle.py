@@ -1,5 +1,6 @@
 import base64
 import threading
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
@@ -8,6 +9,31 @@ from ohmymeme.core.plugins.runtime import manager as runtime
 from ohmymeme.core.plugins.runtime import protocol
 from ohmymeme.core.plugins.runtime.channel import ChannelClosed, RpcError
 from ohmymeme.core.plugins.runtime.worker import PluginWorker
+
+
+def test_worker_rejects_runtime_api_mismatch(tmp_path, monkeypatch):
+    # 元数据版本正确也不能掩盖实际工厂返回的不兼容 ABI。
+    from ohmymeme.core.plugins.runtime import worker as worker_module
+
+    monkeypatch.setattr(worker_module.sys, "path", list(worker_module.sys.path))
+    monkeypatch.setattr(
+        worker_module.importlib,
+        "import_module",
+        lambda _: SimpleNamespace(
+            create_plugin=lambda: SimpleNamespace(
+                provider_id="transport.lan", api_version=999
+            )
+        ),
+    )
+    plugin = PluginWorker("transport.lan", "token")
+    with pytest.raises(RuntimeError, match="identity mismatch"):
+        plugin._load_plugin(
+            {
+                "id": "transport.lan",
+                "package_dir": str(tmp_path),
+                "entry": "example:create_plugin",
+            }
+        )
 
 
 # 构造无进程、无后台线程的 worker 与管理器

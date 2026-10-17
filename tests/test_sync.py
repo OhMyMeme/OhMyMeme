@@ -905,14 +905,14 @@ class TestSyncPush(unittest.TestCase):
         self.assertTrue((self.data_dir / "meme-index.json").exists())
 
     def test_cleanup_stale_temp_files_covers_cache(self):
-        """启动清理：cache 子目录下的 *.tmp 也被清理"""
+        """启动清理不删除用户缓存根内未登记的临时文件"""
         cache = self.data_dir / "cache"
         (cache / "abc.png.tmp").write_text("x")
         from ohmymeme.services.sync.service import cleanup_stale_temp_files
 
         count = cleanup_stale_temp_files()
-        self.assertGreaterEqual(count, 1)
-        self.assertFalse((cache / "abc.png.tmp").exists())
+        self.assertEqual(count, 0)
+        self.assertTrue((cache / "abc.png.tmp").exists())
 
     def test_download_index_leaves_no_temp(self):
         """download_index 使用唯一临时文件且结束后清理，无残留"""
