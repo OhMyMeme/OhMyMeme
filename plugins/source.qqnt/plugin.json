@@ -7,5 +7,6 @@
   "entry": "ohmymeme_plugin_qqnt:create_plugin",
   "id": "source.qqnt",
   "name": "ohmymeme-plugin-qqnt",
-  "package_root": "ohmymeme_plugin_qqnt"
+  "package_root": "ohmymeme_plugin_qqnt",
+  "runtime_modules": []
 }

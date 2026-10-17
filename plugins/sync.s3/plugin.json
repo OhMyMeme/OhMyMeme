@@ -7,5 +7,6 @@
   "entry": "ohmymeme_plugin_sync_s3:create_plugin",
   "id": "sync.s3",
   "name": "ohmymeme-plugin-sync-s3",
-  "package_root": "ohmymeme_plugin_sync_s3"
+  "package_root": "ohmymeme_plugin_sync_s3",
+  "runtime_modules": ["boto3", "botocore"]
 }

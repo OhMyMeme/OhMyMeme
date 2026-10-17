@@ -1,4 +1,5 @@
 -r requirements.txt
+-r requirements-test-plugins.txt
 
 # 开发质量门禁
 basedpyright==1.39.10

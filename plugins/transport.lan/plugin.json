@@ -11,5 +11,6 @@
   "entry": "ohmymeme_plugin_lan:create_plugin",
   "id": "transport.lan",
   "name": "ohmymeme-plugin-lan",
-  "package_root": "ohmymeme_plugin_lan"
+  "package_root": "ohmymeme_plugin_lan",
+  "runtime_modules": []
 }

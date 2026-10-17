@@ -7,7 +7,7 @@ name = "ohmymeme-plugin-sync-r2"
 version = "0.1.0"
 description = "OhMyMeme Cloudflare R2 sync plugin"
 requires-python = ">=3.12"
-dependencies = ["ohmymeme-plugin-sync-s3==0.1.0"]
+dependencies = ["boto3>=1.28.0", "botocore>=1.31.0"]
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 

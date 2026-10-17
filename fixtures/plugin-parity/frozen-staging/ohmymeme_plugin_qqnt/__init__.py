@@ -428,9 +428,28 @@ class QQNTProvider:
             return deepcopy(self._state)
 
     def inspect(
-        self, ini_path=DEFAULT_INI_PATH, userdata_save_path=None, nickname_lookup=None
+        self,
+        ini_path=DEFAULT_INI_PATH,
+        userdata_save_path=None,
+        nickname_lookup=None,
+        mode="environment",
+        qq_number="",
+        base="",
     ):
         # Host supplies the nickname lookup, without its cache path.
+        if mode == "source_path":
+            root = userdata_save_path or get_userdata_save_path(ini_path)
+            return {"emoji_dir": get_emoji_dir(root, qq_number) if root else ""}
+        if mode == "default_output":
+            name = nickname_lookup(qq_number) if nickname_lookup else ""
+            display = name + "（" + str(qq_number) + "）" if name else str(qq_number)
+            return {
+                "output_dir": os.path.join(
+                    base, sanitize_filename(display) + "_提取的表情"
+                )
+            }
+        if mode != "environment":
+            raise ValueError("unknown inspection mode")
         return get_extract_status(ini_path, userdata_save_path, nickname_lookup)
 
     def import_media(self, context):

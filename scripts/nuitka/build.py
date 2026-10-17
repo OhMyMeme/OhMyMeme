@@ -244,6 +244,13 @@ def build_nuitka(onefile=False, use_clang=False, target=None):
         )
 
         pkg_opts = [
+            "--include-module=ohmymeme.core.plugins.import_runtime",
+            "--include-package=boto3",
+            "--include-package=botocore",
+            "--include-package-data=boto3",
+            "--include-package-data=botocore",
+            "--include-distribution-metadata=boto3",
+            "--include-distribution-metadata=botocore",
             "--include-package=PIL",
             "--include-package=pystray",
             "--include-package=pyperclip",

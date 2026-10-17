@@ -19,6 +19,8 @@ jobs:
         run: python -m ensurepip --upgrade
       - name: Install dependencies
         run: mise run setup
+      - name: Check isolated plugin ZIP import (ignores editable plugin paths)
+        run: mise exec -- python -m pytest tests/test_plugin_packaging.py::test_plugin_zip_import_ignores_editable_environment -q
       - name: Install Playwright Chromium
         run: npm exec playwright install --with-deps chromium
       - name: Check

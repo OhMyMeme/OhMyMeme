@@ -9,5 +9,6 @@
   "entry": "ohmymeme_plugin_wechat:create_plugin",
   "id": "source.wechat",
   "name": "ohmymeme-plugin-wechat",
-  "package_root": "ohmymeme_plugin_wechat"
+  "package_root": "ohmymeme_plugin_wechat",
+  "runtime_modules": ["cryptography"]
 }

@@ -126,6 +126,19 @@ def _validate_meta(meta):
         "version": version,
         "entry": entry,
     }
+    api_version = meta.get("api_version", PLUGIN_API_VERSION)
+    modules = meta.get("runtime_modules", [])
+    if plugin_id not in OFFICIAL_IDS and (
+        type(api_version) is not int or api_version != PLUGIN_API_VERSION
+    ):
+        raise PluginSeedError("invalid_api_version", str(api_version))
+    if not isinstance(modules, list) or any(
+        not isinstance(name, str) or not name.isidentifier() for name in modules
+    ):
+        raise PluginSeedError("invalid_runtime_modules", str(plugin_id))
+    result["api_version"] = api_version
+    if "runtime_modules" in meta:
+        result["runtime_modules"] = list(dict.fromkeys(modules))
     if plugin_id in OFFICIAL_IDS:
         _, package_root, capabilities = CANONICAL_BY_ID[plugin_id]
         mismatches = []

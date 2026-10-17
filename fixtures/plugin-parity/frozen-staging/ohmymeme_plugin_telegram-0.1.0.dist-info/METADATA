@@ -5,4 +5,8 @@ Summary: OhMyMeme Telegram source plugin
 License-Expression: GPL-3.0-only
 Requires-Python: >=3.12
 License-File: LICENSE
+Requires-Dist: cryptography>=41.0.0
+Requires-Dist: Pillow>=10.0.0
+Provides-Extra: fast-crypto
+Requires-Dist: tgcrypto>=1.2.5; extra == "fast-crypto"
 Dynamic: license-file

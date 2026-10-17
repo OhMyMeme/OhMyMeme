@@ -244,6 +244,14 @@ def _project_data(package_dir, provider_id):
     optional_values = [
         f"{name}:{value}" for name, values in optional.items() for value in values
     ]
+    metadata_dependencies = list(dependencies)
+    for name, values in optional.items():
+        for value in values:
+            requirement, separator, marker = value.partition(";")
+            condition = f"({marker.strip()}) and " if separator else ""
+            metadata_dependencies.append(
+                f'{requirement.strip()}; {condition}extra == "{name}"'
+            )
     return {
         "provider_id": provider_id,
         "package_dir": package_dir,
@@ -252,6 +260,7 @@ def _project_data(package_dir, provider_id):
         "module": package_root,
         "factory": expected_value,
         "dependencies": tuple(dependencies),
+        "metadata_dependencies": tuple(metadata_dependencies),
         "optional_dependencies": tuple(optional_values),
     }
 
@@ -430,7 +439,19 @@ def _validate_repo_plugin_json(provider_id, descriptor):
                 f"{provider_id}.plugin.json.{field}: expected {want!r}, "
                 f"got {value.get(field)!r}"
             )
-    allowed = set(expected) | {"name", "version"}
+    modules = value.get("runtime_modules")
+    if (
+        not isinstance(modules, list)
+        or any(
+            not isinstance(module, str) or not module.isidentifier()
+            for module in modules
+        )
+        or len(set(modules)) != len(modules)
+    ):
+        errors.append(
+            f"{provider_id}.plugin.json.runtime_modules: expected module roots"
+        )
+    allowed = set(expected) | {"name", "version", "runtime_modules"}
     for field in sorted(set(value) - allowed):
         errors.append(f"{provider_id}.plugin.json.{field}: unexpected property")
     return errors
@@ -732,11 +753,11 @@ def _validate_staging_manifest(staging_manifest_path, infos, staging):
                         )
                 if (
                     tuple(metadata_values.get("Requires-Dist", ()))
-                    != info["dependencies"]
+                    != info["metadata_dependencies"]
                 ):
                     errors.append(
                         f"{prefix}.metadata.Requires-Dist: expected "
-                        f"{list(info['dependencies'])!r}, "
+                        f"{list(info['metadata_dependencies'])!r}, "
                         f"got {list(metadata_values.get('Requires-Dist', ()))!r}"
                     )
                 declared_license_paths = set()
@@ -1421,6 +1442,14 @@ def build_plugin_zip(provider_id, version, out_path):
     if canonical is None:
         raise PackagingError([f"plugin zip: unknown official provider {provider_id!r}"])
     _, package_root, capabilities = canonical
+    errors = _validate_repo_plugin_json(
+        provider_id, manifest_module.canonical_descriptor(provider_id)
+    )
+    if errors:
+        raise PackagingError(errors)
+    _, repository_meta = _read_json(
+        _package_dir(provider_id) / "plugin.json", f"{provider_id}.plugin.json"
+    )
     meta = {
         "api_version": manifest_module.PLUGIN_API_VERSION,
         "capabilities": list(capabilities),
@@ -1429,6 +1458,7 @@ def build_plugin_zip(provider_id, version, out_path):
         "name": _distribution_name(provider_id),
         "package_root": package_root,
         "version": version,
+        "runtime_modules": list(repository_meta["runtime_modules"]),
     }
     source_root = _package_dir(provider_id) / "src" / package_root
     if not source_root.is_dir():

@@ -11,7 +11,10 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from threading import Lock
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+try:
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+except ImportError:
+    AESGCM = None
 
 MAX_FRAME = 64 * 1024 * 1024
 IV_LEN = 12
@@ -104,6 +107,8 @@ def decode_plain(recv_exact):
 
 def encode_frame(key, obj):
     """Encode one v1 AES-GCM frame and return its replay identity."""
+    if AESGCM is None:
+        raise RuntimeError("LAN 已禁用：缺少 cryptography 依赖")
     plain = json.dumps(obj, ensure_ascii=False).encode("utf-8")
     iv = os.urandom(IV_LEN)
     ciphertext = AESGCM(key).encrypt(iv, plain, None)
@@ -113,6 +118,8 @@ def encode_frame(key, obj):
 
 def decode_frame(recv_exact, key):
     """Decode one bounded v1 AES-GCM frame with its opaque replay identity."""
+    if AESGCM is None:
+        raise RuntimeError("LAN 已禁用：缺少 cryptography 依赖")
     (length,) = struct.unpack(">I", recv_exact(4))
     if length > MAX_FRAME or length < IV_LEN + TAG_LEN:
         raise ValueError("帧长度非法")

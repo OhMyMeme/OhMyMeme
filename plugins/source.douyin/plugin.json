@@ -7,5 +7,6 @@
   "entry": "ohmymeme_plugin_douyin:create_plugin",
   "id": "source.douyin",
   "name": "ohmymeme-plugin-douyin",
-  "package_root": "ohmymeme_plugin_douyin"
+  "package_root": "ohmymeme_plugin_douyin",
+  "runtime_modules": ["curl_cffi", "gmssl"]
 }

@@ -30,8 +30,11 @@ setup(
     license_files=["LICENSE"],
     packages=find_packages(where="src", include=["ohmymeme", "ohmymeme.*"]),
     package_dir={"": "src"},
-    python_requires=">=3.10",
+    python_requires=">=3.12",
     install_requires=[
+        "pydantic==2.11.7",
+        "watchdog>=4.0.0",
+        "pynput>=1.7.6; sys_platform == 'darwin'",
         "Pillow>=10.0.0",
         "pywebview>=6.0.0",
         "pystray>=0.19.0",
@@ -39,10 +42,11 @@ setup(
         "bottle>=0.13.0",
     ],
     extras_require={
-        "hotkey": ["keyboard>=0.13.5"],
+        "hotkey": ["keyboard>=0.13.5", "pynput>=1.7.6"],
         "crypto": ["cryptography>=41.0.0"],
         "full": [
             "keyboard>=0.13.5",
+            "pynput>=1.7.6",
             "cryptography>=41.0.0",
         ],
         "dev": [
@@ -61,8 +65,6 @@ setup(
         "Intended Audience :: End Users/Desktop",
         "Operating System :: OS Independent",
         "Programming Language :: Python :: 3",
-        "Programming Language :: Python :: 3.10",
-        "Programming Language :: Python :: 3.11",
         "Programming Language :: Python :: 3.12",
         "Topic :: Desktop Environment",
     ],

@@ -333,6 +333,10 @@ class TelegramProvider(ImportRuntime):
     provider_id = "source.telegram"
     api_version = 1
 
+    def inspect(self, tdata_path=None):
+        # Validate only the selected source directory inside the worker.
+        return {"valid": is_valid_tdata(tdata_path)}
+
     def __init__(self):
         # Isolate state, locks and process inventory for each factory.
         super().__init__(_TG_STATE, "scanning", ("tdata_path", "convert_webm"))

@@ -7,5 +7,6 @@
   "entry": "ohmymeme_plugin_sync_ftp:create_plugin",
   "id": "sync.ftp",
   "name": "ohmymeme-plugin-sync-ftp",
-  "package_root": "ohmymeme_plugin_sync_ftp"
+  "package_root": "ohmymeme_plugin_sync_ftp",
+  "runtime_modules": []
 }

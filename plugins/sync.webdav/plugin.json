@@ -7,5 +7,6 @@
   "entry": "ohmymeme_plugin_sync_webdav:create_plugin",
   "id": "sync.webdav",
   "name": "ohmymeme-plugin-sync-webdav",
-  "package_root": "ohmymeme_plugin_sync_webdav"
+  "package_root": "ohmymeme_plugin_sync_webdav",
+  "runtime_modules": []
 }

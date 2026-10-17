@@ -1033,8 +1033,10 @@ class _LegacySettingsApi:
         path = result[0] if isinstance(result, (tuple, list)) else result
         from .import_workers import get_import_worker
 
-        get_import_worker(self, "source.telegram")
-        if not telegram.is_valid_tdata(path):
+        probe = get_import_worker(self, "source.telegram").query(
+            "inspect", {"tdata_path": path}
+        )
+        if not isinstance(probe, dict) or probe.get("valid") is not True:
             return {
                 "ok": False,
                 "error": "所选目录不是有效的 tdata 目录（未找到 key_datas）",
@@ -1290,8 +1292,12 @@ class _LegacySettingsApi:
         try:
             from .import_workers import get_import_worker
 
-            get_import_worker(self, "source.qqnt")
-            d = qqnt.get_default_output_dir(base, qq_number, fetch_nickname=True)
+            probe = get_import_worker(self, "source.qqnt").query(
+                "inspect",
+                {"mode": "default_output", "base": base, "qq_number": qq_number},
+                nickname_lookup=qqnt.get_user_nickname,
+            )
+            d = probe["output_dir"]
         except Exception:
             return {"ok": False}
         return {"ok": True, "dir": d}

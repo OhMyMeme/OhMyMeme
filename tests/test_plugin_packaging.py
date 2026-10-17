@@ -1,8 +1,10 @@
 import json
+import ast
 import os
 import shutil
 import subprocess
 import sys
+import sysconfig
 import zipfile
 from email.parser import Parser
 from pathlib import Path
@@ -453,3 +455,292 @@ def test_build_plugin_zip_round_trips_through_install(tmp_path):
     assert entry["package_root"] == package_root
     assert entry["capabilities"] == ("filesystem.read", "import.submit")
     assert seeding.resolve_plugin(data, "source.qqnt")["version"] == "1.0.0"
+
+
+@pytest.mark.parametrize(
+    ("provider_id", "modules"),
+    [
+        ("source.qqnt", []),
+        ("source.telegram", ["cryptography"]),
+        ("source.douyin", ["curl_cffi", "gmssl"]),
+        ("source.wechat", ["cryptography"]),
+        ("sync.ftp", []),
+        ("sync.s3", ["boto3", "botocore"]),
+        ("sync.r2", ["boto3", "botocore"]),
+        ("sync.webdav", []),
+        ("transport.lan", []),
+    ],
+)
+def test_plugin_zip_preserves_runtime_modules(tmp_path, provider_id, modules):
+    # ZIP generation must preserve dependency admission metadata without changing identity.
+    out = tmp_path / "plugin.zip"
+    packaging.build_plugin_zip(provider_id, "1.0.0", out)
+    with zipfile.ZipFile(out) as archive:
+        meta = json.loads(archive.read("plugin.json"))
+    repo = json.loads(
+        (ROOT / "plugins" / provider_id / "plugin.json").read_text("utf-8")
+    )
+    assert meta["runtime_modules"] == repo["runtime_modules"] == modules
+    for field in ("id", "entry", "api_version", "package_root", "capabilities"):
+        assert meta[field] == repo[field]
+
+
+@pytest.mark.parametrize("modules", [None, "boto3", ["a.b"], ["boto3", "boto3"], [{}]])
+def test_plugin_zip_rejects_invalid_runtime_modules(tmp_path, monkeypatch, modules):
+    # Invalid module roots must fail during packing, before an archive is emitted.
+    source = tmp_path / "source"
+    shutil.copytree(ROOT / "plugins/sync.s3", source)
+    path = source / "plugin.json"
+    meta = json.loads(path.read_text("utf-8"))
+    meta["runtime_modules"] = modules
+    path.write_text(json.dumps(meta), encoding="utf-8")
+    monkeypatch.setattr(packaging, "_package_dir", lambda provider_id: source)
+    with pytest.raises(packaging.PackagingError, match="runtime_modules"):
+        packaging.build_plugin_zip("sync.s3", "1.0.0", tmp_path / "bad.zip")
+
+
+def test_plugin_runtime_dependency_metadata():
+    # Dependencies use distribution names; accelerated Telegram crypto is optional.
+    expected = {
+        "source.telegram": {"cryptography>=41.0.0", "Pillow>=10.0.0"},
+        "source.douyin": {"curl_cffi>=0.7.4", "gmssl>=3.2.2"},
+        "source.wechat": {"cryptography>=41.0.0"},
+        "sync.s3": {"boto3>=1.28.0", "botocore>=1.31.0"},
+        "sync.r2": {"boto3>=1.28.0", "botocore>=1.31.0"},
+    }
+    for provider_id, dependencies in expected.items():
+        info = packaging._project_data(ROOT / "plugins" / provider_id, provider_id)
+        assert set(info["dependencies"]) == dependencies
+    telegram = packaging._project_data(
+        ROOT / "plugins/source.telegram", "source.telegram"
+    )
+    assert telegram["project"]["optional-dependencies"] == {
+        "fast-crypto": ["tgcrypto>=1.2.5"]
+    }
+    assert (
+        'tgcrypto>=1.2.5; extra == "fast-crypto"' in telegram["metadata_dependencies"]
+    )
+
+
+@pytest.mark.parametrize("plugin_path", PLUGIN_PATHS)
+def test_staged_metadata_fixture_matches_declared_dependencies(plugin_path):
+    # Existing dist-info files are test fixtures, not fresh wheel or license evidence.
+    provider_id = Path(plugin_path).name
+    info = packaging._project_data(ROOT / plugin_path, provider_id)
+    metadata_path = (
+        ROOT
+        / "fixtures/plugin-parity/frozen-staging"
+        / f"{info['distribution'].replace('-', '_')}-{info['project']['version']}.dist-info"
+        / "METADATA"
+    )
+    metadata = Parser().parsestr(metadata_path.read_text("utf-8"))
+    assert tuple(metadata.get_all("Requires-Dist", [])) == info["metadata_dependencies"]
+    assert metadata.get_all("Provides-Extra", []) == list(
+        info["project"].get("optional-dependencies", {})
+    )
+
+
+@pytest.mark.parametrize(
+    ("modules", "expected"),
+    [
+        ([], []),
+        (["cryptography"], ["cryptography"]),
+        (["boto3", "botocore", "boto3"], ["boto3", "botocore"]),
+    ],
+)
+def test_plugin_metadata_normalizes_runtime_modules(modules, expected):
+    # Normalization retains API identity and deduplicates roots without mutating input.
+    meta = {
+        "id": "test.provider",
+        "version": "1.0.0",
+        "entry": "test_provider:create_plugin",
+        "api_version": 1,
+        "runtime_modules": modules,
+    }
+    before = list(modules)
+    normalized = seeding._validate_meta(meta)
+    assert normalized["api_version"] == 1
+    assert normalized["runtime_modules"] == expected
+    assert normalized["runtime_modules"] is not modules
+    assert modules == before
+
+
+@pytest.mark.parametrize("modules", [None, "boto3", ["a.b"], [""], [{}]])
+def test_plugin_metadata_rejects_invalid_runtime_modules(modules):
+    # A non-list or invalid root must not silently disappear from installed metadata.
+    meta = {
+        "id": "test.provider",
+        "version": "1.0.0",
+        "entry": "test_provider:create_plugin",
+        "runtime_modules": modules,
+    }
+    with pytest.raises(seeding.PluginSeedError, match="invalid_runtime_modules"):
+        seeding._validate_meta(meta)
+
+
+def test_plugin_metadata_preserves_legacy_omission():
+    # Legacy packages keep an omitted dependency list while gaining the default API.
+    meta = {
+        "id": "test.provider",
+        "version": "1.0.0",
+        "entry": "test_provider:create_plugin",
+    }
+    normalized = seeding._validate_meta(meta)
+    assert normalized["api_version"] == 1
+    assert "runtime_modules" not in normalized
+
+
+@pytest.mark.parametrize("module_name", ["scripts.build", "scripts.nuitka.build"])
+def test_frozen_host_collects_plugin_baseline_only(monkeypatch, tmp_path, module_name):
+    # Inspect the compiler argv with all build and frontend execution replaced by mocks.
+    import importlib
+
+    module = importlib.import_module(module_name)
+    commands = []
+    monkeypatch.setattr(module, "BUILD_DIR", tmp_path)
+    monkeypatch.setattr(module, "clean", lambda: None)
+    monkeypatch.setattr(module, "_assert_external_helper_not_packaged", lambda: None)
+    monkeypatch.setattr(module, "get_version", lambda: "1.0.0")
+    monkeypatch.setattr(
+        module,
+        "_run_bounded",
+        lambda command, **kwargs: commands.append(command)
+        or SimpleNamespace(returncode=0),
+    )
+    if module_name == "scripts.build":
+        monkeypatch.setattr(module, "check_pyinstaller", lambda: None)
+        monkeypatch.setattr(module, "ensure_vue_frontend", lambda: None)
+        module.build_pyinstaller(target="Windows")
+        command = commands[0]
+        hidden = [
+            command[index + 1]
+            for index, arg in enumerate(command)
+            if arg == "--hidden-import"
+        ]
+        assert "ohmymeme.core.plugins.import_runtime" in hidden
+        collections = [
+            command[index + 1]
+            for index, arg in enumerate(command)
+            if arg == "--collect-all"
+        ]
+        assert {"boto3", "botocore", "curl_cffi"} <= set(collections)
+        assert "gmssl" not in collections
+        assert any(
+            command[index : index + 2] == ["--exclude-module", "gmssl"]
+            for index in range(len(command))
+        )
+    else:
+        monkeypatch.setattr(module, "check_nuitka", lambda: None)
+        module.build_nuitka(target="Windows")
+        command = commands[0]
+        assert "--include-module=ohmymeme.core.plugins.import_runtime" in command
+        for package in ("boto3", "botocore"):
+            for option in (
+                "include-package",
+                "include-package-data",
+                "include-distribution-metadata",
+            ):
+                assert f"--{option}={package}" in command
+        assert "--nofollow-import-to=gmssl" in command
+    assert not any(
+        "ohmymeme_plugin_" in argument or "collect-entry-point" in argument
+        for argument in command
+    )
+
+
+def test_worker_abi_has_static_freezer_imports():
+    # The frozen re-exec worker remains reachable through bootstrap's literal import.
+    bootstrap = ast.parse((ROOT / "src/ohmymeme/app/bootstrap.py").read_text("utf-8"))
+    assert any(
+        isinstance(node, ast.ImportFrom)
+        and node.module == "ohmymeme.core.plugins.runtime.worker"
+        for node in ast.walk(bootstrap)
+    )
+    worker = ast.parse(
+        (ROOT / "src/ohmymeme/core/plugins/runtime/worker.py").read_text("utf-8")
+    )
+    imports = {
+        node.module for node in ast.walk(worker) if isinstance(node, ast.ImportFrom)
+    }
+    assert {
+        "ohmymeme.core.plugins.contracts",
+        "ohmymeme.core.plugins.network_config",
+        "ohmymeme.core.plugins.runtime",
+        "ohmymeme.core.plugins.runtime.channel",
+    } <= imports
+
+
+def test_host_metadata_and_plugin_test_dependencies():
+    # Host contracts and macOS fallback are declared; source plugins stay test-only.
+    tree = ast.parse((ROOT / "setup.py").read_text("utf-8"))
+    setup = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and isinstance(node.func, ast.Name)
+        and node.func.id == "setup"
+    )
+    keywords = {keyword.arg: keyword.value for keyword in setup.keywords}
+    assert ast.literal_eval(keywords["python_requires"]) == ">=3.12"
+    dependencies = ast.literal_eval(keywords["install_requires"])
+    assert "pydantic==2.11.7" in dependencies
+    assert "watchdog>=4.0.0" in dependencies
+    assert "pynput>=1.7.6; sys_platform == 'darwin'" in dependencies
+    assert "-r requirements-test-plugins.txt" in (
+        ROOT / "requirements-dev.txt"
+    ).read_text("utf-8")
+    lines = (ROOT / "requirements-test-plugins.txt").read_text("utf-8").splitlines()
+    assert {line for line in lines if line.startswith("-e ")} == {
+        f"-e ./{path}" for path in PLUGIN_PATHS
+    }
+    assert "-r requirements-dev.txt" in (ROOT / "environment.yml").read_text("utf-8")
+
+
+@pytest.mark.parametrize("provider_id", ["source.qqnt", "sync.r2"])
+def test_plugin_zip_import_ignores_editable_environment(tmp_path, provider_id):
+    # Separate CI entry: ignore .pth/editable finders and reject sibling provider imports.
+    out = tmp_path / "plugin.zip"
+    packaging.build_plugin_zip(provider_id, "1.0.0", out)
+    installed = seeding.install_plugin(tmp_path / "data", out)
+    script = """
+import importlib
+import importlib.abc
+import importlib.machinery
+import pathlib
+import sys
+assert sys.flags.isolated and sys.flags.no_site
+assert 'site' not in sys.modules
+sys.path.extend([sys.argv[3], *sys.argv[5:]])
+package_dir = pathlib.Path(sys.argv[1]).resolve()
+class InstalledPluginsOnly(importlib.abc.MetaPathFinder):
+    def find_spec(self, fullname, path=None, target=None):
+        if fullname.startswith('ohmymeme_plugin_'):
+            spec = importlib.machinery.PathFinder.find_spec(fullname, path or [str(package_dir)])
+            if spec is None or not pathlib.Path(spec.origin).resolve().is_relative_to(package_dir):
+                raise ImportError('provider outside isolated installation: ' + fullname)
+            return spec
+sys.meta_path.insert(0, InstalledPluginsOnly())
+module = importlib.import_module(sys.argv[2])
+assert pathlib.Path(module.__file__).resolve().is_relative_to(package_dir)
+assert module.create_plugin().provider_id == sys.argv[4]
+"""
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-I",
+            "-S",
+            "-c",
+            script,
+            installed["package_dir"],
+            installed["package_root"],
+            str(ROOT / "src"),
+            provider_id,
+            sysconfig.get_path("purelib"),
+            sysconfig.get_path("platlib"),
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    assert result.returncode == 0, result.stderr

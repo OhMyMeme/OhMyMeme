@@ -249,10 +249,17 @@ class RuntimeImportWorker:
         library = qqnt.targets_library_output(output_dir, config.cache_dir)
         output = Path(output_dir).expanduser().resolve()
         if not library:
-            source_root = userdata or qqnt.get_userdata_save_path(ini)
-            if source_root and qqnt.targets_library_output(
-                output, qqnt.get_emoji_dir(source_root, qq_number)
-            ):
+            probe = self.query(
+                "inspect",
+                {
+                    "mode": "source_path",
+                    "ini_path": ini,
+                    "userdata_save_path": userdata,
+                    "qq_number": qq_number,
+                },
+            )
+            source = probe["emoji_dir"]
+            if source and qqnt.targets_library_output(output, source):
                 raise ValueError("输出目录不能与源表情目录重叠")
             if output.exists() and not overwrite and any(output.iterdir()):
                 raise FileExistsError("输出目录已存在且非空: " + str(output))

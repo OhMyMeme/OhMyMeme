@@ -1,5 +1,6 @@
 """已发布微信 ABI 与宿主持有的 helper 资源缓存。"""
 
+import hashlib
 import logging
 import os
 import platform
@@ -60,11 +61,18 @@ def detect_wechat_keyfinder():
 
 def verify_binary_integrity(path):
     # The actual release hash and explicit development exception are host policy.
-    return _implementation().verify_binary_integrity(
-        path,
-        _WECHAT_KEYFINDER_SHA256.get(platform.system(), ""),
-        os.environ.get("OHMYMEME_INSECURE_SKIP_HELPER_HASH") == "1",
-    )
+    expected = _WECHAT_KEYFINDER_SHA256.get(platform.system(), "")
+    if not expected or expected == "PLACEHOLDER_UPDATE_ON_RELEASE":
+        return os.environ.get("OHMYMEME_INSECURE_SKIP_HELPER_HASH") == "1"
+    sha256 = hashlib.sha256()
+    with open(path, "rb") as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            sha256.update(chunk)
+    actual = sha256.hexdigest()
+    if actual != expected:
+        logger.error("integrity check failed: expected=%s actual=%s", expected, actual)
+        return False
+    return True
 
 
 def _ensure_keyfinder(cancelled):

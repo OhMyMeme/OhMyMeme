@@ -7,6 +7,7 @@ name = "ohmymeme-plugin-wechat"
 version = "0.1.0"
 description = "OhMyMeme WeChat source plugin"
 requires-python = ">=3.12"
+dependencies = ["cryptography>=41.0.0"]
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 
