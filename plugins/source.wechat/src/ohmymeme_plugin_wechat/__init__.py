@@ -1,24 +1,27 @@
 """微信源库解密、helper 协议与 CDN 导入提供方。"""
 
+import base64
 import hashlib
 import json
 import logging
 import os
 import platform
+import shutil
 import sqlite3
 import struct
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
+from threading import RLock
 
-from ohmymeme.core.adapters.fetch_policy import (
+from ohmymeme_plugin_sdk import TaskCancelled
+
+from .fetch import (
     FetchError,
     FetchPolicy,
     validate_image_bytes,
 )
-from ohmymeme.core.plugins.import_runtime import ImportRuntime
 
 logger = logging.getLogger(__name__)
 _FETCH_POLICY = FetchPolicy()
@@ -39,10 +42,88 @@ _WECHAT_STATE = {
 _MAX_DOWNLOAD = 20 * 1024 * 1024
 
 
+class WeChatError(RuntimeError):
+    # 对外只暴露插件定义的稳定错误码与无密钥说明。
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
+def prepare_helper(context):
+    # 工具先获取到任务 workspace，再验哈希；不调用宿主专属资源回调。
+    settings = context.settings
+    expected = settings.get("helper_sha256", "")
+    if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+        raise WeChatError(
+            "helper_hash_missing",
+            "必须配置辅助工具的真实 SHA-256，空值和 PLACEHOLDER 均拒绝",
+        )
+    context.check_cancelled()
+    root = Path(context.workspace) / "helper"
+    root.mkdir(exist_ok=True)
+    binary = root / "wechat_keyfinder.exe"
+    source = settings.get("helper_path", "")
+    if source:
+        if not Path(source).is_file():
+            raise WeChatError("no_binary", "所选辅助工具不存在，请重新选择")
+        shutil.copyfile(source, binary)
+    else:
+        # KV 只保存小型已验证工具副本；大文件需显式路径，不借宿主持久目录。
+        cached = context.call("storage@1", "get", {"key": "helper-cache-v1"})
+        value = cached.get("value") if cached.get("found") else None
+        if isinstance(value, dict) and value.get("sha256") == expected:
+            try:
+                binary.write_bytes(
+                    base64.b64decode(value.get("data", ""), validate=True)
+                )
+            except (ValueError, TypeError):
+                binary.unlink(missing_ok=True)
+        if not binary.is_file() or not verify_binary_integrity(binary, expected):
+            url = settings.get("helper_url", "")
+            if not url:
+                raise WeChatError(
+                    "no_binary", "请显式选择辅助工具，或配置可信 HTTPS 工具下载地址"
+                )
+            if not url.startswith("https://"):
+                raise WeChatError(
+                    "helper_url_invalid", "辅助工具下载地址必须使用 HTTPS"
+                )
+            context.check_cancelled()
+            data = _FETCH_POLICY.fetch_bytes(
+                url, max_bytes=8 * 1024 * 1024, expected_sha256=expected
+            )
+            context.check_cancelled()
+            binary.write_bytes(data)
+            if len(data) <= 512 * 1024 and verify_binary_integrity(binary, expected):
+                context.call(
+                    "storage@1",
+                    "put",
+                    {
+                        "key": "helper-cache-v1",
+                        "value": {
+                            "sha256": expected,
+                            "data": base64.b64encode(data).decode("ascii"),
+                        },
+                    },
+                )
+    if not verify_binary_integrity(binary, expected):
+        binary.unlink(missing_ok=True)
+        raise WeChatError("helper_hash_mismatch", "辅助工具 SHA-256 不匹配，已拒绝执行")
+    resource = context.call("resource@1", "resolve", {"id": "offsets"})
+    offsets = root / "offsets.json"
+    shutil.copyfile(resource["path"], offsets)
+    context.check_cancelled()
+    return str(binary), str(offsets)
+
+
 def verify_binary_integrity(path, expected, allow_missing=False):
-    # Only the host selects trusted metadata and the development override.
-    if not expected or expected == "PLACEHOLDER_UPDATE_ON_RELEASE":
-        return allow_missing
+    # 不接受开发绕过、空值或占位哈希，工具策略完全归插件。
+    if (
+        not isinstance(expected, str)
+        or len(expected) != 64
+        or any(c not in "0123456789abcdef" for c in expected)
+    ):
+        return False
     sha256 = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(65536), b""):
@@ -136,19 +217,43 @@ def _inspect_account(account_root):
     }
 
 
-def _run_keyfinder(binary_path, db_path, offsets_path, resources, cancelled, pid=None):
+def _helper_result(value):
+    # 不信任 helper 的错误字段；密钥仅供本次解密消费。
+    reasons = {
+        "key_not_found", "wechat_not_running", "process_open_failed",
+        "config_invalid", "invalid_key", "invalid_pid", "platform_unsupported",
+        "missing_config",
+    }
+    if value.get("ok") is not True:
+        reason = value.get("reason")
+        return {
+            "ok": False,
+            "reason": reason if reason in reasons else "keyfinder_failed",
+        }
+    key = value.get("key", "")
+    if (
+        not isinstance(key, str)
+        or len(key) != 64
+        or any(c not in "0123456789abcdefABCDEF" for c in key)
+    ):
+        return {"ok": False, "reason": "no_key"}
+    return {"ok": True, "key": key.lower()}
+
+
+def _run_keyfinder(binary_path, db_path, offsets_path, cancelled, pid=None):
     """执行 helper 二进制，返回 JSON 结果"""
     config_path = str(offsets_path)
     cmd = [binary_path, "--config", config_path, "--db-path", db_path, "--no-snapshot"]
     if pid:
         cmd += ["--pid", str(pid)]
     kw = {"stdout": subprocess.PIPE, "stderr": subprocess.PIPE}
-    if os.name == "nt" and getattr(sys, "frozen", False):
+    if os.name == "nt":
         kw["creationflags"] = subprocess.CREATE_NO_WINDOW
     proc = None
     try:
+        if cancelled():
+            return {"ok": False, "reason": "cancelled"}
         proc = subprocess.Popen(cmd, **kw)
-        resources.register_process(proc)
         deadline = time.monotonic() + 90
         while True:
             if cancelled():
@@ -188,7 +293,7 @@ def _run_keyfinder(binary_path, db_path, offsets_path, resources, cancelled, pid
                 proc.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 proc.kill()
-                proc.wait(timeout=2)
+                proc.wait()
             for stream in (proc.stdout, proc.stderr):
                 if stream is not None:
                     stream.close()
@@ -198,30 +303,29 @@ def _run_keyfinder(binary_path, db_path, offsets_path, resources, cancelled, pid
         try:
             err = json.loads(stdout)
             if isinstance(err, dict) and err.get("ok") is False:
-                return err
+                return _helper_result(err)
         except Exception:
             pass
-        tail = (stdout or stderr).strip()[-400:]
         return {
             "ok": False,
             "reason": "binary_error",
             "returncode": returncode,
-            "detail": tail or f"辅助二进制异常退出（code {returncode}）",
+            "detail": f"辅助二进制异常退出（code {returncode}）",
         }
     try:
         err = json.loads(stdout)
         if isinstance(err, dict):
-            return err
+            return _helper_result(err)
         return {
             "ok": False,
             "reason": "parse_error",
             "detail": "二进制输出不是 JSON 对象",
         }
-    except Exception as e:
+    except Exception:
         return {
             "ok": False,
             "reason": "parse_error",
-            "detail": str(e) or "二进制输出解析失败",
+            "detail": "二进制输出解析失败",
         }
 
 
@@ -545,59 +649,6 @@ def _read_plaintext_metadata(db_path, temporary=None):
         return []
 
 
-def _load_metadata_for_account(account, context):
-    """按账号状态加载表情元数据：supported 直读明文，encrypted_index 走密钥+解密"""
-    db_path = account.get("db_path", "")
-    if not db_path:
-        return []
-    if account.get("status") == "supported":
-        return _read_plaintext_metadata(db_path, context.operation.temporary.path("."))
-    context.operation.require("process.helper")
-    helper = context.resources.wechat_helper()
-    if not helper:
-        return []
-    result = _run_keyfinder(
-        helper[0], db_path, helper[1], context.resources, context.is_cancelled
-    )
-    context.operation.protect_secret(result.get("key", ""))
-    if not result.get("ok"):
-        return []
-    key = result.get("key", "")
-    if not key:
-        return []
-    return _load_sticker_metadata(
-        db_path, key, context.is_cancelled, context.operation.temporary.path(".")
-    )
-
-
-def _list_stickers_for_account(account, context):
-    """对单个账号列出可导入的表情"""
-    metadata = _load_metadata_for_account(account, context)
-    return {
-        "status": "supported",
-        "total": len(metadata),
-        "files": metadata[:50],
-        "account": account.get("id", ""),
-    }
-
-
-def list_wechat_stickers(user_root, account_path=None, context=None):
-    """列出可导入的表情（不实际下载）"""
-    env = inspect_wechat_environment(user_root)
-    if env.get("status") not in _PROCEEDABLE:
-        return env
-    account = _pick_account(env, account_path)
-    if not account:
-        if env.get("account_directory_count", 0) > 1:
-            return {
-                "status": "multiple_accounts",
-                "reason": "检测到多个微信账号，请选择账号",
-                "accounts": [a["id"] for a in env.get("accounts", [])],
-            }
-        return {"status": "no_account", "reason": "未找到可用账号"}
-    return _list_stickers_for_account(account, context)
-
-
 _WECHAT_ACTIVE = (
     "scanning",
     "extracting_key",
@@ -614,7 +665,7 @@ def _wechat_worker(provider, user_root, download, account_path):
     _update_wechat = provider._update_wechat
     _check_cancel = provider._check_cancel
     logger = provider._log
-    temporary = context.operation.temporary.path(".")
+    temporary = context.workspace
     try:
         _update_wechat(status="scanning", message="正在检测微信环境...")
         if _check_cancel():
@@ -664,8 +715,7 @@ def _wechat_worker(provider, user_root, download, account_path):
             if _check_cancel():
                 _update_wechat(status="cancelled", message="已取消")
                 return
-            context.operation.require("process.helper")
-            helper = context.resources.wechat_helper()
+            helper = prepare_helper(context)
             if _check_cancel():
                 _update_wechat(status="cancelled", message="已取消")
                 return
@@ -678,14 +728,14 @@ def _wechat_worker(provider, user_root, download, account_path):
                 )
                 return
             result = _run_keyfinder(
-                helper[0], db_path, helper[1], context.resources, _check_cancel
+                helper[0], db_path, helper[1], context.cancelled
             )
-            context.operation.protect_secret(result.get("key", ""))
             if _check_cancel():
                 _update_wechat(status="cancelled", message="已取消")
                 return
             if not result.get("ok"):
-                detail = result.get("detail", "")
+                # helper stdout/stderr 可能含密钥，只回传稳定错误码和通用提示。
+                detail = "辅助工具未能提取密钥，请确认微信已登录且版本受支持"
                 rc = result.get("returncode")
                 if rc is not None:
                     detail = (
@@ -746,8 +796,7 @@ def _wechat_worker(provider, user_root, download, account_path):
         if _check_cancel():
             _update_wechat(status="cancelled", message="已取消")
             return
-        context.operation.require("network.https")
-        temp_dir = context.operation.temporary.path("downloads")
+        temp_dir = Path(context.workspace) / "downloads"
         temp_dir.mkdir(exist_ok=True)
         imported_paths = []
         failed = 0
@@ -755,7 +804,6 @@ def _wechat_worker(provider, user_root, download, account_path):
             if _check_cancel():
                 _update_wechat(status="cancelled", message="已取消")
                 return
-            context.operation.protect_secret(item.get("aes_key", ""))
             data = _download_sticker(
                 item["url"],
                 item.get("aes_key") or None,
@@ -801,26 +849,44 @@ def _wechat_worker(provider, user_root, download, account_path):
             failed=failed,
             rejected=rejected,
         )
-    except Exception as e:
-        logger.error("wechat import error: %s", e)
-        _update_wechat(status="error", error_code="", error=str(e))
+    except TaskCancelled:
+        _update_wechat(status="cancelled", message="已取消")
+        raise
+    except WeChatError as error:
+        _update_wechat(status="error", error_code=error.code, error=str(error))
+    except Exception:
+        _update_wechat(
+            status="error", error_code="import_failed",
+            error="导入失败，请检查所选账号、辅助工具或重试",
+        )
 
 
-class WeChatProvider(ImportRuntime):
-    provider_id = "source.wechat"
-    api_version = 1
+class WeChatProvider:
 
     def __init__(self):
-        # Every factory owns its progress and cancellation state.
-        super().__init__(
-            _WECHAT_STATE, "scanning", ("user_root", "download", "account_path")
-        )
+        # 状态与 SDK2 context 仅属于本实例。
+        self._state = dict(_WECHAT_STATE)
+        self._lock = RLock()
+        self._context = None
+        self._cancel = False
+        self._log = logger
+
+    def register(self, registrar):
+        # 入口动作与描述符严格一致。
+        registrar.action("inspect", self.inspect)
+        registrar.action("pick-path", self.pick_path)
+        registrar.action("pick-tool", self.pick_tool)
+        registrar.action("save-settings", self.save_settings)
+        registrar.action("scan", self.run_scan)
+        registrar.action("import", self.run_import)
 
     def _update_wechat(self, **kw):
         # Redact before retaining or emitting any worker output.
         with self._lock:
-            self._state.update(self._sanitize(kw))
-        self._publish()
+            self._state.update(kw)
+            snapshot = dict(self._state)
+        if self._context:
+            self._context.report(snapshot)
 
     def get_progress(self):
         # Return a snapshot of this instance only.
@@ -833,40 +899,92 @@ class WeChatProvider(ImportRuntime):
 
     def _check_cancel(self):
         # Coordinator cancellation and provider cancellation share one worker.
-        return self._cancel or bool(self._context and self._context.is_cancelled())
+        if self._context:
+            self._context.check_cancelled()
+        if self._cancel:
+            raise TaskCancelled("已取消")
+        return False
 
     def _reset_state(self):
         # Reset only after the previous host operation has drained.
         self._cancel = False
         self._state = dict(_WECHAT_STATE)
 
-    def inspect(self, user_root=None):
-        # Inspection reads only the chosen user's source tree.
-        return inspect_wechat_environment(user_root)
-
-    def list_stickers(self, context):
-        # Listing is synchronous to its caller but still host-supervised.
-        context.operation.require("filesystem.read")
-        return list_wechat_stickers(
-            context.request.get("user_root"),
-            context.request.get("account_path"),
-            context,
+    def inspect(self, context, arguments):
+        # 检测只读来源，不启动 helper，不联网。
+        return inspect_wechat_environment(
+            arguments.get("user_root", context.settings.get("user_root", ""))
         )
 
-    def import_media(self, context):
-        # The host owns scheduling, sink commits and final workspace reclamation.
+    def pick_path(self, context, arguments):
+        # 只有路径选择在宿主执行，账号校验和旧字段含义归插件。
+        result = context.call("dialog@1", "pick_path", {"kind": "directory"})
+        paths = result.get("paths", [])
+        if not paths:
+            return {"cancelled": True}
+        context.call("config@1", "patch", {"patch": {"user_root": paths[0]}})
+        return {"path": paths[0], "environment": inspect_wechat_environment(paths[0])}
+
+    def pick_tool(self, context, arguments):
+        # 显式选择不等于受信任，执行前仍须匹配用户确认的 SHA-256。
+        result = context.call("dialog@1", "pick_path", {"kind": "file"})
+        paths = result.get("paths", [])
+        if not paths:
+            return {"cancelled": True}
+        context.call("config@1", "patch", {"patch": {"helper_path": paths[0]}})
+        return {"path": paths[0]}
+
+    def save_settings(self, context, arguments):
+        # config 服务按本插件 schema 校验和持久化。
+        return context.call("config@1", "patch", {"patch": arguments})
+
+    def _submit(self, paths):
+        # 永不向图库传来源文件或持久 helper 路径。
+        root = Path(self._context.workspace).resolve()
+        items = [
+            {
+                "path": Path(path).resolve().relative_to(root).as_posix(),
+                "original_name": Path(path).name,
+            }
+            for path in paths
+        ]
+        result = self._context.call(
+            "library.import@1", "import_batch", {"items": items}
+        )
+        if (
+            type(result) is not dict
+            or type(result.get("imported_ids")) is not list
+            or any(type(value) is not int for value in result["imported_ids"])
+            or type(result.get("rejected")) is not int
+            or result["rejected"] < 0
+        ):
+            raise WeChatError("invalid_import_result", "图库返回无效结果")
+        return {"ids": result["imported_ids"], "rejected": result["rejected"]}
+
+    def run_scan(self, context, arguments):
+        # 扫描也可能启动原生 helper，必须作为可取消任务执行。
+        return self._run(context, arguments, False)
+
+    def run_import(self, context, arguments):
+        # helper 与 HTTP 完全排空后才允许执行器回收 workspace。
+        return self._run(context, arguments, True)
+
+    def _run(self, context, arguments, download):
+        # 上次任务终止后重置状态，不保存提取出的密钥。
+        context.check_cancelled()
         self._context = context
         try:
-            context.operation.require("filesystem.read")
-            request = context.request
+            self._reset_state()
             _wechat_worker(
                 self,
-                request.get("user_root"),
-                request.get("download", True),
-                request.get("account_path"),
+                context.settings.get("user_root", ""),
+                download,
+                arguments.get("account_path", ""),
             )
+            context.check_cancelled()
+            return self.get_progress()
         finally:
-            self.finish()
+            self._context = None
 
 
 def create_plugin():

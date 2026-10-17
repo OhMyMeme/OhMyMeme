@@ -12,6 +12,8 @@ SDK2 公共契约位于 `packages/plugin-sdk`；设置页通用扩展入口使�
 
 SDK2 单平台插件 ZIP 由 `scripts/plugin_extension_package.py` 组装。Telegram 已迁为自有 SDK2 动作/配置/界面与测试，详情见 `plugins/source.telegram/README.md`；真实账号、浏览器与发布产物验收仍未执行。
 
+其他来源的专属代码、界面与工具也归各 `plugins/source.*`；手机版 QQ 为 `source.qq-mobile`。微信 helper 的 CMake/C++ 与 offsets 位于微信插件中，不再是宿主打包输入。来源包缺少平台 payload 时仍不可运行，不借用宿主环境。
+
 本文描述当前源码及本轮工作树实现，不等于发布验收：真实冻结产物启动、真实 GitHub 仓库导入及真实设备 LAN 联调仍须另有证据。历史 staging、许可证矩阵和旧计划中的通过记录不能替代这些验收。
 
 ### **QQ交流群：891636253**

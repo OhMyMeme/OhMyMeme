@@ -37,12 +37,10 @@ def test_package_smoke_reports_frozen_package_layout():
         "data_targets": [
             "ohmymeme/webui",
             "ohmymeme/resources",
-            "ohmymeme/adb-help.txt",
             "ohmymeme/LICENSE",
             "ohmymeme/NOTICE",
             "ohmymeme/LICENSES",
             "ohmymeme/THIRD-PARTY-NOTICES",
-            "ohmymeme/config/offsets.json",
             "ohmymeme/config/plugin-manifest.json",
         ],
     }
@@ -66,19 +64,31 @@ def test_package_smoke_requires_notice_bundle_and_runtime_exclusions(
         contract_report(target="windows-x64")
 
 
-def test_package_smoke_requires_external_helper_input_guard(monkeypatch, tmp_path):
-    # A frozen source contract must retain the helper payload preflight guard.
+def test_package_smoke_rejects_plugin_payload_inside_host(monkeypatch, tmp_path):
+    # 独立插件负载不能作为宿主资源树重新收集。
     from scripts import package_smoke
 
     build_script = package_smoke.BUILD_SCRIPT.read_text(encoding="utf-8")
     stale_build_script = tmp_path / "build.py"
     stale_build_script.write_text(
-        build_script.replace("_assert_external_helper_not_packaged", "no_guard", 1),
+        build_script + '\nPLUGIN_TARGET = "ohmymeme/plugins/sample"\n',
         encoding="utf-8",
     )
     monkeypatch.setattr(package_smoke, "BUILD_SCRIPT", stale_build_script)
 
-    with pytest.raises(ContractViolation, match="external helper"):
+    with pytest.raises(ContractViolation, match="plugin payload"):
+        contract_report(target="windows-x64")
+
+
+def test_sdk_prefix_is_not_a_plugin_implementation_allowlist(monkeypatch, tmp_path):
+    # 仅精确 SDK 可收集，同前缀未知实现也必须拒绝。
+    from scripts import package_smoke
+
+    source = package_smoke.BUILD_SCRIPT.read_text(encoding="utf-8")
+    target = tmp_path / "build.py"
+    target.write_text(source + '\nEXTRA = "ohmymeme_plugin_sdk_extra"\n', encoding="utf-8")
+    monkeypatch.setattr(package_smoke, "BUILD_SCRIPT", target)
+    with pytest.raises(ContractViolation, match="frozen plugins"):
         contract_report(target="windows-x64")
 
 

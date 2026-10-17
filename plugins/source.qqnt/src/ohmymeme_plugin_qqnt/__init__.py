@@ -16,12 +16,14 @@
 """
 
 import configparser
+import json
 import os
 import shutil
-import threading
-from copy import deepcopy
+import time
+import urllib.request
+from pathlib import Path
 
-from ohmymeme.core.imports import ImportPath
+from ohmymeme_plugin_sdk import TaskCancelled
 
 # QQNT 用户数据配置文件（默认路径）
 DEFAULT_INI_PATH = r"C:\Users\Public\Documents\Tencent\QQ\UserDataInfo.ini"
@@ -106,6 +108,8 @@ def get_numeric_subdirectories(parent_dir):
 
 def get_emoji_dir(userdata_save_path, qq_number):
     """返回指定 QQ 号的收藏表情缓存目录"""
+    if not str(qq_number).isascii() or not str(qq_number).isdigit():
+        raise ValueError("QQ 号必须为数字")
     return os.path.join(
         userdata_save_path,
         str(qq_number),
@@ -201,8 +205,23 @@ def copy_directory_with_progress(
     todo = []
     skipped = 0
     for root, dirs, fnames in os.walk(src):
+        if should_stop and should_stop():
+            return {"total": len(todo), "copied": 0, "failed": 0, "skipped": skipped}
+        dirs[:] = [
+            name for name in dirs if not os.path.islink(os.path.join(root, name))
+        ]
         for name in fnames:
+            if should_stop and should_stop():
+                return {
+                    "total": len(todo),
+                    "copied": 0,
+                    "failed": 0,
+                    "skipped": skipped,
+                }
             path = os.path.join(root, name)
+            if os.path.islink(path):
+                skipped += 1
+                continue
             if image_only and not get_actual_extension(path):
                 skipped += 1
                 continue
@@ -280,11 +299,13 @@ def correct_file_extension(file_path, on_log=None):
     return True
 
 
-def batch_correct_extensions(directory, on_log=None):
+def batch_correct_extensions(directory, on_log=None, check_cancelled=None):
     """递归修正目录内所有文件的扩展名，返回 {total,renamed,unrecognized}"""
     total = renamed = unrecognized = 0
     for root, dirs, files in os.walk(directory):
         for name in files:
+            if check_cancelled:
+                check_cancelled()
             path = os.path.join(root, name)
             total += 1
             if not get_actual_extension(path):
@@ -324,8 +345,10 @@ def extract_qq_emojis(
     emoji_dir = get_emoji_dir(userdata_save_path, qq_number)
     if not os.path.isdir(emoji_dir):
         raise FileNotFoundError("未找到该账号的表情缓存目录: " + emoji_dir)
-    if os.path.abspath(output_dir) == os.path.abspath(emoji_dir):
-        raise ValueError("输出目录不能与源表情目录相同")
+    source = Path(emoji_dir).resolve()
+    target = Path(output_dir).resolve()
+    if source == target or source in target.parents or target in source.parents:
+        raise ValueError("输出目录不能与源表情目录相同或互为上下级")
     if os.path.exists(output_dir) and not overwrite:
         try:
             non_empty = bool(os.listdir(output_dir))
@@ -347,7 +370,9 @@ def extract_qq_emojis(
         on_error,
         on_log,
     )
-    ext_res = batch_correct_extensions(output_dir, on_log)
+    if should_stop and should_stop():
+        return {"output_dir": output_dir, **copied, "renamed": 0, "unrecognized": 0}
+    ext_res = batch_correct_extensions(output_dir, on_log, should_stop)
     result = {
         "output_dir": output_dir,
         "total": copied["total"],
@@ -371,150 +396,238 @@ def extract_qq_emojis(
     return result
 
 
-_QQNT_STATE = {
-    "status": "idle",
-    "progress": 0,
-    "message": "",
-    "error": "",
-    "log": [],
-    "result": None,
-}
+# 昵称仅经插件自身网络和命名空间 KV 缓存，不调用宿主专属能力。
+def get_user_nickname(context, qq_number):
+    key = "nickname-" + str(qq_number)
+    cached = context.call("storage@1", "get", {"key": key}).get("value")
+    now = int(time.time())
+    if (
+        isinstance(cached, dict)
+        and type(cached.get("username_expire_time")) in (int, float)
+        and cached["username_expire_time"] > now
+        and isinstance(cached.get("name"), str)
+    ):
+        return cached.get("name", "")
+    context.check_cancelled()
+    try:
+        request = urllib.request.Request(
+            "https://uapis.cn/api/v1/social/qq/userinfo?qq=" + str(qq_number),
+            headers={"User-Agent": "OhMyMeme-QQNT-plugin"},
+        )
+        with urllib.request.urlopen(request, timeout=5) as response:
+            data = response.read(65537)
+        payload = json.loads(data.decode("utf-8")) if len(data) <= 65536 else {}
+        name = payload.get("nickname", "") if isinstance(payload, dict) else ""
+        if not isinstance(name, str):
+            return ""
+    except (OSError, ValueError):
+        return ""
+    context.check_cancelled()
+    if name:
+        context.call(
+            "storage@1",
+            "put",
+            {"key": key, "value": {"name": name, "username_expire_time": now + 3600}},
+        )
+    return name
+
+
+# 目录命名策略完整归插件；昵称不可生成特殊目录或越过所选父目录。
+def get_default_output_dir(base, qq_number, nickname=""):
+    display = nickname + "（" + str(qq_number) + "）" if nickname else str(qq_number)
+    return Path(base) / (sanitize_filename(display).strip(". ")[:100] + "_提取的表情")
 
 
 class QQNTProvider:
-    provider_id = "source.qqnt"
-    api_version = 1
+    # 每个动作显式注册 SDK2，worker 不需要宿主类或邻包。
+    def register(self, registrar):
+        registrar.action("inspect", self.inspect)
+        registrar.action("pick-path", self.pick_path)
+        registrar.action("save-settings", self.save_settings)
+        registrar.action("import", self.run_import)
+        registrar.action("export", self.run_export)
 
-    def __init__(self):
-        # Each factory owns its own state and cancellation flag.
-        self._lock = threading.RLock()
-        self._cancel = threading.Event()
-        self._running = False
-        self._state = deepcopy(_QQNT_STATE)
-
-    def start(self, context):
-        # Accept only source choices, never a host output or cache path.
-        allowed = {
-            "qq_number",
-            "userdata_save_path",
-            "ini_path",
-            "image_only",
-            "submit",
+    # 配置默认路径由插件解释，空数据根才回退 INI。
+    def _source(self, context):
+        return {
+            "ini_path": context.settings.get("ini_path") or DEFAULT_INI_PATH,
+            "userdata_save_path": context.settings.get("userdata_path") or None,
         }
-        unknown = set(context.request or {}) - allowed
-        if unknown:
-            raise ValueError("request: " + ", ".join(sorted(unknown)))
-        with self._lock:
-            if self._running:
-                return False
-            self._cancel.clear()
-            self._running = True
-            self._state = deepcopy(_QQNT_STATE)
-            self._state.update(status="running", message="准备中")
-        return True
 
-    def stop(self):
-        # Cancellation never clears a still-running worker's state.
-        self._cancel.set()
+    # 探测只读取来源目录，昵称查询可显式关闭以离线使用。
+    def inspect(self, context, arguments):
+        lookup = (
+            (lambda qq: get_user_nickname(context, qq))
+            if arguments.get("fetch_nicknames", True)
+            else None
+        )
+        return get_extract_status(**self._source(context), nickname_lookup=lookup)
 
-    def finish(self):
-        # Host calls this after drain, including rejected coordinator starts.
-        with self._lock:
-            self._running = False
-
-    def get_progress(self):
-        # The bridge receives detached progress including its bounded log.
-        with self._lock:
-            return deepcopy(self._state)
-
-    def inspect(
-        self,
-        ini_path=DEFAULT_INI_PATH,
-        userdata_save_path=None,
-        nickname_lookup=None,
-        mode="environment",
-        qq_number="",
-        base="",
-    ):
-        # Host supplies the nickname lookup, without its cache path.
-        if mode == "source_path":
-            root = userdata_save_path or get_userdata_save_path(ini_path)
-            return {"emoji_dir": get_emoji_dir(root, qq_number) if root else ""}
-        if mode == "default_output":
-            name = nickname_lookup(qq_number) if nickname_lookup else ""
-            display = name + "（" + str(qq_number) + "）" if name else str(qq_number)
-            return {
-                "output_dir": os.path.join(
-                    base, sanitize_filename(display) + "_提取的表情"
-                )
-            }
-        if mode != "environment":
-            raise ValueError("unknown inspection mode")
-        return get_extract_status(ini_path, userdata_save_path, nickname_lookup)
-
-    def import_media(self, context):
-        # Extract only into this operation's staging, then submit through its sink.
-        operation = context.operation
-        request = context.request or {}
-
-        def cancelled():
-            return self._cancel.is_set() or context.is_cancelled()
-
-        def update(**changes):
-            with self._lock:
-                self._state.update(operation.serialize_progress(changes))
-                context.progress(deepcopy(self._state))
-
-        def log(message):
-            update(
-                log=(self.get_progress()["log"] + [operation.serialize_log(message)])[
-                    -100:
-                ]
-            )
-
-        try:
-            operation.require("filesystem.read")
-            staging = operation.temporary.path("qqnt")
-            result = extract_qq_emojis(
-                request["qq_number"],
-                str(staging),
-                userdata_save_path=request.get("userdata_save_path"),
-                ini_path=request.get("ini_path") or DEFAULT_INI_PATH,
-                image_only=request.get("image_only", False),
-                overwrite=True,
-                should_stop=cancelled,
-                on_progress=lambda done, total, src, dst: update(
-                    progress=int(done * 100 / total) if total else 0,
-                    message="复制中 %d/%d" % (done, total),
+    # 用户手动选择 INI 或数据根，不将用户路径当宿主路径。
+    def pick_path(self, context, arguments):
+        key = arguments["field"]
+        result = context.call(
+            "dialog@1",
+            "pick_path",
+            {
+                "kind": "file" if key == "ini_path" else "directory",
+                "title": (
+                    "选择 QQNT INI" if key == "ini_path" else "选择 QQNT 用户数据目录"
                 ),
-                on_error=lambda src, message: log("失败: %s (%s)" % (src, message)),
-                on_log=log,
+            },
+        )
+        paths = result.get("paths", [])
+        if not paths:
+            return {"cancelled": True}
+        path = Path(paths[0])
+        if (
+            not path.is_absolute()
+            or (key == "ini_path" and not get_userdata_save_path(str(path)))
+            or (key == "userdata_path" and not path.is_dir())
+        ):
+            return {"error": "所选配置文件或数据目录无效"}
+        context.call("config@1", "patch", {"patch": {key: str(path)}})
+        return {"path": str(path), "field": key}
+
+    # 手动编辑配置保留空根回退 INI 的语义。
+    def save_settings(self, context, arguments):
+        return context.call("config@1", "patch", {"patch": arguments})
+
+    # 两种用途共享提取算法，任务的取消、进度由 SDK2 提供。
+    def _extract(self, context, arguments, output):
+        context.check_cancelled()
+        result = extract_qq_emojis(
+            arguments["qq_number"],
+            str(output),
+            **self._source(context),
+            image_only=arguments.get("image_only", False),
+            overwrite=arguments.get("overwrite", False),
+            should_stop=lambda: (context.check_cancelled() or False),
+            on_progress=lambda done, total, src, dst: context.report(
+                {
+                    "status": "copying",
+                    "progress": int(done * 80 / total) if total else 0,
+                    "message": "复制中 %d/%d" % (done, total),
+                }
+            ),
+            on_error=lambda src, message: context.log(
+                "warning", "复制失败: " + message
+            ),
+        )
+        context.check_cancelled()
+        return result
+
+    # 图库导入不接受最终输出目录，只使用任务工作区。
+    def run_import(self, context, arguments):
+        try:
+            root = Path(context.workspace).resolve()
+            result = self._extract(context, arguments, root / "qqnt")
+            result.pop("output_dir", None)
+            ids, rejected = [], 0
+            paths = sorted(
+                path
+                for path in (root / "qqnt").rglob("*")
+                if path.is_file() and not path.is_symlink()
             )
-            if not cancelled() and request.get("submit", True):
-                operation.require("import.submit")
-                imported = context.sink.import_batch(
-                    tuple(
-                        ImportPath(path, path.stem)
-                        for path in sorted(staging.rglob("*"))
-                        if path.is_file()
-                    ),
-                    cancelled=cancelled,
+            for offset in range(0, len(paths), 20):
+                context.check_cancelled()
+                items = [
+                    {
+                        "path": path.relative_to(root).as_posix(),
+                        "original_name": path.stem,
+                    }
+                    for path in paths[offset : offset + 20]
+                ]
+                imported = context.call(
+                    "library.import@1", "import_batch", {"items": items}
                 )
-                result["copied"] = len(imported.imported_ids)
-                result["skipped"] += imported.rejected
-            if cancelled():
-                update(status="cancelled", message="已取消", result=result)
-            else:
-                update(status="done", progress=100, message="提取完成", result=result)
+                if (
+                    type(imported) is not dict
+                    or type(imported.get("imported_ids")) is not list
+                    or any(type(value) is not int for value in imported["imported_ids"])
+                    or type(imported.get("rejected")) is not int
+                    or imported["rejected"] < 0
+                ):
+                    raise ValueError("invalid_import_result")
+                ids.extend(imported["imported_ids"])
+                rejected += imported["rejected"]
+                context.report(
+                    {
+                        "status": "importing",
+                        "message": "正在导入图库",
+                        "progress": 80
+                        + int(min(offset + 20, len(paths)) * 20 / len(paths)),
+                    }
+                )
+            context.check_cancelled()
+            result.update(
+                imported_ids=ids,
+                rejected=rejected,
+                copied=len(ids),
+                skipped=result["skipped"] + rejected,
+                status="done",
+                progress=100,
+                message="导入完成",
+            )
+            context.report(result)
             return result
+        except TaskCancelled:
+            context.report({"status": "cancelled", "message": "已取消"})
+            raise
         except Exception as error:
-            update(status="error", message="提取失败", error=str(error))
-            return None
-        finally:
-            with self._lock:
-                self._running = False
+            context.report(
+                {
+                    "status": "error",
+                    "message": "提取失败",
+                    "error_code": "qqnt_import_failed",
+                    "error": str(error),
+                }
+            )
+            raise
+
+    # 导出路径仅来自本次原生对话框，写入前仍由提取器复核源目录边界。
+    def run_export(self, context, arguments):
+        try:
+            return self._export(context, arguments)
+        except TaskCancelled:
+            context.report({"status": "cancelled", "message": "已取消"})
+            raise
+        except Exception as error:
+            context.report(
+                {
+                    "status": "error",
+                    "message": "导出失败",
+                    "error_code": "qqnt_export_failed",
+                    "error": str(error),
+                }
+            )
+            raise
+
+    # 仅在当前动作作用域选择并消费外部输出路径。
+    def _export(self, context, arguments):
+        context.check_cancelled()
+        selected = context.call(
+            "dialog@1",
+            "pick_path",
+            {"kind": "directory", "title": "选择 QQNT 导出的父目录"},
+        ).get("paths", [])
+        if not selected:
+            return {"status": "cancelled", "message": "未选择导出位置"}
+        base = Path(selected[0])
+        if not base.is_absolute() or not base.is_dir():
+            raise ValueError("导出父目录无效")
+        name = (
+            get_user_nickname(context, arguments["qq_number"])
+            if arguments.get("fetch_nickname", True)
+            else ""
+        )
+        output = get_default_output_dir(base, arguments["qq_number"], name)
+        result = self._extract(context, arguments, output)
+        result.update(status="done", progress=100, message="导出完成")
+        context.report(result)
+        return result
 
 
 def create_plugin():
-    # Entry-point factory has no host argument or global provider instance.
+    # 工厂始终返回独立实例。
     return QQNTProvider()

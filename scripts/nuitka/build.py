@@ -30,7 +30,6 @@ BUILD_DIR = PROJECT_ROOT / "dist"
 APP_NAME = "OhMyMeme"
 PLUGIN_MANIFEST_TARGET = "ohmymeme/config/plugin-manifest.json"
 OPTIONAL_RUNTIME_EXCLUSIONS = ("gmssl",)
-EXTERNAL_HELPER_BINARY_SUFFIXES = {".a", ".dll", ".exe", ".lib", ".obj", ".pdb"}
 
 PYTHON = sys.executable
 BUILD_TIMEOUT = 1800.0
@@ -111,22 +110,6 @@ def _compiler_cleanup_paths():
     )
 
 
-def _assert_external_helper_not_packaged():
-    # The runtime-fetched helper and static OpenSSL inputs are never frozen data.
-    helper_root = SRC_DIR / "wechat_keyfinder"
-    payloads = sorted(
-        path
-        for path in helper_root.rglob("*")
-        if path.is_file() and path.suffix.lower() in EXTERNAL_HELPER_BINARY_SUFFIXES
-    )
-    if payloads:
-        names = ", ".join(
-            str(path.relative_to(PROJECT_ROOT)).replace("\\", "/")
-            for path in payloads
-        )
-        raise SystemExit(f"external wechat helper payload is not a frozen input: {names}")
-
-
 def get_version():
     init_py = PACKAGE_DIR / "__init__.py"
     m = re.search(r'__version__\s*=\s*"([^"]+)"', init_py.read_text(encoding="utf-8"))
@@ -187,7 +170,6 @@ def build_nuitka(onefile=False, use_clang=False, target=None, worker_runtime=Non
         runtime = validate_runtime_bundle(worker_runtime, resolved_target)
         if any(runtime.is_relative_to(path.resolve()) for path in _compiler_cleanup_paths()):
             raise ValueError("worker runtime overlaps build cleanup paths")
-    _assert_external_helper_not_packaged()
     check_nuitka()
     clean()
     with _cleanup_owned_on_failure(_compiler_cleanup_paths()):
@@ -222,9 +204,6 @@ def build_nuitka(onefile=False, use_clang=False, target=None, worker_runtime=Non
             "--include-data-dir=" + str(SRC_DIR / "webui") + "=ohmymeme/webui",
             "--include-data-dir=" + str(SRC_DIR / "resources") + "=ohmymeme/resources",
             "--include-data-files="
-            + str(SRC_DIR / "adb-help.txt")
-            + "=ohmymeme/adb-help.txt",
-            "--include-data-files="
             + str(PROJECT_ROOT / "LICENSE")
             + "=ohmymeme/LICENSE",
             "--include-data-files="
@@ -236,9 +215,6 @@ def build_nuitka(onefile=False, use_clang=False, target=None, worker_runtime=Non
             "--include-data-dir="
             + str(PROJECT_ROOT / "THIRD-PARTY-NOTICES")
             + "=ohmymeme/THIRD-PARTY-NOTICES",
-            "--include-data-files="
-            + str(PROJECT_ROOT / "config" / "offsets.json")
-            + "=ohmymeme/config/offsets.json",
             "--include-data-files="
             + str(PROJECT_ROOT / "config" / "plugin-manifest.json")
             + "="
@@ -260,7 +236,6 @@ def build_nuitka(onefile=False, use_clang=False, target=None, worker_runtime=Non
         pkg_opts = [
             "--include-package=ohmymeme_plugin_sdk",
             "--include-package-data=ohmymeme_plugin_sdk",
-            "--include-module=ohmymeme.core.plugins.import_runtime",
             "--include-package=PIL",
             "--include-package=pystray",
             "--include-package=pyperclip",

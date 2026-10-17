@@ -120,14 +120,6 @@ class ResourceLocator:
         return self._static_root / "worker-runtime"
 
     @property
-    def adb_help_path(self):
-        return self._static_root / "adb-help.txt"
-
-    @property
-    def offsets_path(self):
-        return self._config_root / "offsets.json"
-
-    @property
     def plugin_manifest_path(self):
         return self._config_root / "plugin-manifest.json"
 

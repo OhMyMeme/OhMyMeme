@@ -33,7 +33,6 @@ BUILD_DIR = PROJECT_ROOT / "dist"
 APP_NAME = "OhMyMeme"
 PLUGIN_MANIFEST_TARGET = "ohmymeme/config/plugin-manifest.json"
 OPTIONAL_RUNTIME_EXCLUSIONS = ("gmssl",)
-EXTERNAL_HELPER_BINARY_SUFFIXES = {".a", ".dll", ".exe", ".lib", ".obj", ".pdb"}
 
 PYTHON = sys.executable
 IS_WINDOWS = platform.system() == "Windows"
@@ -115,21 +114,6 @@ def _compiler_cleanup_paths():
         PROJECT_ROOT / (APP_NAME + ".dist"),
     )
 
-
-def _assert_external_helper_not_packaged():
-    # The runtime-fetched helper and static OpenSSL inputs are never frozen data.
-    helper_root = SRC_DIR / "wechat_keyfinder"
-    payloads = sorted(
-        path
-        for path in helper_root.rglob("*")
-        if path.is_file() and path.suffix.lower() in EXTERNAL_HELPER_BINARY_SUFFIXES
-    )
-    if payloads:
-        names = ", ".join(
-            str(path.relative_to(PROJECT_ROOT)).replace("\\", "/")
-            for path in payloads
-        )
-        raise SystemExit(f"external wechat helper payload is not a frozen input: {names}")
 
 # --- i18n ---
 _MSGS = {
@@ -272,7 +256,6 @@ def build_pyinstaller(target=None, worker_runtime=None):
         runtime = validate_runtime_bundle(worker_runtime, target or platform.system())
         if any(runtime.is_relative_to(path.resolve()) for path in _compiler_cleanup_paths()):
             raise ValueError("worker runtime overlaps build cleanup paths")
-    _assert_external_helper_not_packaged()
     check_pyinstaller()
     ensure_vue_frontend()
     clean()
@@ -290,22 +273,16 @@ def build_pyinstaller(target=None, worker_runtime=None):
             "--clean",
             "--add-data", str(SRC_DIR / "webui") + sep + "ohmymeme/webui",
             "--add-data", str(SRC_DIR / "resources") + sep + "ohmymeme/resources",
-            "--add-data", str(SRC_DIR / "adb-help.txt") + sep + "ohmymeme/adb-help.txt",
             "--add-data", str(PROJECT_ROOT / "LICENSE") + sep + "ohmymeme/LICENSE",
             "--add-data", str(PROJECT_ROOT / "NOTICE") + sep + "ohmymeme/NOTICE",
             "--add-data", str(PROJECT_ROOT / "LICENSES") + sep + "ohmymeme/LICENSES",
             "--add-data", str(PROJECT_ROOT / "THIRD-PARTY-NOTICES") + sep + "ohmymeme/THIRD-PARTY-NOTICES",
-            "--add-data",
-            str(PROJECT_ROOT / "config" / "offsets.json")
-            + sep
-            + "ohmymeme/config/offsets.json",
             "--add-data",
             str(PROJECT_ROOT / "config" / "plugin-manifest.json")
             + sep
             + PLUGIN_MANIFEST_TARGET,
             "--hidden-import", "ohmymeme.app.bootstrap",
             "--collect-data", "ohmymeme_plugin_sdk",
-            "--hidden-import", "ohmymeme.core.plugins.import_runtime",
             "--collect-submodules", "watchdog",
             str(PROJECT_ROOT / "scripts" / "launcher.py"),
         ]

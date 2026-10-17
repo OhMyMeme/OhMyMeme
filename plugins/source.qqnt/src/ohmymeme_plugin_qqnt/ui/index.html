@@ -1,0 +1,12 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="style.css"><title>QQNT 提取</title></head>
+<body><h2>QQNT 收藏表情</h2><p>读取电脑版 QQ 本地缓存；导入图库或复制到独立目录。</p>
+<fieldset id="config" disabled><label>配置 INI<input id="ini" placeholder="留空使用默认 INI"></label><button id="pick-ini">手动选择 INI</button>
+<label>用户数据根（优先于 INI）<input id="userdata" placeholder="留空从 INI 读取"></label><button id="pick-userdata">手动选择数据根</button>
+<label><input id="nicknames" type="checkbox" checked> 联网查询昵称（插件缓存 1 小时）</label><button id="inspect">保存并检测环境</button>
+<label>账号<select id="account"><option value="">请先检测环境</option></select></label>
+<label><input id="images" type="checkbox"> 仅复制可识别图片</label>
+<label><input id="overwrite" type="checkbox"> 外部导出允许清空已有同名导出目录（不可恢复）</label>
+<button id="import">导入图库</button><button id="export">选择父目录并导出</button></fieldset>
+<progress id="progress" max="100" value="0"></progress><p id="status" role="status">等待宿主初始化</p><p id="error" role="alert"></p>
+<button id="cancel" disabled>取消任务</button><button id="reconnect" hidden>重试进度连接</button><script src="index.js"></script></body></html>

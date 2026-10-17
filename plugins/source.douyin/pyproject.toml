@@ -7,12 +7,18 @@ name = "ohmymeme-plugin-douyin"
 version = "0.1.0"
 description = "OhMyMeme Douyin source plugin"
 requires-python = ">=3.12"
-dependencies = ["curl_cffi>=0.7.4", "gmssl>=3.2.2"]
+dependencies = ["ohmymeme-plugin-sdk==2.0.0", "curl_cffi>=0.7.4", "gmssl>=3.2.2", "Pillow>=10.0.0"]
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 
-[project.entry-points."ohmymeme.plugins.v1"]
+[project.scripts]
+ohmymeme-douyin-download = "ohmymeme_plugin_douyin.cli:main"
+
+[project.entry-points."ohmymeme.plugins.v2"]
 "source.douyin" = "ohmymeme_plugin_douyin:create_plugin"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+ohmymeme_plugin_douyin = ["ui/*"]

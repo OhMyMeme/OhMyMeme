@@ -40,6 +40,7 @@ JsApi / SettingsApi → SQLite (WAL) + 本地缓存 + 远端同步
 - SDK2 公共契约归 `packages/plugin-sdk`，`app/extension_host.py`、`extension_services.py` 与 `core/plugins/{package_store,settings_store,isolated_runtime}.py` 只实现通用扩展边界；不得新增具体来源分支。独立运行时/payload 缺失必须 fail-closed，不能借宿主 Python/依赖；本机原型不是发布制品证据。
 - SDK2 离线构建输入由 `scripts/plugin_payload_build.py` 校验/物化，`runtime_bundle.py` 负责宿主打包前的通用库存检查；`--worker-runtime` 不代表发布批准。Nuitka 携 runtime 的 onefile/macOS app 未支持，必须明确拒绝而非漏装原生文件。
 - SDK2 平台 ZIP 使用 `scripts/plugin_extension_package.py` 从描述符及完整 payload 组装，不能把旧 SDK1 canonical 打包器或源码工厂导入当作依赖交付证明。Telegram 专属测试/夹具归 `plugins/source.telegram/tests`。
+- 来源算法、iframe、字段迁移、辅助工具与专属测试归 `plugins/source.*`；手机版 QQ 使用 `source.qq-mobile`。微信 C++/CMake 归 `plugins/source.wechat/tools`，偏移归该包资源；不能恢复宿主 helper/昵称/ADB 专用 callback 或为原 ADB 下载功能凭空增加阻断性摘要要求。
 - **不得重构该项目** — 仅做最小必要修改，不改变现有架构、设计模式、代码组织
 - **尽量不创建新文件** — 优先修改现有文件
 - **增改同步** — 增加新功能或创建新文件后，同步修改 `README.md` 和 `AGENTS.md` 中对应描述

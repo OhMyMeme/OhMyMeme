@@ -1,0 +1,5 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="style.css"><title>手机版 QQ 导出</title></head><body>
+<h2>手机版 QQ 收藏表情导出</h2><p>通过 ADB 拉取 QQ_Favorite 并保存 ZIP，不直接导入图库。只连接目标手机；导出结束后停止插件独立端口的 ADB 服务。</p>
+<fieldset id="config" disabled><label>ADB 文件<input id="adb" readonly></label><button id="tool">显式选择 adb/adb.exe</button><button id="inspect">检查工具文件</button><button id="help">USB 调试与工具帮助</button>
+<label><input id="download" type="checkbox"> 开始导出时，若无可用工具，允许从原上游下载来源获取完整 ADB 工具目录</label><p>来源：googledownloads.cn 的 Android Platform Tools。未提供发布摘要时仍可下载，但没有发布摘要证明；已有摘要会核对。仅检查状态不会下载。</p><button id="export">选择 ZIP 保存位置并开始</button></fieldset>
+<progress id="progress" max="100" value="0"></progress><p id="status" role="status">等待宿主初始化</p><p id="error" role="alert"></p><button id="cancel" disabled>取消并回收 ADB</button><button id="reconnect" hidden>重试进度连接</button><pre id="instructions"></pre><script src="index.js"></script></body></html>

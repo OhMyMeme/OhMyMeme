@@ -1,6 +1,5 @@
 # 仅供源码单元测试直接导入；不写入用户插件目录，不替代隔离安装测试。
 -e ./plugins/source.qqnt
--e ./plugins/source.telegram
 -e ./plugins/source.douyin
 -e ./plugins/source.wechat
 -e ./plugins/sync.ftp

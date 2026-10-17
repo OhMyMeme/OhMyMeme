@@ -7,12 +7,15 @@ name = "ohmymeme-plugin-wechat"
 version = "0.1.0"
 description = "OhMyMeme WeChat source plugin"
 requires-python = ">=3.12"
-dependencies = ["cryptography>=41.0.0"]
+dependencies = ["ohmymeme-plugin-sdk==2.0.0", "cryptography>=41.0.0", "Pillow>=10.0.0"]
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 
-[project.entry-points."ohmymeme.plugins.v1"]
+[project.entry-points."ohmymeme.plugins.v2"]
 "source.wechat" = "ohmymeme_plugin_wechat:create_plugin"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+ohmymeme_plugin_wechat = ["ui/*", "resources/*"]

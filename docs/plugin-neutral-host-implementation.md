@@ -112,3 +112,11 @@ Telegram 专属实现、配置与旧键映射、完整 iframe、工具选择、�
 真实本机原型使用插件当前生产入口：独立编码的 key_datas/TDF$/TDEF 与两张 WebP 假数据，经独立解释器中原生 IGE/CTR 解密、插件导入、公共 callback、隔离 Container 的 SQLite/缓存/manifest 提交，逐图字节及 SHA-256 一致。`telegram-production-report.json` 记录 imported=2、manifest_count=2；没有读取真实账号，没有执行 ffmpeg、网络或真实安装。
 
 宿主专属 Telegram 删除与其余来源共用 Bridge/UI/生成矩阵，工作树中已完成移除；这些共享生成物按 R4 统一收口，避免迁回任何专属 shim。R3 勾选待共享删除提交完成，不把插件侧提交单独冒充全部宿主边界已经发布。
+
+### R4：其余来源插件与工具归属
+
+QQNT、抖音、微信和新增手机版 QQ 均已迁为自有 SDK2 动作、配置、iframe 与测试。QQNT 自持昵称/KV、库内导入及外部导出策略；抖音 Cookie 仅为瞬时参数；微信自持 helper 获取/哈希/偏移/账号/WAL/CDN；手机版 QQ 自持 ADB 获取、帮助、设备等待、图片整理与 ZIP 导出。宿主不再提供这些专属 callback。
+
+微信 CMake/C++/offsets 的新旧内容经 LF 归一化逐字节相等后移除旧副本，保留在插件 tools/resources；不是 EXE 来源或发布许可证明。ADB 帮助保留各厂商与排错内容并改为插件工具说明。ADB 下载恢复为显式用户触发的原能力：有摘要时校验，未提供摘要时明确无发布摘要证明，而不以新增空 SHA 永久禁掉功能；单纯状态查询不联网。微信原有 helper 摘要保护未放宽。
+
+各插件直接 Python 与内存 iframe 单元通过，后续 ADB 下载/取消/归档修订亦用 mock 验证；没有运行实际 ADB、微信 helper、真实账户、网络、设备、浏览器或安装。宿主来源删除、生成物与根测试已在工作树复核；因与 R5 的公共设置/固定投影删除共用文件，R4 勾选待该共享收口提交完成。

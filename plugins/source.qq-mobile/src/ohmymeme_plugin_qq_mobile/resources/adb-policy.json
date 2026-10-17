@@ -1,0 +1,9 @@
+{
+  "version": "unlocked-legacy-latest",
+  "help_url": "https://developer.android.com/tools/adb",
+  "platforms": {
+    "Windows": {"url": "https://googledownloads.cn/android/repository/platform-tools-latest-windows.zip", "archive_sha256": "", "binary_sha256": "", "binary": "platform-tools/adb.exe"},
+    "Darwin": {"url": "https://googledownloads.cn/android/repository/platform-tools-latest-darwin.zip", "archive_sha256": "", "binary_sha256": "", "binary": "platform-tools/adb"},
+    "Linux": {"url": "https://googledownloads.cn/android/repository/platform-tools-latest-linux.zip", "archive_sha256": "", "binary_sha256": "", "binary": "platform-tools/adb"}
+  }
+}

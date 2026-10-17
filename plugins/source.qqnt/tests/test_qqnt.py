@@ -1,0 +1,349 @@
+import ast
+import io
+import json
+import sys
+from pathlib import Path
+from threading import Event
+from unittest.mock import Mock
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "src"))
+sys.path.insert(0, str(ROOT.parents[1] / "packages/plugin-sdk/src"))
+
+import ohmymeme_plugin_qqnt as qq  # noqa: E402
+from ohmymeme_plugin_sdk import (  # noqa: E402
+    PluginContext,
+    Registrar,
+    TaskCancelled,
+    ValidationError,
+    load_descriptor,
+)
+from ohmymeme_plugin_sdk.worker import WorkerContext  # noqa: E402
+
+
+@pytest.fixture(autouse=True)
+def no_real_network(monkeypatch):
+    # 任何非显式假响应都禁止联网。
+    monkeypatch.setattr(
+        qq.urllib.request, "urlopen",
+        Mock(side_effect=AssertionError("real network prohibited")),
+    )
+
+
+class Context(PluginContext):
+    # 只实现协议服务，既不导入宿主也不提交真实图库。
+    def __init__(self, root, settings=None, uses=None):
+        self.workspace = root / "workspace"
+        self.workspace.mkdir(exist_ok=True)
+        self.settings = settings or {}
+        self.paths, self.calls, self.events, self.kv = [], [], [], {}
+        self.cancel = False
+        self.import_result = {"imported_ids": [101], "rejected": 2}
+        super().__init__(
+            "qqnt-fixture", self.dispatch,
+            report=self.events.append, cancelled=lambda: self.cancel,
+            uses=uses or ["library.import@1", "dialog@1", "config@1", "storage@1"],
+        )
+
+    # KV、路径和导入结果均为内存桩。
+    def dispatch(self, service, method, arguments, timeout=None):
+        self.calls.append((service, method, arguments))
+        if service == "storage@1":
+            if method == "get":
+                return {"value": self.kv.get(arguments["key"])}
+            self.kv[arguments["key"]] = arguments["value"]
+            return {"ok": True}
+        if service == "config@1":
+            self.settings.update(arguments["patch"])
+            return self.settings
+        if service == "dialog@1":
+            return {"paths": self.paths}
+        for item in arguments["items"]:
+            assert not Path(item["path"]).is_absolute()
+            assert (self.workspace / item["path"]).is_file()
+        return self.import_result
+
+
+# 假目录覆盖有效、损坏、未知数据，校验责任留在图库服务。
+def source(tmp_path):
+    root = tmp_path / "userdata"
+    path = Path(qq.get_emoji_dir(root, "10001"))
+    path.mkdir(parents=True)
+    (path / "valid").write_bytes(b"\x89PNG\r\n\x1a\n" + b"fake-png")
+    (path / "corrupt.png").write_bytes(b"not-image")
+    (path / "oversize.png").write_bytes(b"large-image-fixture")
+    return root, path
+
+
+def test_descriptor_registration_and_closed_arguments(tmp_path):
+    descriptor = load_descriptor(ROOT)
+    registrar = Registrar(descriptor["actions"], descriptor["services"])
+    qq.create_plugin().register(registrar)
+    registrar.freeze()
+    ctx = Context(tmp_path)
+    with pytest.raises(ValidationError):
+        registrar.dispatch(
+            "import", ctx, {"qq_number": "10001", "output_dir": "host-cache"}
+        )
+    with pytest.raises(ValidationError):
+        registrar.dispatch("export", ctx, {"qq_number": "../escape"})
+    assert descriptor["runtime"]["entry_point"]["group"] == "ohmymeme.plugins.v2"
+    assert not (ROOT / "payloads").exists()
+
+
+def test_config_migrations_and_selection(tmp_path):
+    rules = load_descriptor(ROOT)["migrations"][0]["rules"]
+    assert {rule["source"]: rule["target"] for rule in rules} == {
+        "qqnt_ini_path": "ini_path", "qqnt_userdata_path": "userdata_path"
+    }
+    ctx = Context(tmp_path)
+    provider = qq.create_plugin()
+    assert provider.pick_path(ctx, {"field": "ini_path"}) == {"cancelled": True}
+    root, _ = source(tmp_path)
+    ctx.paths = [str(root)]
+    assert provider.pick_path(ctx, {"field": "userdata_path"})["path"] == str(root)
+    assert ctx.settings["userdata_path"] == str(root)
+
+
+@pytest.mark.parametrize("encoding", ["gb18030", "utf-8-sig", "utf-16"])
+def test_encoding_probe_preserves_chinese(tmp_path, encoding):
+    ini = tmp_path / "UserDataInfo.ini"
+    ini.write_bytes("[UserDataSet]\nUserDataSavePath=C:\\QQ\n昵称=测试\n".encode(encoding))
+    assert qq.get_userdata_save_path(str(ini)) == r"C:\QQ"
+    if encoding == "gb18030":
+        assert qq.read_file_with_correct_encoding(str(ini)) == "gb18030"
+
+
+def test_environment_three_states_and_explicit_root_precedence(tmp_path):
+    assert qq.get_extract_status(str(tmp_path / "missing"))["error"] == "config"
+    assert qq.get_extract_status(
+        userdata_save_path=str(tmp_path / "missing")
+    )["error"] == "path_missing"
+    empty = tmp_path / "empty"
+    empty.mkdir()
+    assert qq.get_extract_status(userdata_save_path=str(empty))["accounts"] == []
+    root, _ = source(tmp_path)
+    ctx = Context(tmp_path, {"ini_path": "missing.ini", "userdata_path": str(root)})
+    result = qq.create_plugin().inspect(ctx, {"fetch_nicknames": False})
+    assert result["accounts"] == [{"qq": "10001", "nickname": "", "count": 3}]
+    assert not ctx.calls
+
+
+def test_nickname_network_and_one_hour_plugin_storage(tmp_path, monkeypatch):
+    ctx = Context(tmp_path)
+    response = io.BytesIO(json.dumps({"nickname": "昵称"}).encode())
+    network = Mock(return_value=response)
+    monkeypatch.setattr(qq.urllib.request, "urlopen", network)
+    monkeypatch.setattr(qq.time, "time", lambda: 100)
+    assert qq.get_user_nickname(ctx, "10001") == "昵称"
+    assert ctx.kv["nickname-10001"]["username_expire_time"] == 3700
+    assert qq.get_user_nickname(ctx, "10001") == "昵称"
+    assert network.call_count == 1
+    assert all(service == "storage@1" for service, _, _ in ctx.calls)
+
+
+def test_nickname_offline_sentinel(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        qq.urllib.request, "urlopen", Mock(side_effect=OSError("offline"))
+    )
+    assert qq.get_user_nickname(Context(tmp_path), "10001") == ""
+
+
+def test_workspace_import_result_rejection_and_no_external_output(tmp_path):
+    root, _ = source(tmp_path)
+    ctx = Context(tmp_path, {"userdata_path": str(root)})
+    result = qq.create_plugin().run_import(ctx, {"qq_number": "10001"})
+    assert result["imported_ids"] == [101]
+    assert result["copied"] == 1 and result["skipped"] == 2
+    assert all(service == "library.import@1" for service, _, _ in ctx.calls)
+    items = ctx.calls[0][2]["items"]
+    assert {item["path"] for item in items} == {
+        "qqnt/valid.png", "qqnt/corrupt.png", "qqnt/oversize.png"
+    }
+    assert "output_dir" not in result
+    assert ctx.events[-1]["status"] == "done"
+
+
+def test_library_dedup_remains_service_owned(tmp_path):
+    root, _ = source(tmp_path)
+    first = Context(tmp_path, {"userdata_path": str(root)})
+    qq.create_plugin().run_import(first, {"qq_number": "10001"})
+    first.import_result = {"imported_ids": [], "rejected": 3}
+    second = first.workspace / "qqnt"
+    # 新任务 workspace 应独立；用新目录模拟下一次任务。
+    first.workspace = tmp_path / "second-workspace"
+    first.workspace.mkdir()
+    result = qq.create_plugin().run_import(first, {"qq_number": "10001"})
+    assert result["copied"] == 0 and result["skipped"] == 3
+    assert second.exists()
+
+
+def test_cancel_before_import_never_calls_library(tmp_path):
+    root, _ = source(tmp_path)
+    ctx = Context(tmp_path, {"userdata_path": str(root)})
+    ctx.cancel = True
+    with pytest.raises(TaskCancelled):
+        qq.create_plugin().run_import(ctx, {"qq_number": "10001"})
+    assert not ctx.calls
+    assert not (ctx.workspace / "qqnt").exists()
+
+
+def test_cancel_during_copy_never_submits(tmp_path, monkeypatch):
+    root, _ = source(tmp_path)
+    ctx = Context(tmp_path, {"userdata_path": str(root)})
+    original = qq.shutil.copy2
+    def copy(src, dst):
+        original(src, dst)
+        ctx.cancel = True
+    monkeypatch.setattr(qq.shutil, "copy2", copy)
+    with pytest.raises(TaskCancelled):
+        qq.create_plugin().run_import(ctx, {"qq_number": "10001"})
+    assert not ctx.calls
+
+
+def test_external_export_requires_current_dialog_and_preserves_non_images(tmp_path):
+    root, original = source(tmp_path)
+    ctx = Context(tmp_path, {"userdata_path": str(root)})
+    provider = qq.create_plugin()
+    assert provider.run_export(ctx, {"qq_number": "10001"})["status"] == "cancelled"
+    base = tmp_path / "export"
+    base.mkdir()
+    ctx.paths = [str(base)]
+    result = provider.run_export(ctx, {"qq_number": "10001", "fetch_nickname": False})
+    output = base / "10001_提取的表情"
+    assert result["copied"] == 3
+    assert (output / "valid.png").exists()
+    assert (output / "corrupt.png").read_bytes() == b"not-image"
+    assert (original / "valid").exists()
+    assert all(service == "dialog@1" for service, _, _ in ctx.calls)
+
+
+@pytest.mark.parametrize("relative", ["", "nested", "..", "../.."])
+def test_source_aliases_children_and_parents_refused_before_overwrite(
+    tmp_path, relative
+):
+    root, original = source(tmp_path)
+    with pytest.raises(ValueError):
+        qq.extract_qq_emojis(
+            "10001", str(original / relative), str(root), overwrite=True
+        )
+    assert (original / "valid").exists()
+
+
+def test_export_nonempty_requires_explicit_overwrite(tmp_path):
+    root, _ = source(tmp_path)
+    output = tmp_path / "output"
+    output.mkdir()
+    (output / "keep").write_text("keep")
+    with pytest.raises(FileExistsError):
+        qq.extract_qq_emojis("10001", str(output), str(root))
+    assert (output / "keep").exists()
+    qq.extract_qq_emojis("10001", str(output), str(root), overwrite=True)
+    assert not (output / "keep").exists()
+
+
+def test_copy_failure_cleans_partial_and_continues(tmp_path, monkeypatch):
+    root, _ = source(tmp_path)
+    original = qq.shutil.copy2
+    def copy(src, dst):
+        if Path(src).name == "valid":
+            Path(dst).write_bytes(b"partial")
+            raise OSError("occupied")
+        original(src, dst)
+    monkeypatch.setattr(qq.shutil, "copy2", copy)
+    result = qq.extract_qq_emojis("10001", str(tmp_path / "out"), str(root))
+    assert result["failed"] == 1 and result["copied"] == 2
+    assert not (tmp_path / "out/valid").exists()
+
+
+def test_magic_rename_collision_and_image_filter(tmp_path):
+    root, original = source(tmp_path)
+    (original / "valid.png").write_bytes(b"existing")
+    assert not qq.correct_file_extension(str(original / "valid"))
+    assert (original / "valid").exists()
+    result = qq.extract_qq_emojis(
+        "10001", str(tmp_path / "out"), str(root), image_only=True
+    )
+    assert result["copied"] == 1 and result["skipped"] == 3
+    riff = tmp_path / "riff"
+    riff.write_bytes(b"RIFF1234WAVE")
+    assert qq.get_actual_extension(riff) is None
+    riff.write_bytes(b"RIFF1234WEBP")
+    assert qq.get_actual_extension(riff) == "webp"
+
+
+def test_default_output_strategy_and_factory_independence(tmp_path):
+    output = qq.get_default_output_dir(tmp_path, "10001", "invalid:name/..")
+    assert output.parent == tmp_path
+    assert ":" not in output.name and "/" not in output.name
+    assert qq.create_plugin() is not qq.create_plugin()
+
+
+def test_no_host_or_sibling_imports():
+    tree = ast.parse(
+        (ROOT / "src/ohmymeme_plugin_qqnt/__init__.py").read_text(encoding="utf-8")
+    )
+    imports = [
+        node.module for node in ast.walk(tree) if isinstance(node, ast.ImportFrom)
+    ] + [
+        alias.name for node in ast.walk(tree)
+        if isinstance(node, ast.Import) for alias in node.names
+    ]
+    assert not any(
+        value == "ohmymeme" or value.startswith("ohmymeme.")
+        or (value.startswith("ohmymeme_plugin_")
+            and not value.startswith("ohmymeme_plugin_sdk"))
+        for value in imports if value
+    )
+
+
+def test_real_worker_context_and_registrar_import_protocol(tmp_path):
+    # 真实 SDK2 上下文只将 IPC 对端替换为桩，核对 uses 和任务身份。
+    root, _ = source(tmp_path)
+    workspace = tmp_path / "worker-workspace"
+    workspace.mkdir()
+    descriptor = load_descriptor(ROOT)
+    action = next(item for item in descriptor["actions"] if item["id"] == "import")
+    channel = Mock()
+    channel.call.return_value = {"imported_ids": [9], "rejected": 2}
+    context = WorkerContext(
+        "owned-task", channel, Event(), action["uses"],
+        {"workspace": str(workspace), "settings": {"userdata_path": str(root)}},
+    )
+    registrar = Registrar(descriptor["actions"], descriptor["services"])
+    qq.create_plugin().register(registrar)
+    registrar.freeze()
+    result = registrar.dispatch("import", context, {"qq_number": "10001"})
+    assert result["imported_ids"] == [9]
+    name, envelope = channel.call.call_args.args
+    assert name == "callback.call"
+    assert envelope["task_id"] == "owned-task"
+    assert envelope["service"] == "library.import@1"
+    assert envelope["method"] == "import_batch"
+    assert all(not Path(item["path"]).is_absolute()
+               for item in envelope["arguments"]["items"])
+    assert channel.notify.call_args.args[1]["value"]["status"] == "done"
+
+
+@pytest.mark.parametrize("payload", [[], {"nickname": 123}, "invalid-json"])
+def test_optional_nickname_bad_network_response_does_not_break_probe(
+    tmp_path, monkeypatch, payload
+):
+    data = json.dumps(payload).encode() if payload != "invalid-json" else b"{"
+    monkeypatch.setattr(
+        qq.urllib.request, "urlopen", Mock(return_value=io.BytesIO(data))
+    )
+    assert qq.get_user_nickname(Context(tmp_path), "10001") == ""
+
+
+@pytest.mark.parametrize("value", [None, {}, {"imported_ids": [True], "rejected": 0},
+                                   {"imported_ids": [], "rejected": -1}])
+def test_invalid_library_result_is_rejected(tmp_path, value):
+    root, _ = source(tmp_path)
+    context = Context(tmp_path, {"userdata_path": str(root)})
+    context.import_result = value
+    with pytest.raises(ValueError, match="invalid_import_result"):
+        qq.create_plugin().run_import(context, {"qq_number": "10001"})
+    assert context.events[-1]["error_code"] == "qqnt_import_failed"

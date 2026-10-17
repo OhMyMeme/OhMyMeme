@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ohmymeme-plugin-qq-mobile"
+version = "0.1.0"
+description = "手机版 QQ ADB 缓存 ZIP 导出"
+requires-python = ">=3.12"
+dependencies = ["ohmymeme-plugin-sdk>=2,<3"]
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+
+[project.entry-points."ohmymeme.plugins.v2"]
+"source.qq-mobile" = "ohmymeme_plugin_qq_mobile:create_plugin"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+ohmymeme_plugin_qq_mobile = ["ui/*.html", "ui/*.js", "ui/*.css", "resources/*.json", "resources/*.txt"]

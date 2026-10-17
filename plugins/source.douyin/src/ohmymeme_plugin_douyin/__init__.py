@@ -2,15 +2,20 @@
 
 import hashlib
 import json
+import logging
 import os
 import random
 import string
 import time
+from pathlib import Path
+from threading import RLock
 from urllib.parse import quote, urlencode, urljoin, urlsplit
 
 from curl_cffi import requests
+from ohmymeme_plugin_sdk import TaskCancelled
 
-from ohmymeme.core.adapters.fetch_policy import (
+from .abogus import ABogus
+from .fetch import (
     MAX_FETCH_BYTES,
     FetchError,
     FetchPolicy,
@@ -18,9 +23,6 @@ from ohmymeme.core.adapters.fetch_policy import (
     proxy_bypass,
     validate_image_bytes,
 )
-from ohmymeme.core.plugins.import_runtime import ImportRuntime
-
-from .abogus import ABogus
 
 _FETCH_POLICY = FetchPolicy()
 
@@ -216,18 +218,26 @@ def _download_sticker(url: str, tmp_dir: str, session, sticker_id: str = "") -> 
     return fpath
 
 
-class DouyinProvider(ImportRuntime):
-    provider_id = "source.douyin"
-    api_version = 1
+class DouyinProvider:
 
     def __init__(self):
-        # Isolate state, locks and process inventory for each factory.
-        super().__init__(_DOUYIN_STATE, "running", ())
+        # 每个注册实例独占进度，任务由 SDK2 执行器串行调度。
+        self._state = dict(_DOUYIN_STATE)
+        self._lock = RLock()
+        self._context = None
+        self._cancel = False
+        self._log = logging.getLogger(__name__)
+
+    def register(self, registrar):
+        # 显式注册，不接受任意方法名分派。
+        registrar.action("import", self.run_import)
 
     def _update_dy(self, **kw):
         with self._lock:
-            self._state.update(self._sanitize(kw))
-        self._publish()
+            self._state.update(kw)
+            snapshot = dict(self._state)
+        if self._context:
+            self._context.report(snapshot)
 
     def get_douyin_progress(self):
         with self._lock:
@@ -237,7 +247,12 @@ class DouyinProvider(ImportRuntime):
         self._cancel = True
 
     def _check_cancel(self):
-        return self._cancel or bool(self._context and self._context.is_cancelled())
+        # SDK2 取消必须抛出，避免被误报为成功终态。
+        if self._context:
+            self._context.check_cancelled()
+        if self._cancel:
+            raise TaskCancelled("已取消")
+        return False
 
     def _reset_state(self):
         self._cancel = False
@@ -327,9 +342,11 @@ class DouyinProvider(ImportRuntime):
                     break
                 cursor = next_cursor
 
-            except Exception as e:
-                self._log.warning("fetch list error: %s", e)
-                break
+            except TaskCancelled:
+                raise
+            except Exception:
+                self._log.warning("fetch list error")
+                raise RuntimeError("表情列表读取失败") from None
 
         return stickers
 
@@ -337,7 +354,7 @@ class DouyinProvider(ImportRuntime):
         # The host runs this synchronously inside its owned background operation.
 
         def _run():
-            tmp_dir = str(self._context.operation.temporary.path("douyin"))
+            tmp_dir = str(Path(self._context.workspace) / "douyin")
             os.makedirs(tmp_dir, exist_ok=True)
             downloaded = []
             download_failed = 0
@@ -406,8 +423,10 @@ class DouyinProvider(ImportRuntime):
                             progress=int(done * 100 / total),
                             message=f"下载中 {done}/{total}",
                         )
-                    except Exception as e:
-                        self._log.warning("download %s failed: %s", item["id"], e)
+                    except TaskCancelled:
+                        raise
+                    except Exception:
+                        self._log.warning("download failed")
                         download_failed += 1
                         done = i + 1
                         self._update_dy(
@@ -451,28 +470,68 @@ class DouyinProvider(ImportRuntime):
                         download_failed=download_failed,
                     )
 
-            except Exception as e:
-                self._log.error("douyin import error: %s", e)
-                self._update_dy(status="error", error=str(e), error_code="exception")
+            except TaskCancelled:
+                self._update_dy(status="cancelled", message="已取消")
+                raise
+            except Exception:
+                # 不回传 HTTP/Cookie 组件或异常原文，包含初始化失败路径。
+                self._update_dy(
+                    status="error",
+                    error="下载失败，请检查 Cookie 或稍后重试",
+                    error_code="exception",
+                )
             finally:
                 if session is not None:
-                    session.close()
+                    try:
+                        session.close()
+                    except Exception:
+                        pass
 
         _run()
 
     get_progress = get_douyin_progress
     stop = cancel_douyin_import
 
-    def import_media(self, context):
-        # Cookie never enters the request/settings namespace or final state.
+    def _submit(self, paths):
+        # 只允许 workspace 内相对路径通过公共图库服务提交。
+        root = Path(self._context.workspace).resolve()
+        items = [
+            {
+                "path": Path(path).resolve().relative_to(root).as_posix(),
+                "original_name": Path(path).name,
+            }
+            for path in paths
+        ]
+        result = self._context.call(
+            "library.import@1", "import_batch", {"items": items}
+        )
+        if (
+            type(result) is not dict
+            or type(result.get("imported_ids")) is not list
+            or any(type(value) is not int for value in result["imported_ids"])
+            or type(result.get("rejected")) is not int
+            or result["rejected"] < 0
+        ):
+            raise RuntimeError("图库结果无效")
+        return {"ids": result["imported_ids"], "rejected": result["rejected"]}
+
+    def run_import(self, context, arguments):
+        # Cookie 仅从本次 action arguments 读取，不保存配置或实例字段。
+        context.check_cancelled()
         self._context = context
         try:
-            context.operation.require("network.https")
-            self._douyin_worker(
-                self._submit, context.operation.secrets.get("cookie") or ""
-            )
+            self._reset_state()
+            if not arguments.get("cookie", "").strip():
+                self._update_dy(
+                    status="error", error="请填写抖音 Cookie", error_code="login_failed"
+                )
+            else:
+                self._update_dy(status="running")
+                self._douyin_worker(self._submit, arguments["cookie"])
+            context.check_cancelled()
+            return self.get_douyin_progress()
         finally:
-            self.finish()
+            self._context = None
 
 
 def create_plugin():

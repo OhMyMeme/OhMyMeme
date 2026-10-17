@@ -15,12 +15,6 @@ pynput>=1.7.6              # macOS 热键与 keyboard 失效回退
 cryptography>=41.0.0
 
 # 插件共享基础依赖过渡：由宿主提供，不代表插件依赖已完全独立交付
-# Telegram 当前 AES-IGE 解密必需；旧 SDK1 迁移完成前仍由宿主供应
-tgcrypto>=1.2.5
-
-# 抖音表情导入（ABogus 签名）
-gmssl>=3.2.2
-curl_cffi>=0.7.4
 
 # S3 兼容存储
 boto3>=1.28.0

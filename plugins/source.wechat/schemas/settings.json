@@ -1,0 +1,10 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "user_root": {"type": "string", "default": "", "title": "微信文件根目录"},
+    "helper_path": {"type": "string", "default": "", "title": "显式辅助工具路径"},
+    "helper_sha256": {"type": "string", "default": "", "maxLength": 64, "title": "辅助工具真实 SHA-256"},
+    "helper_url": {"type": "string", "default": "", "title": "可选可信 HTTPS 辅助工具地址"}
+  }
+}

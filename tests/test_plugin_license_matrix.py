@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 import pytest
 
-from ohmymeme.core.plugins.manifest import canonical_descriptor
+from ohmymeme.core.plugins.contracts import PluginCapabilities, PluginDescriptor
 from ohmymeme.core.plugins.registry import PluginRegistry
 from scripts import plugin_license_matrix as licenses
 
@@ -363,23 +363,6 @@ def test_owned_helper_mapping_does_not_create_tag_claim_files():
     ]
 
 
-@pytest.mark.parametrize("module_name", ["scripts.build", "scripts.nuitka.build"])
-def test_frozen_build_rejects_local_helper_payload_before_staging(
-    monkeypatch, tmp_path, module_name
-):
-    # A fetched helper payload in the C++ source tree must stop before staging.
-    module = __import__(module_name, fromlist=["_"])
-    project = tmp_path / "project"
-    helper = project / "src/wechat_keyfinder"
-    helper.mkdir(parents=True)
-    (helper / "wechat_keyfinder.exe").write_bytes(b"fixture helper")
-    monkeypatch.setattr(module, "PROJECT_ROOT", project)
-    monkeypatch.setattr(module, "SRC_DIR", project / "src")
-
-    with pytest.raises(SystemExit, match="external wechat helper payload"):
-        module._assert_external_helper_not_packaged()
-
-
 @pytest.mark.parametrize(
     ("mutate", "expected"),
     [
@@ -410,9 +393,11 @@ def test_scope_and_helper_source_offer_drift_are_rejected(mutate, expected):
     assert any(expected in error for error in errors), errors
 
 
-def test_excluded_douyin_runtime_keeps_unavailable_sentinel():
+def test_missing_runtime_entry_keeps_unavailable_sentinel():
     # A missing optional frozen import quarantines only the selected descriptor.
-    descriptor = canonical_descriptor("source.douyin")
+    descriptor = PluginDescriptor("synthetic.missing", 1, "synthetic_plugin",
+                                  "ohmymeme.plugins.v1", "synthetic.missing",
+                                  "synthetic_plugin:create_plugin", PluginCapabilities(()))
 
     class MissingEntryPoint:
         group = descriptor.group
@@ -420,15 +405,15 @@ def test_excluded_douyin_runtime_keeps_unavailable_sentinel():
         value = descriptor.value
 
         def load(self):
-            raise ModuleNotFoundError("No module named 'gmssl'")
+            raise ModuleNotFoundError("No module named 'synthetic_dependency'")
 
     registry = PluginRegistry(
         (descriptor,), discovered_entry_points=(MissingEntryPoint(),)
     )
 
-    assert registry.get("source.douyin") is None
-    with pytest.raises(ValueError, match="source.douyin: provider_unavailable"):
-        registry.require("source.douyin")
+    assert registry.get("synthetic.missing") is None
+    with pytest.raises(ValueError, match="synthetic.missing: provider_unavailable"):
+        registry.require("synthetic.missing")
 
 
 @pytest.mark.parametrize(

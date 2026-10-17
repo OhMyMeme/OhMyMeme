@@ -1,0 +1,10 @@
+{
+  "type": "object", "additionalProperties": false,
+  "required": ["status", "progress", "message", "error", "error_code", "total", "done", "imported", "rejected", "download_failed"],
+  "properties": {
+    "status": {"type": "string"}, "progress": {"type": "integer", "minimum": 0, "maximum": 100},
+    "message": {"type": "string"}, "error": {"type": "string"}, "error_code": {"type": "string"},
+    "total": {"type": "integer", "minimum": 0}, "done": {"type": "integer", "minimum": 0},
+    "imported": {"type": "integer", "minimum": 0}, "download_failed": {"type": "integer", "minimum": 0}, "rejected": {"type": "integer", "minimum": 0}
+  }
+}

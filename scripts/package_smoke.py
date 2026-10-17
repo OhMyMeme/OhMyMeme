@@ -27,16 +27,13 @@ RUNTIME_ENTRYPOINT = "ohmymeme.app.bootstrap"
 FROZEN_DATA_TARGETS = (
     "ohmymeme/webui",
     "ohmymeme/resources",
-    "ohmymeme/adb-help.txt",
     "ohmymeme/LICENSE",
     "ohmymeme/NOTICE",
     "ohmymeme/LICENSES",
     "ohmymeme/THIRD-PARTY-NOTICES",
-    "ohmymeme/config/offsets.json",
     "ohmymeme/config/plugin-manifest.json",
 )
 FROZEN_OPTIONAL_RUNTIME_EXCLUSIONS = ("gmssl",)
-FROZEN_EXTERNAL_HELPER_GUARD = "_assert_external_helper_not_packaged"
 
 
 class ContractViolation(ValueError):
@@ -236,18 +233,11 @@ def _validate_source_contracts():
         raise ContractViolation("PyInstaller package entrypoint is missing")
     if 'cmd.append(str(PACKAGE_DIR / "__main__.py"))' not in nuitka_build:
         raise ContractViolation("Nuitka package entrypoint is missing")
-    # PyInstaller 收集 watchdog 是允许项（目录分组实时监听），只禁止打进官方插件
-    for forbidden in ("ohmymeme_plugin",):
-        if forbidden in build_script:
-            raise ContractViolation(
-                "frozen plugins are still bundled by PyInstaller: %s" % forbidden
-            )
-    # Nuitka 用 --include-package 收集 watchdog（允许），仍禁 --include-plugin-directory
-    for forbidden in ("--include-plugin-directory", "ohmymeme_plugin"):
-        if forbidden in nuitka_build:
-            raise ContractViolation(
-                "frozen plugins are still bundled by Nuitka: %s" % forbidden
-            )
+    # SDK 是公共执行契约，精确允许 SDK 包而不放行同前缀的插件实现。
+    for compiler, source in (("PyInstaller", build_script), ("Nuitka", nuitka_build)):
+        forbidden = re.search(r"\bohmymeme_plugin_(?!sdk\b)[A-Za-z0-9_]+", source)
+        if forbidden or "--include-plugin-directory" in source:
+            raise ContractViolation("frozen plugins are still bundled by " + compiler)
     for path in ("NOTICE", "LICENSES/GPL-3.0-only.txt", "LICENSES/README.md"):
         if not (ROOT / path).is_file():
             raise ContractViolation("notice source missing: %s" % path)
@@ -260,13 +250,10 @@ def _validate_source_contracts():
                 "optional runtime exclusion is missing: %s" % module
             )
     for source in (build_script, nuitka_build):
-        if (
-            "def " + FROZEN_EXTERNAL_HELPER_GUARD not in source
-            or FROZEN_EXTERNAL_HELPER_GUARD + "()" not in source
-        ):
-            raise ContractViolation("external helper frozen-input guard is missing")
+        if re.search(r"ohmymeme/plugins(?:[/\\]|['\"])", source):
+            raise ContractViolation("plugin payload is not a host data target")
         if "--add-binary" in source:
-            raise ContractViolation("external helper binary target is not allowed")
+            raise ContractViolation("plugin binary collection into host is not allowed")
 
 
 def contract_report(target=None, channel="stable"):
