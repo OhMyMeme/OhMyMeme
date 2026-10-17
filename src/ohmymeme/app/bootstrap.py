@@ -11,13 +11,11 @@ import threading
 from pathlib import Path
 
 from ohmymeme import __app_name__, __version__
-from ohmymeme.integrations.imports.adb_qq import init_background as _adb_init
 from ohmymeme.integrations.platform.system import (
     _startup_folder_path,
     is_auto_start_enabled,
     set_auto_start,
 )
-from ohmymeme.services.lan import server as lan
 from ohmymeme.services.lifecycle import LifecycleResources, LifecycleService
 from ohmymeme.services.sync import cleanup_stale_temp_files
 
@@ -96,7 +94,6 @@ class OhMyMemeApp:
                 self._cfg.set("auto_start", True)
             if getattr(sys, "frozen", False) and self._cfg.get("auto_start", False):
                 set_auto_start(True)
-            threading.Thread(target=_adb_init, daemon=True).start()
             logger.info("%s v%s 已启动", __app_name__, __version__)
             self._lifecycle_service().mark_running()
             self._webui.start()
@@ -137,13 +134,10 @@ class OhMyMemeApp:
         with self._lifecycle_lock:
             if self._lifecycle is None:
                 owner: LifecycleOwnerPort = self._container
-                lan_service = getattr(self._container, "lan", None)
-                lan_stop = lan_service.stop if lan_service is not None else lan.stop
                 self._lifecycle = LifecycleService(
                     LifecycleResources(
                         self._hotkey,
                         self._tray,
-                        lan_stop,
                         self._webui,
                         owner.db,
                         owner.config,
@@ -156,12 +150,9 @@ class OhMyMemeApp:
         closer = getattr(self._container, "close", None)
         if closer is None:
             return self._lifecycle_service().close()
-        lan_service = getattr(self._container, "lan", None)
-        lan_stop = lan_service.stop if lan_service is not None else lan.stop
         return closer(
             self._hotkey,
             self._tray,
-            lan_stop,
             self._webui,
             self._lifecycle_service(),
         )
@@ -175,7 +166,7 @@ def compose_app(args=None, container_factory=Container):
     except Exception:
         owner: LifecycleOwnerPort = container
         LifecycleService(
-            LifecycleResources(None, None, None, None, owner.db, owner.config)
+            LifecycleResources(None, None, None, owner.db, owner.config)
         ).close()
         raise
     if args is not None:
@@ -186,15 +177,10 @@ def compose_app(args=None, container_factory=Container):
 
 def main():
     """保留既有 CLI flags 的包入口。"""
-    if "--plugin-worker" in sys.argv[1:]:
-        from ohmymeme.core.plugins.runtime.worker import main as worker_main
-
-        raise SystemExit(worker_main(sys.argv[1:]))
     parser = argparse.ArgumentParser(description="OhMyMeme")
     parser.add_argument("--debug-update", action="store_true", dest="update_debug")
     parser.add_argument("--silent", action="store_true", dest="silent")
     parser.add_argument("--debug-startup", action="store_true", dest="startup_debug")
-    parser.add_argument("--debug-adb", action="store_true", dest="adb_debug")
     parser.add_argument("--debug", action="store_true", dest="debug")
     args, _ = parser.parse_known_args()
     root = logging.getLogger()

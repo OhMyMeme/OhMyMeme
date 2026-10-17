@@ -1,8 +1,17 @@
 # 插件 UI 注入点规划（声明式 + iframe 混合）
 
-状态：已实施（U1–U4 已落地；本文件保留决策基线与验收范围，实施细节见代码与测试）。
+状态：**历史 SDK1 UI 注入方案及当时 U1–U4 记录**；下文 `ui.json`、固定九条宿主快照、
+`ui.action` 与专属 Wizard 不是当前 SDK2 接口，也不是严格改造的兼容禁令，不改历史步骤冒充新验收。
 
-## 1. 决策基线
+当前 SDK2 以 `plugin.json.contributes` 声明 `imports/settings/menus` 槽位、包内 iframe 入口及
+动作 allowlist；`ExtensionSlot.vue` 用户显式打开后加载 `sandbox="allow-scripts"`，只接当前
+contentWindow/会话的 `ready/init/call/task.get/task.cancel`，按 `request_id` 和任务/generation
+复核。字段、复杂流程、图标和中文错误均归插件，不能向宿主 DOM 注入脚本或直连 Bridge。
+详情见 [SDK 文档](../packages/plugin-sdk/README.md)、[README](../README.md) 与
+[严格实施记录](plugin-neutral-host-implementation.md)。R5/R6 旧宿主 UI 与 R7 共享清理仍在进行，
+本次只做静态文档同步，未进行浏览器或发布验收。
+
+## 1. 历史决策基线
 
 | 项 | 决策 |
 | --- | --- |

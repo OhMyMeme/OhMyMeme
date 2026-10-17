@@ -203,9 +203,6 @@ class MainBridgeFacade(FacadeBase):
     def open_settings(self):
         return self._call("open_settings", (), None)
 
-    def lan_confirm_device(self, approved: bool, confirm_id: str = "") -> dict:
-        return self._call("lan_confirm_device", (approved, confirm_id), {"ok": False})
-
     def get_settings(self) -> dict:
         return self._call("get_settings", (), {})
 

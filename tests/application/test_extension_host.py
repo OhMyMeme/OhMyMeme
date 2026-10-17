@@ -5,8 +5,8 @@ import zipfile
 from pathlib import Path
 
 import pytest
-from PIL import Image
 from ohmymeme_plugin_sdk import PluginContext, Registrar
+from PIL import Image
 
 from ohmymeme.app.extension_host import ExtensionHost
 from ohmymeme.app.operation_coordinator import OperationCoordinator
@@ -375,3 +375,143 @@ def test_legacy_archive_and_plugin_owned_migration(tmp_path):
     archive = config.data_dir / "plugin-data/legacy/config.v1.json"
     assert archive.read_bytes() == original
     assert json.loads(archive.read_bytes())["unrecognized"] == [1, 2]
+
+
+def test_service_selection_migration_uses_unknown_plugin_alias_and_patch(tmp_path):
+    # 宿主对旧字段名、别名和值补丁均无预置知识，强选项不能丢失。
+    source = tmp_path / "config.json"
+    source.write_text(json.dumps({"retired_choice": "old-strong"}), encoding="utf-8")
+    config = Config(source, tmp_path / "data")
+    coordinator = OperationCoordinator()
+    value = ExtensionHost(config, coordinator, lambda: None)
+    declaration = descriptor()
+    declaration["settings"]["schema"] = {
+        "type": "object",
+        "properties": {"strong": {"type": "boolean", "default": False}},
+        "additionalProperties": False,
+    }
+    declaration["services"] = [
+        {
+            "id": "remote",
+            "protocol": "object-store",
+            "version": 1,
+            "open_schema": {"type": "object", "additionalProperties": False},
+            "uses": [],
+        }
+    ]
+    declaration["migrations"] = [
+        {
+            "id": "previous-service",
+            "from": "legacy-service-selection-v1",
+            "source": "retired_choice",
+            "aliases": {"old-strong": {"strong": True}},
+            "service": "remote",
+        }
+    ]
+    package = tmp_path / "selection.zip"
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("plugin.json", json.dumps(declaration))
+    value.install_zip(package)
+    assert value.resolve_connection() == {
+        "plugin_id": "future.unlisted",
+        "service_id": "remote",
+        "arguments": {},
+    }
+    assert value.settings.read(
+        "future.unlisted", declaration["settings"]["schema"]
+    ) == {"strong": True}
+    assert value.select_connection({}) == {}
+    # 模拟基础设置重置，新选择清空后旧档不能再次自动选中远端。
+    config.set("sync_connection", None)
+    assert value.resolve_connection() == {}
+
+
+def test_long_lived_transactional_access_does_not_reserve_library_group(
+    host, monkeypatch
+):
+    # 监听类任务的整个寿命不应阻塞本地重扫，写回调另有真实短事务。
+    value, _, _ = host
+    actual_descriptor = value.descriptor
+
+    def transactional(plugin_id):
+        spec, root, declaration = actual_descriptor(plugin_id)
+        declaration["actions"][0]["task"]["resources"] = ["library.transaction"]
+        return spec, root, declaration
+
+    entered, release, rescanned = (
+        threading.Event(),
+        threading.Event(),
+        threading.Event(),
+    )
+
+    def start(*args, **kwargs):
+        class Handle:
+            def call(self, method, params, timeout=None):
+                if method == "task.cancel":
+                    return {"ok": True}
+                entered.set()
+                assert release.wait(5)
+                return {"imported_ids": [], "rejected": 0}
+
+        return Handle()
+
+    monkeypatch.setattr(value, "descriptor", transactional)
+    monkeypatch.setattr(value.executor, "start", start)
+    task = value.start_task("future.unlisted", "submit", {})
+    try:
+        assert entered.wait(5)
+        value.coordinator.start("cache.rescan", lambda _context: rescanned.set())
+        value.coordinator.wait("cache.rescan", 5)
+        assert rescanned.is_set()
+        assert value.get_task(task["task_id"])["state"] == "running"
+    finally:
+        release.set()
+        value.coordinator.wait(task["task_id"], 5)
+
+
+def test_legacy_records_have_explicit_schema_for_mixed_management_lists(host):
+    # 旧 installed.json 未存 schema_version，不能让前端拒绝整份新旧混合目录。
+    value, _, _ = host
+    state = value.packages._read_state()
+    state["plugins"]["old.extension"] = {
+        "origin": "installed",
+        "active": "old",
+        "versions": {"old": {"api_version": 1, "version": "0.0.1"}},
+    }
+    value.packages._write_state(state)
+    rows = {row["id"]: row for row in value.list_plugins()}
+    assert rows["old.extension"]["schema_version"] == 1
+    assert not rows["old.extension"]["can_use"]
+    assert rows["future.unlisted"]["schema_version"] == 2
+    assert rows["future.unlisted"]["can_use"]
+
+
+def test_github_authorization_precedes_network_and_uses_sidecar_tags(host, monkeypatch):
+    # 保持第三方仅本地 ZIP；官方新 ID 不需要宿主白名单，ABI 来源为 sidecar。
+    from unittest.mock import Mock
+
+    from ohmymeme import __repository__, __version__
+    from ohmymeme.app import extension_host
+
+    value, _, _ = host
+    factory = Mock()
+    monkeypatch.setattr(extension_host, "GithubSource", factory)
+    with pytest.raises(ValueError, match="github_source_not_authorized"):
+        value.inspect_github("other/repository", "v1", "unknown.remote")
+    factory.assert_not_called()
+    monkeypatch.setattr(
+        value.runtime,
+        "target_tags",
+        lambda: ("cp314-cp314-win_amd64", "py3-none-any"),
+        raising=False,
+    )
+    factory.return_value.inspect.return_value = {"assets": []}
+    assert value.inspect_github(__repository__.lower(), "", "unknown.remote") == {
+        "assets": []
+    }
+    factory.assert_called_once_with(
+        value.config.data_dir, target_tags=("cp314-cp314-win_amd64", "py3-none-any")
+    )
+    factory.return_value.inspect.assert_called_once_with(
+        __repository__, "v" + __version__, "unknown.remote"
+    )

@@ -3,7 +3,6 @@ import threading
 
 import pytest
 from PIL import Image
-from plugin_fixtures import install_official
 
 from ohmymeme.app.library import LibraryService
 from ohmymeme.app.remote_mutation_coordinator import (
@@ -179,8 +178,7 @@ def test_container_when_library_imports_then_all_state_services_share_one_coordi
         assert container.catalog._mutation_coordinator is container.remote_mutations
         assert service._mutation_coordinator is container.remote_mutations
         assert container.sync._coordinator is container.remote_mutations
-        assert container.lan._mutation_coordinator is container.remote_mutations
-        assert container.lan._coordinator is container.operations
+        assert container.extensions.coordinator is container.operations
         assert any(
             event["event"] == "commit" and event["entrypoint"] == "library.import"
             for event in container.remote_mutations.get_transcript()
@@ -205,50 +203,17 @@ def test_container_when_same_data_root_is_open_then_second_container_fails_close
         first.close()
 
 
-def test_sync_pushes_to_loopback_webdav_with_worker_barrier(
+def test_common_import_during_sync_lease_returns_busy(
     tmp_path,
 ):
-    # Given: a Container-bound library and an actual loopback WebDAV listener
-    from ohmymeme.app.container import Container
-
-    from .local_remote_servers import LocalWebDavServer
-
-    server = LocalWebDavServer(tmp_path / "fixture")
-    server.start()
-    container = Container(tmp_path / "app")
-    try:
-        install_official(container.config.data_dir, "sync.webdav")
-        container.config.set("sync_type", "webdav")
-        container.config.set("webdav_url", f"http://127.0.0.1:{server.port}")
-        container.config.save()
-        payload = io.BytesIO()
-        Image.new("RGBA", (1, 1), (255, 0, 0, 255)).save(payload, "PNG")
-        service = container.create_import_service()
-        imported = service.import_bytes(ImportBytes(payload.getvalue(), "one.png"))
-        assert imported.imported_ids
-        result = container.sync.push()
-        assert result["uploaded"] == 1
-        events = container.remote_mutations.get_transcript()
-        assert any(event["event"] == "barrier_start" for event in events)
-        assert any(
-            event["event"] == "commit" and event["entrypoint"] == "sync.push"
-            for event in events
-        )
-    finally:
-        if not container._closed:
-            container.close()
-        server.close()
-
-
-def test_lan_file_during_sync_lease_returns_busy(
-    tmp_path,
-):
-    # Given: a Container whose LAN command handler shares the library-state lease
+    # 公共导入消费同一图库 lease，不通过任何具体传输入口。
     from ohmymeme.app.container import Container
 
     container = Container(tmp_path / "app")
     entered = threading.Event()
     release = threading.Event()
+    payload = io.BytesIO()
+    Image.new("RGBA", (1, 1), (255, 0, 0, 255)).save(payload, "PNG")
     try:
 
         def hold_lease():
@@ -259,11 +224,9 @@ def test_lan_file_during_sync_lease_returns_busy(
         worker = threading.Thread(target=hold_lease)
         worker.start()
         assert entered.wait(timeout=1)
-        result = container.lan._cmd_push_file(
-            {"filename": "one.png", "data": "bm90LWltYWdl"}
-        )
-        assert result["ok"] is False
-        assert "remote_mutation_busy" in result["error"]
+        with pytest.raises(RemoteMutationBusyError):
+            container.create_import_service().import_bytes(ImportBytes(payload.getvalue(), "one.png"))
+        assert container.db.count() == 0
         release.set()
         worker.join(timeout=1)
     finally:
@@ -391,85 +354,21 @@ def test_public_legacy_sync_mutation_exports_all_acquire_leases(tmp_path, monkey
         coordinator.close()
 
 
-def test_container_lan_push_manifest_reuses_one_outer_lease(tmp_path):
-    # Given: a Container-owned LAN handler and a valid empty v3 manifest
+def test_common_metadata_callback_reuses_one_outer_lease(tmp_path):
+    # 公共图库 callback 只提交一次外层事务，不识别传输来源。
     from ohmymeme.app.container import Container
 
     container = Container(tmp_path / "app")
     try:
-        # When: LAN applies the manifest through its command path
-        result = container.lan._cmd_push_manifest(
+        container._extension_apply_metadata(
             {"version": 3, "memes": [], "collections": []}
         )
 
-        # Then: the outer LAN operation commits once without reentrant failure
-        assert result["ok"] is True
         commits = [
             event["entrypoint"]
             for event in container.remote_mutations.get_transcript()
             if event["event"] == "commit"
         ]
-        assert commits == ["lan.push_manifest"]
-    finally:
-        container.close()
-
-
-def test_container_lan_send_config_when_busy_does_not_mutate_or_commit(tmp_path):
-    # Given: a Container whose library-state lease is held by another worker
-    from ohmymeme.app.container import Container
-
-    container = Container(tmp_path / "app")
-    container.config.set("hotkey", "before")
-    container.config.save()
-    entered = threading.Event()
-    release = threading.Event()
-    try:
-
-        def hold_lease():
-            with container.remote_mutations.mutation("sync.push"):
-                entered.set()
-                release.wait(timeout=1)
-
-        worker = threading.Thread(target=hold_lease)
-        worker.start()
-        assert entered.wait(timeout=1)
-
-        # When: an authorized LAN client sends a configuration mutation while busy
-        result = container.lan._cmd_send_config({"hotkey": "after"})
-
-        # Then: the compatible busy envelope is returned and no config commit occurs
-        assert result["ok"] is False
-        assert "remote_mutation_busy" in result["error"]
-        assert container.config.get("hotkey") == "before"
-        assert not any(
-            event["event"] == "commit" and event["entrypoint"] == "lan.send_config"
-            for event in container.remote_mutations.get_transcript()
-        )
-        release.set()
-        worker.join(timeout=1)
-    finally:
-        release.set()
-        container.close()
-
-
-def test_container_lan_send_config_success_records_shared_lease(tmp_path):
-    # Given: a Container LAN handler with its own config and coordinator
-    from ohmymeme.app.container import Container
-
-    container = Container(tmp_path / "app")
-    try:
-        # When: an authorized LAN configuration update commits
-        result = container.lan._cmd_send_config({"hotkey": "Ctrl+Shift+L"})
-
-        # Then: config changes once and the coordinator transcript is complete
-        assert result == {"ok": True}
-        assert container.config.get("hotkey") == "Ctrl+Shift+L"
-        events = container.remote_mutations.get_transcript()
-        assert [event["event"] for event in events] == [
-            "acquire",
-            "commit",
-            "release",
-        ]
-        assert events[1]["entrypoint"] == "lan.send_config"
+        assert commits == ["extension.library.metadata"]
     finally:
         container.close()

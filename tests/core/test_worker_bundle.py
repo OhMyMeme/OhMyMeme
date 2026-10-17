@@ -231,7 +231,6 @@ def build_script(request, tmp_path, monkeypatch):
     monkeypatch.setattr(module, "BUILD_DIR", tmp_path / "dist")
     monkeypatch.setattr(module, "get_version", Mock(return_value="0.0.0"))
     monkeypatch.setattr(module, "clean", Mock())
-    monkeypatch.setattr(module, "_assert_external_helper_not_packaged", Mock())
     if request.param == "pyinstaller":
         monkeypatch.setattr(module, "check_pyinstaller", Mock())
         monkeypatch.setattr(module, "ensure_vue_frontend", Mock())

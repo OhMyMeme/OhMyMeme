@@ -28,8 +28,6 @@ SRC_DIR = PROJECT_ROOT / "src"
 PACKAGE_DIR = SRC_DIR / "ohmymeme"
 BUILD_DIR = PROJECT_ROOT / "dist"
 APP_NAME = "OhMyMeme"
-PLUGIN_MANIFEST_TARGET = "ohmymeme/config/plugin-manifest.json"
-OPTIONAL_RUNTIME_EXCLUSIONS = ("gmssl",)
 
 PYTHON = sys.executable
 BUILD_TIMEOUT = 1800.0
@@ -215,10 +213,6 @@ def build_nuitka(onefile=False, use_clang=False, target=None, worker_runtime=Non
             "--include-data-dir="
             + str(PROJECT_ROOT / "THIRD-PARTY-NOTICES")
             + "=ohmymeme/THIRD-PARTY-NOTICES",
-            "--include-data-files="
-            + str(PROJECT_ROOT / "config" / "plugin-manifest.json")
-            + "="
-            + PLUGIN_MANIFEST_TARGET,
         ]
 
         nofollow_opts = [
@@ -228,10 +222,6 @@ def build_nuitka(onefile=False, use_clang=False, target=None, worker_runtime=Non
             "--nofollow-import-to=PySide2",
             "--nofollow-import-to=PySide6",
         ]
-        nofollow_opts.extend(
-            "--nofollow-import-to=" + module
-            for module in OPTIONAL_RUNTIME_EXCLUSIONS
-        )
 
         pkg_opts = [
             "--include-package=ohmymeme_plugin_sdk",

@@ -55,13 +55,7 @@ _MUTEX_GROUPS: Final = MappingProxyType(
         TaskKind.SYNC_UPLOAD_INDEX: "sync",
         TaskKind.UPDATE_CHECK: "update",
         TaskKind.UPDATE_DOWNLOAD: "update",
-        TaskKind.IMPORT_QQ: "library",
-        TaskKind.IMPORT_QQNT: "library",
-        TaskKind.IMPORT_TELEGRAM: "library",
-        TaskKind.IMPORT_DOUYIN: "library",
-        TaskKind.IMPORT_WECHAT: "library",
         TaskKind.CACHE_RESCAN: "library",
-        TaskKind.LAN_SERVICE: "lan",
     }
 )
 

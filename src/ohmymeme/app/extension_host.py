@@ -4,16 +4,19 @@ import tempfile
 import threading
 import time
 import uuid
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
 from ohmymeme_plugin_sdk import load_descriptor, validate_value
 
+from ohmymeme import __repository__, __version__
+from ohmymeme.core.plugins.github_source import GithubSource, GitHubSourceError
 from ohmymeme.core.plugins.package_store import PackageStore
 from ohmymeme.core.plugins.settings_store import PluginSettingsStore
 
 from .extension_services import HostServices
+from .extension_transfer import ConfigurationTransfer
 
 
 class ExtensionHost:
@@ -25,20 +28,21 @@ class ExtensionHost:
         self.settings = PluginSettingsStore(config.data_dir)
         source = getattr(config, "_path", None)
         if source is not None:
-            self.settings.capture_initial_legacy(source)
+            self.settings.capture_initial_legacy(source, config.DEFAULTS)
         self.services = HostServices(sink_factory, self.settings)
+        self.services.bind_transfers(ConfigurationTransfer(config, self))
         self.executor = executor
         self.runtime = runtime
         self._disabled = frozenset(config.get("disabled_plugins", []) or [])
         self._lock = threading.RLock()
         self._changed = threading.Condition(self._lock)
         self._tasks = {}
+        self._service_owners = {}
         self._changing = set()
         self._generations = {}
         self._failures = {}
         self._healthy = set()
         self._closed = False
-        self.legacy_change = None
         self.on_library_changed = None
 
     # 解释器缺失不回退宿主，之后可显式装配通用执行器。
@@ -102,10 +106,27 @@ class ExtensionHost:
         rows = []
         for entry in self.packages.list():
             if entry.get("schema_version") != 2:
-                rows.append(dict(entry, can_use=False, reason="upgrade_required"))
+                rows.append(
+                    dict(
+                        entry,
+                        schema_version=1,
+                        can_use=False,
+                        reason="upgrade_required",
+                    )
+                )
             else:
                 rows.append(dict(entry, **self.status(entry["id"])))
         return rows
+
+    # 业务执行必须再次核验当前有效版本与资格。
+    def _plugin_busy(self, plugin_id):
+        return any(
+            scope.plugin_id == plugin_id and scope.active
+            for scope in self._tasks.values()
+        ) or any(
+            owner.plugin_id == plugin_id and owner.scope.active
+            for owner in self._service_owners.values()
+        )
 
     # 业务执行必须再次核验当前有效版本与资格。
     def _admit(self, plugin_id, action_id):
@@ -144,10 +165,7 @@ class ExtensionHost:
             spec, root, descriptor, action = self._admit(plugin_id, action_id)
             if action["execution"] != execution:
                 raise ValueError("action_execution_mismatch")
-            if any(
-                scope.plugin_id == plugin_id and scope.active
-                for scope in self._tasks.values()
-            ):
+            if self._plugin_busy(plugin_id):
                 raise ValueError("plugin_busy")
             arguments = validate_value(copy.deepcopy(arguments), action["input_schema"])
             self.migrate_settings(plugin_id)
@@ -183,13 +201,20 @@ class ExtensionHost:
             self._tasks[key] = scope
             resources = action.get("task", {}).get("resources", [])
             if any(
-                resource not in ("library.read", "library.write", "config.write")
+                resource
+                not in (
+                    "library.read",
+                    "library.write",
+                    "library.transaction",
+                    "config.write",
+                )
                 for resource in resources
             ):
                 self._tasks.pop(key, None)
                 raise ValueError("resource_group_unsupported")
             if "library.import@1" in action.get("uses", []) and (
-                execution != "task" or "library.write" not in resources
+                execution != "task"
+                or not {"library.write", "library.transaction"}.intersection(resources)
             ):
                 self._tasks.pop(key, None)
                 raise ValueError("resource_declaration_required")
@@ -199,7 +224,7 @@ class ExtensionHost:
                 raise ValueError("concurrency_unsupported")
             group = (
                 "library"
-                if any(item.startswith("library.") for item in resources)
+                if any(item in ("library.read", "library.write") for item in resources)
                 else "extension:" + plugin_id
             )
             try:
@@ -297,6 +322,9 @@ class ExtensionHost:
             raise ValueError("callback_not_declared")
         with self._changed:
             scope = self._tasks.get(params.get("task_id"))
+            if scope is None:
+                owner = self._service_owners.get(params.get("task_id"))
+                scope = owner.scope if owner is not None else None
             if (
                 scope is None
                 or scope.plugin_id != plugin_id
@@ -317,7 +345,12 @@ class ExtensionHost:
                 params["method"],
                 params.get("arguments", {}),
             )
-            if params["service"] == "library.import@1" and result.get("imported_ids"):
+            if (
+                params["service"] == "library.import@1" and result.get("imported_ids")
+            ) or (
+                params["service"] == "library@1"
+                and params["method"] in ("apply_metadata", "apply_metadata_file")
+            ):
                 if self.on_library_changed is not None:
                     try:
                         self.on_library_changed()
@@ -391,8 +424,15 @@ class ExtensionHost:
                 for key, scope in self._tasks.items()
                 if scope.plugin_id == plugin_id and scope.active
             ]
+            owners = [
+                owner
+                for owner in self._service_owners.values()
+                if owner.plugin_id == plugin_id
+            ]
         changed = False
         try:
+            for owner in owners:
+                owner.cancel()
             for key in keys:
                 self.cancel_task(key, force=True)
                 self.coordinator.wait(key, 10)
@@ -401,6 +441,9 @@ class ExtensionHost:
                 while any(
                     scope.plugin_id == plugin_id and (scope.active or scope.callbacks)
                     for scope in self._tasks.values()
+                ) or any(
+                    owner.plugin_id == plugin_id and owner.scope.active
+                    for owner in self._service_owners.values()
                 ):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
@@ -408,14 +451,8 @@ class ExtensionHost:
                     self._changed.wait(remaining)
             if self.executor is not None:
                 self.executor.stop(plugin_id)
-            legacy = (
-                self.legacy_change(plugin_id, reason)
-                if self.legacy_change
-                else nullcontext()
-            )
-            with legacy:
-                changed = True
-                yield
+            changed = True
+            yield
         finally:
             with self._lock:
                 self._changing.discard(plugin_id)
@@ -433,10 +470,47 @@ class ExtensionHost:
                     }
 
     # 安装数据和业务运行分离；准备失败不停止现有版本。
-    def install_zip(self, path):
+    def service_owner(self, plugin_id, service_id, operation):
+        from .extension_sessions import ServiceOwner
+
+        return ServiceOwner(self, plugin_id, service_id, operation)
+
+    # 安装数据和业务运行分离；准备失败不停止现有版本。
+    def install_zip(self, path, source=None):
         with self.packages.prepare_zip(path) as prepared:
             with self.change(prepared.plugin_id, "install"):
-                return self.packages.commit(prepared)
+                return self.packages.commit(
+                    prepared, source=source or {"kind": "local-zip"}
+                )
+
+    # 仓库授权独立于插件身份，新官方插件不需要修改宿主 ID 表。
+    def _github(self, repo, ref):
+        if repo is None or repo == "":
+            repo = __repository__
+        if (
+            not isinstance(repo, str)
+            or repo.strip().casefold() != __repository__.casefold()
+        ):
+            raise GitHubSourceError("github_source_not_authorized")
+        if ref is None or ref == "":
+            ref = __version__ if __version__ == "nightly" else "v" + __version__
+        tags = (
+            self.runtime.target_tags()
+            if self.runtime is not None
+            else ("py3-none-any",)
+        )
+        return GithubSource(self.config.data_dir, target_tags=tags), __repository__, ref
+
+    # 只有显式用户操作才访问发行源，普通目录查询不进行网络请求。
+    def inspect_github(self, repo, ref, plugin_id):
+        source, repo, ref = self._github(repo, ref)
+        return source.inspect(repo, ref, plugin_id)
+
+    # 下载/静态验证不变更活动版本；成功后复用同一安装事务与排空门禁。
+    def install_github(self, repo, ref, plugin_id, asset_name):
+        source, repo, ref = self._github(repo, ref)
+        with source.fetch(repo, ref, plugin_id, asset_name) as fetched:
+            return self.install_zip(fetched.package_file, source=fetched.metadata)
 
     # 迁移只使用已安装且有效启用插件的声明，不猜测旧字段的含义。
     def migrate_settings(self, plugin_id):
@@ -447,6 +521,7 @@ class ExtensionHost:
             rules = [
                 rule
                 for migration in descriptor.get("migrations", [])
+                if migration["from"] == "legacy-flat-config-v1"
                 for rule in migration["rules"]
             ]
             if rules and plugin_id not in self._disabled and self.settings.has_legacy():
@@ -454,6 +529,99 @@ class ExtensionHost:
                     plugin_id, descriptor["settings"]["schema"], rules
                 )
             return self.settings.read(plugin_id, descriptor["settings"]["schema"])
+
+    # 列出能力实例及惰性状态，不把对象存储类型从插件 ID 推导出来。
+    def object_stores(self):
+        rows = []
+        for plugin in self.packages.list():
+            if plugin.get("schema_version") != 2:
+                continue
+            status = self.status(plugin["id"])
+            descriptor = status.get("descriptor", {})
+            for service in descriptor.get("services", []):
+                if service["protocol"] == "object-store" and service["version"] == 1:
+                    rows.append(
+                        {
+                            "plugin_id": plugin["id"],
+                            "service_id": service["id"],
+                            "label": descriptor["display_name"],
+                            "can_use": status["can_use"],
+                            "reason": status["reason"],
+                        }
+                    )
+        return rows
+
+    # 连接仅保存插件/服务引用和声明参数，不复制后端字段或凭据。
+    def _connection_reference(self, reference):
+        if reference == {}:
+            return {}
+        if (
+            not isinstance(reference, dict)
+            or set(reference) != {"plugin_id", "service_id", "arguments"}
+            or not isinstance(reference["plugin_id"], str)
+            or not isinstance(reference["service_id"], str)
+        ):
+            raise ValueError("sync_connection_invalid")
+        _, _, descriptor = self.descriptor(reference["plugin_id"])
+        service = next(
+            (
+                row
+                for row in descriptor["services"]
+                if row["id"] == reference["service_id"]
+                and row["protocol"] == "object-store"
+            ),
+            None,
+        )
+        if service is None:
+            raise ValueError("service_not_declared")
+        validate_value(reference["arguments"], service["open_schema"])
+        return copy.deepcopy(reference)
+
+    # 用户明确选择或清空后记录完成意图，旧值不会再次自动覆盖。
+    def select_connection(self, reference):
+        with self._lock:
+            selected = self._connection_reference(reference)
+            self.config.set("sync_connection", selected)
+            self.config.save()
+            self.settings.migration_complete("service-selection-v1", mark=True)
+            return selected
+
+    # 旧选择的匹配值和必要参数补丁均来自插件，宿主不认识别名。
+    def resolve_connection(self):
+        with self._lock:
+            current = self.config.get("sync_connection")
+            if current is not None:
+                return self._connection_reference(current)
+            if self.settings.migration_complete("service-selection-v1"):
+                return {}
+            candidates = []
+            for plugin in self.packages.list():
+                plugin_id = plugin["id"]
+                if plugin.get("schema_version") != 2 or plugin_id in self._disabled:
+                    continue
+                _, _, descriptor = self.descriptor(plugin_id)
+                for migration in descriptor.get("migrations", []):
+                    if migration["from"] != "legacy-service-selection-v1":
+                        continue
+                    previous = self.settings.legacy_value(migration["source"])
+                    if isinstance(previous, str) and previous in migration["aliases"]:
+                        candidates.append((plugin_id, descriptor, migration, previous))
+            if len(candidates) > 1:
+                raise ValueError("legacy_selection_ambiguous")
+            if not candidates:
+                return {}
+            plugin_id, descriptor, migration, previous = candidates[0]
+            self.migrate_settings(plugin_id)
+            patch = migration["aliases"][previous]
+            if patch:
+                self.settings.write(plugin_id, descriptor["settings"]["schema"], patch)
+            return self.select_connection(
+                {
+                    "plugin_id": plugin_id,
+                    "service_id": migration["service"],
+                    "arguments": {},
+                }
+            )
 
     # 启停意图与本进程有效值分开，保存不启动或关闭业务 worker。
     def set_enabled(self, plugin_id, enabled):

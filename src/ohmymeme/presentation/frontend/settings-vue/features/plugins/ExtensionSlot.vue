@@ -25,7 +25,7 @@ function cancelTask(task: Record<string, unknown>) {
   if (running(task) && task['cancellable'] !== false && !task['cancel_requested'] && typeof task['task_id'] === 'string') void extensionRequest('/tasks/' + encodeURIComponent(task['task_id']) + '/cancel', {}).catch(() => {})
 }
 
-// 关闭/刷新撤销代次，移除旧 frame 并尽力取消其活动任务。
+// 显式撤销/authority 变化时移除旧 frame，并尽力取消其活动任务。
 function close() {
   session++
   ready = false
@@ -54,21 +54,29 @@ async function open(row: { plugin: ExtensionPlugin; contribution: ExtensionContr
 async function receive(event: MessageEvent) {
   const row = active.value
   const target = frame.value?.contentWindow
-  if (!row || !target || event.source !== target || !state.canUse(row.plugin) || !isObject(event.data)) return
+  if (!row || !target || event.source !== target || !isObject(event.data)) return
   const data = event.data
   const current = session
-  if (data['type'] === 'ready' && data['sdk'] === 2) {
-    ready = true
-    target.postMessage({ type: 'init', sdk: 2, plugin: row.plugin, contribution: row.contribution, settings: settings.value,
-      actions: row.plugin.descriptor?.actions.filter(a => row.contribution.actions.includes(a.id)),
-      theme: { colorScheme: getComputedStyle(document.documentElement).colorScheme || 'dark' } }, '*')
-    return
+  const initializing = data['type'] === 'ready' && data['sdk'] === 2
+  const ownsFrame = () => current === session && active.value === row && target === frame.value?.contentWindow
+  if (!initializing) {
+    if ((!ready && !state.loading.value) || typeof data['request_id'] !== 'string' || requests.has(data['request_id'])) return
+    if (data['type'] !== 'call' && data['type'] !== 'task.get' && data['type'] !== 'task.cancel') return
+    requests.add(data['request_id'])
   }
-  if (!ready || typeof data['request_id'] !== 'string' || requests.has(data['request_id'])) return
-  if (data['type'] !== 'call' && data['type'] !== 'task.get' && data['type'] !== 'task.cancel') return
-  requests.add(data['request_id'])
   // SDK2: call(name, arguments), task.get/task.cancel(task_id), 均回传原 request_id。
   try {
+    if (state.loading.value) await state.waitForRefresh()
+    if (!ownsFrame()) return
+    if (!state.canUse(row.plugin)) throw new Error(state.loading.value ? 'state_refreshing' : 'state_unavailable')
+    if (initializing) {
+      ready = true
+      target.postMessage({ type: 'init', sdk: 2, plugin: row.plugin, contribution: row.contribution, settings: settings.value,
+        actions: row.plugin.descriptor?.actions.filter(a => row.contribution.actions.includes(a.id)),
+        theme: { colorScheme: getComputedStyle(document.documentElement).colorScheme || 'dark' } }, '*')
+      return
+    }
+    if (!ready) throw new Error('frame_not_ready')
     let result: unknown
     if (data['type'] === 'call') {
       if (typeof data['name'] !== 'string' || !row.contribution.actions.includes(data['name'])) throw new Error('action_not_allowed')
@@ -78,7 +86,7 @@ async function receive(event: MessageEvent) {
       result = response['result']
       if (action.execution === 'task') {
         if (!isObject(result) || typeof result['task_id'] !== 'string' || result['plugin_id'] !== row.plugin.id || result['action_id'] !== action.id) throw new Error('invalid_task')
-        if (current !== session) { cancelTask(result); return }
+        if (!ownsFrame()) { cancelTask(result); return }
         tasks.set(result['task_id'], result)
       }
     } else {
@@ -91,10 +99,13 @@ async function receive(event: MessageEvent) {
       result = task
       if (current === session) tasks.set(id, task)
     }
-    if (current === session && target === frame.value?.contentWindow) target.postMessage({ type: 'result', request_id: data['request_id'], result }, '*')
+    if (state.loading.value) await state.waitForRefresh()
+    if (!ownsFrame()) return
+    if (!state.canUse(row.plugin)) throw new Error(state.loading.value ? 'state_refreshing' : 'state_unavailable')
+    target.postMessage({ type: 'result', request_id: data['request_id'], result }, '*')
   } catch (e) {
-    if (current === session && target === frame.value?.contentWindow) target.postMessage({ type: 'error', request_id: data['request_id'], error: e instanceof Error ? e.message : String(e) }, '*')
-  } finally { if (current === session) requests.delete(data['request_id']) }
+    if (ownsFrame()) target.postMessage({ type: 'error', request_id: data['request_id'], error: e instanceof Error ? e.message : String(e) }, '*')
+  } finally { if (current === session && typeof data['request_id'] === 'string') requests.delete(data['request_id']) }
 }
 
 watch(state.revision, close, { flush: 'sync' })

@@ -14,6 +14,25 @@ from ohmymeme.presentation.desktop.window_manager import JsApi, SettingsApi
 
 ROOT = Path(__file__).resolve().parents[2]
 
+
+def test_connection_dto_keeps_none_empty_and_opaque_reference_distinct():
+    # 根 Bridge 仅展示连接引用，选择变更必须走专用 HTTP 事务。
+    from pydantic import TypeAdapter
+    from ohmymeme.core.schemas.bridge import NoSyncConnection, SettingsPatch, SyncConnection
+
+    adapter = TypeAdapter(SyncConnection | NoSyncConnection | None)
+    assert adapter.validate_python(None) is None
+    assert adapter.validate_python({}).model_dump() == {}
+    reference = {"plugin_id": "arbitrary.remote", "service_id": "objects", "arguments": {"opaque": [1, "value"]}}
+    assert adapter.validate_python(reference).model_dump() == reference
+    for value in ({"plugin_id": "", "service_id": "objects", "arguments": {}},
+                  {"plugin_id": "x", "service_id": "y", "arguments": []},
+                  {"plugin_id": "x", "service_id": "y"}):
+        with pytest.raises(ValueError):
+            adapter.validate_python(value)
+    with pytest.raises(ValueError):
+        SettingsPatch.model_validate({"sync_connection": reference})
+
 PLUGIN_METHODS = (
     "plugin_list",
     "plugin_invoke",
@@ -76,7 +95,6 @@ MAIN_METHODS = (
     "import_folder",
     "import_from_clipboard",
     "open_settings",
-    "lan_confirm_device",
     "get_settings",
     "save_settings",
     "reset_settings",
@@ -87,11 +105,6 @@ MAIN_METHODS = (
 
 SETTINGS_METHODS = (
     "check_connectivity",
-    "lan_start",
-    "lan_stop",
-    "lan_get_status",
-    "lan_get_ip",
-    "lan_set_allow_secret_config",
     "get_settings",
     "refresh_memes",
     "refresh_tags",
@@ -100,38 +113,10 @@ SETTINGS_METHODS = (
     "reset_settings",
     "move_window",
     "start_window_drag",
-    "start_qq_import",
-    "get_qq_import_progress",
-    "save_qq_zip",
-    "open_adb_folder",
     "export_logs",
-    "open_adb_help",
-    "cancel_qq_import",
-    "pick_tg_tdata",
-    "start_tg_import",
-    "get_tg_import_progress",
-    "cancel_tg_import",
-    "start_douyin_import",
-    "get_douyin_import_progress",
-    "cancel_douyin_import",
-    "pick_wechat_root",
-    "inspect_wechat_environment",
-    "list_wechat_stickers",
-    "start_wechat_import",
-    "get_wechat_import_progress",
-    "cancel_wechat_import",
-    "qqnt_check_env",
-    "qqnt_pick_ini",
-    "qqnt_pick_userdata",
-    "qqnt_pick_base",
     "get_storage_info",
     "pick_storage_dir",
     "apply_storage_dir",
-    "qqnt_default_dir",
-    "qqnt_start",
-    "qqnt_get_progress",
-    "qqnt_cancel",
-    "qqnt_open_dir",
     "import_memes",
     "close_settings",
     "get_current_version",
@@ -172,30 +157,6 @@ def test_bridge_baseline_freezes_public_method_names_and_defaults():
     )
     assert inspect.signature(JsApi.check_update).parameters["debug"].default is False
     assert inspect.signature(JsApi.check_update).parameters["force"].default is False
-    assert inspect.signature(SettingsApi.lan_start).parameters["port"].default is None
-    assert inspect.signature(SettingsApi.lan_start).parameters["secret"].default is None
-    assert (
-        inspect.signature(SettingsApi.start_tg_import).parameters["tdata_path"].default
-        is None
-    )
-    assert (
-        inspect.signature(SettingsApi.start_tg_import).parameters["passcode"].default
-        == ""
-    )
-    assert (
-        inspect.signature(SettingsApi.start_tg_import)
-        .parameters["convert_webm"]
-        .default
-        is True
-    )
-    assert (
-        inspect.signature(SettingsApi.qqnt_start).parameters["image_only"].default
-        is False
-    )
-    assert (
-        inspect.signature(SettingsApi.qqnt_start).parameters["overwrite"].default
-        is False
-    )
     assert (
         inspect.signature(SettingsApi.sync_push).parameters["delete_remote"].default
         is None

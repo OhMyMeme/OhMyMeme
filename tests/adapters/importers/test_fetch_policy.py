@@ -1,14 +1,9 @@
-import hashlib
 import http.server
-import io
 import os
 import threading
-import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
-import ohmymeme_plugin_douyin as douyin
-import ohmymeme_plugin_wechat as wechat
 import pytest
 from PIL import Image
 
@@ -19,7 +14,6 @@ from ohmymeme.core.adapters.fetch_policy import (
     FetchRejected,
     validate_image_bytes,
 )
-from ohmymeme.integrations.imports import adb_qq
 from ohmymeme.presentation.desktop import window_manager
 from ohmymeme.services import updates
 
@@ -73,28 +67,6 @@ class FakeRedirect:
 
     def next_url(self, current_url, response):
         return self.locations.pop(0) if self.locations else None
-
-
-class FakeCurlResponse:
-    def __init__(self, status_code, content=b"", headers=None):
-        self.status_code = status_code
-        self.content = content
-        self.headers = headers or {}
-        self.cookies = {}
-
-    def raise_for_status(self):
-        if self.status_code >= 400:
-            raise RuntimeError("status")
-
-
-class FakeCurlSession:
-    def __init__(self, responses):
-        self.responses = list(responses)
-        self.calls = []
-
-    def request(self, method, url, **kwargs):
-        self.calls.append((method, url, kwargs))
-        return self.responses.pop(0)
 
 
 def _png_bytes():
@@ -167,20 +139,20 @@ def test_policy_requires_exact_trusted_cdn_host_and_https_443():
 
     assert (
         policy.fetch_bytes(
-            "https://vweixinf.tc.qq.com/image",
-            trusted_hosts={"vweixinf.tc.qq.com"},
+            "https://cdn.example/image",
+            trusted_hosts={"cdn.example"},
             image=True,
         )
         == _png_bytes()
     )
     with pytest.raises(FetchRejected):
         policy.fetch_bytes(
-            "http://vweixinf.tc.qq.com/image", trusted_hosts={"vweixinf.tc.qq.com"}
+            "http://cdn.example/image", trusted_hosts={"cdn.example"}
         )
     with pytest.raises(FetchRejected):
         policy.fetch_bytes(
-            "https://evil.vweixinf.tc.qq.com/image",
-            trusted_hosts={"vweixinf.tc.qq.com"},
+            "https://evil.cdn.example/image",
+            trusted_hosts={"cdn.example"},
         )
 
 
@@ -215,112 +187,6 @@ def test_policy_uses_one_total_deadline_for_connect_and_read(monkeypatch):
 
     with pytest.raises(fetch_module.FetchTimeout):
         policy.fetch_bytes("https://public.example/data")
-
-
-def test_douyin_policy_request_pins_each_manual_redirect(monkeypatch):
-    resolver = FakeResolver([["93.184.216.34"], ["93.184.216.35"]])
-    policy = FetchPolicy(resolver=resolver)
-    session = FakeCurlSession(
-        [
-            FakeCurlResponse(302, headers={"Location": "https://cdn.example/a.webp"}),
-            FakeCurlResponse(200, content=_png_bytes()),
-        ]
-    )
-    monkeypatch.setattr(douyin, "_FETCH_POLICY", policy)
-
-    response = douyin._policy_request(session, "GET", "https://public.example/a.webp")
-
-    assert response.status_code == 200
-    assert [call[2]["resolve"] for call in session.calls] == [
-        ["public.example:443:93.184.216.34"],
-        ["cdn.example:443:93.184.216.35"],
-    ]
-    assert [call[2]["headers"]["Host"] for call in session.calls] == [
-        "public.example",
-        "cdn.example",
-    ]
-    assert all(call[2]["proxies"] == {} for call in session.calls)
-
-
-def test_douyin_policy_request_rejects_https_downgrade_redirect(monkeypatch):
-    resolver = FakeResolver([["93.184.216.34"]])
-    policy = FetchPolicy(resolver=resolver)
-    session = FakeCurlSession(
-        [FakeCurlResponse(302, headers={"Location": "http://cdn.example/a.webp"})]
-    )
-    monkeypatch.setattr(douyin, "_FETCH_POLICY", policy)
-
-    with pytest.raises(FetchRejected):
-        douyin._policy_request(session, "GET", "https://public.example/a.webp")
-
-
-def test_wechat_adapter_keeps_exact_cdn_policy_and_image_validation(monkeypatch):
-    class BytePolicy:
-        def __init__(self, body):
-            self.body = body
-            self.calls = []
-
-        def prepare(self, url, trusted_hosts):
-            self.calls.append((url, trusted_hosts))
-            if "vweixinf.tc.qq.com" not in url:
-                raise FetchRejected("untrusted")
-            return None
-
-        def fetch_bytes(self, url, **kwargs):
-            self.calls.append((url, kwargs))
-            return self.body
-
-    policy = BytePolicy(_png_bytes())
-    monkeypatch.setattr(wechat, "_FETCH_POLICY", policy)
-
-    assert wechat._url_allowed("https://vweixinf.tc.qq.com/image")
-    assert not wechat._url_allowed("https://evil.example/image")
-    assert wechat._download_sticker("https://vweixinf.tc.qq.com/image") == _png_bytes()
-    assert policy.calls[-1][1]["trusted_hosts"] == wechat._WECHAT_CDN_HOSTS
-
-
-def test_wechat_adapter_rejects_bad_image_bytes_without_returning_data(monkeypatch):
-    class BytePolicy:
-        def fetch_bytes(self, url, **kwargs):
-            return b"not an image"
-
-    monkeypatch.setattr(wechat, "_FETCH_POLICY", BytePolicy())
-
-    assert wechat._download_sticker("https://vweixinf.tc.qq.com/image") is None
-
-
-def test_wechat_adapter_rejects_metadata_md5_mismatch(monkeypatch):
-    class BytePolicy:
-        def fetch_bytes(self, url, **kwargs):
-            return _png_bytes()
-
-    monkeypatch.setattr(wechat, "_FETCH_POLICY", BytePolicy())
-
-    assert (
-        wechat._download_sticker(
-            "https://vweixinf.tc.qq.com/image",
-            expected_md5="0" * 32,
-        )
-        is None
-    )
-
-
-def test_wechat_adapter_accepts_matching_metadata_md5(monkeypatch):
-    body = _png_bytes()
-
-    class BytePolicy:
-        def fetch_bytes(self, url, **kwargs):
-            return body
-
-    monkeypatch.setattr(wechat, "_FETCH_POLICY", BytePolicy())
-
-    assert (
-        wechat._download_sticker(
-            "https://vweixinf.tc.qq.com/image",
-            expected_md5=hashlib.md5(body).hexdigest(),
-        )
-        == body
-    )
 
 
 def test_storage_settings_image_download_uses_policy_and_cleans_staging(monkeypatch):
@@ -376,58 +242,6 @@ def test_updater_download_seam_uses_atomic_policy_destination(tmp_path, monkeypa
     assert (tmp_path / "release.bin").read_bytes() == b"release"
     assert progress == [(0, 8192, 7)]
     assert not (tmp_path / "release.bin.fetching").exists()
-
-
-def test_adb_download_seam_validates_zip_and_extracts_expected_binary(
-    tmp_path, monkeypatch
-):
-    archive_data = io.BytesIO()
-    with zipfile.ZipFile(archive_data, "w") as archive:
-        archive.writestr("platform-tools/adb", b"adb")
-
-    class Policy:
-        def download_to(self, url, destination, **kwargs):
-            destination.write_bytes(archive_data.getvalue())
-
-    adb_dir = tmp_path / ".adb"
-    monkeypatch.setitem(
-        adb_qq._ADB_SHA256,
-        "Windows",
-        hashlib.sha256(archive_data.getvalue()).hexdigest(),
-    )
-    monkeypatch.setitem(
-        adb_qq._ADB_BINARY_SHA256, "Windows", hashlib.sha256(b"adb").hexdigest()
-    )
-    monkeypatch.setattr(adb_qq, "_FETCH_POLICY", Policy())
-    monkeypatch.setattr(adb_qq, "_get_adb_dir", lambda: adb_dir)
-    monkeypatch.setattr(
-        adb_qq, "_adb_download_url", lambda: "https://public.example/adb.zip"
-    )
-    monkeypatch.setattr(adb_qq, "_adb_binary_name", lambda: "adb")
-
-    assert adb_qq._download_with_progress() == str(adb_dir / "platform-tools" / "adb")
-    assert (adb_dir / "platform-tools" / "adb").read_bytes() == b"adb"
-
-
-def test_adb_download_seam_rejects_zip_path_traversal(tmp_path, monkeypatch):
-    archive_data = io.BytesIO()
-    with zipfile.ZipFile(archive_data, "w") as archive:
-        archive.writestr("../escape", b"bad")
-
-    class Policy:
-        def download_to(self, url, destination, **kwargs):
-            destination.write_bytes(archive_data.getvalue())
-
-    adb_dir = tmp_path / ".adb"
-    monkeypatch.setattr(adb_qq, "_FETCH_POLICY", Policy())
-    monkeypatch.setattr(adb_qq, "_get_adb_dir", lambda: adb_dir)
-    monkeypatch.setattr(
-        adb_qq, "_adb_download_url", lambda: "https://public.example/adb.zip"
-    )
-
-    assert adb_qq._download_with_progress() is False
-    assert not (tmp_path / "escape").exists()
-    assert not (adb_dir / "platform-tools.zip").exists()
 
 
 def test_policy_pins_socket_peer_and_re_resolves_each_redirect():

@@ -95,6 +95,26 @@ def test_unknown_v2_prepare_commit_resources_and_cleanup(tmp_path):
     assert list(store.root.glob("*.json")) == [store.state_path]
 
 
+def test_source_metadata_is_recorded_outside_raw_descriptor(tmp_path):
+    # 来源证据属于安装事务，不污染插件原声明，也不执行安装包入口。
+    store = PackageStore(tmp_path / "data")
+    archive, raw = _archive(tmp_path / "source.zip")
+    source = {
+        "kind": "github-release",
+        "repo": "example/project",
+        "release_verified": False,
+    }
+    with store.prepare_zip(archive) as prepared:
+        with pytest.raises(ValueError, match="invalid_source_metadata"):
+            store.commit(prepared, source={1: "ambiguous-key"})
+        assert not store.state_path.exists()
+        spec = store.commit(prepared, source=source)
+    assert store.list()[0]["source"] == source
+    assert (Path(spec["package_dir"]) / "plugin.json").read_bytes() == raw
+    source["repo"] = "changed/after-commit"
+    assert store.list()[0]["source"]["repo"] == "example/project"
+
+
 # SDK1 记录列举、激活、卸载均不能调用 SDK 或执行模块。
 def test_legacy_is_lazy_and_never_resolves_as_v2(tmp_path, monkeypatch):
     store = PackageStore(tmp_path)

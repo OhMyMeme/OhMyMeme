@@ -16,7 +16,6 @@ class LifecycleResources:
 
     hotkey: HotkeyPort | None
     tray: TrayPort | None
-    lan_stop: Callable[[], None] | None
     window: StopPort | None
     database: ClosePort | None
     config: SavePort | None
@@ -66,8 +65,6 @@ class LifecycleService:
             actions.append(self._resources.hotkey.unregister)
         if self._resources.tray is not None:
             actions.append(self._resources.tray.stop)
-        if self._resources.lan_stop is not None:
-            actions.append(self._resources.lan_stop)
         if self._resources.window is not None:
             actions.append(self._resources.window.stop)
         if self._resources.database is not None:

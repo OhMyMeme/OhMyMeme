@@ -120,20 +120,10 @@ class ResourceLocator:
         return self._static_root / "worker-runtime"
 
     @property
-    def plugin_manifest_path(self):
-        return self._config_root / "plugin-manifest.json"
-
-    @property
     def _static_root(self):
         if self.frozen_layout:
             return self.package_root
         return self.package_root.parent
-
-    @property
-    def _config_root(self):
-        if self.frozen_layout:
-            return self.package_root / "config"
-        return self.package_root.parent.parent / "config"
 
     @classmethod
     def for_runtime(cls, user_data_dir):

@@ -20,13 +20,7 @@ class TaskKind(StrEnum):
     SYNC_UPLOAD_INDEX = "sync.upload_index"
     UPDATE_CHECK = "update.check"
     UPDATE_DOWNLOAD = "update.download"
-    IMPORT_QQ = "import.qq"
-    IMPORT_QQNT = "import.qqnt"
-    IMPORT_TELEGRAM = "import.telegram"
-    IMPORT_DOUYIN = "import.douyin"
-    IMPORT_WECHAT = "import.wechat"
     CACHE_RESCAN = "cache.rescan"
-    LAN_SERVICE = "lan.service"
 
 
 class TaskState(StrEnum):

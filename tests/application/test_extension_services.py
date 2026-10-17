@@ -2,8 +2,10 @@ import hashlib
 import io
 import json
 from contextlib import contextmanager
+from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from PIL import Image
@@ -249,7 +251,11 @@ def test_config_only_changes_own_namespace_and_schema(host):
             }
         },
     )
-    assert updated == {"label": "own", "credential": "secret"}
+    assert updated == {"label": "own", "credential": {"configured": True}}
+    assert _call(host, "config@1", "read", {}) == {
+        "label": "own",
+        "credential": "secret",
+    }
     assert _call(host, "config@1", "read", {}, "example.other") == {"label": "default"}
     with pytest.raises(ValueError, match="invalid_service_arguments"):
         _call(host, "config@1", "read", {"plugin_id": "example.other"})
@@ -258,6 +264,85 @@ def test_config_only_changes_own_namespace_and_schema(host):
     disk = (host.data / "plugin-data/example.unlisted/settings.json").read_text()
     assert "encrypted:" in disk
     assert host.scope.operation.leases == []
+
+
+# KV 独立持久化且可在新 adapter 中重用，不污染配置 schema。
+def test_shared_secret_transfer_requires_host_dialog_grant(host):
+    # 插件只能请求，不能靠自报 approved 获取其他设置中的密钥。
+    host.scope.action["uses"].append("settings.transfer@1")
+    transfers = Mock()
+    transfers.export.return_value = {"base": {}, "plugins": {}, "mappings": []}
+    host.services.bind_transfers(transfers)
+    with pytest.raises(ValueError, match="secret_transfer_denied"):
+        _call(host, "settings.transfer@1", "export", {"include_secrets": True})
+    host.services.bind_dialog(lambda *_args: {"approved": True})
+    assert (
+        _call(host, "settings.transfer@1", "export", {"include_secrets": True})
+        == transfers.export.return_value
+    )
+    transfers.export.assert_called_once_with("example.unlisted", True)
+    with pytest.raises(ValueError, match="invalid_service_arguments"):
+        _call(
+            host,
+            "settings.transfer@1",
+            "export",
+            {"include_secrets": True, "approved": True},
+        )
+
+
+def test_library_projection_only_returns_workspace_exports_and_real_identities(host):
+    # 导出不返回缓存根；身份查询按真实 ID，不能把 bool 当作整数 ID。
+    host.scope.action["uses"].append("library@1")
+    manifest = {"version": 4, "memes": [], "collections": []}
+    identities = [{"id": 7, "filename": "actual.png", "sha256": "a" * 64, "size": 4}]
+
+    def export(name, destination):
+        assert ResourceKind.DATABASE in host.scope.operation.leases
+        assert name == "requested.png"
+        destination.write_bytes(b"data")
+
+    commit = Mock()
+    describe = Mock(return_value=identities)
+    host.services.bind_library(lambda: manifest, export, commit, describe)
+    assert _call(host, "library@1", "snapshot", {}) == manifest
+    exported = _call(host, "library@1", "export_file", {"filename": "requested.png"})
+    assert exported["size"] == 4
+    assert (host.scope.workspace / exported["path"]).read_bytes() == b"data"
+    assert not Path(exported["path"]).is_absolute()
+    assert _call(host, "library@1", "describe", {"ids": [7]}) == {"assets": identities}
+    describe.assert_called_once_with([7])
+    with pytest.raises(ValueError, match="invalid_service_arguments"):
+        _call(host, "library@1", "describe", {"ids": [True]})
+    assert _call(host, "library@1", "apply_metadata", {"manifest": manifest}) == {
+        "ok": True
+    }
+    commit.assert_called_once_with(manifest)
+
+
+def test_staged_metadata_does_not_reduce_wire_capacity_to_ipc_frame_limit(host):
+    # 旧传输允许 64MiB 清单，公共 16MiB IPC 只传工作区文件引用。
+    from ohmymeme_plugin_sdk.rpc import encode_frame
+
+    host.scope.action["uses"].append("library@1")
+    manifest = {
+        "version": 4,
+        "memes": [],
+        "collections": [],
+        "extra": "x" * (17 * 1024 * 1024),
+    }
+    received = []
+    host.services.bind_library(
+        lambda: manifest, Mock(), lambda data: received.append(len(data)), Mock()
+    )
+    snapshot = _call(host, "library@1", "snapshot_file", {})
+    assert snapshot["size"] > 16 * 1024 * 1024
+    assert len(encode_frame({"result": snapshot})) < 1024
+    assert _call(
+        host, "library@1", "apply_metadata_file", {"path": snapshot["path"]}
+    ) == {"ok": True}
+    assert received == [snapshot["size"]]
+    with pytest.raises(ValueError):
+        _call(host, "library@1", "apply_metadata_file", {"path": "../outside.json"})
 
 
 # KV 独立持久化且可在新 adapter 中重用，不污染配置 schema。

@@ -1,7 +1,7 @@
 # pyright: basic
 
-"""子进程插件运行时。"""
+"""隔离扩展共用的纯传输和进程树工具。"""
 
-from .manager import PluginRuntimeError, PluginRuntimeManager, RuntimeOperation
+from . import channel, process_tree, protocol
 
-__all__ = ["PluginRuntimeError", "PluginRuntimeManager", "RuntimeOperation"]
+__all__ = ["channel", "process_tree", "protocol"]

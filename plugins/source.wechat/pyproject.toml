@@ -11,6 +11,9 @@ dependencies = ["ohmymeme-plugin-sdk==2.0.0", "cryptography>=41.0.0", "Pillow>=1
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 
+[project.optional-dependencies]
+qa = ["pytest>=8"]
+
 [project.entry-points."ohmymeme.plugins.v2"]
 "source.wechat" = "ohmymeme_plugin_wechat:create_plugin"
 

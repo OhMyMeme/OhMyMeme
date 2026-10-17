@@ -14,7 +14,7 @@ lockfile = true
 task.run_auto_install = false
 
 [tasks.setup]
-description = 'Install Python and Node dependencies'
+description = 'Install host Python and Node dependencies (no plugin editables)'
 tools = { python = '3.12', node = '22', npm = '10.9.8' }
 run = [
   'python -m pip install --upgrade pip',
@@ -33,9 +33,14 @@ tools = { python = '3.12' }
 run = 'python -m pytest tests/ -v'
 
 [tasks.test-python]
-description = 'Run the Python test suite or selected tests'
+description = 'Run host Python unit tests (plugin suites run separately)'
 tools = { python = '3.12' }
-run = 'python -m pytest'
+run = 'python -m pytest tests/'
+
+[tasks.test-sdk]
+description = 'Run the public SDK unit suite separately from host and plugin suites'
+tools = { python = '3.12' }
+run = 'python -m pytest packages/plugin-sdk/tests/ -q'
 
 [tasks.typecheck-python]
 description = 'Type check the strict Python migration scope'
@@ -51,11 +56,6 @@ run = 'python -m pytest tests/contracts tests/architecture -q'
 description = 'Generate deterministic bridge JSON Schema and TypeScript DTOs'
 tools = { python = '3.12', node = '22', npm = '10.9.8' }
 run = 'python scripts/generate_bridge_schemas.py'
-
-[tasks.lan-v1-oracle]
-description = 'Validate the LAN v1 wire oracle'
-tools = { python = '3.12' }
-run = 'python -m pytest tests/protocol/test_lan_v1_protocol.py -q'
 
 [tasks.lint]
 description = 'Check Python lint and formatting'
@@ -105,6 +105,7 @@ run = [
   'mise run lint',
   'mise run typecheck-python',
   'mise run test-python',
+  'mise run test-sdk',
   'mise run typecheck-frontend',
   'mise run test-frontend',
   'mise run test-contracts',
@@ -124,12 +125,17 @@ tools = { python = '3.12' }
 run = 'python -m scripts.package_smoke'
 
 [tasks.plugins-pack]
-description = 'Pack the nine official plugin ZIP attachments into dist/plugins'
+description = 'Package SDK2 payloads; requires --staging-root <DIR>, optional --target <TAG>'
 tools = { python = '3.12' }
-run = 'python scripts/plugin_packaging.py --pack-zips --out dist/plugins'
+run = 'python scripts/plugin_checks.py pack'
 
-[tasks.plugins-install-dev]
-description = 'Install the nine official plugins through the real transaction (usage: mise run plugins-install-dev -- --data-dir <DIR> [--version X])'
+[tasks.plugins-inventory]
+description = 'Read dynamic plugin metadata as a JSON include matrix (no imports/install)'
 tools = { python = '3.12' }
-run = 'python scripts/plugin_packaging.py --install-dev'
+run = 'python scripts/plugin_inventory.py'
+
+[tasks.plugins-test]
+description = 'Plan one isolated plugin QA run: --plugin <ID>; add --execute to install/run'
+tools = { python = '3.12', node = '22' }
+run = 'python scripts/plugin_checks.py qa'
 

@@ -1,5 +1,4 @@
 // 设置窗口受控 pywebview 桥接，保持固定返回形状。
-import { checkPluginUIArguments } from './plugin-ui'
 
 export { esc } from '../../shared/markdown'
 
@@ -15,13 +14,12 @@ class BridgeDecodeError extends Error {
 }
 
 const bridgeBooleanMethods = new Set<string>([
-  'open_adb_folder', 'open_adb_help', 'qqnt_open_dir', 'start_download',
+  'start_download',
   'run_downloaded_installer', 'start_window_drag',
 ])
-const bridgeStringMethods = new Set<string>(['lan_get_ip', 'get_current_version', 'sync_test'])
+const bridgeStringMethods = new Set<string>(['get_current_version', 'sync_test'])
 const bridgeVoidMethods = new Set<string>([
-  'save_settings', 'cancel_qq_import', 'cancel_tg_import', 'cancel_douyin_import',
-  'cancel_wechat_import', 'qqnt_cancel', 'close_settings', 'move_window',
+  'save_settings', 'close_settings', 'move_window',
   'refresh_memes', 'refresh_tags', 'refresh_collections',
 ])
 
@@ -66,7 +64,6 @@ export function api(method: string, ...args: any[]): any {
     return null
   }
   try {
-    checkPluginUIArguments(method, args)
     return decodeBridgeResult(method, pywebview.api[method](...args))
   } catch (e) {
     console.error('api error', method, e)

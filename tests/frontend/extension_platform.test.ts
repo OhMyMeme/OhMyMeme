@@ -4,8 +4,8 @@ import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import ExtensionSlot from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionSlot.vue'
 import ExtensionManager from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionManager.vue'
-import { createExtensionState, extensionStatus, notifyExtensionsChanged } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
-import type { ExtensionPlugin } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
+import { createConnectionState, createExtensionState, extensionStatus, notifyExtensionsChanged, useConnectionState } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
+import type { ConnectionSelection, ExtensionPlugin } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
 
 const id = 'unknown.' + Math.random().toString(36).slice(2)
 const inputField = 'field_' + Math.random().toString(36).slice(2)
@@ -16,6 +16,113 @@ const path = '/api/extensions/' + encodeURIComponent(id)
 const taskId = 'opaque/task?one'
 const taskPath = '/api/extensions/tasks/' + encodeURIComponent(taskId)
 const wrappers: VueWrapper[] = []
+
+// 对象存储测试只使用未知插件、未知服务以及可控 HTTP 替身。
+function connectionFixture() {
+  const reference = { plugin_id: id, service_id: 'unknown-store', arguments: {} }
+  const state = { selected: reference as ConnectionSelection, canUse: true, declared: true }
+  const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
+    if (url === '/api/extensions') return response({ api_version: 2, plugins: [plugin({ can_use: state.canUse, descriptor: {
+      actions: [], contributes: [], services: state.declared ? [{ id: reference.service_id, protocol: 'object-store', version: 1 }] : [],
+    } })] })
+    if (url === '/api/extensions/connections/migrate') {
+      state.selected = reference
+      return response({ ok: true, selected: state.selected })
+    }
+    if (url === '/api/extensions/connections') {
+      if (options?.method === 'POST') state.selected = JSON.parse(String(options.body)).connection
+      return response({ ok: true, selected: state.selected, connections: [{ ...reference, label: 'Unknown store', can_use: state.canUse, reason: state.canUse ? '' : 'unavailable' }] })
+    }
+    throw new Error('unexpected connection endpoint: ' + url)
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const extensions = createExtensionState()
+  return { reference, state, fetcher, extensions, connections: createConnectionState(extensions) }
+}
+
+describe('通用对象存储连接选择', () => {
+  it('starts closed and requires both the selected plugin and its exact declared service', async () => {
+    const f = connectionFixture()
+    expect(f.connections.canUse.value).toBe(false)
+    await f.connections.refreshAll()
+    expect(f.connections.canUse.value).toBe(true)
+    f.state.declared = false
+    await f.connections.refreshAll()
+    expect(f.connections.canUse.value).toBe(false)
+    f.state.declared = true
+    f.state.selected = { ...f.reference, service_id: 'another-service' }
+    await f.connections.refreshAll()
+    expect(f.connections.canUse.value).toBe(false)
+    f.state.selected = { ...f.reference, plugin_id: 'another.plugin' }
+    await f.connections.refreshAll()
+    expect(f.connections.canUse.value).toBe(false)
+    expect(f.fetcher.mock.calls.every(([, options]) => options?.method === 'GET')).toBe(true)
+  })
+
+  it('keeps pending selection distinct from explicitly none and only migrates on explicit POST', async () => {
+    const f = connectionFixture()
+    f.state.selected = null
+    await f.connections.refreshAll()
+    expect(f.connections.selected.value).toBeNull()
+    expect(await f.connections.select({})).toBe(true)
+    expect(f.connections.selected.value).toEqual({})
+    expect(f.connections.canUse.value).toBe(false)
+    const selected = f.fetcher.mock.calls.filter(([, options]) => options?.method === 'POST')
+    expect(selected.map(([url, options]) => [url, JSON.parse(String(options?.body))])).toEqual([['/api/extensions/connections', { connection: {} }]])
+    expect(await f.connections.migrate()).toBe(true)
+    expect(f.connections.selected.value).toEqual(f.reference)
+    expect(f.connections.canUse.value).toBe(true)
+  })
+
+  it('preserves an unavailable original reference and never selects a different available service', async () => {
+    const f = connectionFixture()
+    f.state.canUse = false
+    await f.connections.refreshAll()
+    expect(f.connections.selected.value).toEqual(f.reference)
+    expect(f.connections.reason.value).toBe('unavailable')
+    expect(f.connections.canUse.value).toBe(false)
+  })
+
+  it('revokes on refresh errors and discards an older selected reference', async () => {
+    const f = connectionFixture()
+    await f.connections.refreshAll()
+    f.fetcher.mockRejectedValueOnce(new Error('offline'))
+    const failed = f.connections.refresh()
+    expect(f.connections.canUse.value).toBe(false)
+    await failed
+    expect(f.connections.error.value).toContain('offline')
+    expect(f.connections.selected.value).toEqual(f.reference)
+    let resolveOld: (value: ReturnType<typeof response>) => void = () => {}
+    f.fetcher.mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
+    const old = f.connections.refresh()
+    f.state.selected = {}
+    await f.connections.refresh()
+    resolveOld(response({ ok: true, selected: f.reference, connections: [] }))
+    await old
+    expect(f.connections.selected.value).toEqual({})
+    expect(f.connections.canUse.value).toBe(false)
+  })
+
+  it('refreshes mounted connection consumers on same-window changes and cross-window focus', async () => {
+    const f = connectionFixture()
+    const component = defineComponent({ setup() {
+      const connection = useConnectionState()
+      return () => h('div', { 'data-can-use': String(connection.canUse.value) })
+    } })
+    const wrapper = mount(component)
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.attributes('data-can-use')).toBe('true')
+    f.state.canUse = false
+    notifyExtensionsChanged()
+    await flushPromises()
+    expect(wrapper.attributes('data-can-use')).toBe('false')
+    f.state.canUse = true
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(wrapper.attributes('data-can-use')).toBe('true')
+  })
+})
 
 // 使用原生元素替代 Naive 展示外壳，不启动浏览器或 HTTP。
 const stubs = {
@@ -229,14 +336,14 @@ describe('通用贡献 iframe 协议', () => {
     expect(first.post.mock.calls.some(call => (call[0] as { request_id?: string }).request_id === 'steal')).toBe(false)
   })
 
-  it('refreshes on focus/visibility without timers and revokes old replies while loading', async () => {
+  it('refreshes on focus/visibility without timers and preserves unchanged frames', async () => {
     const fetcher = mockApi()
     const wrapper = slot()
     await opened(wrapper)
     const before = fetcher.mock.calls.length
     window.dispatchEvent(new Event('focus'))
     await flushPromises()
-    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.find('iframe').exists()).toBe(true)
     Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'visible' })
     document.dispatchEvent(new Event('visibilitychange'))
     await flushPromises()
@@ -338,7 +445,7 @@ describe('通用扩展管理实际入口', () => {
     expect(fetcher.mock.calls.find(call => call[0] === '/api/extensions/install')?.[1]?.body).toBe(bytes)
     await wrapper.findAll('button').find(button => button.text() === '查看 / 编辑配置')!.trigger('click')
     await flushPromises()
-    const editor = wrapper.get('textarea')
+    const editor = wrapper.get('textarea[aria-label="扩展配置 JSON"]')
     expect(JSON.parse((editor.element as HTMLTextAreaElement).value)).toEqual({ [inputField]: 'sample', [secretField]: { operation: 'keep' } })
     expect(wrapper.text()).toContain('configured')
     await editor.setValue(JSON.stringify({ [inputField]: 'changed', [secretField]: { operation: 'set', value: 'new-secret' } }))
@@ -346,7 +453,7 @@ describe('通用扩展管理实际入口', () => {
     await flushPromises()
     const save = fetcher.mock.calls.find(call => call[0] === path + '/settings' && call[1]?.method === 'POST')
     expect(JSON.parse(String(save?.[1]?.body))).toEqual({ [inputField]: 'changed', [secretField]: { operation: 'set', value: 'new-secret' } })
-    expect(wrapper.find('textarea').exists()).toBe(false)
+    expect(wrapper.find('textarea[aria-label="扩展配置 JSON"]').exists()).toBe(false)
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     await wrapper.findAll('button').find(button => button.text() === '卸载')!.trigger('click')
     await flushPromises()

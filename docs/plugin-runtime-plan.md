@@ -1,15 +1,14 @@
 # OhMyMeme 子进程插件体系落地计划
 
-状态：**历史落地计划与当时实施记录**，不是当前全部目标已验收的证明。官方插件现为按需导入、不随安装包分发；现行阶段状态以 [插件解耦执行记录](plugin-decoupling-implementation.md)、源码及 [README](../README.md) 为准。下面的 bundled/首启种子、安装确认/市场、隔离与自动回退设想不自动成为现行行为或本轮任务。
+状态：**历史 SDK1 落地计划与当时记录**。当前以已批准的 [严格插件化记录](plugin-neutral-host-implementation.md)、[SDK2](../packages/plugin-sdk/README.md) 与 [README](../README.md) 为准；下文 bundled/首启种子、固定九项、专属回调、宿主依赖和保留宿主 LAN 协议等均不是本轮终态要求，不改历史步骤或测试数字冒充当前完成。
 
-## 当前源码校正（2026-10-17）
+## 当前实现说明（2026-10-18）
 
-- 已有单一 worker/RPC 运行时、操作限域 staging、进程树回收与固定官方动作；第三方仅本地 ZIP 管理和白名单 UI 注入，并非完整平台 SDK 已落地。重载/更新/回退/卸载与 `plugin_change` 协调，停止旧 worker、撤销会话与缓存，后续动作重新加载；启用配置仍保存并重启生效。
-- `core/plugins/registry.py::PluginCatalog` 提供无启动副作用状态：`enabled`/`configured_enabled` 是意图，`effective_enabled` 是本进程状态，`pending_restart` 标差异，`can_use` 同时要求安装、依赖/兼容和有效启用；可用不等于 worker 已启动。`frontend/shared/plugin-state.ts` 在两个窗口各持实例，初始/查询失败关闭业务入口、有重试，同窗事件及跨窗可见/聚焦刷新；导入（含注入行）、LAN 和所选同步后端消费此资格。
-- 官方代码已独立交付，但依赖没有完全剥离：宿主显式提供 boto3/botocore、cryptography、curl_cffi 等共享基础依赖，插件 `runtime_modules` 声明用于资格判断，构建收集 `core.plugins.import_runtime`；R2 不再跨包 import S3。`gmssl` 仍因许可正文缺口被冻结构建排除，抖音插件应报告依赖缺失。
-- 本轮 P4/P5 工作树将 manifest 格式集中于 `core/manifest_format.py`（`app/manifest_service.py` 仅导出），Container 显式注入 DB/assets 并持实例发布锁，SyncService 持实例进度；生产 pull 由 `PullCommitService` journal v2 与 `MemeDB.apply_remote_pull_metadata` 单事务提交/对照完整期望恢复，v1 模糊提交窗口保留现场并报错。共享 assets 切根、watcher 排空/rebind 和合法空目录迁移已接线；DB 身份、manifest v4、LAN v1 未因此变更，也不禁止未来有消费方和迁移方案的必要变更。
-- 当前 `build.yml` 上传插件 ZIP 的 Actions artifact，**不自动附正式 Release**；`nightly.yml` 上传 nightly prerelease 附件。历史 `fixtures/plugin-parity/frozen-staging`、许可证矩阵及缺失 `.omo` 的 Todo14 输入需按新范围再生成；保留许可材料与原脚本，不以旧报告代表当前发布批准。
-- 以下历史测试数字/loopback/worker 用例只是当时记录。本次只做静态文档同步，未运行测试或脚本；真实 Frozen 启动、GitHub 导入、设备 LAN 联调均不得写成已验收。插件 HTTP 实现已移到 `presentation/desktop/routes/plugins.py::register_plugin_routes`，`window_manager.py::build_bottle_app` 调用注册，不再保留第二份内联插件路由。
+- SDK2 的动作与会话线路见 [worker 协议](plugin-worker-protocol.md)；实际执行器为 `core/plugins/isolated_runtime.py`，插件侧为独立 SDK 的 bootstrap/worker/object_store，不再把旧 `operation.start/sync.open/lan.*` 当作新接口。
+- sidecar CPython + stdlib SDK + 当前插件完整平台 payload 是唯一新执行边界，缺失明确不可用，不借宿主冻结 EXE、venv/site-packages。静态资格与实际 worker 健康分开，查询不启动进程或访问远端。
+- 来源专属链已迁入五来源包；四同步包经公开 object-store v1、ServiceOwner 消费。R5 字段/UI、R6 旧宿主 LAN、R7 SDK1 路径与 CI/工具正在共享收口，不能把两条链并存当作终态兼容要求。
+- `library.import@1/library@1/settings.transfer@1/dialog@1` 等公共 callback 由 HostServices 消费；完整 LAN 协议/审批/命令归插件。取消不等于排空，真实回调、会话与进程退出前不得释放 lease/workspace。
+- R3 已有真实源码 worker 的两图假数据原型，非真实账号/发布制品验收；R8 freeze/install/browser/device 未授权。原生 launcher 未编译，构建报告仍 `release_verified: false`；缺 `.omo` 原始输入的旧许可材料和哈希继续保留。本次文档只静态复核，不运行测试、构建或旧报告脚本。
 
 ## 0. 历史实施状态（2026-09-22，非本轮验收）
 

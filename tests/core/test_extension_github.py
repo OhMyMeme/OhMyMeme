@@ -1,0 +1,244 @@
+import hashlib
+import io
+import json
+import urllib.error
+import urllib.request
+import zipfile
+from unittest.mock import Mock
+
+import pytest
+
+from ohmymeme.core.plugins import github_source as github
+
+REPO = "someone/arbitrary"
+IDENTITY = "vendor.unexpected"
+VERSION = "1.2.3-alpha"
+TAG = "py3-none-any"
+NAME = f"OhMyMeme-extension-{IDENTITY}-v{VERSION}-{TAG}.zip"
+API = f"https://api.github.com/repos/{REPO}/releases/tags/v2"
+URL = f"https://github.com/{REPO}/releases/download/v2/{NAME}"
+
+
+class Response(io.BytesIO):
+    # 所有 HTTP 都由限块内存流替代。
+    def __init__(self, data, url, headers=None):
+        super().__init__(data)
+        self.url = url
+        self.headers = headers or {}
+        self.status = 200
+        self.reads = 0
+
+    def geturl(self):
+        return self.url
+
+    def read(self, size=-1):
+        self.reads += 1
+        return super().read(min(size, 4096))
+
+
+# 合成有效 SDK2 包和真实静态库存，不执行包内的故意失败入口。
+def package(identity=IDENTITY, version=VERSION, payload=True, corrupt=False):
+    descriptor = {
+        "schema_version": 2, "id": identity, "version": version,
+        "display_name": "Unknown extension",
+        "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+        "runtime": {
+            "entry_point": {"group": "ohmymeme.plugins.v2", "name": identity,
+                            "value": "never_execute:create_plugin"},
+            "payloads": [{"tag": TAG, "root": "payloads/portable"}],
+        },
+        "actions": [],
+    }
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("plugin.json", json.dumps(descriptor))
+        if payload:
+            files = {
+                "site-packages/never_execute/__init__.py": b"raise RuntimeError()",
+                "runtime.env.json": b'{"schema_version":1,"dll_dirs":[]}',
+            }
+            inventory = {name: hashlib.sha256(value).hexdigest()
+                         for name, value in files.items()}
+            if corrupt:
+                inventory["runtime.env.json"] = "0" * 64
+            for name, value in files.items():
+                archive.writestr("payloads/portable/" + name, value)
+            archive.writestr("payloads/portable/inventory.json", json.dumps({
+                "schema_version": 1, "files": inventory,
+            }))
+    return data.getvalue()
+
+
+# 下载与检查各自返回全新响应，允许断言安装时重新请求了 Release。
+def source(tmp_path, data=None, digest=None, asset_patch=None, release_patch=None):
+    data = package() if data is None else data
+    asset = {"name": NAME, "size": len(data), "browser_download_url": URL}
+    if digest is not None:
+        asset["digest"] = digest
+    asset.update(asset_patch or {})
+    release = {"id": 17, "tag_name": "v2", "assets": [asset]}
+    release.update(release_patch or {})
+    def open_url(url):
+        if url == API:
+            return Response(json.dumps(release).encode(), url)
+        assert url == URL
+        return Response(data, "https://release-assets.githubusercontent.com/download")
+    opener = Mock(side_effect=open_url)
+    return github.GithubSource(tmp_path / "persistent-data", opener), opener, release
+
+
+@pytest.fixture(autouse=True)
+def no_real_http(monkeypatch):
+    # 误接默认 opener 会立即失败，不产生真实 HTTP。
+    monkeypatch.setattr(
+        github.urllib.request, "build_opener",
+        Mock(side_effect=AssertionError("real HTTP prohibited")),
+    )
+
+
+def test_inspect_dynamic_identity_and_matching_filename_only(tmp_path):
+    importer, opener, release = source(tmp_path)
+    release["assets"].extend([
+        {"name": "source.zip"},
+        {"name": NAME.replace(IDENTITY, "another.identity")},
+        {"name": NAME.replace(TAG, "cp399-cp399-other_arch")},
+    ])
+    result = importer.inspect(REPO, "v2", IDENTITY)
+    assert [asset["name"] for asset in result["assets"]] == [NAME]
+    assert result["assets"][0]["version"] == VERSION
+    assert result["assets"][0]["target_tag"] == TAG
+    assert result["source"]["release_verified"] is False
+    opener.assert_called_once_with(API)
+    assert not importer.data_dir.exists()
+
+
+@pytest.mark.parametrize("with_digest", [False, True])
+def test_fetch_rechecks_release_prepares_only_and_cleans(tmp_path, with_digest):
+    data = package()
+    digest = "sha256:" + hashlib.sha256(data).hexdigest() if with_digest else None
+    importer, opener, _ = source(tmp_path, data, digest)
+    importer.inspect(REPO, "v2", IDENTITY)
+    with importer.fetch(REPO, "v2", IDENTITY, NAME) as fetched:
+        path = fetched.package_file
+        assert path.read_bytes() == data
+        assert not path.is_relative_to(importer.data_dir)
+        assert fetched.metadata["observed_sha256"] == hashlib.sha256(data).hexdigest()
+        assert fetched.metadata["digest_verified"] is with_digest
+        assert fetched.metadata["github_digest"] == digest
+        assert fetched.metadata["release_verified"] is False
+        assert fetched.metadata["repo"] == REPO
+    assert not path.exists()
+    assert [call.args[0] for call in opener.call_args_list] == [API, API, URL]
+    assert not importer.data_dir.exists()
+
+
+def test_consumer_failure_cleans_download_and_preserves_exception(tmp_path):
+    importer, _, _ = source(tmp_path)
+    with pytest.raises(OSError, match="consumer failure"):
+        with importer.fetch(REPO, "v2", IDENTITY, NAME) as fetched:
+            path = fetched.package_file
+            raise OSError("consumer failure")
+    assert not path.exists()
+    assert not importer.data_dir.exists()
+
+
+@pytest.mark.parametrize("ref", ["HEAD", "v2"])
+def test_head_or_404_reports_build_required_without_source_archive(tmp_path, ref):
+    opener = Mock(side_effect=urllib.error.HTTPError(API, 404, "missing", {}, None))
+    importer = github.GithubSource(tmp_path / "data", opener)
+    result = importer.inspect(REPO, ref, IDENTITY)
+    assert result["ref"] == "HEAD"
+    assert result["source"]["requested_ref"] == ref
+    assert result["error"] == "payload_build_required"
+    assert result["assets"] == []
+    assert opener.call_count == (0 if ref == "HEAD" else 1)
+
+
+@pytest.mark.parametrize("data,reason", [
+    (package(payload=False), "payload_build_required"),
+    (package(corrupt=True), "payload_build_required"),
+    (package(identity="another.identity"), "package_identity_mismatch"),
+    (package(version="different"), "package_identity_mismatch"),
+    (b"not a zip", "payload_build_required"),
+])
+def test_incomplete_or_wrong_identity_zip_never_installs(tmp_path, data, reason):
+    importer, _, _ = source(tmp_path, data)
+    with pytest.raises(github.GitHubSourceError, match=reason):
+        with importer.fetch(REPO, "v2", IDENTITY, NAME):
+            pytest.fail("invalid package yielded")
+    assert not importer.data_dir.exists()
+
+
+def test_wrong_digest_and_size_are_rejected(tmp_path):
+    importer, _, _ = source(tmp_path, digest="sha256:" + "0" * 64)
+    with pytest.raises(github.GitHubSourceError, match="asset_digest_mismatch"):
+        with importer.fetch(REPO, "v2", IDENTITY, NAME):
+            pytest.fail("bad digest yielded")
+    importer, _, _ = source(tmp_path, asset_patch={"size": len(package()) + 1})
+    with pytest.raises(github.GitHubSourceError, match="asset_size_mismatch"):
+        with importer.fetch(REPO, "v2", IDENTITY, NAME):
+            pytest.fail("bad size yielded")
+
+
+@pytest.mark.parametrize("url", [
+    "https://evil.example/release.zip", "http://github.com/x/releases/download/a/b",
+    "https://github.com/other/repo/releases/download/v2/" + NAME,
+    "https://github.com/" + REPO + "/archive/HEAD.zip",
+    "https://github.com@127.0.0.1/releases/download/a/b",
+])
+def test_asset_url_must_belong_to_repo_release(tmp_path, url):
+    importer, _, _ = source(tmp_path, asset_patch={"browser_download_url": url})
+    with pytest.raises(github.GitHubSourceError):
+        importer.inspect(REPO, "v2", IDENTITY)
+
+
+def test_fetch_does_not_accept_frontend_url_or_old_release_asset(tmp_path):
+    importer, opener, release = source(tmp_path)
+    importer.inspect(REPO, "v2", IDENTITY)
+    release["assets"] = []
+    with pytest.raises(github.GitHubSourceError, match="payload_build_required"):
+        with importer.fetch(REPO, "v2", IDENTITY, NAME):
+            pytest.fail("stale asset yielded")
+    assert all(call.args[0] == API for call in opener.call_args_list)
+    release["assets"] = [{"name": "unrelated"}]
+    with pytest.raises(github.GitHubSourceError):
+        with importer.fetch(REPO, "v2", IDENTITY, "https://evil.example/a.zip"):
+            pytest.fail("arbitrary URL yielded")
+
+
+def test_metadata_and_body_are_bounded_in_chunks(tmp_path, monkeypatch):
+    importer, _, _ = source(tmp_path)
+    monkeypatch.setattr(github, "MAX_METADATA_BYTES", 32)
+    with pytest.raises(github.GitHubSourceError, match="github_response_too_large"):
+        importer.inspect(REPO, "v2", IDENTITY)
+    monkeypatch.setattr(github, "MAX_METADATA_BYTES", 2 * 1024 * 1024)
+    monkeypatch.setattr(github, "MAX_DOWNLOAD_BYTES", 50)
+    importer, _, _ = source(tmp_path, asset_patch={"size": 50})
+    with pytest.raises(github.GitHubSourceError, match="github_response_too_large"):
+        with importer.fetch(REPO, "v2", IDENTITY, NAME):
+            pytest.fail("oversize body yielded")
+
+
+def test_response_and_redirect_hosts_checked_before_read(tmp_path):
+    importer, _, _ = source(tmp_path)
+    response = Response(b"ignored", "https://127.0.0.1/private")
+    with pytest.raises(github.GitHubSourceError, match="blocked_github_url"):
+        list(importer._chunks(response, URL, 100))
+    assert response.reads == 0
+    redirect = github._Redirects(False)
+    with pytest.raises(github.GitHubSourceError, match="blocked_github_url"):
+        redirect.redirect_request(
+            urllib.request.Request(URL), None, 302, "redirect", {}, "http://evil.example/"
+        )
+
+
+@pytest.mark.parametrize("field,value", [
+    ("repo", "https://evil.example/a/b"), ("repo", "a/../b"),
+    ("ref", "https://evil.example/tag"), ("plugin_id", "../escape"),
+])
+def test_invalid_inputs_rejected_without_http(tmp_path, field, value):
+    importer, opener, _ = source(tmp_path)
+    arguments = {"repo": REPO, "ref": "v2", "plugin_id": IDENTITY, field: value}
+    with pytest.raises(github.GitHubSourceError):
+        importer.inspect(**arguments)
+    opener.assert_not_called()

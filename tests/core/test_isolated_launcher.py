@@ -84,7 +84,7 @@ def test_launcher_argv_and_lazy_status(launcher_runtime, monkeypatch, frozen):
 
 
 @pytest.mark.parametrize("frozen", [False, True])
-# 未声明 launcher 时只有源码可以直接运行独立 CPython。
+# 源码可生成直接 CPython argv，真正启动仍须有本进程对象的 Job。
 def test_missing_launcher_source_only(launcher_runtime, monkeypatch, frozen):
     document = launcher_runtime[3]
     document.pop("launcher")
@@ -150,11 +150,8 @@ def test_supervisor_launcher_gate(launcher_runtime, monkeypatch, registered):
         stderr=io.BytesIO(),
         poll=Mock(return_value=None),
     )
-    monkeypatch.setattr(
-        isolated.process_tree,
-        "_JOB_HANDLES",
-        {process.pid: object()} if registered else {},
-    )
+    if registered:
+        process._ohmymeme_job_handle = 0x123456789
     kill = Mock()
     monkeypatch.setattr(isolated.process_tree, "kill_tree", kill)
     spawn = Mock(return_value=process)
@@ -169,7 +166,7 @@ def test_supervisor_launcher_gate(launcher_runtime, monkeypatch, registered):
     supervisor = isolated.Supervisor(
         runtime, spawn=spawn, channel_factory=channel_factory
     )
-    expected = "mock channel boundary" if registered else "launcher_job_required"
+    expected = "mock channel boundary" if registered else "worker_job_required"
     with pytest.raises((RuntimeError, isolated.IsolatedRuntimeError), match=expected):
         supervisor.start("unknown.demo", package, descriptor, "generation-1")
     spawn.assert_called_once_with(
@@ -192,8 +189,34 @@ def test_supervisor_launcher_gate(launcher_runtime, monkeypatch, registered):
 # 管道写入失败必须走现有整树回收，不尝试建立 RPC 通道。
 def test_gate_pipe_failure(monkeypatch):
     process = SimpleNamespace(pid=918273, stdin=Mock())
-    monkeypatch.setattr(isolated.process_tree, "_JOB_HANDLES", {process.pid: object()})
+    process._ohmymeme_job_handle = 0x123456789
     process.stdin.write.side_effect = BrokenPipeError("launcher exited")
     with pytest.raises(BrokenPipeError):
         isolated._release_launcher(process)
     process.stdin.flush.assert_not_called()
+
+
+def test_nuitka_frozen_requires_launcher_even_without_sys_frozen(tmp_path, monkeypatch):
+    # Nuitka 编译标记不一定设置 sys.frozen，不能误走源码启动路径。
+    import ohmymeme.core.plugins.isolated_runtime as runtime
+
+    monkeypatch.setattr(runtime, "__compiled__", object(), raising=False)
+    with pytest.raises(runtime.IsolatedRuntimeError, match="frozen_launcher_required"):
+        runtime._windows_launcher(tmp_path, {})
+
+
+def test_distribution_tags_follow_sidecar_version_not_current_python(
+    tmp_path, monkeypatch
+):
+    # 宿主和 sidecar 的 Python 版本可以不同，下载器不得借宿主 ABI。
+    import ohmymeme.core.plugins.isolated_runtime as runtime
+
+    root = tmp_path / "sidecar"
+    root.mkdir()
+    (root / "runtime.json").write_text('{"python_version":"3.14"}', encoding="utf-8")
+    tags = runtime.IsolatedRuntime(root).target_tags()
+    assert tags[-1] == "py3-none-any"
+    assert tags[0].startswith("cp314-cp314-")
+    assert runtime.IsolatedRuntime(tmp_path / "missing").target_tags() == (
+        "py3-none-any",
+    )

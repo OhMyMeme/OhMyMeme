@@ -1,13 +1,11 @@
 """PyWebView 窗口管理与桌面装配。"""
 
-import json
 import logging
 import os
 import platform
 import socket
 import threading
 import time
-from contextlib import contextmanager
 from pathlib import Path
 
 # WSL 环境强制软件渲染（必须在导入 webview/GUI 之前设置）
@@ -50,7 +48,7 @@ except ImportError:
     HAS_BOTTLE = False
 
 from ohmymeme.app.folder_watch import FolderWatch
-from ohmymeme.integrations.imports import adb_qq
+from ohmymeme.app.legacy_imports import import_paths
 
 from .api.facades import JsApi, SettingsApi
 from .api.legacy import (
@@ -72,15 +70,11 @@ from .api.legacy import (
     copy_image_to_clipboard as copy_image_to_clipboard,
 )
 from .api.legacy import (
-    qqnt as qqnt,
-)
-from .api.legacy import (
     sync_module as sync_module,
 )
 from .api.legacy import (
     updater as updater,
 )
-from .api.plugin_dispatch import compatibility_registry
 from .api.pywebview_adapter import PyWebViewAdapter
 from .api.shared import (
     _FETCH_POLICY as _FETCH_POLICY,
@@ -116,11 +110,9 @@ from .api.shared import (
     install_log_buffer as install_log_buffer,
 )
 from .bottle_app import create_bottle_app, install_security_hooks
-from .import_workers import import_paths
 from .media import find_meme_file, thumbnail_path
 from .routes.extensions import register_extension_routes
 from .routes.pages import STATIC_MIME_TYPES
-from .routes.plugins import register_plugin_routes
 from .routes.upload import UPLOAD_BODY_LIMIT, read_upload_body
 from .security import host_allowed, safe_serve_filename
 
@@ -182,15 +174,6 @@ def _file_sha256(path):
     return sha.hexdigest()
 
 
-def _detect_image_ext(path):
-    """读取文件头魔数识别真实扩展名（QQ 保存常为 .jpg，实为 png/webp 等），未知返回空串"""  # noqa: E501
-    try:
-        with open(path, "rb") as f:
-            return adb_qq._detect_ext(f.read(16))
-    except OSError:
-        return ""
-
-
 def _try_decode_stego(data):
     """实验性：在内存中解码 GIF 隐写；非隐写或失败返回 None。"""
     try:
@@ -231,10 +214,6 @@ class WebUI:
         self._bottle_thread = None
         self._api = JsApi(self, self._library, container.settings)
         self._settings_api = SettingsApi(self, container.settings)
-        self._plugin_action_registry = compatibility_registry(
-            self._settings_api._legacy
-        )
-        self._enabled_import_plugins = None
         self._visible = False
         self._started = False
         self._pending_hide = False
@@ -282,35 +261,8 @@ class WebUI:
             "refreshMemes();refreshCollections();refreshTags();"
         )
 
-    def _init_lan(self):
-        from ohmymeme.services import lan
-
-        service = getattr(self._container, "lan", lan)
-        service.set_confirm_callback(self._lan_confirm_cb)
-
     def set_on_hotkey_change(self, cb):
         self._on_hotkey_change_cb = cb
-
-    def _lan_confirm_cb(self, device: dict):
-        """LAN 设备连接确认：显示主窗口并弹窗展示设备信息，等待 JS 回传结果"""
-
-        service = getattr(self._container, "lan", None)
-        if service is None:
-            from ohmymeme.services import lan
-
-            service = lan
-        if not self._window:
-            service.confirm_device(False, device.get("_confirm_id", ""))
-            return
-        try:
-            self.show()
-            js = "window.showLanDeviceConfirm(%s)" % json.dumps(
-                device, ensure_ascii=False
-            )
-            self._window.evaluate_js(js)
-        except Exception as e:
-            logger.warning(f"lan confirm dialog error: {e}")
-            service.confirm_device(False, device.get("_confirm_id", ""))
 
     # --- 窗口控制（从任何线程调用安全）---
 
@@ -484,23 +436,6 @@ class WebUI:
     def _do_import(self, file_paths, names=None):
         return import_paths(self, file_paths, names)
 
-    # 丢弃宿主导入 worker 缓存，让下次动作按当前磁盘版本重新加载
-    def _drop_worker_cache(self, plugin_id):
-        for name in ("_runtime_import_workers", "_import_workers"):
-            cache = vars(self).get(name)
-            if isinstance(cache, dict):
-                cache.pop(plugin_id, None)
-
-    # 变更磁盘版本前停止新调用和当前监听，结束后推进目录代次。
-    @contextmanager
-    def _plugin_change(self, plugin_id, reason):
-        if not isinstance(plugin_id, str) or not plugin_id:
-            raise ValueError("plugin id required")
-        if plugin_id == "transport.lan":
-            self._container.lan.stop()
-        with self._container.extensions.change(plugin_id, reason):
-            yield
-
     def _on_hotkey_change(self, new_hotkey: str):
         if self._on_hotkey_change_cb:
             self._on_hotkey_change_cb(new_hotkey)
@@ -516,7 +451,6 @@ class WebUI:
         install_security_hooks(app, bottle, self._port)
 
         pages.register_page_routes(self, app, bottle)
-        register_plugin_routes(self, app, bottle)
         register_extension_routes(self, app, bottle)
 
         contributors.register_contributor_routes(self, app, bottle)
@@ -618,8 +552,6 @@ class WebUI:
         self._visible = not self._silent_start
 
         self._started = True
-        # 注册 LAN 设备确认回调（窗口创建完成后）
-        self._init_lan()
         # 启动目录实时监控（失败仅降级为低频兜底，不影响启动）
         self._start_folder_watch()
         # start() blocks - 在调用线程运行 GUI 循环
@@ -677,17 +609,6 @@ class WebUI:
             except Exception as e:
                 logger.warning(f"destroy settings error: {e}")
             self._settings_window = None
-        # 关闭设置页时自动停止局域网服务
-        try:
-            service = getattr(self._container, "lan", None)
-            if service is not None:
-                service.stop()
-            else:
-                from ohmymeme.services import lan
-
-                lan.stop()
-        except Exception:
-            pass
 
     def _save_window_position(self):
         if not self._window:

@@ -5,8 +5,22 @@
 import os
 import signal
 import subprocess
+import threading
 
-_JOB_HANDLES = {}
+_JOB_LOCK = threading.Lock()
+_JOB_HANDLE = "_ohmymeme_job_handle"
+
+
+# 只读取显式绑定的句柄，Mock 自动生成的属性不算 Job 所有权。
+def _worker_job(process):
+    value = vars(process).get(_JOB_HANDLE)
+    return value if type(value) is int and value > 0 else None
+
+
+# 纯查询当前进程对象持有的 Job，不按可能复用的 PID 寻找资源。
+def has_worker_job(process):
+    with _JOB_LOCK:
+        return _worker_job(process) is not None
 
 
 # 启动 worker 子进程并纳入整树回收范围
@@ -111,11 +125,14 @@ def _assign_job(process):
         handle = kernel32.OpenProcess(0x0100 | 0x0001, False, process.pid)
         if not handle:
             return
-        if kernel32.AssignProcessToJobObject(job, handle):
-            _JOB_HANDLES[process.pid] = job
-            job = None
+        with _JOB_LOCK:
+            if _JOB_HANDLE in vars(process):
+                return
+            if kernel32.AssignProcessToJobObject(job, handle):
+                vars(process)[_JOB_HANDLE] = job
+                job = None
     except Exception:
-        # Job Object 不可用时回退到 taskkill 整树回收
+        # 通用旧调用方可回退；新 SDK2 启动必须另外核验 Job 并拒绝失败。
         return
     finally:
         if kernel32 is not None:
@@ -154,17 +171,26 @@ def kill_tree(process, timeout=5.0):
 
 # Windows 优先 TerminateJobObject，缺失时 taskkill /T
 def _terminate_windows(process):
-    job = _JOB_HANDLES.pop(process.pid, None)
-    if job is not None:
-        try:
-            kernel32 = _kernel32()
+    with _JOB_LOCK:
+        state = vars(process)
+        job = _worker_job(process)
+        if job is not None:
+            state[_JOB_HANDLE] = None
             try:
-                kernel32.TerminateJobObject(job, 1)
-            finally:
-                kernel32.CloseHandle(job)
-        except Exception:
-            pass
-        return
+                kernel32 = _kernel32()
+                try:
+                    kernel32.TerminateJobObject(job, 1)
+                except Exception:
+                    pass
+                if not kernel32.CloseHandle(job):
+                    raise OSError("worker Job handle could not be closed")
+            except BaseException:
+                state[_JOB_HANDLE] = job
+                raise
+            return
+        if _JOB_HANDLE in state and state[_JOB_HANDLE] is None:
+            # 已绑定的 Job 已由另一回收者关闭，不能再用 PID 触发 taskkill。
+            return
     if process.poll() is not None:
         # 未登记 Job 时不能对已经退出且可能被复用的 PID 调用 taskkill。
         return

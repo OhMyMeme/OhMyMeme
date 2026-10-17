@@ -2,25 +2,23 @@
 
 """应用对象图和生命周期。"""
 
-import logging
+import json
+import shutil
 import threading
 from pathlib import Path
 
 from ohmymeme.core.adapters.sqlite.library import MemeDbLibraryPort
-from ohmymeme.core.assets import AssetPaths, ResourceLocator
+from ohmymeme.core.assets import AssetPaths, ResourceLocator, is_safe_filename
 from ohmymeme.core.config import Config
 from ohmymeme.core.database import MemeDB
 from ohmymeme.core.imports import HostImportSink, ImageImportService, _decode_stego
 from ohmymeme.core.manifest import build as build_manifest
+from ohmymeme.core.manifest_format import ManifestService
 from ohmymeme.core.plugins.isolated_runtime import IsolatedRuntime, Supervisor
-from ohmymeme.core.plugins.manifest import CANONICAL_PROVIDERS
-from ohmymeme.core.plugins.registry import PluginCatalog
-from ohmymeme.core.plugins.runtime import PluginRuntimeManager, seeding
 from ohmymeme.core.recovery import StorageRecovery
 from ohmymeme.integrations.platform.hotkey import GlobalHotkey
 from ohmymeme.integrations.platform.system import is_auto_start_enabled, set_auto_start
 from ohmymeme.integrations.platform.tray import TrayManager
-from ohmymeme.services.lan.server import LanServer
 from ohmymeme.services.lifecycle import LifecycleResources, LifecycleService
 from ohmymeme.services.sync.service import SyncService
 
@@ -32,8 +30,6 @@ from .operation_coordinator import OperationCoordinator
 from .pull_commit_service import PullCommitService
 from .remote_mutation_coordinator import RemoteMutationCoordinator
 from .settings import Settings
-
-logger = logging.getLogger(__name__)
 
 
 class Container:
@@ -92,27 +88,12 @@ class Container:
             decode_stego=_decode_stego,
         )
         self.settings = Settings(self.config, is_auto_start_enabled, set_auto_start)
-        disabled = self.config.get("disabled_plugins", None)
-        disabled = set(disabled) if isinstance(disabled, (list, tuple)) else set()
-        self.enabled_plugins = (
-            frozenset(provider_id for provider_id, _, _ in CANONICAL_PROVIDERS)
-            - disabled
-        )
-        self.plugin_runtime = PluginRuntimeManager(self.config.data_dir)
-        self.plugin_catalog = PluginCatalog(self.config, self.plugin_runtime)
-        self.plugin_runtime.catalog = self.plugin_catalog
-        try:
-            seeding.purge_legacy_bundled(self.config.data_dir)
-        except Exception:
-            logger.exception("plugin legacy migration failed")
         self.sync = SyncService(
             self.config,
             self.db,
             self.build_manifest,
             self._write_manifest_data,
             self.remote_mutations,
-            enabled=self.enabled_plugins,
-            plugin_runtime=self.plugin_runtime,
         )
         self._closed = False
         self._closing = False
@@ -123,7 +104,12 @@ class Container:
         self.extensions = ExtensionHost(
             self.config, self.operations, self.create_import_sink
         )
-        self.extensions.legacy_change = self.plugin_runtime.plugin_change
+        self.extensions.services.bind_library(
+            self._extension_snapshot,
+            self._extension_export_file,
+            self._extension_apply_metadata,
+            self._extension_describe,
+        )
         runtime = IsolatedRuntime(self.resource_locator.worker_runtime_dir)
 
         def extension_request(plugin_id, generation, method, params):
@@ -144,18 +130,59 @@ class Container:
             on_notification=extension_notification,
         )
         self.extensions.attach_executor(executor, runtime)
-        self.lan = LanServer(
-            sync_service=self.sync,
-            coordinator=self.operations,
-            config=self.config,
-            database=self.db,
-            build_manifest=self.build_manifest,
-            import_service_factory=self.create_raw_import_service,
-            mutation_coordinator=self.remote_mutations,
-            enabled=self.enabled_plugins,
-            plugin_runtime=self.plugin_runtime,
-        )
+        self.sync.bind_extensions(self.extensions)
         self.recovery.finish_manifest(self.build_manifest)
+
+    # 公共图库快照不依赖任何同步后端或传输插件。
+    def _extension_snapshot(self):
+        with self.remote_mutations.mutation("extension.library.snapshot"):
+            self.build_manifest()
+            return json.loads(self.assets.manifest_path.read_text(encoding="utf-8"))
+
+    # 导出只复制到操作临时目录，调用方看不到缓存根或数据库路径。
+    def _extension_export_file(self, filename, destination):
+        if not is_safe_filename(filename):
+            raise ValueError("unsafe_filename")
+        with self.assets.storage_switch_lock:
+            with self.remote_mutations.mutation("extension.library.export"):
+                row = self.db.get_by_filename(filename)
+                if row is None:
+                    raise ValueError("asset_missing")
+                source = self.assets.resolve(filename, row["rel_path"])
+                if source.stat().st_size > 64 * 1024 * 1024:
+                    raise ValueError("asset_too_large")
+                shutil.copyfile(source, destination)
+
+    # 验证后复用公共排序/分组投影，仍由宿主掌握图库提交和 lease。
+    def _extension_describe(self, ids):
+        # 返回真实入库身份，内容解码/去重之后也不猜测文件名或原始哈希。
+        rows = []
+        for meme_id in dict.fromkeys(ids):
+            item = self.db.get_by_id(meme_id)
+            if item is not None:
+                rows.append(
+                    {
+                        "id": item["id"],
+                        "filename": item["filename"],
+                        "sha256": item["file_hash"],
+                        "size": item["file_size"],
+                    }
+                )
+        return rows
+
+    # 验证后复用公共排序/分组投影，仍由宿主掌握图库提交和 lease。
+    def _extension_apply_metadata(self, data):
+        service = ManifestService()
+        projection = (
+            service.parse_json(data)
+            if isinstance(data, (str, bytes))
+            else service.parse_data(data)
+        )
+        with self.remote_mutations.mutation("extension.library.metadata") as lease:
+            self.sync.apply_remote_order(projection.to_data(), lease=lease)
+            self.sync.apply_remote_collections(projection.to_data(), lease=lease)
+            self.build_manifest()
+            lease.commit()
 
     def rebind_storage(self, lease):
         # 已持 mutation 的调用方原位发布新根；不重新 admission。
@@ -193,7 +220,6 @@ class Container:
         from ohmymeme.presentation.desktop.window_manager import WebUI
 
         webui = WebUI(self, update_debug, silent_start)
-        webui._enabled_import_plugins = self.enabled_plugins
         return webui
 
     def create_import_service(self, decode_stego=None, coordinated=True):
@@ -217,13 +243,13 @@ class Container:
     def create_tray(self, on_show, on_quit, source_mode):
         return TrayManager(on_show=on_show, on_quit=on_quit, source_mode=source_mode)
 
-    def close(self, hotkey=None, tray=None, lan_stop=None, webui=None, lifecycle=None):
+    def close(self, hotkey=None, tray=None, webui=None, lifecycle=None):
         with self._close_lock:
             if self._closed:
                 return self._last_shutdown
             if not self._closing:
                 self._closing = True
-                self._close_resources = (hotkey, tray, lan_stop, webui, lifecycle)
+                self._close_resources = (hotkey, tray, webui, lifecycle)
         return self._drain_close()
 
     def _retry_shutdown(self):
@@ -240,7 +266,7 @@ class Container:
                 return report
             resources = self._close_resources
             if report.shutdown_blocked:
-                window = resources[3] if resources is not None else None
+                window = resources[2] if resources is not None else None
             else:
                 self._closed = True
                 self._closing = False
@@ -250,17 +276,13 @@ class Container:
                 window.hide()
             return report
         self.extensions.shutdown()
-        self.plugin_runtime.shutdown()
         if resources is None:
-            try:
-                self.lan.stop()
-            finally:
-                self.remote_mutations.close()
+            self.remote_mutations.close()
             return report
-        hotkey, tray, lan_stop, webui, lifecycle = resources
+        hotkey, tray, webui, lifecycle = resources
         if lifecycle is None:
             lifecycle = LifecycleService(
-                LifecycleResources(hotkey, tray, lan_stop, webui, self.db, self.config)
+                LifecycleResources(hotkey, tray, webui, self.db, self.config)
             )
         try:
             lifecycle.close()

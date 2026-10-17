@@ -76,31 +76,21 @@ def test_integrations_do_not_depend_on_presentation() -> None:
     assert not offenders
 
 
-def test_import_compatibility_shims_do_not_depend_on_presentation() -> None:
-    """Given public import shims, their lazy host session has no UI import."""
-    shims = ("telegram.py", "douyin.py", "wechat.py", "qqnt.py")
-    offenders = [
-        (path, module)
-        for path in (PACKAGE / "integrations" / "imports" / name for name in shims)
-        for module in _imported_modules(path)
-        if module.startswith("ohmymeme.presentation")
-    ]
-    assert not offenders
-
-
-def test_sync_does_not_depend_on_lan() -> None:
-    """Given remote-sync services, they do not import LAN services."""
+def test_sync_does_not_depend_on_business_implementations() -> None:
+    """通用服务不得直接导入任何业务插件实现。"""
     offenders = [
         (path, module)
         for path in _files_in("services/sync")
         for module in _imported_modules(path)
-        if module.startswith("ohmymeme.services.lan")
+        if module.startswith("ohmymeme_plugin_")
+        and module != "ohmymeme_plugin_sdk"
+        and not module.startswith("ohmymeme_plugin_sdk.")
     ]
     assert not offenders
 
 
-def test_lan_protocol_does_not_depend_on_server() -> None:
-    """Given the LAN wire protocol, it remains independent of its server."""
-    protocol = PACKAGE / "services" / "lan" / "protocol.py"
+def test_transport_protocol_has_no_runtime_owner_dependency() -> None:
+    """纯 JSON 帧传输不导入宿主业务或运行时所有者。"""
+    protocol = PACKAGE / "core" / "plugins" / "runtime" / "protocol.py"
     imported = _imported_modules(protocol)
-    assert "ohmymeme.services.lan.server" not in imported
+    assert not any(name.startswith(("ohmymeme.app", "ohmymeme.services")) for name in imported)

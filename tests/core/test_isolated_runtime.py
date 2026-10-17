@@ -73,6 +73,7 @@ def fake_process():
         returncode=None,
         pid=123456,
     )
+    process._ohmymeme_job_handle = id(process)
     process.poll = Mock(side_effect=lambda: process.returncode)
 
     # 模拟协作关闭成功，已退出的进程保留原返回码。
@@ -538,16 +539,18 @@ def test_isolated_action_requires_process_lease(tmp_path, monkeypatch):
 def test_process_tree_exited_root_closes_registered_windows_job(monkeypatch):
     process = fake_process()
     process.returncode = 0
-    kernel = SimpleNamespace(TerminateJobObject=Mock(), CloseHandle=Mock())
+    kernel = SimpleNamespace(
+        TerminateJobObject=Mock(), CloseHandle=Mock(return_value=True)
+    )
     monkeypatch.setattr(process_tree, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(process_tree, "_kernel32", lambda: kernel)
-    monkeypatch.setitem(process_tree._JOB_HANDLES, process.pid, 0x123456789)
+    process._ohmymeme_job_handle = 0x123456789
     taskkill = Mock(side_effect=AssertionError("no real taskkill"))
     monkeypatch.setattr(process_tree.subprocess, "run", taskkill)
     process_tree.kill_tree(process, timeout=0)
     kernel.TerminateJobObject.assert_called_once_with(0x123456789, 1)
     kernel.CloseHandle.assert_called_once_with(0x123456789)
-    assert process.pid not in process_tree._JOB_HANDLES
+    assert not process_tree.has_worker_job(process)
     taskkill.assert_not_called()
 
 
@@ -557,11 +560,11 @@ def test_process_tree_windows_job_close_on_terminate_error(monkeypatch):
     process.returncode = 0
     kernel = SimpleNamespace(
         TerminateJobObject=Mock(side_effect=OSError("injected")),
-        CloseHandle=Mock(),
+        CloseHandle=Mock(return_value=True),
     )
     monkeypatch.setattr(process_tree, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(process_tree, "_kernel32", lambda: kernel)
-    monkeypatch.setitem(process_tree._JOB_HANDLES, process.pid, 91)
+    process._ohmymeme_job_handle = 91
     process_tree.kill_tree(process, timeout=0)
     kernel.CloseHandle.assert_called_once_with(91)
 
@@ -588,6 +591,7 @@ def test_process_tree_posix_retains_group_after_root_exit(monkeypatch, already_e
 # 失败的 Job 配置不登记句柄且关闭本次资源。
 def test_process_tree_job_configuration_failure_closes_handle(monkeypatch):
     process = fake_process()
+    del process._ohmymeme_job_handle
     kernel = SimpleNamespace(
         CreateJobObjectW=Mock(return_value=81),
         SetInformationJobObject=Mock(return_value=False),
@@ -597,4 +601,4 @@ def test_process_tree_job_configuration_failure_closes_handle(monkeypatch):
     monkeypatch.setattr(process_tree, "_kernel32", lambda: kernel)
     process_tree._assign_job(process)
     kernel.CloseHandle.assert_called_once_with(81)
-    assert process.pid not in process_tree._JOB_HANDLES
+    assert not process_tree.has_worker_job(process)

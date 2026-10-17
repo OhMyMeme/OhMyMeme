@@ -128,13 +128,16 @@ jobs:
           ref: dev
           fetch-depth: 0
       - uses: jdx/mise-action@v4
-      - name: Pack official plugin ZIPs
-        run: python scripts/plugin_packaging.py --pack-zips --out dist/plugins --version nightly
-      - name: Upload plugin ZIPs
+      - name: Package declared SDK2 payloads (offline staging prerequisite)
+        env:
+          PLUGIN_PAYLOAD_STAGING: ${{ vars.PLUGIN_PAYLOAD_STAGING }}
+        run: mise exec -- python scripts/plugin_checks.py pack --staging-root "$PLUGIN_PAYLOAD_STAGING" --out dist/plugins
+      - name: Upload unverified SDK2 payload packages
         uses: actions/upload-artifact@v4
         with:
           name: nightly-plugins
           path: dist/plugins/*.zip
+          if-no-files-found: error
 
   publish-nightly:
     if: ${{ github.repository == 'OhMyMeme/OhMyMeme' }}

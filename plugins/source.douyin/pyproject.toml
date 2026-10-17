@@ -14,6 +14,9 @@ license-files = ["LICENSE"]
 [project.scripts]
 ohmymeme-douyin-download = "ohmymeme_plugin_douyin.cli:main"
 
+[project.optional-dependencies]
+qa = ["pytest>=8"]
+
 [project.entry-points."ohmymeme.plugins.v2"]
 "source.douyin" = "ohmymeme_plugin_douyin:create_plugin"
 

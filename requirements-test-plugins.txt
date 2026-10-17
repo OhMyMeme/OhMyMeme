@@ -1,9 +1,0 @@
-# 仅供源码单元测试直接导入；不写入用户插件目录，不替代隔离安装测试。
--e ./plugins/source.qqnt
--e ./plugins/source.douyin
--e ./plugins/source.wechat
--e ./plugins/sync.ftp
--e ./plugins/sync.s3
--e ./plugins/sync.r2
--e ./plugins/sync.webdav
--e ./plugins/transport.lan

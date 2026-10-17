@@ -12,15 +12,11 @@ from wsgiref.util import setup_testing_defaults
 import bottle
 import pytest
 from PIL import Image
-from plugin_fixtures import install_official
 
 from ohmymeme.app.container import Container
 from ohmymeme.core import assets
 from ohmymeme.core.domain import TaskKind
 from ohmymeme.core.imports import ImportBytes
-from ohmymeme.core.plugins.runtime import seeding
-from ohmymeme.core.plugins.runtime.manager import WorkerHandle
-from ohmymeme.core.plugins.runtime.worker import PluginWorker
 from ohmymeme.presentation.desktop.bottle_app import create_bottle_app
 
 # 该文件由 3404f84d 清扫提交带入，来自未落库的平行工作流：所引用的 Container/Settings/
@@ -78,44 +74,6 @@ def request(app, owner, path, body, content_type="application/json"):
     return observed["status"], json.loads(raw)
 
 
-def test_actual_plugin_install_route_finishes_and_clears_cache(container):
-    owner = container.create_webui()
-    owner._runtime_import_workers = {"community.review": object()}
-    app = create_bottle_app(owner, bottle, SimpleNamespace())
-    stream = io.BytesIO()
-    with zipfile.ZipFile(stream, "w") as archive:
-        archive.writestr(
-            "plugin.json",
-            json.dumps(
-                {
-                    "id": "community.review",
-                    "version": "1.0",
-                    "entry": "review_plugin:create_plugin",
-                }
-            ),
-        )
-        archive.writestr("review_plugin.py", "def create_plugin():\n    return None\n")
-    status, result = request(
-        app,
-        owner,
-        "/api/plugins/install",
-        stream.getvalue(),
-        "application/octet-stream",
-    )
-    assert status == "200 OK"
-    assert result == {"ok": True, "plugin": "community.review", "version": "1.0"}
-    assert owner._runtime_import_workers == {}
-    assert (
-        seeding.resolve_plugin(container.config.data_dir, "community.review")["version"]
-        == "1.0"
-    )
-    assert not list(container.config.data_dir.glob("*.zip"))
-    status, result = request(
-        app, owner, "/api/plugins/uninstall", b'{"id":"community.review"}'
-    )
-    assert status == "200 OK" and result["ok"]
-
-
 def test_frozen_composition_uses_packaged_assets(tmp_path, monkeypatch):
     bundle = tmp_path / "bundle"
     (bundle / "ohmymeme" / "webui").mkdir(parents=True)
@@ -130,8 +88,8 @@ def test_frozen_composition_uses_packaged_assets(tmp_path, monkeypatch):
         assert instance.resource_locator.frozen_layout
         assert instance.resource_locator.webui_dir.joinpath("vue.html").is_file()
         assert (
-            instance.resource_locator.offsets_path
-            == bundle / "ohmymeme" / "config" / "offsets.json"
+            instance.resource_locator.worker_runtime_dir
+            == bundle / "ohmymeme" / "worker-runtime"
         )
     finally:
         instance.close()
@@ -218,65 +176,6 @@ def test_reordering_page_two_preserves_page_one_slots(container):
     assert [row["id"] for row in container.db.search(limit=205)] == ids[:200] + list(
         reversed(ids[200:])
     )
-
-
-def test_lan_confirmation_finishes_the_owned_server(container):
-    entry = {"done": threading.Event(), "approved": False}
-    container.lan._pending_confirms["fixture"] = entry
-    assert container.create_webui()._api.lan_confirm_device(True, "fixture")["ok"]
-    assert entry["done"].is_set() and entry["approved"]
-
-
-def test_closing_settings_keeps_lan_running(container, monkeypatch):
-    owner = container.create_webui()
-    calls = []
-    monkeypatch.setattr(container.lan, "stop", lambda: calls.append("stop"))
-    owner.close_settings()
-    assert calls == []
-
-
-def test_seeded_official_factory_is_loaded_from_active_version(container, monkeypatch):
-    install_official(container.config.data_dir, "source.qqnt")
-    spec = seeding.resolve_plugin(container.config.data_dir, "source.qqnt")
-    worker = PluginWorker("source.qqnt", "fixture")
-    with monkeypatch.context() as scoped:
-        scoped.setitem(
-            sys.modules, "ohmymeme_plugin_qqnt", sys.modules.get("ohmymeme_plugin_qqnt")
-        )
-        worker._load_plugin(spec)
-        assert Path(sys.modules["ohmymeme_plugin_qqnt"].__file__).is_relative_to(
-            Path(spec["package_dir"])
-        )
-
-
-@pytest.mark.parametrize("version", [True, 999])
-def test_worker_rejects_incompatible_api_version(tmp_path, version):
-    (tmp_path / "review_version.py").write_text(
-        f'class Provider:\n    provider_id="community.review"\n    api_version={version!r}\ndef create_plugin():\n    return Provider()\n',
-        encoding="utf-8",
-    )
-    worker = PluginWorker("community.review", "fixture")
-    with pytest.raises(RuntimeError, match="identity"):
-        worker._load_plugin(
-            {
-                "id": "community.review",
-                "entry": "review_version:create_plugin",
-                "package_dir": str(tmp_path),
-            }
-        )
-
-
-def test_heartbeat_does_not_reset_business_idle_time(container):
-    worker = WorkerHandle("fixture", {}, "fixture")
-    worker.last_activity = 0
-    worker.channel = SimpleNamespace(call=lambda *args, **kwargs: {"pong": True})
-    with patch(
-        "ohmymeme.core.plugins.runtime.manager.time.monotonic", return_value=1000
-    ):
-        container.plugin_runtime._ping_worker(worker)
-    assert worker.last_activity == 0
-    worker.sessions.add("lan")
-    assert container.plugin_runtime._worker_busy(worker)
 
 
 def test_webp_animation_properties_are_injected_at_composition_root(container):
@@ -373,29 +272,6 @@ def test_multiple_uploads_reach_the_host_import_service(container):
     status, result = request(app, owner, "/api/upload/", body)
     assert status == "200 OK" and result == {"ok": True, "imported": 2, "rejected": 0}
     assert container.db.count() == 2
-
-
-def test_capacity_evicts_only_a_worker_without_operations_or_sessions(
-    container, monkeypatch
-):
-    from ohmymeme.core.plugins.runtime.manager import MAX_WORKERS
-
-    runtime = container.plugin_runtime
-    workers = [WorkerHandle(str(i), {}, "fixture") for i in range(MAX_WORKERS)]
-    for worker in workers[1:]:
-        worker.sessions.add("active")
-    runtime._workers = {worker.plugin_id: worker for worker in workers}
-    stopped = []
-
-    def stop(worker, reason, intentional):
-        stopped.append(worker.plugin_id)
-        runtime._workers.pop(worker.plugin_id)
-
-    with monkeypatch.context() as scoped:
-        scoped.setattr(runtime, "_stop_worker", stop)
-        runtime._check_capacity()
-    assert stopped == ["0"]
-    runtime._workers.clear()
 
 
 def test_interrupted_delete_is_recovered_before_media_is_exposed(container):

@@ -1,6 +1,5 @@
 import ast
 import logging
-import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -14,24 +13,8 @@ from ohmymeme.presentation.desktop.api import (
     settings_facade,
     shared,
 )
-from ohmymeme.services.lan.server import LanServer
 
 API_ROOT = Path(legacy.__file__).parent
-
-
-def test_confirmation_acknowledges_only_current_pending_request():
-    # 接受一次后不能被晚到确认覆盖；Bridge 也明确返回过期失败。
-    server = LanServer()
-    entry = {"approved": False, "done": threading.Event()}
-    server._pending_confirms["one"] = entry
-    owner = SimpleNamespace(_container=SimpleNamespace(lan=server))
-    api = legacy._LegacyJsApi.__new__(legacy._LegacyJsApi)
-    api._webui = owner
-    assert api.lan_confirm_device(True, "one") == {"ok": True}
-    assert api.lan_confirm_device(False, "one") == {"ok": False}
-    assert api.lan_confirm_device(True, "expired") == {"ok": False}
-    assert api.lan_confirm_device(True, "") == {"ok": False}
-    assert entry["approved"] is True
 
 
 def _owner():

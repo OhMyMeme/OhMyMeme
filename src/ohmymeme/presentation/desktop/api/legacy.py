@@ -9,7 +9,6 @@ from ohmymeme.app.remote_mutation_coordinator import (
     RemoteMutationConflictError,
 )
 from ohmymeme.core.adapters.fetch_policy import FetchError, validate_image_bytes
-from ohmymeme.integrations.imports import adb_qq, qqnt
 from ohmymeme.integrations.platform.clipboard import (
     convert_image_mode_1,
     convert_image_mode_2,
@@ -427,8 +426,7 @@ class _LegacyJsApi:
     def run_auto_sync(self) -> dict:
         """按配置拉取远端索引和表情"""
         result = {"fetched": False, "synced": False, "error": ""}
-        sync_type = self._cfg.get("sync_type", "")
-        if not sync_type:
+        if not self._cfg.get("sync_connection"):
             return result
         try:
             if self._cfg.get("sync_auto_fetch_index", False):
@@ -573,14 +571,6 @@ class _LegacyJsApi:
         # 打开设置窗口。
         return self._webui.open_settings()
 
-    def lan_confirm_device(self, approved: bool, confirm_id: str = "") -> dict:
-        # 将确认提交到实际持有连接的容器服务。
-        from ohmymeme.services import lan
-
-        service = getattr(getattr(self._webui, "_container", None), "lan", lan)
-        accepted = service.confirm_device(bool(approved), confirm_id)
-        return {"ok": accepted is True}
-
     def get_settings(self) -> dict:
         # 读取设置服务快照。
         return self._settings.get_settings()
@@ -641,58 +631,9 @@ class _LegacySettingsApi:
         self._settings = settings
         self._sync = getattr(getattr(webui, "_container", None), "sync", sync_module)
 
-    def _lan_service(self):
-        # 优先使用容器所属 LAN 服务。
-        from ohmymeme.services import lan
-
-        return getattr(getattr(self._webui, "_container", None), "lan", lan)
-
     def check_connectivity(self) -> dict:
         # 返回共享网络探测结果。
         return _check_connectivity()
-
-    def lan_start(self, port: int = None, secret: str = None) -> dict:
-        # 按显式参数或插件配置启动 LAN。
-        getter = getattr(self._cfg, "get_plugin_value", None)
-        p, s = port, secret
-        if p is None:
-            p = (
-                getter("transport.lan", "port", "lan_port", default=17852)
-                if callable(getter)
-                else self._cfg.get("lan_port", 17852)
-            )
-        if s is None:
-            s = (
-                getter("transport.lan", "secret", "lan_secret", default="", secret=True)
-                if callable(getter)
-                else self._cfg.get("lan_secret", "")
-            )
-        service = self._lan_service()
-        ok = service.start(p, s)
-        return {"ok": ok, "status": service.get_status()}
-
-    def lan_stop(self) -> dict:
-        # 停止 LAN 并返回最终状态。
-        service = self._lan_service()
-        service.stop()
-        return {"ok": True, "status": service.get_status()}
-
-    def lan_get_status(self) -> dict:
-        # 读取本实例 LAN 状态。
-        return self._lan_service().get_status()
-
-    def lan_get_ip(self) -> str:
-        # 读取本实例 LAN 地址。
-        return self._lan_service().get_lan_ip()
-
-    def lan_set_allow_secret_config(self, enabled: bool) -> dict:
-        # 变更当前运行期密钥传输开关。
-        service = self._lan_service()
-        service.set_allow_secret_config(bool(enabled))
-        return {
-            "ok": True,
-            "allow_secret_config": service.get_status()["allow_secret_config"],
-        }
 
     def get_settings(self) -> dict:
         # 唯一设置真源为已注入的 SettingsService。
@@ -752,49 +693,6 @@ class _LegacySettingsApi:
         except Exception:
             return False
 
-    def start_qq_import(self) -> dict:
-        # 启动宿主 ADB 导出流程。
-        adb_qq.start_qq_import()
-        return {"ok": True}
-
-    def get_qq_import_progress(self) -> dict:
-        # 读取 ADB 导出进度。
-        return adb_qq.get_qq_progress()
-
-    def save_qq_zip(self) -> dict:
-        """另存为已导出的 QQ ZIP"""
-        st = adb_qq.get_qq_progress()
-        if st["status"] != "done" or not st["zip_path"]:
-            return {"ok": False, "error": "no zip ready"}
-        result = _webview_adapter(self._webui).file_dialog(
-            "settings", "save", file_types=("ZIP 文件 (*.zip)",)
-        )
-        if result is None:
-            return {"ok": False, "error": "dialog failed"}
-        if not result:
-            return {"ok": False, "error": "cancelled"}
-        import shutil
-
-        dst = result[0] if isinstance(result, (tuple, list)) else result
-        if not dst.lower().endswith(".zip"):
-            dst += ".zip"
-        src = st["zip_path"]
-        shutil.copy2(src, dst)
-        try:
-            os.unlink(src)
-        except OSError:
-            pass
-        adb_qq.reset_qq_import()
-        return {"ok": True, "path": dst}
-
-    def open_adb_folder(self) -> bool:
-        # 打开 ADB 工具目录，失败保留布尔哨兵。
-        try:
-            adb_qq.open_adb_folder()
-            return True
-        except Exception:
-            return False
-
     def export_logs(self) -> dict:
         """导出本次运行的唯一内存日志缓冲"""
         result = _webview_adapter(self._webui).file_dialog(
@@ -820,193 +718,6 @@ class _LegacySettingsApi:
         except OSError as e:
             return {"ok": False, "error": str(e)}
         return {"ok": True, "path": dst, "count": len(lines)}
-
-    def open_adb_help(self) -> bool:
-        # 打开 ADB 使用帮助。
-        try:
-            adb_qq.open_adb_help()
-            return True
-        except Exception:
-            return False
-
-    def cancel_qq_import(self):
-        # 取消宿主 ADB 导出。
-        adb_qq.cancel_qq_import()
-
-    def pick_tg_tdata(self) -> dict:
-        """选择 Telegram tdata，经 worker 校验后持久化"""
-        result = _webview_adapter(self._webui).file_dialog("settings", "folder")
-        if result is None:
-            return {"ok": False, "error": "无法打开目录选择对话框"}
-        if not result:
-            return {"ok": False, "cancelled": True}
-        path = result[0] if isinstance(result, (tuple, list)) else result
-        from ..import_workers import get_import_worker
-
-        probe = get_import_worker(self, "source.telegram").query(
-            "inspect", {"tdata_path": path}
-        )
-        if not isinstance(probe, dict) or probe.get("valid") is not True:
-            return {
-                "ok": False,
-                "error": "所选目录不是有效的 tdata 目录（未找到 key_datas）",
-            }
-        self._cfg.set("tg_tdata_path", path)
-        self._cfg.save()
-        return {"ok": True, "path": path}
-
-    def start_tg_import(self, tdata_path=None, passcode="", convert_webm=True) -> dict:
-        """启动 Telegram 缓存导入"""
-        if not tdata_path:
-            tdata_path = self._cfg.get("tg_tdata_path", "") or None
-        from ..import_workers import get_import_worker
-
-        started = get_import_worker(self, "source.telegram").start(
-            {"tdata_path": tdata_path, "convert_webm": convert_webm},
-            {"passcode": passcode},
-        )
-        if not started:
-            return {"ok": False, "error": "已有导入任务正在进行"}
-        return {"ok": True}
-
-    def get_tg_import_progress(self) -> dict:
-        # 经 worker 读取 Telegram 导入进度。
-        from ..import_workers import get_import_worker
-
-        return get_import_worker(self, "source.telegram").get_progress()
-
-    def cancel_tg_import(self):
-        # 经 worker 取消 Telegram 导入。
-        from ..import_workers import get_import_worker
-
-        get_import_worker(self, "source.telegram").cancel()
-
-    def start_douyin_import(self, cookie: str) -> dict:
-        """启动抖音表情包导入"""
-        try:
-            from ..import_workers import get_import_worker
-
-            worker = get_import_worker(self, "source.douyin")
-        except ImportError as e:
-            return {"ok": False, "error": f"缺少依赖: {e}"}
-        started = worker.start({}, {"cookie": cookie})
-        if not started:
-            return {"ok": False, "error": "已有导入任务正在进行"}
-        return {"ok": True}
-
-    def get_douyin_import_progress(self) -> dict:
-        # 经 worker 读取抖音导入进度。
-        from ..import_workers import get_import_worker
-
-        return get_import_worker(self, "source.douyin").get_progress()
-
-    def cancel_douyin_import(self):
-        # 经 worker 取消抖音导入。
-        from ..import_workers import get_import_worker
-
-        get_import_worker(self, "source.douyin").cancel()
-
-    def pick_wechat_root(self):
-        """选择微信文件根目录"""
-        result = _webview_adapter(self._webui).file_dialog("settings", "folder")
-        if result is None:
-            return {"ok": False, "error": "无法打开目录选择对话框"}
-        if not result:
-            return {"ok": False, "cancelled": True}
-        path = result[0] if isinstance(result, (tuple, list)) else result
-        if not os.path.isdir(path):
-            return {"ok": False, "error": "所选目录不存在"}
-        return {"ok": True, "path": path}
-
-    def inspect_wechat_environment(self, user_root=None):
-        """经 worker 检测微信环境"""
-        from ..import_workers import get_import_worker
-
-        return get_import_worker(self, "source.wechat").query(
-            "inspect", {"user_root": user_root}
-        )
-
-    def list_wechat_stickers(self, user_root, account_path=None):
-        """列出可导入的微信表情"""
-        from ..import_workers import get_import_worker
-
-        return get_import_worker(self, "source.wechat").list_wechat(
-            user_root, account_path
-        )
-
-    def start_wechat_import(self, user_root=None, download=True, account_path=None):
-        """启动微信表情导入"""
-        from ..import_workers import get_import_worker
-
-        started = get_import_worker(self, "source.wechat").start(
-            {"user_root": user_root, "download": download, "account_path": account_path}
-        )
-        if not started:
-            return {"ok": False, "error": "已有导入任务正在进行"}
-        return {"ok": True}
-
-    def get_wechat_import_progress(self):
-        """读取微信导入进度"""
-        from ..import_workers import get_import_worker
-
-        return get_import_worker(self, "source.wechat").get_progress()
-
-    def cancel_wechat_import(self):
-        """取消微信导入"""
-        from ..import_workers import get_import_worker
-
-        get_import_worker(self, "source.wechat").cancel()
-
-    def qqnt_check_env(self) -> dict:
-        """经 worker 检查 QQNT 环境"""
-        from ..import_workers import get_import_worker
-
-        worker = get_import_worker(self, "source.qqnt")
-        return worker.query(
-            "inspect",
-            {
-                "ini_path": self._cfg.get("qqnt_ini_path") or qqnt.DEFAULT_INI_PATH,
-                "userdata_save_path": self._cfg.get("qqnt_userdata_path") or None,
-            },
-            nickname_lookup=qqnt.get_user_nickname,
-        )
-
-    def qqnt_pick_ini(self) -> dict:
-        """选择 QQNT 配置并返回环境状态"""
-        result = _webview_adapter(self._webui).file_dialog(
-            "settings", "open", file_types=("INI Files (*.ini);;All Files (*)",)
-        )
-        if result is None:
-            return {"ok": False}
-        if not result:
-            return {"ok": False, "cancelled": True}
-        path = result[0] if isinstance(result, (tuple, list)) else result
-        self._cfg.set("qqnt_ini_path", path)
-        self._cfg.set("qqnt_userdata_path", "")
-        self._cfg.save()
-        return self.qqnt_check_env()
-
-    def qqnt_pick_userdata(self) -> dict:
-        """选择 QQNT 用户数据目录并返回环境状态"""
-        result = _webview_adapter(self._webui).file_dialog("settings", "folder")
-        if result is None:
-            return {"ok": False}
-        if not result:
-            return {"ok": False, "cancelled": True}
-        path = result[0] if isinstance(result, (tuple, list)) else result
-        self._cfg.set("qqnt_userdata_path", path)
-        self._cfg.save()
-        return self.qqnt_check_env()
-
-    def qqnt_pick_base(self) -> dict:
-        """选择导出基础目录"""
-        result = _webview_adapter(self._webui).file_dialog("settings", "folder")
-        if result is None:
-            return {"ok": False}
-        if not result:
-            return {"ok": False, "cancelled": True}
-        path = result[0] if isinstance(result, (tuple, list)) else result
-        return {"ok": True, "base": path}
 
     def get_storage_info(self):
         """返回存储目录及文件统计"""
@@ -1149,69 +860,6 @@ class _LegacySettingsApi:
             fc.clear()
         _webview_adapter(self._webui).evaluate_main("refreshMemes();")
         return {"ok": True, "cache_dir": str(new), "moved": moved, "failed": []}
-
-    def qqnt_default_dir(self, base: str, qq_number: str) -> dict:
-        """经 worker 生成默认输出目录"""
-        try:
-            from ..import_workers import get_import_worker
-
-            probe = get_import_worker(self, "source.qqnt").query(
-                "inspect",
-                {"mode": "default_output", "base": base, "qq_number": qq_number},
-                nickname_lookup=qqnt.get_user_nickname,
-            )
-            d = probe["output_dir"]
-        except Exception:
-            return {"ok": False}
-        return {"ok": True, "dir": d}
-
-    def qqnt_start(
-        self,
-        qq_number: str,
-        output_dir: str,
-        image_only: bool = False,
-        overwrite: bool = False,
-    ) -> dict:
-        # 经 runtime 启动 QQNT 导入或外部导出。
-        from ..import_workers import get_import_worker
-
-        try:
-            worker = get_import_worker(self, "source.qqnt")
-            ok = worker.start_qqnt(
-                qq_number, output_dir, image_only, overwrite, self._cfg
-            )
-            return {"ok": ok}
-        except Exception:
-            return {"ok": False}
-
-    def qqnt_get_progress(self) -> dict:
-        # 经 worker 读取 QQNT 进度。
-        from ..import_workers import get_import_worker
-
-        return get_import_worker(self, "source.qqnt").get_progress()
-
-    def qqnt_cancel(self):
-        # 经 worker 取消 QQNT 操作。
-        from ..import_workers import get_import_worker
-
-        get_import_worker(self, "source.qqnt").cancel()
-
-    def qqnt_open_dir(self, path: str) -> bool:
-        # 使用系统文件管理器打开输出目录。
-        try:
-            if platform.system() == "Windows":
-                os.startfile(path)
-            elif platform.system() == "Darwin":
-                import subprocess
-
-                subprocess.Popen(["open", path])
-            else:
-                import subprocess
-
-                subprocess.Popen(["xdg-open", path])
-            return True
-        except Exception:
-            return False
 
     def import_memes(self) -> dict:
         # 在设置窗口选择文件并提交宿主导入服务。

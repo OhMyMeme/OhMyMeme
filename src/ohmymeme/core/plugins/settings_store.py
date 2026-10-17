@@ -204,18 +204,67 @@ class PluginSettingsStore:
             return self._transform(validated, schema, "mask")
 
     # 原始字节和未知字段均完整保留，重复捕获只能是同一份内容。
-    def capture_initial_legacy(self, source_path):
+    def capture_initial_legacy(self, source_path, base_keys=()):
         # 首次启用迁移时备份原文件，后续基础设置保存不能覆盖旧档。
         with _config_lock(self._legacy):
             if self._legacy.exists():
+                # 字段归属按当前宿主 schema 更新，归档原始字节始终不变。
+                keys = list(base_keys)
+                if any(not isinstance(key, str) for key in keys):
+                    raise ValueError("Invalid legacy base keys")
+                metadata = {"base_keys": sorted(set(keys))}
+                previous = (
+                    json.loads(self._legacy_meta.read_bytes())
+                    if self._legacy_meta.exists()
+                    else None
+                )
+                if previous is not None and (
+                    not isinstance(previous, dict)
+                    or set(previous) != {"base_keys"}
+                    or not isinstance(previous["base_keys"], list)
+                ):
+                    raise ValueError("Invalid legacy archive metadata")
+                if previous != metadata:
+                    _atomic_write(self._legacy_meta, _json_bytes(metadata))
                 return self._legacy
             if not Path(source_path).is_file():
                 return None
-            return self._capture_legacy(source_path, [])
+            return self._capture_legacy(source_path, base_keys)
 
     # 查询旧档存在性不读取或执行插件的迁移规则。
     def has_legacy(self):
         return self._legacy.is_file()
+
+    # 宿主只按声明读取单个旧值，不向插件暴露整份旧配置。
+    def legacy_value(self, key):
+        if not isinstance(key, str) or not key:
+            raise ValueError("Invalid legacy key")
+        with _config_lock(self._legacy):
+            if not self._legacy.exists():
+                return None
+            value = json.loads(self._legacy.read_bytes())
+            if not isinstance(value, dict):
+                raise ValueError("Invalid legacy archive")
+            metadata = json.loads(self._legacy_meta.read_bytes())
+            if key in metadata["base_keys"]:
+                raise ValueError("Legacy base key is not available to plugins")
+            return copy.deepcopy(value.get(key))
+
+    # 通用迁移账本使用户清空新设置后不会再次自动套用旧选择。
+    def migration_complete(self, name, mark=False):
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9.-]*", name):
+            raise ValueError("Invalid migration identity")
+        path = self._legacy.parent / "migrations.json"
+        with _config_lock(path):
+            state = json.loads(path.read_bytes()) if path.exists() else {}
+            if not isinstance(state, dict) or any(
+                type(value) is not bool for value in state.values()
+            ):
+                raise ValueError("Invalid migration ledger")
+            if mark and not state.get(name):
+                state[name] = True
+                _atomic_write(path, _json_bytes(state))
+            return state.get(name, False)
 
     # 原始字节和未知字段均完整保留，重复捕获只能是同一份内容。
     def capture_legacy(self, source_path, base_keys):

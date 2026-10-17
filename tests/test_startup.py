@@ -358,7 +358,6 @@ def _start_fake_webui(monkeypatch, tmp_path, silent_start):
     ui = Container(tmp_path / "app").create_webui(silent_start=silent_start)
     ui._cfg = _FakeConfig(True)
     monkeypatch.setattr(ui, "_setup_bottle", lambda: None)
-    monkeypatch.setattr(ui, "_init_lan", lambda: None)
     assert ui.start()
     return ui, created
 
@@ -543,11 +542,6 @@ def test_webui_html_exists():
         assert label in shell
     import_group = settings_vue / "features" / "import"
     for wizard in (
-        "QqWizard.vue",
-        "QqntWizard.vue",
-        "TelegramWizard.vue",
-        "DouyinWizard.vue",
-        "WechatWizard.vue",
     ):
         assert (import_group / wizard).exists()
     assert (settings_vue / "features" / "network" / "NetworkGroup.vue").exists()
@@ -581,7 +575,6 @@ def test_vue_main_window_feature_layout_static_contract():
     assert 'id="app-mount"' in vue_html
     assert 'src="/dist/ohmymeme.js"' in vue_html
     assert "window.focusSearch" in entry
-    assert "window.showLanDeviceConfirm" in entry
     assert 'v-for="c in visibleCollections"' in main_window
     assert "c.id !== -4 || (c.count || 0) > 0" in main_window
     assert "<MainWindow />" in app_shell

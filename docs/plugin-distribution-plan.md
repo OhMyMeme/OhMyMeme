@@ -1,18 +1,19 @@
 # OhMyMeme 官方插件按需分发与导入方案
 
-原方案日期：2026-10-13；当前事实校正：2026-10-17。
+原方案日期：2026-10-13；当前说明校正：2026-10-18。
 
-状态：历史分发方案与实施记录。安装事务、去种子、GitHub/本地 ZIP 入口和 ZIP 生成已有实现，**不表示第 9 节全部验收通过**。当前 `build.yml` 仅将 ZIP 上传 Actions artifact，没有正式 Release 附件发布步骤；`nightly.yml` 才上传 nightly prerelease 附件。真实 Frozen/GitHub/设备 LAN、现行许可证范围与证据仍需主会话跟踪。
+状态：历史 SDK1 分发方案与当时记录，**不表示第 9 节已验收，也不是当前 SDK2 ZIP 格式**。当前以 [严格记录](plugin-neutral-host-implementation.md)、[SDK](../packages/plugin-sdk/README.md) 与 [README](../README.md) 为准；下文固定数量、canonical 入口相等、只复制源码包即运行等条件不得继续当作新 runtime 白名单或依赖交付证明。
 
-本规划承接 [完整插件平台规划](plugin-platform-plan.md) 与 [子进程插件体系落地计划](plugin-runtime-plan.md)：只调整官方插件的分发与加载时机，不改变插件平台目标、worker 运行时、九个 canonical 身份/入口 ABI 与宿主编排边界。
+原规划承接 [完整插件平台规划](plugin-platform-plan.md) 与 [旧子进程计划](plugin-runtime-plan.md)；旧兼容决定已被严格目标覆盖。保留下面历史步骤/当时结果，不将其复写为 R0–R8 的完成状态。
 
 ## 当前实现与历史目标的区别
 
 - 下文第 1～11 节保留原决策和验收目标，不因勾上“已实施”就证明实际发布。第 12 节是 2026-10-13 当时记录，不替代本轮执行记录；现行行为以源码及 [README](../README.md) 为准。
-- `PluginCatalog` 无副作用查询输出 `configured_enabled/effective_enabled/pending_restart/can_use/reason/missing_modules`；`can_use` 不是 running。两窗 `shared/plugin-state.ts` 已按该资格门控导入、LAN、同步选项和主窗口远端/auto_sync，初始/请求失败不放行、有重试，管理页仍显示可安装项；启停保存后重启生效。
-- 独立包不等于独立依赖环境：宿主仍显式供应 boto3/botocore、cryptography、curl_cffi 等共享基础依赖，插件 `runtime_modules` 用于资格检查；构建继续排除 `gmssl`，抖音在冻结版缺依赖，不承诺导入可用。R2 已移除跨包 import S3 的依赖，未引入运行期 pip 安装。
-- `fixtures/plugin-parity/frozen-staging` 与 `docs/plugin-license-matrix.json` 的旧 frozen 记录属于历史证据；Todo14 生成链所需 `.omo` 输入当前不可用，需恢复可审计输入、按“宿主共享基础依赖 + 独立插件 ZIP”重界定范围并再生成。所有许可证/NOTICE/署名材料与原脚本保留，本轮未运行生成或校验。
-- 生产宿主的 manifest 显式依赖、单份 core 格式、同步实例进度、pull 元数据事务/journal v2，以及共享 assets/watcher 切根与空目录迁移，是本轮工作树中的实现，不改变现行 DB 身份、manifest v4 或 LAN v1，也不构成上述真实发布验收。
+- SDK2 安装与状态消费活动包完整 `plugin.json`，`config/plugin-manifest.json` 只作官方发行索引、共享更新中，不构成宿主终态白名单。PackageStore 不以九项或宿主环境 entry point 发现实现。
+- 平台 ZIP 由 `scripts/plugin_extension_package.py` 从 descriptor/schema/UI 与完整物化 payload 组装；离线 runtime/payload 输入由 `plugin_payload_build.py` 和 SDK 的 `runtime_bundle.py` 验证，运行期不 pip。旧 GitHub 源码包、SDK1 ZIP、editable 或工厂 import 不证明 SDK2 native 依赖已交付。
+- `--worker-runtime` 为宿主可选构建输入，缺省基础图库可用、插件不可用；原生 launcher 未编译，Nuitka 携 runtime 的 onefile/macOS app 拒绝。本轮库存/ZIP 报告 `release_verified: false`，不保证某平台真实运行。
+- R5/R6 宿主共享清理及 R7 CI/构建输入仍进行中，Actions artifact 不等于正式 Release，nightly 附件也不等于稳定发布批准。R8 freeze/install/browser/device 未授权；本次文档没有运行构建或验收。
+- frozen-staging、旧许可证矩阵与缺 `.omo` 原始输入的 Todo14 材料继续保留，现行 sidecar/插件 payload 范围须独立形成完整证据，不能复用旧哈希冒新批准。图库 DB/manifest v4/备份/恢复等公共合同仍保留。
 
 ## 1. 目标与范围
 

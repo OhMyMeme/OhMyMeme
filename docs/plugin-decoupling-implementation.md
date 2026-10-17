@@ -1,5 +1,10 @@
 # 插件解耦与架构改造执行记录
 
+历史 P0–P6 有限解耦记录。下列 checkbox 和当时测试数字保持原样，不是当前严格插件化
+R0–R8 的完成证明。现行授权与阶段以 [宿主零专属记录](plugin-neutral-host-implementation.md)、
+[AGENTS](../AGENTS.md) 和 [SDK2](../packages/plugin-sdk/README.md) 为准；旧固定 UI/Bridge、
+宿主供应专属依赖、宿主保留来源 helper 或 LAN 协议等过渡决定不得阻止当前完整迁出。
+
 ## Steps
 - [x] P0：证据校正与平台、数据演进决策
 - [x] P1：功能接线、资源生命周期和内部传输修复

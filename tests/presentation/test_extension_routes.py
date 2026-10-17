@@ -110,3 +110,36 @@ def test_enable_route_only_updates_configured_intent(routes):
     result = callbacks[("POST", "/api/extensions/<plugin_id>/enabled")]("new.external")
     assert result["ok"]
     host.set_enabled.assert_called_once_with("new.external", False)
+
+
+def test_connection_state_is_read_only_and_migration_is_explicit(routes):
+    # 目录查看不因为一个旧别名而写回用户设置。
+    callbacks, host, _, _ = routes
+    host.config.get = Mock(return_value=None)
+    host.object_stores.return_value = []
+    assert callbacks[("GET", "/api/extensions/connections")]() == {
+        "ok": True,
+        "connections": [],
+        "selected": None,
+    }
+    host.resolve_connection.assert_not_called()
+    assert callbacks[("POST", "/api/extensions/connections/migrate")]()["ok"]
+    host.resolve_connection.assert_called_once_with()
+
+
+@pytest.mark.parametrize("value", [None, False, 0, "not-an-object", []])
+def test_non_object_json_never_reaches_configuration_or_action_writes(routes, value):
+    # 无效 JSON 形状不能触发空 patch、连接迁移或业务动作。
+    callbacks, host, bottle, _ = routes
+    bottle.request.json = value
+    for path, arguments in (
+        ("/api/extensions/<plugin_id>/invoke", ("new.external",)),
+        ("/api/extensions/<plugin_id>/settings", ("new.external",)),
+        ("/api/extensions/connections/migrate", ()),
+    ):
+        assert callbacks[("POST", path)](*arguments)["ok"] is False
+        assert bottle.response.status == 400
+    host.settings.write.assert_not_called()
+    host.resolve_connection.assert_not_called()
+    host.invoke.assert_not_called()
+    host.start_task.assert_not_called()

@@ -122,7 +122,6 @@ def test_lifecycle_closes_resources_once_when_close_is_repeated() -> None:
         LifecycleResources(
             _Hotkey(events),
             _Tray(events),
-            lambda: events.add("lan"),
             _Window(events),
             _Database(events),
             _Config(events),
@@ -134,7 +133,7 @@ def test_lifecycle_closes_resources_once_when_close_is_repeated() -> None:
     lifecycle.close()
 
     # Then: every owned resource is released exactly once in compatibility order
-    assert events.values == ["hotkey", "tray", "lan", "window", "database", "config"]
+    assert events.values == ["hotkey", "tray", "window", "database", "config"]
     assert lifecycle.state is TaskState.CANCELLED
 
 
@@ -147,7 +146,6 @@ def test_lifecycle_reports_close_failure_after_releasing_remaining_resources() -
         LifecycleResources(
             _Hotkey(events, fail=True),
             _Tray(events),
-            lambda: events.add("lan"),
             _Window(events),
             _Database(events),
             _Config(events),
@@ -160,7 +158,7 @@ def test_lifecycle_reports_close_failure_after_releasing_remaining_resources() -
 
     # Then: it cannot report success and later resources still release
     assert len(failure.value.exceptions) == 1
-    assert events.values == ["hotkey", "tray", "lan", "window", "database", "config"]
+    assert events.values == ["hotkey", "tray", "window", "database", "config"]
 
 
 def test_bootstrap_shutdown_races_with_long_running_window_without_duplicate_close(
@@ -174,10 +172,8 @@ def test_bootstrap_shutdown_races_with_long_running_window_without_duplicate_clo
     container = _Container(events, window, _Hotkey(events))
     app = bootstrap.OhMyMemeApp(container)
     monkeypatch.setattr(bootstrap, "_ensure_vue_frontend", lambda: None)
-    monkeypatch.setattr(bootstrap, "cleanup_stale_temp_files", lambda: None)
-    monkeypatch.setattr(bootstrap, "_adb_init", lambda: None)
+    monkeypatch.setattr(bootstrap, "cleanup_stale_temp_files", lambda _cfg: None)
     monkeypatch.setattr(bootstrap.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(bootstrap.lan, "stop", lambda: events.add("lan"))
 
     # When: shutdown overlaps the blocking GUI startup path
     runner = threading.Thread(target=app.run)
@@ -189,7 +185,6 @@ def test_bootstrap_shutdown_races_with_long_running_window_without_duplicate_clo
     # Then: the application exits and each owned resource closes once
     assert not runner.is_alive()
     assert events.values.count("hotkey") == 1
-    assert events.values.count("lan") == 1
     assert events.values.count("window") == 1
     assert events.values.count("database") == 1
     assert events.values.count("config") == 1
@@ -205,17 +200,15 @@ def test_bootstrap_failure_releases_constructed_resources(
     container = _Container(events, _Window(events, fail=True), _Hotkey(events))
     app = bootstrap.OhMyMemeApp(container)
     monkeypatch.setattr(bootstrap, "_ensure_vue_frontend", lambda: None)
-    monkeypatch.setattr(bootstrap, "cleanup_stale_temp_files", lambda: None)
-    monkeypatch.setattr(bootstrap, "_adb_init", lambda: None)
+    monkeypatch.setattr(bootstrap, "cleanup_stale_temp_files", lambda _cfg: None)
     monkeypatch.setattr(bootstrap.platform, "system", lambda: "Linux")
-    monkeypatch.setattr(bootstrap.lan, "stop", lambda: events.add("lan"))
 
     # When: the GUI start action raises
     with pytest.raises(RuntimeError, match="window start failed"):
         app.run()
 
     # Then: the failure path closes every resource without a misleading success
-    assert events.values[-5:] == ["hotkey", "lan", "window", "database", "config"]
+    assert events.values[-4:] == ["hotkey", "window", "database", "config"]
 
 
 def test_early_startup_failure_keeps_failed_state_after_cleanup(
@@ -232,7 +225,6 @@ def test_early_startup_failure_keeps_failed_state_after_cleanup(
         "_ensure_vue_frontend",
         lambda: (_ for _ in ()).throw(RuntimeError("early startup failure")),
     )
-    monkeypatch.setattr(bootstrap.lan, "stop", lambda: events.add("lan"))
 
     # When: the application starts and the dependency raises
     with pytest.raises(RuntimeError, match="early startup failure"):
@@ -240,7 +232,7 @@ def test_early_startup_failure_keeps_failed_state_after_cleanup(
 
     # Then: cleanup completes without changing the terminal failed status
     assert app._lifecycle_service().state is TaskState.FAILED
-    assert events.values == ["lan", "database", "config"]
+    assert events.values == ["database", "config"]
 
 
 def test_lifecycle_rejects_late_failure_transition_after_terminal_close() -> None:
@@ -252,7 +244,6 @@ def test_lifecycle_rejects_late_failure_transition_after_terminal_close() -> Non
         LifecycleResources(
             None,
             None,
-            lambda: events.add("lan"),
             None,
             _Database(events),
             _Config(events),
@@ -265,7 +256,7 @@ def test_lifecycle_rejects_late_failure_transition_after_terminal_close() -> Non
 
     # Then: the terminal cancelled result cannot become failed retroactively
     assert lifecycle.state is TaskState.CANCELLED
-    assert events.values == ["lan", "database", "config"]
+    assert events.values == ["database", "config"]
 
 
 def test_lifecycle_rejects_late_failure_after_successful_close() -> None:
@@ -277,7 +268,6 @@ def test_lifecycle_rejects_late_failure_after_successful_close() -> None:
         LifecycleResources(
             None,
             None,
-            lambda: events.add("lan"),
             None,
             _Database(events),
             _Config(events),
@@ -291,7 +281,7 @@ def test_lifecycle_rejects_late_failure_after_successful_close() -> None:
 
     # Then: completed remains terminal and cleanup remains single-shot
     assert lifecycle.state is TaskState.COMPLETED
-    assert events.values == ["lan", "database", "config"]
+    assert events.values == ["database", "config"]
 
 
 def test_compose_app_cleans_container_when_dependency_initialization_fails() -> None:

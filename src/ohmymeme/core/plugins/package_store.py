@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 
 from ohmymeme_plugin_sdk import load_descriptor
+from ohmymeme_plugin_sdk.validation import validate_json
 
 from ohmymeme.core.config import _config_lock
 
@@ -270,13 +271,20 @@ class PackageStore:
         }
 
     # 复制到同卷唯一暂存目录后发布不可变版本，最后原子切换状态。
-    def commit(self, prepared):
+    def commit(self, prepared, source=None):
         if (
             not isinstance(prepared, PreparedPackage)
             or prepared._data_dir != self.data_dir
         ):
             raise PackageStoreError("invalid_prepared_package")
         descriptor = load_descriptor(prepared.package_dir)
+        if source is not None:
+            if not isinstance(source, dict):
+                raise PackageStoreError("invalid_source_metadata")
+            try:
+                validate_json(source)
+            except (ValueError, TypeError):
+                raise PackageStoreError("invalid_source_metadata") from None
         plugin_id = _plugin_id(descriptor["id"])
         revision = prepared.revision
         if (
@@ -310,6 +318,8 @@ class PackageStore:
             metadata["entry"] = descriptor["runtime"]["entry_point"]["value"]
             metadata["api_version"] = 2
             metadata["origin"] = "installed"
+            if source is not None:
+                metadata["source"] = copy.deepcopy(source)
             record["versions"][revision] = metadata
             record.update(active=revision, origin="installed")
             spec = self._spec(plugin_id, record)

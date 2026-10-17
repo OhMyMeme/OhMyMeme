@@ -1,8 +1,6 @@
 import { createApp, h, ref } from 'vue'
 import App from './App.vue'
 import './style.css'
-import { showLanDeviceConfirm } from '../features/lan/showLanDeviceConfirm'
-import type { JsonObjectModel } from '../shared/generated/bridge'
 
 declare global {
   interface Window {
@@ -10,7 +8,6 @@ declare global {
     refreshMemes: () => void
     refreshTags: () => void
     refreshCollections: () => void
-    showLanDeviceConfirm: (device: JsonObjectModel) => void
   }
 }
 
@@ -19,9 +16,6 @@ window.focusSearch = () => {
   const el = document.getElementById('search')
   if (el) el.focus()
 }
-
-// 供 pywebview evaluate_js 调用（需为 window 全局）
-window.showLanDeviceConfirm = showLanDeviceConfirm
 
 const app = createApp(App)
 app.mount('#app-mount')

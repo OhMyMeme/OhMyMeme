@@ -200,6 +200,18 @@ class ImportResult(BridgeModel):
     error: str | None = None
 
 
+class SyncConnection(BridgeModel):
+    """Opaque object-store service reference."""
+
+    plugin_id: str = Field(min_length=1)
+    service_id: str = Field(min_length=1)
+    arguments: dict[str, JsonValue]
+
+
+class NoSyncConnection(BridgeModel):
+    """Explicitly disabled connection."""
+
+
 class SettingsData(BridgeModel):
     """Complete settings DTO returned to the settings window."""
 
@@ -214,7 +226,7 @@ class SettingsData(BridgeModel):
     cache_dir: str
     sync_auto_fetch_index: bool
     sync_auto_sync: bool
-    sync_type: str
+    sync_connection: SyncConnection | NoSyncConnection | None
     sync_interval_minutes: int
     sync_delete_remote: bool
     sync_remove_local: bool
@@ -224,34 +236,8 @@ class SettingsData(BridgeModel):
     show_upload_done: bool
     show_download_progress: bool
     show_download_done: bool
-    ftp_host: str
-    ftp_port: int
-    ftp_user: str
-    ftp_password: str
-    ftp_path: str
-    s3_endpoint: str
-    s3_region: str
-    s3_bucket: str
-    s3_access_key: str
-    s3_secret_key: str
-    s3_path: str
-    s3_addressing_style: str
-    s3_signature_version: str
-    r2_account_id: str
-    r2_access_key_id: str
-    r2_secret_access_key: str
-    r2_bucket: str
-    r2_path: str
-    webdav_url: str
-    webdav_user: str
-    webdav_password: str
-    webdav_path: str
-    webdav_timeout: int
     copy_resize_mode: int
     copy_resize_max: int
-    lan_port: int
-    lan_secret: str
-    tg_tdata_path: str
     theme: str
     window_x: int
     window_y: int
@@ -278,7 +264,6 @@ class SettingsPatch(BridgeModel):
     cache_dir: str | None = None
     sync_auto_fetch_index: bool | None = None
     sync_auto_sync: bool | None = None
-    sync_type: str | None = None
     sync_interval_minutes: int | None = None
     sync_delete_remote: bool | None = None
     sync_remove_local: bool | None = None
@@ -288,34 +273,8 @@ class SettingsPatch(BridgeModel):
     show_upload_done: bool | None = None
     show_download_progress: bool | None = None
     show_download_done: bool | None = None
-    ftp_host: str | None = None
-    ftp_port: int | None = None
-    ftp_user: str | None = None
-    ftp_password: str | None = None
-    ftp_path: str | None = None
-    s3_endpoint: str | None = None
-    s3_region: str | None = None
-    s3_bucket: str | None = None
-    s3_access_key: str | None = None
-    s3_secret_key: str | None = None
-    s3_path: str | None = None
-    s3_addressing_style: str | None = None
-    s3_signature_version: str | None = None
-    r2_account_id: str | None = None
-    r2_access_key_id: str | None = None
-    r2_secret_access_key: str | None = None
-    r2_bucket: str | None = None
-    r2_path: str | None = None
-    webdav_url: str | None = None
-    webdav_user: str | None = None
-    webdav_password: str | None = None
-    webdav_path: str | None = None
-    webdav_timeout: int | None = None
     copy_resize_mode: int | None = None
     copy_resize_max: int | None = None
-    lan_port: int | None = None
-    lan_secret: str | None = None
-    tg_tdata_path: str | None = None
     theme: str | None = None
     window_x: int | None = None
     window_y: int | None = None
@@ -515,11 +474,9 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "import_memes",
         "start_window_drag",
         "start_native_drag",
-        "open_adb_folder",
-        "open_adb_help",
     }
     main_strings = {"sync_test"}
-    settings_strings = {"lan_get_ip", "get_current_version", "sync_test"}
+    settings_strings = {"get_current_version", "sync_test"}
     specs: dict[str, MethodSpec] = {}
     integer = TypeAdapter(int)
     string = TypeAdapter(str)
@@ -527,7 +484,6 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
     integer_list = TypeAdapter(list[int])
     string_list_or_none = TypeAdapter(list[str] | None)
     integer_or_none = TypeAdapter(int | None)
-    string_or_none = TypeAdapter(str | None)
     boolean_or_none = TypeAdapter(bool | None)
     settings_patch = TypeAdapter(SettingsPatch)
     empty: tuple[TypeAdapter[JsonValue], ...] = ()
@@ -606,10 +562,6 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "download_update": (string,),
         "download_original_image": (string,),
         "import_folder": (boolean,),
-        "lan_confirm_device": (
-            boolean,
-            string,
-        ),
         "save_settings": (settings_patch,),
         "move_window": (
             integer,
@@ -620,24 +572,10 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
             integer,
             integer,
         ),
-        "lan_start": (integer_or_none, string_or_none),
-        "lan_set_allow_secret_config": (boolean,),
-        "start_tg_import": (string_or_none, string, boolean),
-        "start_douyin_import": (string,),
-        "pick_wechat_root": (),
-        "inspect_wechat_environment": (string_or_none,),
-        "list_wechat_stickers": (string, string_or_none),
-        "start_wechat_import": (string_or_none, boolean, string_or_none),
         "apply_storage_dir": (
             string,
             boolean,
         ),
-        "qqnt_default_dir": (
-            string,
-            string,
-        ),
-        "qqnt_start": (string, string, boolean, boolean),
-        "qqnt_open_dir": (string,),
         "sync_push": (boolean_or_none,) if settings_surface else (),
         "sync_pull": (boolean_or_none,) if settings_surface else (),
         "get_remote_orphans": (boolean,),
@@ -669,7 +607,6 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "import_folder",
         "import_from_clipboard",
         "open_settings",
-        "lan_confirm_device",
         "get_settings",
         "reset_settings",
         "hide_window",
@@ -677,40 +614,15 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         specs[name] = _spec(_JSON_VALUE, None, *argument_map.get(name, empty))
     for name in {
         "check_connectivity",
-        "lan_start",
-        "lan_stop",
-        "lan_get_status",
-        "lan_set_allow_secret_config",
         "get_settings",
         "refresh_memes",
         "refresh_tags",
         "refresh_collections",
         "reset_settings",
-        "start_qq_import",
-        "get_qq_import_progress",
-        "save_qq_zip",
         "export_logs",
-        "pick_tg_tdata",
-        "start_tg_import",
-        "get_tg_import_progress",
-        "start_douyin_import",
-        "get_douyin_import_progress",
-        "pick_wechat_root",
-        "inspect_wechat_environment",
-        "list_wechat_stickers",
-        "start_wechat_import",
-        "get_wechat_import_progress",
-        "qqnt_check_env",
-        "qqnt_pick_ini",
-        "qqnt_pick_userdata",
-        "qqnt_pick_base",
         "get_storage_info",
         "pick_storage_dir",
         "apply_storage_dir",
-        "qqnt_default_dir",
-        "qqnt_start",
-        "qqnt_get_progress",
-        "qqnt_open_dir",
         "import_memes",
         "check_update",
         "get_download_progress",
@@ -726,11 +638,6 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         specs[name] = _spec(_JSON_OBJECT, {"ok": False}, *argument_map.get(name, empty))
     for name in {
         "save_settings",
-        "cancel_qq_import",
-        "cancel_tg_import",
-        "cancel_douyin_import",
-        "cancel_wechat_import",
-        "qqnt_cancel",
         "close_settings",
         "move_window",
     }:
@@ -786,9 +693,6 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         _BOOL, False, *argument_map.get("open_settings", empty)
     )
     for name in {
-        "open_adb_folder",
-        "open_adb_help",
-        "qqnt_open_dir",
         "start_download",
         "run_downloaded_installer",
     }:

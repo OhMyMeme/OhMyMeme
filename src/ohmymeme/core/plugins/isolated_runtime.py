@@ -20,6 +20,31 @@ class IsolatedRuntimeError(ValueError):
         self.reason = reason
 
 
+# 平台选择依据 sidecar 的 CPython 版本，不借宿主解释器版本猜 ABI。
+def _target_tags(document):
+    version = str(document.get("python_version", ""))
+    if not re.fullmatch(r"3\.\d+", version) or int(version.split(".")[1]) < 12:
+        raise IsolatedRuntimeError("runtime_invalid", "SDK requires CPython >= 3.12")
+    machine = platform.machine().lower()
+    architecture = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+    if os.name == "nt":
+        target = {
+            "x86_64": "win_amd64",
+            "aarch64": "win_arm64",
+            "x86": "win32",
+            "i386": "win32",
+            "i686": "win32",
+        }.get(architecture)
+        if target is None:
+            raise IsolatedRuntimeError("runtime_platform_unsupported")
+    elif platform.system() == "Darwin":
+        target = "macosx_" + architecture
+    else:
+        target = "linux_" + architecture
+    abi = version.replace(".", "")
+    return (f"cp{abi}-cp{abi}-{target}", "py3-none-any")
+
+
 # 解析封闭根目录内的相对文件路径。
 def _inside(root, value):
     if not isinstance(value, str) or not value or "\\" in value or ":" in value:
@@ -82,7 +107,7 @@ def _windows_launcher(root, document):
     if "launcher" not in document:
         if "launcher_sha256" in document:
             raise IsolatedRuntimeError("launcher_invalid", "launcher path required")
-        if getattr(sys, "frozen", False):
+        if getattr(sys, "frozen", False) or "__compiled__" in globals():
             raise IsolatedRuntimeError("frozen_launcher_required")
         return None
     value = document["launcher"]
@@ -106,8 +131,8 @@ def _windows_launcher(root, document):
 
 # Job 登记完成后才放行启动器，避免先创建 sidecar 再分配 Job 的竞态。
 def _release_launcher(process):
-    if process.pid not in process_tree._JOB_HANDLES:
-        raise IsolatedRuntimeError("launcher_job_required")
+    if not process_tree.has_worker_job(process):
+        raise IsolatedRuntimeError("worker_job_required")
     process.stdin.write(b"OHMYMEME-LAUNCHER-1\n")
     process.stdin.flush()
 
@@ -116,6 +141,12 @@ class IsolatedRuntime:
     # 不搜索系统 Python、当前解释器或开发虚拟环境。
     def __init__(self, runtime_root):
         self.root = Path(runtime_root).resolve()
+
+    # 缺运行时只能明确匹配无原生扩展的平台无关包，不回退宿主 Python ABI。
+    def target_tags(self):
+        if not (self.root / "runtime.json").exists():
+            return ("py3-none-any",)
+        return _target_tags(_json(self.root / "runtime.json", "runtime_missing"))
 
     # 纯文件解析，不启动解释器或导入插件。
     def resolve_descriptor(self, descriptor, package_dir):
@@ -151,25 +182,7 @@ class IsolatedRuntime:
         if any(not _inside(self.root, value).exists() for value in stdlib):
             raise IsolatedRuntimeError("runtime_missing", "stdlib missing")
         package = Path(package_dir).resolve()
-        version = document["python_version"].replace(".", "")
-        machine = platform.machine().lower()
-        architecture = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
-        if os.name == "nt":
-            targets = {
-                "x86_64": "win_amd64",
-                "aarch64": "win_arm64",
-                "x86": "win32",
-                "i386": "win32",
-                "i686": "win32",
-            }
-            if architecture not in targets:
-                raise IsolatedRuntimeError("runtime_platform_unsupported")
-            target = targets[architecture]
-        elif platform.system() == "Darwin":
-            target = "macosx_" + architecture
-        else:
-            target = "linux_" + architecture
-        tags = (f"cp{version}-cp{version}-{target}", "py3-none-any")
+        tags = _target_tags(document)
         rows = descriptor.get("runtime", {}).get("payloads", [])
         selected = next(
             (row for tag in tags for row in rows if row.get("tag") == tag), None
@@ -449,6 +462,8 @@ class Supervisor:
         channel = None
         handle = None
         try:
+            if os.name == "nt" and not process_tree.has_worker_job(process):
+                raise IsolatedRuntimeError("worker_job_required")
             if spec.launcher:
                 _release_launcher(process)
             channel = self._channel_factory(
@@ -562,6 +577,8 @@ class Supervisor:
                     return
                 handle._stopping = True
             try:
+                if os.name == "nt" and not process_tree.has_worker_job(handle.process):
+                    raise IsolatedRuntimeError("worker_job_required")
                 if not force:
                     try:
                         handle.channel.call("runtime.shutdown", {}, timeout=1.0)

@@ -1,0 +1,260 @@
+import builtins
+import importlib.util
+import json
+import sys
+import tomllib
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+# 只加载本次独立脚本，不触发宿主、插件入口或环境创建。
+@pytest.fixture
+def modules():
+    result = []
+    for name in ("plugin_inventory", "plugin_checks"):
+        spec = importlib.util.spec_from_file_location(
+            name, ROOT / "scripts" / (name + ".py")
+        )
+        module = importlib.util.module_from_spec(spec)
+        sys.modules[name] = module
+        spec.loader.exec_module(module)
+        result.append(module)
+    return result
+
+
+# 合成任意命名的 SDK2 包，factory 故意不可导入。
+def plugin(repository, folder="unknown-folder", identity="vendor.unforeseen", qa=True):
+    root = repository / "plugins" / folder
+    root.mkdir(parents=True)
+    document = {
+        "schema_version": 2, "id": identity, "version": "1.2.3",
+        "display_name": "Unknown extension",
+        "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+        "runtime": {
+            "entry_point": {"group": "ohmymeme.plugins.v2", "name": identity,
+                            "value": "never_import_me:create_plugin"},
+            "payloads": [{"tag": "py3-none-any", "root": "payloads/portable"}],
+        },
+        "settings": {"version": 1, "schema": {"type": "object"}},
+        "actions": [],
+    }
+    save(root / "plugin.json", document)
+    (root / "pyproject.toml").write_text(
+        '[project]\nname = "arbitrary-project"\nversion = "1.2.3"\n'
+        '[project.entry-points."ohmymeme.plugins.v2"]\n'
+        + json.dumps(identity) + ' = "never_import_me:create_plugin"\n'
+        + ('[project.optional-dependencies]\nqa = ["pytest>=9"]\n' if qa else ""),
+        encoding="utf-8",
+    )
+    (root / "never_import_me.py").write_text('raise AssertionError("factory imported")')
+    tests = root / "tests"
+    tests.mkdir()
+    (tests / "test_local.py").write_text('raise AssertionError("test executed")')
+    (tests / "test_ui.cjs").write_text('throw new Error("test executed")')
+    return root
+
+
+# 修改 JSON 仅用于单元合成输入，不制造发布产物。
+def save(path, value):
+    path.write_text(json.dumps(value), encoding="utf-8")
+
+
+def test_inventory_unknown_identity_and_no_imports(tmp_path, modules, monkeypatch):
+    reader, _ = modules
+    plugin(tmp_path)
+    real_import = builtins.__import__
+    def guarded(name, *args, **kwargs):
+        assert not name.startswith(("never_import_me", "ohmymeme."))
+        return real_import(name, *args, **kwargs)
+    monkeypatch.setattr(builtins, "__import__", guarded)
+    assert reader.inventory(tmp_path) == {"include": [{
+        "id": "vendor.unforeseen", "path": "plugins/unknown-folder",
+        "project": "arbitrary-project", "api_version": 2,
+        "tests": {"python": "plugins/unknown-folder/tests",
+                  "node": ["plugins/unknown-folder/tests/test_ui.cjs"]},
+    }]}
+
+
+@pytest.mark.parametrize("missing", ["plugin.json", "pyproject.toml"])
+def test_missing_metadata_refused(tmp_path, modules, missing):
+    reader, _ = modules
+    root = plugin(tmp_path)
+    (root / missing).unlink()
+    with pytest.raises(reader.InventoryError, match="plugin_metadata_missing"):
+        reader.inventory(tmp_path)
+
+
+@pytest.mark.parametrize("version", [1, 3, "2"])
+def test_unknown_schema_refused(tmp_path, modules, version):
+    reader, _ = modules
+    root = plugin(tmp_path)
+    document = json.loads((root / "plugin.json").read_text())
+    document["schema_version"] = version
+    save(root / "plugin.json", document)
+    with pytest.raises(reader.InventoryError, match="plugin_metadata_invalid"):
+        reader.inventory(tmp_path)
+
+
+def test_duplicate_identity_not_preferred_by_folder(tmp_path, modules):
+    reader, _ = modules
+    plugin(tmp_path, "first")
+    plugin(tmp_path, "second")
+    with pytest.raises(reader.InventoryError, match="duplicate_plugin_id"):
+        reader.inventory(tmp_path)
+
+
+def test_project_metadata_mismatch_refused(tmp_path, modules):
+    reader, _ = modules
+    root = plugin(tmp_path)
+    path = root / "pyproject.toml"
+    path.write_text(path.read_text().replace('version = "1.2.3"', 'version = "9.0.0"'))
+    with pytest.raises(reader.InventoryError, match="plugin_project_metadata_mismatch"):
+        reader.inventory(tmp_path)
+
+
+def test_empty_inventory_and_cli_json(tmp_path, modules, capsys):
+    reader, _ = modules
+    (tmp_path / "plugins").mkdir()
+    reader.main(["--repository", str(tmp_path)])
+    assert json.loads(capsys.readouterr().out) == {"include": []}
+
+
+@pytest.mark.parametrize("windows", [False, True])
+def test_qa_commands_isolate_paths_with_spaces_and_no_editables(
+    tmp_path, modules, windows
+):
+    _, checks = modules
+    repository = tmp_path / "checkout with spaces"
+    root = plugin(repository)
+    plan = checks.qa_plan(repository, "vendor.unforeseen", windows=windows)
+    commands = plan["commands"]
+    assert commands[0][1:4] == ["-I", "-m", "venv"]
+    python = commands[1][0]
+    assert Path(python).as_posix().endswith(
+        "Scripts/python.exe" if windows else "bin/python"
+    )
+    assert commands[1][-2:] == [
+        str(repository / "packages/plugin-sdk"), str(root) + "[qa]"
+    ]
+    assert "--isolated" in commands[1]
+    assert all("-e" not in command and "requirements-dev.txt" not in command
+               for command in commands)
+    assert commands[2][0] == python
+    assert commands[2][1:4] == ["-I", "-m", "pytest"]
+    assert commands[2][-2] == str(root / "tests")
+    assert commands[3] == ["node", "--test", str(root / "tests/test_ui.cjs")]
+    assert plan["cwd"] == str(root)
+
+
+def test_qa_multiple_plugins_have_separate_processes_and_venvs(
+    tmp_path, modules, monkeypatch
+):
+    _, checks = modules
+    plugin(tmp_path, "first", "vendor.one")
+    plugin(tmp_path, "second", "vendor.two")
+    plans = [
+        checks.qa_plan(tmp_path, identity) for identity in ("vendor.one", "vendor.two")
+    ]
+    assert plans[0]["environment"] != plans[1]["environment"]
+    spawn = Mock()
+    monkeypatch.setattr(checks.subprocess, "run", spawn)
+    monkeypatch.setenv("PYTHONPATH", "host/src;neighbor/src")
+    monkeypatch.setenv("VIRTUAL_ENV", "host-venv")
+    for plan in plans:
+        checks.run_qa(plan)
+    assert spawn.call_count == 8
+    for call in spawn.call_args_list:
+        assert "PYTHONPATH" not in call.kwargs["env"]
+        assert "VIRTUAL_ENV" not in call.kwargs["env"]
+        assert call.kwargs["env"]["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] == "1"
+        assert call.kwargs["check"] is True
+    assert not (tmp_path / ".plugin-qa").exists()
+
+
+def test_missing_package_qa_extra_fails_before_install(tmp_path, modules, monkeypatch):
+    reader, checks = modules
+    plugin(tmp_path, qa=False)
+    spawn = Mock()
+    monkeypatch.setattr(checks.subprocess, "run", spawn)
+    with pytest.raises(reader.InventoryError, match="plugin_qa_metadata_required"):
+        checks.qa_plan(tmp_path, "vendor.unforeseen")
+    spawn.assert_not_called()
+
+
+def test_cli_qa_defaults_to_plan_only(tmp_path, modules, monkeypatch, capsys):
+    _, checks = modules
+    plugin(tmp_path)
+    execute = Mock()
+    monkeypatch.setattr(checks, "run_qa", execute)
+    checks.main(["--repository", str(tmp_path), "qa", "--plugin", "vendor.unforeseen"])
+    execute.assert_not_called()
+    assert json.loads(capsys.readouterr().out)["id"] == "vendor.unforeseen"
+
+
+def test_existing_qa_venv_is_not_reused(tmp_path, modules, monkeypatch):
+    reader, checks = modules
+    plugin(tmp_path)
+    plan = checks.qa_plan(tmp_path, "vendor.unforeseen")
+    Path(plan["environment"]).mkdir(parents=True)
+    spawn = Mock()
+    monkeypatch.setattr(checks.subprocess, "run", spawn)
+    with pytest.raises(reader.InventoryError, match="plugin_qa_environment_exists"):
+        checks.run_qa(plan)
+    spawn.assert_not_called()
+
+
+def test_missing_staging_refuses_before_pack_or_process(tmp_path, modules, monkeypatch):
+    reader, checks = modules
+    plugin(tmp_path)
+    package = Mock()
+    monkeypatch.setattr(checks, "pack", package)
+    with pytest.raises(SystemExit) as error:
+        checks.main(["--repository", str(tmp_path), "pack", "--staging-root", ""])
+    assert error.value.code == 2
+    package.assert_not_called()
+    with pytest.raises(reader.InventoryError, match="payload_build_required"):
+        checks.package_plan(tmp_path, tmp_path)
+
+
+def test_pack_plan_consumes_declared_payloads_not_source_factory(
+    tmp_path, modules, monkeypatch
+):
+    _, checks = modules
+    root = plugin(tmp_path)
+    payload = tmp_path / "staging/vendor.unforeseen/py3-none-any"
+    payload.mkdir(parents=True)
+    save(payload / "inventory.json", {"unit_mock": True})
+    plan = checks.package_plan(tmp_path, tmp_path / "staging")
+    assert plan == [{"plugin_root": str(root), "payload_root": str(payload),
+                     "target_tag": "py3-none-any"}]
+    packer = Mock(return_value={"release_verified": False})
+    import plugin_extension_package
+    monkeypatch.setattr(plugin_extension_package, "pack_extension", packer)
+    assert checks.pack(plan, "out") == [{"release_verified": False}]
+    packer.assert_called_once_with(**plan[0], output_dir="out")
+    assert not (tmp_path / "out").exists()
+
+
+def test_workflows_separate_jobs_and_require_real_payload_staging():
+    # 单元只检查实际接线文本；YAML 语法另用已有解析器静态检查。
+    check = (ROOT / ".github/workflows/check.yml").read_text("utf-8")
+    assert "matrix: ${{ fromJSON(" in check
+    assert "needs: plugin-inventory" in check
+    assert 'qa --plugin "$PLUGIN_ID" --execute' in check
+    for name in ("build.yml", "nightly.yml"):
+        text = (ROOT / ".github/workflows" / name).read_text("utf-8")
+        assert "jobs:" in text
+        assert "plugin_packaging.py" not in text
+        assert "--staging-root" in text
+        assert "PLUGIN_PAYLOAD_STAGING" in text
+        assert "if-no-files-found: error" in text
+    mise = tomllib.loads((ROOT / "mise.toml").read_text("utf-8"))
+    assert mise["tasks"]["test-python"]["run"] == "python -m pytest tests/"
+    assert "plugin_packaging.py" not in (ROOT / "mise.toml").read_text("utf-8")
+    assert "requirements-test-plugins" not in (
+        ROOT / "requirements-dev.txt"
+    ).read_text("utf-8")

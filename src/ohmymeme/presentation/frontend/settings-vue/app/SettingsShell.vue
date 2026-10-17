@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted, ref, watch } from 'vue'
+import { onMounted, onUnmounted } from 'vue'
 import { useDialog, useMessage, NButton } from 'naive-ui'
 import { X } from '@lucide/vue'
 import { api } from '../shared/bridge'
-import { activeGroup, dirty, save, reset, resetSignal, registerMessage } from '../shared/store'
+import { activeGroup, dirty, save, reset, registerMessage } from '../shared/store'
 import BaseGroup from '../features/base/BaseGroup.vue'
 import LogsGroup from '../features/logs/LogsGroup.vue'
 import BackupGroup from '../features/backup/BackupGroup.vue'
@@ -17,13 +17,8 @@ const dialog = useDialog()
 // 注册应用内消息 API，供 store 的全局提示复用同一 provider 主题
 registerMessage(useMessage())
 
-const pluginsRef = ref<InstanceType<typeof PluginsGroup> | null>(null)
-
 function onSave() { save() }
 function onReset() { reset() }
-
-// 恢复默认后重拉插件面板（对齐旧 resetSettings 的 initPluginsPanel 调用）
-watch(resetSignal, () => { pluginsRef.value?.initPanel?.() })
 
 // 全局快捷键：Esc 先关覆盖层（由各 NModal 自行处理，不冒泡到此），Ctrl+Enter 保存
 function onKeydown(e: KeyboardEvent) {
@@ -125,7 +120,7 @@ defineExpose({ switchGroup, closeSettings })
         <div v-show="activeGroup === 'danger'"><DangerGroup /></div>
         <div v-show="activeGroup === 'logs'"><LogsGroup /></div>
         <div v-show="activeGroup === 'backup'"><BackupGroup /></div>
-        <div v-show="activeGroup === 'plugins'"><PluginsGroup ref="pluginsRef" /></div>
+        <div v-show="activeGroup === 'plugins'"><PluginsGroup /></div>
         <div v-show="activeGroup === 'about'"><AboutGroup /></div>
       </div>
     </div>

@@ -18,10 +18,9 @@ import TagEditor from '../features/tags/TagEditor.vue'
 import UpdateDialog from '../features/updates/UpdateDialog.vue'
 import type { Meme } from '../shared/types'
 import { api } from '../shared/bridge'
-import { usePluginState, syncProvider } from '../../shared/plugin-state'
-import { NButton, NInput, NTag, NModal, NSpin, NDropdown, useMessage, type DropdownDividerOption, type DropdownGroupOption, type DropdownOption, type DropdownRenderOption } from 'naive-ui'
+import { useConnectionState } from '../../shared/extension-state'
+import { NButton, NInput, NTag, NSpin, NDropdown, useMessage, type DropdownDividerOption, type DropdownGroupOption, type DropdownOption, type DropdownRenderOption } from 'naive-ui'
 import { ArrowUpDown, ArrowUp, PanelLeft, X, Heart, Folder, ImagePlus, Check, Ellipsis, CloudUpload, CloudDownload, RefreshCw, Settings } from '@lucide/vue'
-import { lanConfirmVisible, lanConfirmDevice, confirmLanDevice, onLanConfirmShowChange } from '../features/lan/showLanDeviceConfirm'
 
 // naive-ui 根入口未导出 DropdownMixedOption（2.45.3），按联合等价声明本地别名
 type DropdownMixedOption = DropdownOption | DropdownGroupOption | DropdownDividerOption | DropdownRenderOption
@@ -39,31 +38,8 @@ const { state, search, ensureRange, slot, loadedSlice, setLoadedSlice, pinLoaded
 const ctx = useContextMenu()
 const cb = useCollectionBuilder()
 const message = useMessage()
-const pluginState = usePluginState()
-const selectedSyncType = ref('')
-const canSync = computed(() => pluginState.canUse(syncProvider(selectedSyncType.value)))
-let syncSettingsRequest: Promise<void> | null = null
-
-// 插件快照刷新时同步读取选定后端，失败不沿用旧配置放行。
-function refreshSyncConfiguration(): Promise<void> {
-  if (syncSettingsRequest) return syncSettingsRequest
-  selectedSyncType.value = ''
-  syncSettingsRequest = (async () => {
-    try {
-      const settings = await api('get_settings')
-      if (!windowUnmounted && settings && typeof settings === 'object' && !Array.isArray(settings)) {
-        selectedSyncType.value = typeof settings['sync_type'] === 'string' ? settings['sync_type'] : ''
-      }
-    } catch {
-      selectedSyncType.value = ''
-    } finally {
-      syncSettingsRequest = null
-    }
-  })()
-  return syncSettingsRequest
-}
-
-watch(pluginState.revision, () => { void refreshSyncConfiguration() })
+const connectionState = useConnectionState()
+const canSync = connectionState.canUse
 
 // ── 虚拟网格：固定卡片尺寸 + 行级 Virtualizer（folder-grid 不虚拟化，作为头块计入 startMargin） ──
 // 卡片等宽等高：列数由容器宽按最小卡宽 112px / 间隙 10px 推导，卡高先用几何推导再由真实卡尺寸校准
@@ -1280,7 +1256,7 @@ const titleMenuOptions = computed<DropdownMixedOption[]>(() => [
   { label: '从远端下载', key: 'sync_download', icon: () => h(CloudDownload, { size: 16 }) },
   { type: 'divider' as const, key: 'menu-divider-sync' },
   ] : []),
-  ...(pluginState.error.value ? [{ label: '插件状态加载失败，重试', key: 'plugins_retry', icon: () => h(RefreshCw, { size: 16 }) }] : []),
+  ...(connectionState.failure.value ? [{ label: '连接状态加载失败，重试', key: 'plugins_retry', icon: () => h(RefreshCw, { size: 16 }) }] : []),
   { label: '重新扫描', key: 'rescan', icon: () => h(RefreshCw, { size: 16 }) },
   { type: 'divider', key: 'menu-divider-rescan' },
   { label: '设置', key: 'settings', icon: () => h(Settings, { size: 16 }) },
@@ -1290,7 +1266,7 @@ function onTitleMenuSelect(key: string | number) {
   const action = String(key)
   if (action === 'sync_upload') syncUpload()
   else if (action === 'sync_download') syncDownload()
-  else if (action === 'plugins_retry') void pluginState.refresh()
+  else if (action === 'plugins_retry') void connectionState.refreshAll()
   else if (action === 'rescan') rescanCache()
   else if (action === 'settings') openSettings()
 }
@@ -1805,10 +1781,9 @@ async function onDrop(e: DragEvent) {
   showToast('未识别到可导入的内容')
 }
 
-// ESC：LAN 确认 → 右键菜单 → 活动框选/排序手势 → 整理模式 → 隐藏窗口（第一次 ESC 取消手势不退出整理）
+// ESC：右键菜单 → 活动框选/排序手势 → 整理模式 → 隐藏窗口。
 function onDocKeydown(e: KeyboardEvent) {
   if (e.key !== 'Escape') return
-  if (lanConfirmVisible.value) { confirmLanDevice(false); return }
   if (ctx.visible.value) { ctx.hide(); return }
   if (marqueeSession) { cancelMarquee('esc'); return }
   if (drag.dragState.active || drag.dragState.saving) { cancelGridDrag('esc'); return }
@@ -1917,8 +1892,7 @@ function logBridgeIssue(method: string, detail = '') {
   const runBackground = async () => {
     if (windowUnmounted) return
     if ((await api('rescan_cache')) === null) logBridgeIssue('rescan_cache')
-    await pluginState.refresh()
-    await refreshSyncConfiguration()
+    await connectionState.migrate()
     if (windowUnmounted) return
     const autoSync = canSync.value ? await api('run_auto_sync') : null
     if (windowUnmounted) return
@@ -2245,30 +2219,6 @@ watch(folderCards, () => {
   <UpdateDialog ref="updateDialog" />
   <InputDialog ref="inputDialog" />
   <ConfirmDialog ref="confirmDialog" />
-
-  <NModal
-    :show="lanConfirmVisible"
-    :close-on-esc="false"
-    :theme-overrides="{ boxShadow: 'none' }"
-    transform-origin="center"
-    @update:show="onLanConfirmShowChange"
-  >
-    <div class="lan-confirm-box" role="dialog" aria-modal="true" aria-labelledby="lan-confirm-title" @keydown.esc.stop="confirmLanDevice(false)">
-      <h2 id="lan-confirm-title">设备连接请求</h2>
-      <p>以下设备请求连接本机 OhMyMeme：</p>
-      <div class="lan-confirm-info">
-        <div><span class="k">设备：</span><b class="v">{{ lanConfirmDevice.name || '未知设备' }}</b></div>
-        <div><span class="k">型号：</span><span class="v">{{ lanConfirmDevice.model || '-' }}</span></div>
-        <div><span class="k">系统：</span><span class="v">{{ lanConfirmDevice.os || '-' }}</span></div>
-        <div><span class="k">版本：</span><span class="v">{{ lanConfirmDevice.ver || '-' }}</span></div>
-      </div>
-      <p class="lan-confirm-note">允许后该设备可同步表情包与配置。请确认是你信任的设备。</p>
-      <div class="lan-confirm-actions">
-        <NButton @click="confirmLanDevice(false)">拒绝</NButton>
-        <NButton type="primary" @click="confirmLanDevice(true)">允许连接</NButton>
-      </div>
-    </div>
-  </NModal>
 
   <ContextMenu
     :visible="ctx.visible.value" :x="ctx.x.value" :y="ctx.y.value"

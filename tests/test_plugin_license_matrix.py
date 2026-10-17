@@ -12,8 +12,6 @@ from unittest.mock import patch
 
 import pytest
 
-from ohmymeme.core.plugins.contracts import PluginCapabilities, PluginDescriptor
-from ohmymeme.core.plugins.registry import PluginRegistry
 from scripts import plugin_license_matrix as licenses
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -391,29 +389,6 @@ def test_scope_and_helper_source_offer_drift_are_rejected(mutate, expected):
     errors, _, _ = licenses.check_matrix(matrix, schema)
 
     assert any(expected in error for error in errors), errors
-
-
-def test_missing_runtime_entry_keeps_unavailable_sentinel():
-    # A missing optional frozen import quarantines only the selected descriptor.
-    descriptor = PluginDescriptor("synthetic.missing", 1, "synthetic_plugin",
-                                  "ohmymeme.plugins.v1", "synthetic.missing",
-                                  "synthetic_plugin:create_plugin", PluginCapabilities(()))
-
-    class MissingEntryPoint:
-        group = descriptor.group
-        name = descriptor.name
-        value = descriptor.value
-
-        def load(self):
-            raise ModuleNotFoundError("No module named 'synthetic_dependency'")
-
-    registry = PluginRegistry(
-        (descriptor,), discovered_entry_points=(MissingEntryPoint(),)
-    )
-
-    assert registry.get("synthetic.missing") is None
-    with pytest.raises(ValueError, match="synthetic.missing: provider_unavailable"):
-        registry.require("synthetic.missing")
 
 
 @pytest.mark.parametrize(

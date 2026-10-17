@@ -9,6 +9,13 @@ def register_extension_routes(owner, app, bottle):
     if host is None:
         return
 
+    def json_object():
+        # JSON 请求必须是对象，不能将 false/null 或数组当作空设置写入。
+        value = bottle.request.json
+        if not isinstance(value, dict):
+            raise ValueError("invalid_request")
+        return value
+
     def reply(callback):
         # 统一失败形状，不回传异常中的参数或配置值。
         @wraps(callback)
@@ -32,6 +39,31 @@ def register_extension_routes(owner, app, bottle):
     def extensions():
         # 列表只做静态发现，不启动 worker。
         return {"api_version": 2, "plugins": host.list_plugins()}
+
+    @app.route("/api/extensions/connections")
+    @reply
+    def connections():
+        # GET 只投影磁盘与配置状态，不迁移设置、不启动服务。
+        return {
+            "ok": True,
+            "connections": host.object_stores(),
+            "selected": host.config.get("sync_connection"),
+        }
+
+    @app.route("/api/extensions/connections", method="POST")
+    @reply
+    def select_connection():
+        # 选择即保存公共连接引用，不向基础 Config 写插件字段。
+        payload = json_object()
+        return {"ok": True, "selected": host.select_connection(payload["connection"])}
+
+    @app.route("/api/extensions/connections/migrate", method="POST")
+    @reply
+    def migrate_connection():
+        # 迁移是独立的显式写操作，别名来自插件声明而非宿主分支。
+        if json_object():
+            raise ValueError("invalid_request")
+        return {"ok": True, "selected": host.resolve_connection()}
 
     @app.route("/api/extensions/install", method="POST")
     @reply
@@ -59,6 +91,31 @@ def register_extension_routes(owner, app, bottle):
             if path:
                 os.unlink(path)
 
+    @app.route("/api/extensions/github/inspect", method="POST")
+    @reply
+    def inspect_github():
+        # 来源权限和默认应用 tag 统一在宿主，不接受前端下载 URL。
+        payload = json_object()
+        return {
+            "ok": True,
+            **host.inspect_github(
+                payload.get("repo"), payload.get("ref"), payload["plugin_id"]
+            ),
+        }
+
+    @app.route("/api/extensions/github/install", method="POST")
+    @reply
+    def install_github():
+        # GithubSource 再次校验 Release 归属；未完成下载不停止当前版本。
+        payload = json_object()
+        spec = host.install_github(
+            payload.get("repo"),
+            payload.get("ref"),
+            payload["plugin_id"],
+            payload["asset_name"],
+        )
+        return {"ok": True, "plugin": spec["id"], "version": spec["version"]}
+
     @app.route("/api/extensions/<plugin_id>/uninstall", method="POST")
     @reply
     def uninstall(plugin_id):
@@ -70,21 +127,21 @@ def register_extension_routes(owner, app, bottle):
     @reply
     def activate(plugin_id):
         # 切换仅接受已安装版本引用。
-        payload = bottle.request.json or {}
+        payload = json_object()
         return {"ok": True, "plugin": host.activate(plugin_id, payload["revision"])}
 
     @app.route("/api/extensions/<plugin_id>/enabled", method="POST")
     @reply
     def enabled(plugin_id):
         # 启停修改为重启后的配置意图，不以按钮切换假报热生效。
-        payload = bottle.request.json or {}
+        payload = json_object()
         return {"ok": True, "plugin": host.set_enabled(plugin_id, payload["enabled"])}
 
     @app.route("/api/extensions/<plugin_id>/invoke", method="POST")
     @reply
     def invoke(plugin_id):
         # 输入形状和执行方式都由插件动作声明决定。
-        payload = bottle.request.json or {}
+        payload = json_object()
         action_id = payload["action"]
         _, _, descriptor = host.descriptor(plugin_id)
         action = next(
@@ -130,7 +187,7 @@ def register_extension_routes(owner, app, bottle):
         return {
             "ok": True,
             "values": host.settings.write(
-                plugin_id, descriptor["settings"]["schema"], bottle.request.json or {}
+                plugin_id, descriptor["settings"]["schema"], json_object()
             ),
         }
 

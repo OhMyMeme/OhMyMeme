@@ -8,7 +8,7 @@
 - 删除失败 / 删除结果未知(unknown) 的远端文件保留在 manifest
 - 合并用临时文件，上传后清理，本地 meme-index.json 不被污染
 
-使用 FakeBackend 替换真实 FTP/S3/R2/WebDAV，不访问网络。
+使用 FakeBackend 替换对象存储会话，不访问网络。
 """
 
 import hashlib
@@ -261,7 +261,7 @@ class TestSyncPush(unittest.TestCase):
         thumb_dir.mkdir(parents=True, exist_ok=True)
 
         self.cfg = Config(self.tmp_dir / "config.json")
-        self.cfg.set("sync_type", "ftp")
+        self.cfg.set("sync_connection", {"plugin_id": "synthetic.store", "service_id": "objects", "arguments": {}})
         self.cfg.set("sync_threads", 1)
 
         # 将 data_dir / get_config / get_db / _get_backend 全部指向临时环境

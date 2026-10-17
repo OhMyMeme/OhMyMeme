@@ -90,13 +90,6 @@ async function importClipboard() {
   }
 }
 
-function importQQ() {
-  close()
-  emit('imported')
-  // 打开设置窗口（QQ 导入在设置页）
-  api('open_settings')
-}
-
 function showToast(msg: string) {
   message.info(msg, { duration: 1600 })
 }
@@ -123,7 +116,6 @@ defineExpose({ open, close })
       <NButton type="primary" block :disabled="pending" @click="importLocal">本地导入</NButton>
       <NButton type="primary" block :disabled="pending" @click="importFolder">导入文件夹</NButton>
       <NButton type="primary" block :disabled="pending" @click="importClipboard">从剪贴板导入</NButton>
-      <NButton block @click="importQQ">从手机版 QQ 缓存获取</NButton>
       <div class="import-group-label">
         <NCheckbox v-model:checked="makeGroup">导入文件夹时自动创建分组</NCheckbox>
       </div>

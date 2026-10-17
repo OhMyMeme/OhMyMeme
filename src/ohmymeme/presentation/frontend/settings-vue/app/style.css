@@ -115,7 +115,7 @@ body {
   white-space: nowrap;
 }
 
-/* 立即生效标注（LAN/存储等不依赖「保存」的控件） */
+/* 立即生效标注（不依赖「保存」的公共控件） */
 .immediate-hint {
   margin-left: auto;
   font-size: 11px;
@@ -228,4 +228,3 @@ body {
 .injected-field { display: flex; flex-direction: column; gap: 4px; font-size: 11.5px; color: var(--gray-11); min-width: 150px; }
 .plugin-detail { display: flex; flex-direction: column; gap: 8px; padding: 8px 10px; border: 1px dashed var(--gray-7); border-radius: 8px; margin-bottom: 6px; }
 .plugin-config { display: flex; flex-direction: column; gap: 6px; }
-.plugin-ui-frame { width: 100%; border: 1px solid var(--gray-6); border-radius: 8px; background: #fff; }

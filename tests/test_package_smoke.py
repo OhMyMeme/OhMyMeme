@@ -41,7 +41,6 @@ def test_package_smoke_reports_frozen_package_layout():
             "ohmymeme/NOTICE",
             "ohmymeme/LICENSES",
             "ohmymeme/THIRD-PARTY-NOTICES",
-            "ohmymeme/config/plugin-manifest.json",
         ],
     }
 

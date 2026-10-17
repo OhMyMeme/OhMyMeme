@@ -1,16 +1,45 @@
-import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-
-from plugin_fixtures import install_official  # noqa: E402
-
 from ohmymeme.app.container import Container  # noqa: E402
-from ohmymeme.core.domain import TaskKind  # noqa: E402
+
+
+def test_base_library_without_installed_plugins_or_worker_start(tmp_path, monkeypatch):
+    # 无插件也可本地导入、查询和发布清单；不执行 GUI/剪贴板验收。
+    import io
+
+    from PIL import Image
+
+    from ohmymeme.core.imports import ImportBytes
+    from ohmymeme.core.plugins.isolated_runtime import Supervisor
+
+    def unexpected_worker(*_args, **_kwargs):
+        raise AssertionError("base library started a plugin worker")
+
+    monkeypatch.setattr(Supervisor, "start", unexpected_worker)
+    container = Container(tmp_path / "base-app")
+    try:
+        assert container.extensions.list_plugins() == []
+        assert container.extensions.object_stores() == []
+        image = io.BytesIO()
+        Image.new("RGB", (3, 3), "teal").save(image, "PNG")
+        result = container.create_import_sink().import_bytes(
+            ImportBytes(image.getvalue(), "fixture.png")
+        )
+        assert len(result.imported_ids) == 1
+        assert len(container.db.search(keyword="fixture")) == 1
+        manifest = container._extension_snapshot()
+        actual = container._extension_describe(list(result.imported_ids))[0]
+        assert manifest["memes"][0]["filename"] == actual["filename"]
+        assert (
+            container.assets.resolve(actual["filename"]).read_bytes()
+            == image.getvalue()
+        )
+    finally:
+        container.close()
 
 
 def test_manifest_concurrent_containers_keep_owned_dependencies(tmp_path, monkeypatch):
@@ -47,7 +76,9 @@ def test_manifest_concurrent_containers_keep_owned_dependencies(tmp_path, monkey
             for job in jobs:
                 job.result(timeout=10)
         assert manifest.load(assets=first.assets)["memes"][0]["filename"] == "first.png"
-        assert manifest.load(assets=second.assets)["memes"][0]["filename"] == "second.png"
+        assert (
+            manifest.load(assets=second.assets)["memes"][0]["filename"] == "second.png"
+        )
 
         with ThreadPoolExecutor(max_workers=2) as executor:
             jobs = [
@@ -150,28 +181,30 @@ def test_containers_isolate_config_database_and_manifest(tmp_path):
         second.close()
 
 
-def test_container_routes_lan_through_its_operation_coordinator(tmp_path):
+def test_container_routes_extensions_through_its_operation_coordinator(tmp_path):
     container = Container(tmp_path / "app")
     try:
-        assert container.lan._coordinator is container.operations
+        assert container.extensions.coordinator is container.operations
     finally:
         container.close()
 
 
-def test_container_shutdown_reports_a_running_lan_service(tmp_path):
+def test_container_shutdown_reports_a_running_generic_service_task(tmp_path):
     container = Container(tmp_path / "app")
-    install_official(container.config.data_dir, "transport.lan")
-    # worker 冷启动允许一次重试，避免负载下首次绑定失败误报
-    if not container.lan.start(0, ""):
-        container.lan.stop()
-        assert container.lan.start(0, "")
+    started = threading.Event()
+
+    def serve(context):
+        started.set()
+        context.wait_cancelled()
+
+    task = container.operations.start(
+        "plugin:synthetic.service:serve:00000000-0000-0000-0000-000000000001", serve
+    )
+    assert started.wait(1)
 
     report = container.close()
 
-    assert any(
-        task_id.value.startswith(TaskKind.LAN_SERVICE.value)
-        for task_id in report.cancelled
-    )
+    assert task.task_id in report.cancelled
     assert report.inventory.threads == ()
     assert report.inventory.sockets == ()
 
@@ -207,10 +240,10 @@ def test_close_is_idempotent_and_continues_after_component_failure(tmp_path):
     container.db.close = close_db
     object.__setattr__(container.config, "save", save_config)
     with pytest.raises(ExceptionGroup):
-        container.close(BrokenHotkey(), Tray(), lambda: events.append("lan"), WebUI())
-    container.close(BrokenHotkey(), Tray(), lambda: events.append("lan"), WebUI())
+        container.close(BrokenHotkey(), Tray(), WebUI())
+    container.close(BrokenHotkey(), Tray(), WebUI())
 
-    assert events == ["hotkey", "tray", "lan", "webui", "db", "config"]
+    assert events == ["hotkey", "tray", "webui", "db", "config"]
     assert Path(container.config.config_dir / "config.json").exists()
 
 

@@ -31,9 +31,7 @@ FROZEN_DATA_TARGETS = (
     "ohmymeme/NOTICE",
     "ohmymeme/LICENSES",
     "ohmymeme/THIRD-PARTY-NOTICES",
-    "ohmymeme/config/plugin-manifest.json",
 )
-FROZEN_OPTIONAL_RUNTIME_EXCLUSIONS = ("gmssl",)
 
 
 class ContractViolation(ValueError):
@@ -244,11 +242,6 @@ def _validate_source_contracts():
     for destination in FROZEN_DATA_TARGETS:
         if destination not in build_script or destination not in nuitka_build:
             raise ContractViolation("frozen data target is missing: %s" % destination)
-    for module in FROZEN_OPTIONAL_RUNTIME_EXCLUSIONS:
-        if module not in build_script or module not in nuitka_build:
-            raise ContractViolation(
-                "optional runtime exclusion is missing: %s" % module
-            )
     for source in (build_script, nuitka_build):
         if re.search(r"ohmymeme/plugins(?:[/\\]|['\"])", source):
             raise ContractViolation("plugin payload is not a host data target")

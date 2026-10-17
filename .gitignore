@@ -57,3 +57,4 @@ mise.*.local.lock
 .omo/
 /src/worker-runtime/
 /plugins/*/payloads/
+/.plugin-qa/

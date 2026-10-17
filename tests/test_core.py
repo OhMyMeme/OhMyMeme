@@ -62,8 +62,7 @@ class TestConfig(unittest.TestCase):
         self.assertIs(cfg.get("hotkey_show_at_mouse"), False)
         self.assertEqual(cfg.get("sync_auto_fetch_index"), False)
         self.assertEqual(cfg.get("sync_auto_sync"), False)
-        self.assertEqual(cfg.get("sync_type"), "")
-        self.assertEqual(cfg.get("ftp_host"), "")
+        self.assertIsNone(cfg.get("sync_connection"))
         self.assertEqual(cfg.get("cache_max_size_mb"), 500)
 
     def test_set_get(self):
@@ -71,30 +70,34 @@ class TestConfig(unittest.TestCase):
         cfg.set("hotkey", "Ctrl+Shift+X")
         self.assertEqual(cfg.get("hotkey"), "Ctrl+Shift+X")
 
-    def test_s3_path_persists_through_bulk_update(self):
+    def test_connection_reference_persists_through_bulk_update(self):
         cfg = Config(self.config_path)
-        cfg.update_from_dict({"s3_path": "memes"})
+        connection = {"plugin_id": "unknown.store", "service_id": "objects", "arguments": {}}
+        cfg.update_from_dict({"sync_connection": connection})
         cfg.save()
 
-        self.assertEqual(Config(self.config_path).get("s3_path"), "memes")
+        self.assertEqual(Config(self.config_path).get("sync_connection"), connection)
 
-    def test_encrypted_secret(self):
+    def test_unknown_legacy_bytes_remain_opaque_when_host_saves(self):
+        # 宿主保存公共选项时不解释或丢弃插件待迁移的旧字段。
+        encrypted = encrypt_data("plugin-secret")
+        self.config_path.write_text(json.dumps({"unknown_legacy_field": encrypted}), encoding="utf-8")
         cfg = Config(self.config_path)
-        cfg.set("s3_secret_key", "my_secret")
-        saved = cfg._data["s3_secret_key"]
-        # 应该是加密后的字符串
-        self.assertNotEqual(saved, "my_secret")
-        self.assertTrue(len(saved) > 20)
+        self.assertIsNone(cfg.get("unknown_legacy_field"))
+        self.assertNotIn("unknown_legacy_field", cfg.to_dict())
+        cfg.set("hotkey", "Ctrl+Shift+X")
+        cfg.save()
+        self.assertEqual(json.loads(self.config_path.read_text("utf-8"))["unknown_legacy_field"], encrypted)
 
     def test_save_load(self):
         cfg = Config(self.config_path)
         cfg.set("hotkey", "Ctrl+Alt+N")
-        cfg.set("s3_access_key", "AKID123")
+        cfg.set("record_recent_use", False)
         cfg.save()
 
         cfg2 = Config(self.config_path)
         self.assertEqual(cfg2.get("hotkey"), "Ctrl+Alt+N")
-        self.assertEqual(cfg2.get("s3_access_key"), "AKID123")
+        self.assertIs(cfg2.get("record_recent_use"), False)
 
     def test_save_replace_failure_preserves_original_bytes_and_cleans_temp(self):
         self.config_path.write_bytes(b'{"hotkey":"old"}\n')
@@ -167,15 +170,9 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.cache_dir, (self.tmp_dir / "my_memes").resolve())
         self.assertTrue((self.tmp_dir / "my_memes").exists())
 
-    def test_legacy_config_ciphertext_loads_from_new_package(self):
+    def test_archived_ciphertext_can_be_decoded_without_root_field_mapping(self):
         ciphertext = encrypt_data("legacy-secret")
-        self.config_path.write_text(
-            '{"s3_secret_key": "' + ciphertext + '"}', encoding="utf-8"
-        )
-
-        cfg = Config(self.config_path)
-
-        self.assertEqual(cfg.get("s3_secret_key"), "legacy-secret")
+        self.assertEqual(decrypt_data(ciphertext), "legacy-secret")
 
 
 class TestDatabase(unittest.TestCase):

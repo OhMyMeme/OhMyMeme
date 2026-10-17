@@ -441,7 +441,6 @@ def test_manifest_restore_failure_writes_recovery_marker(tmp_path, monkeypatch):
 
 def test_public_import_method_signatures_remain_frozen():
     # Given: the established bridge and service methods
-    from ohmymeme.services.lan.commands import _import_bytes
     from ohmymeme.services.sync.service import _pull_worker
     from ohmymeme.presentation.desktop.window_manager import JsApi
 
@@ -450,7 +449,6 @@ def test_public_import_method_signatures_remain_frozen():
         "import_memes": str(inspect.signature(JsApi.import_memes)),
         "import_folder": str(inspect.signature(JsApi.import_folder)),
         "clipboard": str(inspect.signature(JsApi.import_from_clipboard)),
-        "lan": str(inspect.signature(_import_bytes)),
         "sync": str(inspect.signature(_pull_worker)),
     }
 
@@ -459,7 +457,6 @@ def test_public_import_method_signatures_remain_frozen():
         "import_memes": "(self) -> dict",
         "import_folder": "(self, make_collection=True) -> dict",
         "clipboard": "(self) -> dict",
-        "lan": "(data: bytes, filename: str) -> dict",
         "sync": "(entries, remote_root, cache_dir, db)",
     }
 

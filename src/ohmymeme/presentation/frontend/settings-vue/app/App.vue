@@ -3,9 +3,9 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { NConfigProvider, NMessageProvider, NDialogProvider, darkTheme, zhCN, dateZhCN } from 'naive-ui'
 import { naiveThemeOverrides } from '../../shared/naive-theme'
 import SettingsShell from './SettingsShell.vue'
-import { loadProjection, loadSettings } from '../shared/store'
+import { loadSettings } from '../shared/store'
 
-// 初始化状态：仅当宿主投影完整校验且设置拉取成功后才挂载 SettingsShell，
+// 初始化状态：公共设置拉取成功后挂载 SettingsShell，
 // 避免后端未就绪时注册 DOM 交互或触发子组件的 mounted 桥接调用
 const ready = ref(false)
 const failure = ref('')
@@ -13,16 +13,8 @@ let retries = 0
 let retryTimer: ReturnType<typeof setTimeout> | null = null
 let disposed = false
 
-// 先验证宿主投影，再加载设置并挂载交互外壳。
+// 基础页面只依赖公共设置，扩展状态由各自通用容器加载。
 async function init() {
-  if (disposed) return
-  try {
-    await loadProjection()
-  } catch (error) {
-    console.error(error)
-    scheduleRetry('界面配置校验失败')
-    return
-  }
   if (disposed) return
   let ok = false
   try {

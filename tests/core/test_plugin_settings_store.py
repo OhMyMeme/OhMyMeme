@@ -380,7 +380,8 @@ def test_opaque_non_json_archive(store, schema, tmp_path):
 # keep 不修改密钥，clear 删除值，set 才写入明确指定的新值。
 def test_secret_operations_and_omission(store, schema, tmp_path):
     store.write(
-        "example.alpha", schema,
+        "example.alpha",
+        schema,
         {"credential": {"operation": "set", "value": "private"}},
     )
     store.write("example.alpha", schema, {"label": "edited"})
@@ -398,12 +399,11 @@ def test_secret_operations_and_omission(store, schema, tmp_path):
 # 未配置密钥的 keep 不凭空创建值，optional clear 也不留下占位对象。
 def test_optional_secret_keep_and_clear(store, schema, tmp_path):
     schema["properties"]["credential"].pop("default")
-    result = store.write(
-        "example.alpha", schema, {"credential": {"operation": "keep"}}
-    )
+    result = store.write("example.alpha", schema, {"credential": {"operation": "keep"}})
     assert "credential" not in result
     store.write(
-        "example.alpha", schema,
+        "example.alpha",
+        schema,
         {"credential": {"operation": "set", "value": "private"}},
     )
     result = store.write(
@@ -417,14 +417,16 @@ def test_required_secret_clear_fails_atomically(store, schema, tmp_path):
     schema["required"] = ["credential"]
     schema["properties"]["credential"].pop("default")
     store.write(
-        "example.alpha", schema,
+        "example.alpha",
+        schema,
         {"credential": {"operation": "set", "value": "private"}},
     )
     path = tmp_path / "plugin-data/example.alpha/settings.json"
     before = path.read_bytes()
     with pytest.raises(ValueError, match="Invalid plugin settings"):
         store.write(
-            "example.alpha", schema,
+            "example.alpha",
+            schema,
             {"credential": {"operation": "clear"}, "label": "discarded"},
         )
     assert path.read_bytes() == before
@@ -434,7 +436,8 @@ def test_required_secret_clear_fails_atomically(store, schema, tmp_path):
 # 明确 set 空串不被猜成 clear，仍须满足字段的实际 schema。
 def test_explicit_set_empty_is_not_clear(store, schema, tmp_path):
     store.write(
-        "example.alpha", schema,
+        "example.alpha",
+        schema,
         {"credential": {"operation": "set", "value": ""}},
     )
     path = tmp_path / "plugin-data/example.alpha/settings.json"
@@ -443,7 +446,8 @@ def test_explicit_set_empty_is_not_clear(store, schema, tmp_path):
     schema["properties"]["credential"].pop("default")
     with pytest.raises(ValueError):
         store.write(
-            "example.alpha", schema,
+            "example.alpha",
+            schema,
             {"credential": {"operation": "set", "value": ""}},
         )
 
@@ -452,7 +456,9 @@ def test_explicit_set_empty_is_not_clear(store, schema, tmp_path):
 @pytest.mark.parametrize(
     "operation",
     [
-        "private", "", None,
+        "private",
+        "",
+        None,
         {"configured": True},
         {"operation": "set"},
         {"operation": "clear", "value": "private"},
@@ -486,18 +492,21 @@ def test_nested_and_array_keep(store):
         },
     }
     store.write(
-        "example.alpha", schema,
+        "example.alpha",
+        schema,
         {"items": [{"credential": {"operation": "set", "value": "private"}}]},
     )
     store.write(
-        "example.alpha", schema,
+        "example.alpha",
+        schema,
         {"items": [{"credential": {"operation": "keep"}}]},
     )
     assert store.read("example.alpha", schema, True) == {
         "items": [{"credential": "private"}]
     }
     store.write(
-        "example.alpha", schema,
+        "example.alpha",
+        schema,
         {"items": [{"credential": {"operation": "clear"}}]},
     )
     assert store.read("example.alpha", schema, True) == {"items": [{}]}
@@ -516,7 +525,8 @@ def test_initial_required_draft_but_strict_write(store, schema):
         store.write("example.alpha", schema, {})
     with pytest.raises(ValueError):
         store.write(
-            "example.alpha", schema,
+            "example.alpha",
+            schema,
             {"credential": {"operation": "keep"}, "nested": {}},
         )
 
@@ -557,13 +567,42 @@ def test_legacy_secret_decryption_failure(store, schema, tmp_path, failure):
     else:
         store._decrypt.side_effect = None
         store._decrypt.return_value = {
-            "empty": "", "identity": "opaque-ciphertext", "nonstring": None
+            "empty": "",
+            "identity": "opaque-ciphertext",
+            "nonstring": None,
         }[failure]
     with pytest.raises(ValueError, match="Cannot decrypt legacy secret") as error:
         store.migrate(
-            "example.alpha", schema,
+            "example.alpha",
+            schema,
             [{"source": "old", "target": "credential", "secret": True}],
         )
     assert "opaque-ciphertext" not in str(error.value)
     assert archive.read_bytes() == before
     assert not (tmp_path / "plugin-data/example.alpha/settings.json").exists()
+
+
+def test_initial_archive_preserves_bytes_and_protects_current_host_fields(tmp_path):
+    # 原始旧档不可被后续配置保存覆盖，宿主字段也不可由插件迁移提取。
+    source = tmp_path / "config.json"
+    raw = b'{"private_root":"not-for-plugins", "old_backend":"value"}\n'
+    source.write_bytes(raw)
+    store = PluginSettingsStore(tmp_path / "data")
+    archived = store.capture_initial_legacy(source, ["private_root"])
+    source.write_text("{}", encoding="utf-8")
+    store.capture_initial_legacy(source, ["private_root"])
+    assert archived.read_bytes() == raw
+    assert store.legacy_value("old_backend") == "value"
+    with pytest.raises(ValueError, match="not available"):
+        store.legacy_value("private_root")
+    schema = {
+        "type": "object",
+        "properties": {"path": {"type": "string"}},
+        "additionalProperties": False,
+    }
+    with pytest.raises(ValueError, match="migration rule"):
+        store.migrate(
+            "future.extension",
+            schema,
+            [{"source": "private_root", "target": "path", "secret": False}],
+        )

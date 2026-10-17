@@ -11,6 +11,9 @@ dependencies = ["ohmymeme-plugin-sdk>=2,<3"]
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 
+[project.optional-dependencies]
+qa = ["pytest>=8"]
+
 [project.entry-points."ohmymeme.plugins.v2"]
 "source.qq-mobile" = "ohmymeme_plugin_qq_mobile:create_plugin"
 

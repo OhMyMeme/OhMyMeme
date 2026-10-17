@@ -35,7 +35,7 @@ class _Socket:
         self.closed += 1
 
 
-def test_task_kinds_preserve_legacy_contract_and_add_lan_service():
+def test_task_kinds_cover_public_host_workflows_only():
     legacy = {
         "sync.push",
         "sync.pull",
@@ -44,15 +44,9 @@ def test_task_kinds_preserve_legacy_contract_and_add_lan_service():
         "sync.upload_index",
         "update.check",
         "update.download",
-        "import.qq",
-        "import.qqnt",
-        "import.telegram",
-        "import.douyin",
-        "import.wechat",
         "cache.rescan",
     }
-    assert legacy <= {kind.value for kind in TaskKind}
-    assert TaskKind.LAN_SERVICE.value == "lan.service"
+    assert legacy == {kind.value for kind in TaskKind}
 
 
 def test_start_is_idempotent_and_mutex_groups_reject_conflicting_work():
@@ -140,7 +134,8 @@ def test_shutdown_reports_noncooperative_threads_and_forcibly_reaps_children():
         started.set()
         release.wait()
 
-    task = coordinator.start(TaskKind.IMPORT_TELEGRAM, worker)
+    kind = "plugin:synthetic.worker:noncooperative:00000000-0000-0000-0000-000000000001"
+    task = coordinator.start(kind, worker)
     assert started.wait(timeout=1)
 
     report = coordinator.shutdown(timeout=0.01, child_grace=0.01)
@@ -151,7 +146,7 @@ def test_shutdown_reports_noncooperative_threads_and_forcibly_reaps_children():
     assert child.killed == 1
 
     release.set()
-    coordinator.wait(TaskKind.IMPORT_TELEGRAM, timeout=1)
+    coordinator.wait(kind, timeout=1)
 
 
 def test_container_shutdown_blocks_database_and_config_close_until_leases_release(tmp_path):
@@ -236,8 +231,8 @@ def test_resource_inventory_is_cleaned_and_close_rejects_new_work(tmp_path):
         with context.lease(ResourceKind.DATABASE):
             pass
 
-    container.operations.start(TaskKind.IMPORT_QQ, worker)
-    container.operations.wait(TaskKind.IMPORT_QQ, timeout=1)
+    container.operations.start(TaskKind.CACHE_RESCAN, worker)
+    container.operations.wait(TaskKind.CACHE_RESCAN, timeout=1)
     report = container.close()
 
     assert not report.shutdown_blocked
@@ -250,4 +245,4 @@ def test_resource_inventory_is_cleaned_and_close_rejects_new_work(tmp_path):
     assert report.inventory.database_leases == 0
     assert report.inventory.config_leases == 0
     with pytest.raises(OperationClosedError, match="operation_coordinator_closed"):
-        container.operations.start(TaskKind.IMPORT_QQ, worker)
+        container.operations.start(TaskKind.CACHE_RESCAN, worker)

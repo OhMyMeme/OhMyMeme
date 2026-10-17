@@ -21,7 +21,6 @@ export type MainBridgeResults = {
   readonly get_meme_path: string
   readonly get_meme_paths: JsonObjectModel
   readonly sync_test: string
-  readonly lan_get_ip: string
   readonly get_current_version: string
   readonly start_native_drag: boolean
   readonly copy_meme: JsonObjectModel
@@ -40,7 +39,7 @@ const listMethods = [
   'search_memes', 'get_tags', 'get_meme_tags', 'get_collections',
   'get_child_collections', 'get_collection_members',
 ] as const
-const stringMethods = ['sync_test', 'lan_get_ip', 'get_current_version'] as const
+const stringMethods = ['sync_test', 'get_current_version'] as const
 const booleanMethods = ['start_native_drag', 'open_settings'] as const
 const objectMethods = [
   'get_init_data', 'get_meme_paths', 'copy_meme', 'get_settings',

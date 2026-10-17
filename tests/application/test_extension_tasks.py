@@ -105,13 +105,13 @@ def test_core_library_group_blocks_extension_and_cannot_be_overridden() -> None:
     # 旧调用不变，插件不能通过覆盖内建分组绕开锁。
     coordinator = OperationCoordinator()
     try:
-        first = coordinator.start(TaskKind.IMPORT_QQ, _wait_cancelled)
-        duplicate = coordinator.start("import.qq", _wait_cancelled)
+        first = coordinator.start(TaskKind.CACHE_RESCAN, _wait_cancelled)
+        duplicate = coordinator.start("cache.rescan", _wait_cancelled)
         assert first.task_id == duplicate.task_id
         with pytest.raises(OperationBusyError, match="operation_busy:library"):
             coordinator.start(_key(), _wait_cancelled, group="library")
         with pytest.raises(ValueError, match="builtin_task_group_override"):
-            coordinator.start(TaskKind.IMPORT_QQNT, _wait_cancelled, group="other")
+            coordinator.start(TaskKind.SYNC_PUSH, _wait_cancelled, group="other")
     finally:
         coordinator.shutdown(timeout=1)
 

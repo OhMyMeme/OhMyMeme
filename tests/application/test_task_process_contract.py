@@ -26,8 +26,8 @@ def test_normal_worker_completion_reaps_registered_child_process():
         context.register_process(child)
 
     try:
-        coordinator.start(TaskKind.IMPORT_QQ, worker)
-        completed = coordinator.wait(TaskKind.IMPORT_QQ, timeout=2)
+        coordinator.start(TaskKind.CACHE_RESCAN, worker)
+        completed = coordinator.wait(TaskKind.CACHE_RESCAN, timeout=2)
 
         assert completed.state is TaskState.COMPLETED
         assert children[0].poll() is not None
@@ -64,7 +64,7 @@ def test_shutdown_drains_child_registered_during_process_snapshot(monkeypatch):
         context.register_process(child)
         registered.set()
 
-    task = coordinator.start(TaskKind.IMPORT_QQNT, worker)
+    task = coordinator.start(TaskKind.CACHE_RESCAN, worker)
     shutdown_thread = threading.Thread(
         target=lambda: reports.append(coordinator.shutdown(timeout=1, child_grace=0.1))
     )
@@ -74,7 +74,7 @@ def test_shutdown_drains_child_registered_during_process_snapshot(monkeypatch):
         assert snapshot_ready.wait(timeout=1)
         register_now.set()
         assert registered.wait(timeout=1)
-        assert coordinator.wait(TaskKind.IMPORT_QQNT, timeout=1).state is TaskState.CANCELLED
+        assert coordinator.wait(TaskKind.CACHE_RESCAN, timeout=1).state is TaskState.CANCELLED
         release_shutdown.set()
         shutdown_thread.join(timeout=2)
 

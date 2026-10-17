@@ -442,18 +442,32 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     await nextTick()
   }
 
-  it.each([false, true])('gates remote menu and startup auto sync by selected provider can_use=%s', async (usable) => {
-    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ plugins: [{ id: 'sync.ftp', can_use: usable }, { id: 'sync.s3', can_use: true }] }) })))
+  it.each([[false, true], [true, true], [true, false]])('gates remote menu and startup by plugin=%s and declared service=%s', async (usable, declared) => {
+    const reference = { plugin_id: 'arbitrary.remote', service_id: 'objects', arguments: {} }
+    let rescanned = false
+    let migrated = false
+    const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
+      if (url.endsWith('/connections/migrate')) {
+        expect(rescanned).toBe(true)
+        expect(options?.method).toBe('POST')
+        migrated = true
+        return { ok: true, json: async () => ({ ok: true, selected: reference }) }
+      }
+      if (url.endsWith('/connections')) return { ok: true, json: async () => ({ ok: true, selected: reference, connections: [{ ...reference, label: 'Opaque store', can_use: usable, reason: '' }] }) }
+      return { ok: true, json: async () => ({ api_version: 2, plugins: [{ id: reference.plugin_id, schema_version: 2, can_use: usable, descriptor: { actions: [], contributes: [], services: declared ? [{ id: reference.service_id, protocol: 'object-store', version: 1 }] : [] } }] }) }
+    })
+    vi.stubGlobal('fetch', fetcher)
     const handlers = baseHandlers(() => [])
-    handlers['get_settings'] = () => ({ sync_type: 'ftp' })
+    handlers['rescan_cache'] = () => { rescanned = true; return true }
+    handlers['run_auto_sync'] = () => { expect(migrated).toBe(true); return { fetched: false, synced: false, error: '' } }
     const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
     wrappers.push(wrapper)
     const { NDropdown } = await import('naive-ui')
     const menu = wrapper.findComponent(NDropdown)
     const keys = (menu.props('options') as { key?: string }[]).map(option => option.key)
-    expect(keys.includes('sync_upload')).toBe(usable)
-    expect(keys.includes('sync_download')).toBe(usable)
-    expect(calls.some(call => call.method === 'run_auto_sync')).toBe(usable)
+    expect(keys.includes('sync_upload')).toBe(usable && declared)
+    expect(keys.includes('sync_download')).toBe(usable && declared)
+    expect(calls.some(call => call.method === 'run_auto_sync')).toBe(usable && declared)
     expect(calls.some(call => call.method === 'rescan_cache')).toBe(true)
   })
 

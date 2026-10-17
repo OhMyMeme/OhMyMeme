@@ -31,8 +31,6 @@ SRC_DIR = PROJECT_ROOT / "src"
 PACKAGE_DIR = SRC_DIR / "ohmymeme"
 BUILD_DIR = PROJECT_ROOT / "dist"
 APP_NAME = "OhMyMeme"
-PLUGIN_MANIFEST_TARGET = "ohmymeme/config/plugin-manifest.json"
-OPTIONAL_RUNTIME_EXCLUSIONS = ("gmssl",)
 
 PYTHON = sys.executable
 IS_WINDOWS = platform.system() == "Windows"
@@ -277,10 +275,6 @@ def build_pyinstaller(target=None, worker_runtime=None):
             "--add-data", str(PROJECT_ROOT / "NOTICE") + sep + "ohmymeme/NOTICE",
             "--add-data", str(PROJECT_ROOT / "LICENSES") + sep + "ohmymeme/LICENSES",
             "--add-data", str(PROJECT_ROOT / "THIRD-PARTY-NOTICES") + sep + "ohmymeme/THIRD-PARTY-NOTICES",
-            "--add-data",
-            str(PROJECT_ROOT / "config" / "plugin-manifest.json")
-            + sep
-            + PLUGIN_MANIFEST_TARGET,
             "--hidden-import", "ohmymeme.app.bootstrap",
             "--collect-data", "ohmymeme_plugin_sdk",
             "--collect-submodules", "watchdog",
@@ -298,8 +292,6 @@ def build_pyinstaller(target=None, worker_runtime=None):
         ]
         for m in exclude:
             cmd += ["--exclude-module", m]
-        for module in OPTIONAL_RUNTIME_EXCLUSIONS:
-            cmd += ["--exclude-module", module]
 
         if target == "Windows" or (target is None and IS_WINDOWS):
             icon = str(SRC_DIR / "resources" / "icon.ico")

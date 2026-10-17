@@ -2,19 +2,13 @@
 
 轻量化跨平台表情包管理系统 — 突破表情包上限，快捷键呼出、搜索即复制。
 
-插件解耦与架构改造的范围、阶段状态及验证边界见 [执行记录](docs/plugin-decoupling-implementation.md)。
+当前实施以已批准的 [宿主零专属内容记录](docs/plugin-neutral-host-implementation.md) 为准；[此前有限解耦记录](docs/plugin-decoupling-implementation.md) 仅作历史背景。专属算法、界面、配置、动作、依赖、工具与测试归各插件，宿主保留图库与通用扩展能力。
 
-新的严格插件化改造以 [宿主零专属内容实施记录](docs/plugin-neutral-host-implementation.md) 为准：专属界面、配置、动作及依赖将归各插件；上轮有限解耦不等于该目标已经完成。
+**2026-10-18 实施状态**：R0–R6 代码迁移已完成，宿主专属链与 SDK1 平台已移除，十个业务插件各自持有实现、配置、界面、依赖与测试。真实隔离假数据原型验证了 Telegram 解密入库及未知对象存储往返；前端类型、构建与源码/bundle 边界检查通过。R7 代码/CI/文档清理已实现，但最终许可/发布证据缺输入；R8 真实冻结、安装、浏览器及设备验收未授权，整轮验收尚未完成。
 
-SDK2 公共契约位于 `packages/plugin-sdk`；设置页通用扩展入口使用插件描述符提供动作与界面。独立 worker 已有本机隔离原型，缺少运行时或匹配 payload 时明确不可运行，不回退宿主依赖。来源迁移与发布交付仍按实施记录分阶段推进。
+[纯标准库 SDK2](packages/plugin-sdk/README.md) 配合独立 sidecar CPython 和每插件完整平台 payload，不回退宿主 Python/依赖。缺 runtime 或匹配 payload 时插件不可用，基础图库仍可独立使用；运行期不 pip。`plugin_payload_build.py`、SDK 的 `runtime_bundle.py` 和 `plugin_extension_package.py` 分别提供离线物化、库存验证与平台 ZIP 组装，详见[构建](#构建)。
 
-构建期可用 `scripts/plugin_payload_build.py` 从显式锁与离线输入物化 runtime/payload，宿主构建以 `--worker-runtime` 接收已校验运行环境；运行期不执行 pip。未提供运行环境时仅基础图库可用。原型库存、构建输入检查与当前发布验收是不同的证据。
-
-SDK2 单平台插件 ZIP 由 `scripts/plugin_extension_package.py` 组装。Telegram 已迁为自有 SDK2 动作/配置/界面与测试，详情见 `plugins/source.telegram/README.md`；真实账号、浏览器与发布产物验收仍未执行。
-
-其他来源的专属代码、界面与工具也归各 `plugins/source.*`；手机版 QQ 为 `source.qq-mobile`。微信 helper 的 CMake/C++ 与 offsets 位于微信插件中，不再是宿主打包输入。来源包缺少平台 payload 时仍不可运行，不借用宿主环境。
-
-本文描述当前源码及本轮工作树实现，不等于发布验收：真实冻结产物启动、真实 GitHub 仓库导入及真实设备 LAN 联调仍须另有证据。历史 staging、许可证矩阵和旧计划中的通过记录不能替代这些验收。
+本轮未发布。R8 真实冻结、安装、浏览器与设备验收一直未授权、未执行；本机 `Temp/opencode` 隔离假数据原型、最小单元、历史 staging、许可证矩阵或 CI 定义都不替代发布批准，报告保持 `release_verified: false`。原生 launcher 源码尚未编译，不承诺各平台 native 制品已验收。
 
 ### **QQ交流群：891636253**
 
@@ -34,7 +28,7 @@ SDK2 单平台插件 ZIP 由 `scripts/plugin_extension_package.py` 组装。Tele
 - **拖放导入** — 直接拖拽图片到窗口即可导入
 - **文件夹导入** — 一键导入整个文件夹的图片，可选自动创建同名分组
 - **右键菜单** — 重命名/收藏/打标签/添加分组/加入分组（任意视图可用，子菜单列出全部分组树，可搜索）/从分组移除/删除；表情卡悬停显示快捷收藏按钮，侧边栏分组悬停显示「⋯」快速操作入口
-- **设置界面** — 表单改动未保存时关闭会提示确认；局域网开关/密钥传输/存储位置等立即生效的选项带「立即生效」标注
+- **设置界面** — 宿主表单改动未保存时关闭会提示确认；存储位置等立即生效项有明确标注，插件配置和任务流程由其 iframe 提供
 - **标签** — 右键表情打开标签编辑器：点选已有标签、搜索过滤、或输入新建，点击标签按多标签交集筛选；搜索框关键词同时匹配文件名与标签名
 - **GIF 动图** — 网格内自动播放，可在设置中关闭
 - **分组筛选** — 按收藏夹或自定义分组过滤，点击标签+分组叠加搜索；分组名未手动排序时按自然顺序展示（数字按数值 1,2,10，中文按拼音）
@@ -47,54 +41,44 @@ SDK2 单平台插件 ZIP 由 `scripts/plugin_extension_package.py` 组装。Tele
 - **自定义存储位置** — 设置页可更换表情包图片存放目录，切换时可选迁移原图与合法空目录；先停止并排空目录监控，再发布共享资产路径的新根，跨卷复制校验哈希。未完成变更按持久阶段在启动时恢复，不承诺任意失败均自动前滚
 - **同步进度条** — 上传/下载实时显示进度、速度、当前文件，支持后台运行
 - **本地备份与恢复** — 设置页一键导出全量备份 ZIP（原图 + 数据库，标签/收藏/分组/排序随库保留，不压缩省时间），备份内按相对路径保留分组目录结构，可选备份目录与备份列表管理；新设备空库一键恢复（兼容旧版扁平备份包），仅 PC 间迁移
-- **远程同步** — FTP / S3 / R2 / WebDAV 多端同步
-- **局域网互联** — 与同一局域网内的手机版 OhMyMeme 配对，互相同步表情包与配置（UDP 发现 + 密钥握手 + AES-GCM 加密会话）
-- **手机导入** — ADB 一键从 Android 手机拉取 QQ 表情包缓存并打包 ZIP（自动识别主存储与外置 TF 卡路径）
-- **电脑版 QQ 提取** — 从 PC 版 QQ（QQNT）本地缓存批量提取收藏表情（可复用模块，见下）
-- **Telegram 表情导入** — 从 Telegram Desktop 本地缓存解密提取表情包（WebP 直取、WebM 有损 q80 转 WebP 且保留透明通道，自动跳过动态表情的静态重复版），支持手动指定 tdata 目录并记忆
-- **微信表情导入** — 从微信电脑版缓存提取收藏表情（Windows，需微信正在运行）：C++ 辅助二进制提取进程内存密钥 → AES-CBC 解密表情数据库 → CDN 下载并校验 MD5；支持多账号选择，二进制发布时校验 SHA-256 防篡改（发布版内置真实哈希，未配置时默认拒绝执行）
+- **远程同步扩展** — 可选 FTP/FTPS、S3、R2、WebDAV 插件；需独立安装及可用 runtime/payload
+- **局域网扩展** — LAN v1 配对、发现、加密和命令均由插件实现；R6 旧宿主清理仍在进行，不代表真实设备已验收
+- **来源扩展** — 手机版 QQ、QQNT、Telegram、抖音、微信各自提供动作、设置与 iframe；工具条件、格式限制及回归见下方各包 README，不随基础图库自动安装
 - **危险操作** — 设置页一键清空本地或云端全部数据（需双重确认）
 - **无边框窗口** — 自定义标题栏，鼠标拖拽移动
 - **自动更新** — 启动时检测新版本，运行期间每日自动检测，下载安装包后一键升级
 
 ## 快速开始
 
-### 官方插件扩展边界
+### SDK2 插件扩展边界
 
-`config/plugin-manifest.json` 是唯一的 canonical 清单，registry 只接受其中按固定顺序声明的九个官方 provider。每个条目使用 `ohmymeme.plugins.v1` 的标准入口点；零参数 `create_plugin()` 每次都返回独立状态实例，缺失、禁用或不兼容的 provider 保留原失败哨兵而不回退到其他 provider。
+当前 SDK 入口组为 `ohmymeme.plugins.v2`，`plugin.json` 是每个安装包的权威描述符。
+零参数 `create_plugin()` 返回独立实例，通过 `register(registrar)` 注册精确声明的
+request/task 动作和 object-store 服务工厂。官方发行索引 `config/plugin-manifest.json`
+只用于官方发行项目索引，不作为运行时固定数量/品牌白名单，也不编进宿主。
 
-| 提供方标识 | 入口点 |
+| 插件 | 自有实现、配置、UI、工具与回归说明 |
 | --- | --- |
-| `source.qqnt` | `ohmymeme.plugins.v1:source.qqnt = ohmymeme_plugin_qqnt:create_plugin` |
-| `source.telegram` | `ohmymeme.plugins.v1:source.telegram = ohmymeme_plugin_telegram:create_plugin` |
-| `source.douyin` | `ohmymeme.plugins.v1:source.douyin = ohmymeme_plugin_douyin:create_plugin` |
-| `source.wechat` | `ohmymeme.plugins.v1:source.wechat = ohmymeme_plugin_wechat:create_plugin` |
-| `sync.ftp` | `ohmymeme.plugins.v1:sync.ftp = ohmymeme_plugin_sync_ftp:create_plugin` |
-| `sync.s3` | `ohmymeme.plugins.v1:sync.s3 = ohmymeme_plugin_sync_s3:create_plugin` |
-| `sync.r2` | `ohmymeme.plugins.v1:sync.r2 = ohmymeme_plugin_sync_r2:create_plugin` |
-| `sync.webdav` | `ohmymeme.plugins.v1:sync.webdav = ohmymeme_plugin_sync_webdav:create_plugin` |
-| `transport.lan` | `ohmymeme.plugins.v1:transport.lan = ohmymeme_plugin_lan:create_plugin` |
+| `source.qqnt` | [QQNT README](plugins/source.qqnt/README.md) |
+| `source.qq-mobile` | [手机版 QQ / ADB README](plugins/source.qq-mobile/README.md) |
+| `source.telegram` | [Telegram README](plugins/source.telegram/README.md) |
+| `source.douyin` | [抖音 README](plugins/source.douyin/README.md) |
+| `source.wechat` | [微信 README](plugins/source.wechat/README.md) |
+| `sync.ftp` | [FTP / FTPS README](plugins/sync.ftp/README.md) |
+| `sync.s3` | [S3 / OSS README](plugins/sync.s3/README.md) |
+| `sync.r2` | [R2 README](plugins/sync.r2/README.md) |
+| `sync.webdav` | [WebDAV README](plugins/sync.webdav/README.md) |
+| `transport.lan` | [LAN v1 README](plugins/transport.lan/README.md) |
 
-- 宿主拥有 SQLite、缓存、manifest、Config、UI、原生能力与 LAN 安全边界；这包括数据库写入、缩略图/缓存、manifest 提交、WebView/Bridge、剪贴板/拖拽/窗口，以及 LAN 认证、审批、加密和命令白名单。
-- 插件仅接收窄配置、限域密钥和 operation 临时目录，不接收持久 Config、缓存或存储路径。Telegram passcode、抖音 Cookie 和同步凭据仅在本次 operation 内可用，输出先由宿主脱敏后再交给 UI。
-- OperationCoordinator 管理 provider 的启动、取消和资源回收；宿主创建 operation、注册线程/进程/socket，并在 drain 后清理临时目录，插件只通过窄端口提交结果或执行网络/导入职责。
-- `scripts/plugin_packaging.py` 提供源码/元数据检查、`--pack-zips`（生成 `OhMyMeme-plugin-<id>-v<version>.zip`）与 `--install-dev`（按真实安装事务装入指定 data_dir），并保留显式 staging 输入的 source/frozen parity 检查。旧 `fixtures/plugin-parity/frozen-staging` 是历史证据，不是当前冻结产物；依赖它的报告须按现行分发重新生成，不能据此声称真实冻结运行通过。
-- 九个 provider 的 parity 基线只允许 ids、timestamps、temporary paths、thread ordering 差异；`scripts/plugin_docs_check.py` 读取 Todo1 inventory、canonical manifest 和三份架构文档，防止文档脱离当前入口和边界；`fixtures/plugin-parity/docs-invalid/` 与 `fixtures/plugin-parity/docs-conflicting-nonfeatures/` 分别覆盖缺失事实和矛盾非功能声明。
-- 许可证、来源和历史发布范围见 `docs/plugin-license-matrix.json`、`NOTICE`、`LICENSES/` 与 `THIRD-PARTY-NOTICES/`；材料及现有校验脚本均保留。旧 Todo14 生成链依赖当前缺失的 `.omo/evidence/pluginized-recomposition-parity/` 输入，现行宿主基础依赖与独立插件 ZIP 的范围和哈希需再生成，现存矩阵不是当前发布批准。外部下载的微信 helper 及其 CMake/OpenSSL 输入不随制品交付；本地 helper 源码映射不构成外部 helper EXE 的来源到二进制可复现性证明。
-- 这是固定官方包的重组边界，不提供 marketplace 或不受信任插件沙箱。
-- 官方插件不随安装包（冻结产物与各平台安装包）分发、也不随应用启动自动加载：首次使用在设置「插件」中从 GitHub 仓库导入（推荐，默认匹配当前版本 tag，失败回落 HEAD，直连失败经 GitHub 镜像重试）或选择官方插件 ZIP 导入，安装后仍由独立 worker 进程运行；未导入时对应导入/同步/LAN 入口隐藏或返回原有失败哨兵。旧版本平铺种子的 `bundled` 副本会在启动时清理，需重新导入。
-- 第三方插件仅支持本地 ZIP 安装、卸载与重启生效的启用管理；也不接收动态 Bridge、任意 HTML/JS 注入或任意执行能力。UI 仅限声明式 UI 注入白名单（`ui.json`）与插件详情页沙箱 iframe。
-- 插件目录查询 `/api/plugins` 无启动副作用。`enabled`/`configured_enabled` 表示保存的启用意图，`effective_enabled` 是本进程启动时生效的状态，差异由 `pending_restart` 提示；只有已安装、依赖/兼容满足且本进程有效启用时 `can_use` 才为真，不代表 worker 已启动。两窗口共用 `frontend/shared/plugin-state.ts` 的实现、各自持有状态；初始或请求失败不放行业务入口，有失败重试，安装/卸载/重载/回退及保存后同窗刷新，跨窗通过可见/聚焦重取而非轮询。管理页仍列出全部可安装官方项及不可用原因。
-- 导入行（含第三方注入）、LAN 区及其状态/IP 查询、同步后端选项均按 `can_use` 门控；旧同步类型不可用时保留配置但隐藏可操作表单/按钮，无可用同步插件时隐藏自动同步选项。主窗口远端菜单与启动 `run_auto_sync` 还要求所选 `sync_type` 对应后端可用。
-- 当前是**宿主供应共享基础依赖的过渡方案**：`requirements.txt`、构建脚本和插件 `runtime_modules` 显式声明/检查 boto3、botocore、cryptography、curl_cffi 等；插件代码独立交付不等于依赖已完全从宿主剥离。冻结构建仍排除 `gmssl`，抖音插件会报告依赖缺失，不应承诺冻结版导入可用。
+- **宿主**拥有图库 SQLite、图片持久提交、缩略图、manifest、同步 diff/hash/排序/pull commit、备份/恢复，以及原生窗口、剪贴板、拖拽和通用原生对话框。`ExtensionHost` 管安装身份/状态/动作，`HostServices` 只开放受控公共 callback；不把 DB、完整 Config、WebUI 或持久缓存目录交给插件。
+- **插件**拥有专属算法、字段及校验、依赖/工具、复杂 iframe、来源协议和 LAN 网络/加密/审批/命令。通过 context 的窄 `settings`、临时 `workspace` 和声明的 `uses` 调公共服务；图片相对产物最终经宿主 sink 校验、去重、入库和维护 manifest。
+- **UI**来自描述符 `contributes` 的 `imports/settings/menus` 槽位；显式打开后在 `sandbox="allow-scripts"` iframe 内运行。统一 `ready/init/call/task.get/task.cancel`，绑定当前 frame、request_id、任务和 generation；不直连 pywebview、不向宿主 DOM 注入脚本、不依赖旧固定 Wizard/Bridge 或 `ui.json` 官方行快照。
+- **配置**在 `plugin-data/<id>` 按 schema 存储；`x-secret` 密钥用显式 set/clear/keep 操作，通用 UI 不回显。瞬时密码/Cookie 只作为本次动作参数。旧字段及服务选择分别由 `legacy-flat-config-v1`、`legacy-service-selection-v1` 描述；SDK 只解析数据，宿主通用迁移保留旧原始字节，未知/卸载别名不乱选，已有连接不覆盖，冲突明确失败。
+- **运行环境**为独立 sidecar CPython + 纯 stdlib SDK + 当前插件完整平台 payload，缺失即 `runtime_missing/payload_missing` 等不可用状态，不能借宿主 venv/site-packages、冻结 EXE 或邻插件依赖。源码存在或 editable 工厂能 import 都不证明依赖交付。
+- **资格与生命周期**由 `/api/extensions` 与 `extension-state.ts` 消费声明。`can_use` 不等于正在运行或远端已连通；有效启用与保存意图分别显示，状态查询不启动 worker/不联网。任务取消不是排空，回调、连接与进程退出后才释放 workspace/lease；关闭失败不能伪装完成。
+- **分发**消费独立平台 ZIP，不随宿主启动种子或运行期 pip。旧 GitHub 源码导入/SDK1 canonical 打包链不能视为已取得 SDK2 payload；管理/CI 过渡仍按 R7 清理。没有 marketplace、签名背书或不受信任 Python 沙箱，iframe 隔离不等于 OS 权限隔离。
 
-`plugins/source.qqnt` 是实际 QQNT 算法包，入口为 `ohmymeme_plugin_qqnt:create_plugin`（`ohmymeme.plugins.v1`）。实例通过 operation 临时目录和 `ImportSink` 工作；昵称缓存、用户输出路径、外部导出覆盖校验、线程和数据库生命周期均属于宿主。旧 `ohmymeme.integrations.imports.qqnt` 保留兼容接口。完整九包源码、仓库 `plugin.json` 与发布 ZIP 由 `scripts/plugin_packaging.py` 统一校验。
-
-`plugins/source.telegram` 和 `plugins/source.douyin` 分别持有 Telegram 解密/转换/批量导入与抖音协议/ABogus 算法，工厂为 `ohmymeme_plugin_telegram:create_plugin`、`ohmymeme_plugin_douyin:create_plugin`。进度、取消和子进程清单按实例隔离；passcode/Cookie 仅从 operation 临时密钥读取，输出经宿主 policy 脱敏，结束后清除。旧模块保留公开调用接口，不保存算法副本。
-
-`plugins/source.wechat` 持有微信账号检测、helper JSON 协议、源 SQLite/WAL 解密与 CDN 下载算法，入口为 `ohmymeme.plugins.v1:source.wechat = ohmymeme_plugin_wechat:create_plugin`。helper 持久缓存、发布 SHA-256 和 ResourceLocator/offsets 定位仍由宿主保管，只把校验后的 helper 与 offsets 的 operation 内副本交给插件。读取的是用户微信源库，不是应用数据库；下载结果仅交 `ImportSink`，不直接写入应用 DB、缓存或 manifest。保留 masked/RVA 协议、CDN 白名单、逐跳 SSRF 与 MD5/图片字节校验，缺少真实 helper 哈希时默认拒绝。取消和 90 秒 helper 超时通过宿主 OperationCoordinator 回收进程，等待退出后清理临时目录。
-
-四个默认导入界面沿用原标签、参数、结果与失败哨兵，宿主固定 dispatcher 为同一提供方保留同一实例的进度/取消会话；缺失、禁用、不兼容的包不会回退到其他提供方。旧 `ohmymeme.integrations.imports.wechat` 仅保留发布 ABI 与宿主 helper 资源策略。九个官方包可通过 `mise exec -- python scripts/plugin_packaging.py --install-editable-official` 配合九个包路径离线安装（开发/测试用）；发布 ZIP 由 `mise run plugins-pack`（等价 `--pack-zips --out dist/plugins`）生成，冻结产物不再收集插件模块，官方插件按上述按需导入模型加载。
+完整公共 API 见 [SDK 文档](packages/plugin-sdk/README.md) 与 [worker 协议](docs/plugin-worker-protocol.md)；各插件条件及未经验证的限制以包内说明为准。
 
 ### 下载
 
@@ -102,7 +86,7 @@ SDK2 单平台插件 ZIP 由 `scripts/plugin_extension_package.py` 组装。Tele
 
 ### 从源码运行
 
-**环境要求**: Python 3.10+
+**环境要求**: Python 3.12；前端构建使用 Node 22。宿主开发环境与插件运行环境分离。
 
 项目提供 `mise.toml` 与 `mise.lock` 固定 Python 3.12 和 Node 22，并统一常用开发命令：
 
@@ -112,7 +96,7 @@ mise run setup
 mise run run
 ```
 
-可用任务通过 `mise tasks ls` 查看；`mise run check` 会依次执行 lint、Python 严格类型与测试、Vue 严格类型与 Vitest、契约测试、前端构建、Playwright 浏览器测试和发布契约 smoke。各门禁也可独立运行：`lint`、`typecheck-python`、`test-python`、`typecheck-frontend`、`test-frontend`、`test-contracts`、`build-frontend`、`e2e`、`package-smoke`。
+可用任务通过 `mise tasks ls` 查看；既有 `check` 目标包含 lint、类型、测试、前端构建、浏览器与契约 smoke。R7 正在将 SDK/插件自身单元及构建输入独立接线，不能靠根环境的 editable 官方插件证明兼容。按任务授权选择最小检查，不因文档列出命令就自动启动全量、浏览器或产物生命周期；本次文档仅静态复核。
 
 前端类型门禁采用 `tsconfig.json` 的严格配置：主窗口 `app/`、`features/` 的 TS/Vue、`main/shared` TS、设置窗口与 `tests/frontend` TS 纳入根文件；`main/app/main.ts` 与 `main/shared/bridge.ts` 暂不作为根文件，被 import 的 bridge 仍进入依赖检查，`main_window_virtual` 接线测试不再临时排除。类型检查不等于运行时 Bridge 数据验证。
 
@@ -141,55 +125,68 @@ yay -S webkit2gtk  # 依赖 libsoup，通过 yay 安装
 
 ```bash
 git clone https://github.com/OhMyMeme/OhMyMeme.git
-cd ohmymeme
-pip install -r requirements.txt
-python -m ohmymeme
+cd OhMyMeme
+mise run setup
+mise run run
 ```
 
-主窗口与设置窗口都是 **Vue 3 + Naive UI**：主窗口源码在 `src/ohmymeme/presentation/frontend/main/`（按 app、features 与 shared 组织），设置窗口源码在 `src/ohmymeme/presentation/frontend/settings-vue/`，两者共用 `frontend/shared/` 的 Naive 主题与设计 token。每个窗口都是独立 webview，分别由 `vite.config.ts` 与 `vite.settings.config.ts` 构建为 IIFE 单文件 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`。`src/ohmymeme` 是唯一 Python 包，不能使用已移除的 `src.*` 模块路径导入。**源码运行**时若任一产物缺失会自动执行对应构建；手动构建方式：
+主窗口与设置窗口都是 **Vue 3 + Naive UI**：主窗口源码在 `src/ohmymeme/presentation/frontend/main/`（按 app、features 与 shared 组织），设置窗口源码在 `src/ohmymeme/presentation/frontend/settings-vue/`，两者共用 `frontend/shared/` 的 Naive 主题与设计 token。每个窗口都是独立 webview，分别由 `vite.config.ts` 与 `vite.settings.config.ts` 构建为 IIFE 单文件 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`。`src/ohmymeme` 是唯一宿主 Python 业务包，SDK 和各插件独立成包；不能使用已移除的 `src.*` 模块路径导入。**源码运行**时若任一产物缺失会自动执行对应构建；手动构建方式：
 
 ```bash
 mise exec -- npm ci       # 按 package-lock.json 安装前端依赖
 mise run build-frontend   # 依次构建两个窗口 → src/webui/dist/{ohmymeme,settings-vue}.js
 ```
 
-`src/webui` 与 `src/resources` 是源码运行时静态资源，不是 Python 包；对应产物缺失时页面返回 503 并给出构建提示。冻结构建会将它们分别放入 `ohmymeme/webui` 与 `ohmymeme/resources`，并将 `config/offsets.json` 与 canonical `config/plugin-manifest.json` 原样放入 `ohmymeme/config/`。
+`src/webui` 与 `src/resources` 是宿主静态资源，不是 Python 包；对应产物缺失时页面返回 503 构建提示。冻结构建的宿主目标为 `ohmymeme/webui` 与 `ohmymeme/resources`；来源工具、偏移与 UI 归插件，不能恢复宿主专属工具打包输入。官方发行索引不编入宿主，运行时只读安装描述符。
 
-### 同步与 LAN 实现包
+### 通用同步、会话与公共 callback
 
-`plugins/sync.ftp`、`plugins/sync.s3`、`plugins/sync.r2`、`plugins/sync.webdav` 分别持有真实 FTP/FTPS、S3/OSS、R2 和 WebDAV 网络实现。四包的 `ohmymeme.plugins.v1` 入口分别为 `sync.ftp = ohmymeme_plugin_sync_ftp:create_plugin`、`sync.s3 = ohmymeme_plugin_sync_s3:create_plugin`、`sync.r2 = ohmymeme_plugin_sync_r2:create_plugin`、`sync.webdav = ohmymeme_plugin_sync_webdav:create_plugin`。宿主 `RemoteBackendPort` 适配器接收旧配置，验证后只投递不可变配置 record 与操作限域的密钥读取器；每个线程/连接有独立实例，关闭后撤销密钥并清理临时文件。上传和下载通过宿主临时投影，插件不接收持久缓存路径。R2 包已持有自己的网络实现，不再跨包 import S3 插件；仍使用宿主提供的 boto3/botocore，不通过 S3 provider 选路。
+宿主保存的同步选择只包含精确服务引用：
 
-`plugins/transport.lan` 的入口为 `transport.lan = ohmymeme_plugin_lan:create_plugin`，只负责 socket 字节 I/O、UDP 发现与多接口源地址选择。宿主保留 LAN v1 帧限额/解析、HMAC/PBKDF2/AES-GCM、重放策略、设备审批、命令白名单、文件校验和持久化。listeners、sessions 和等待任务先注册到 `OperationCoordinator`；关闭 socket 会唤醒阻塞读，挂起会话在 deadline 报告中保持可见，真正退出前不会释放宿主状态 lease。启停不持久化，默认不分享密钥。
+```json
+{"plugin_id":"selected.plugin","service_id":"declared_service","arguments":{}}
+```
 
-`Container.sync`、`Container.lan` 经运行时加载已安装包，`PluginCatalog` 统一判断可用资格；缺失、禁用、描述符/入口不兼容均拒绝，固定 Bridge/UI 不变。配置错误（包括 bool 冒充 int）在加载 provider 或访问网络前报告具体字段；不再把无效超时/寻址配置悄悄转换为默认值。`docs/plugin-{sync,lan}-config-matrix.json` 与 `scripts/plugin_{sync,lan}.py` 是离线/回环 fixture 的证据入口，不是本轮真实服务或设备验收。editable 安装仅供显式开发/旧测试，不是用户 ZIP 安装的前提；`--source` 需显式提供 staging 等输入，其工厂探针不等于冻结可执行文件运行。
+该对象为 `sync_connection`，服务必须在已安装描述符中声明为 object-store v1，
+arguments 由该服务的 `open_schema` 校验。连接的专属配置与密钥只归插件 settings，
+不从品牌 ID、安装顺序或旧类型字符串猜选路。旧值的字段映射和别名补丁由插件声明，
+先迁字段再应用别名补丁；未知/卸载项保留旧归档、歧义失败，已有新连接不被覆盖。
+宿主后端表单、旧字段与固定分派已移除；上述代码及假数据原型不等于远端服务验收。
 
-`Container.build_manifest`/写入回调使用本实例可重入锁，并显式传入 DB 与资产路径；`core/manifest_format.py` 是唯一格式/解析实现，`app/manifest_service.py` 仅兼容导出。`SyncService` 持有实例进度和进度锁，旧模块级变量只供兼容入口。生产 pull 由 `PullCommitService` 管理文件替换与 journal v2，`MemeDB.apply_remote_pull_metadata` 单事务提交文件目录、元数据、排序和唯一分组；恢复对照完整提交期望而非仅凭同名行，旧 v1 模糊提交窗口会保留日志并报错，需人工核验。该内部 journal 升级不改变 manifest v4、当前 DB 身份或 LAN v1 协议。
+`app/extension_sessions.py` 的 `ServiceOwner` 在一个宿主操作内持单一 worker 租约、
+窄配置与 workspace，每个 `ServiceSession` 对应独立连接。SDK 固定分派
+`service.open/call/close`：每连接串行、不同连接可并行；文件只传 workspace 相对路径，
+不把持久缓存路径交给插件。宿主 `ObjectStoreBackend` 保留 staging、布尔校验和列表过滤，
+`SyncService` 保留 diff/hash/manifest/排序/清理与 pull 提交，不识别网络品牌字段。
 
-### 固定插件兼容边界
+`HostServices` 提供声明 uses 范围内的 `library.import@1`、`library@1`、`config@1`、
+`storage@1`、`resource@1`、`dialog@1`、`settings.transfer@1`。`extension_transfer.py`
+只输出公共基础设置与描述符映射的受控投影；密钥 export/apply 须经当前作用域原生确认，
+不接受插件提交 approved，不输出完整 Config，不承诺跨文件全局事务。
 
-设置页通过只读 `/api/plugin-ui` 消费 `src/webui/plugin-ui.json` 的九个固定宿主 UI 投影。`api/ui_contributions.py` 逐字段严格校验既有 label/icon/screen/handler、action 参数 schema 与进度映射，设置窗口先整体校验该投影且设置加载成功后才挂载外壳并绑定原来源行和同步面板；SVG、布局、取消/结果和 Bridge 公开签名不变。UI 数据由 `scripts/plugin_ui_dispatch.py --write-host --actions docs/plugin-action-matrix.json` 从 Todo6 固定矩阵生成，再运行 `mise exec -- npm run build:settings` 构建设置窗口产物；`--check` 核对矩阵、schema、fixture、宿主 JSON 产物与现用 Vue 消费接线，不证明冻结制品或浏览器运行结果。固定投影之外，插件 UI 仅经声明式 UI 注入白名单（`ui.json`：导入区行、详情面板，字段类型受白名单约束）与详情页沙箱 iframe（显式加载、严格 CSP、postMessage 动作 allowlist）接入；不加载任意插件 HTML 到宿主 DOM，不支持额外字段、动态 Bridge/DOM 注入；UI 记录不进入 Config，手机版 QQ/ADB 仍在边界外。
+LAN 的 socket/发现、手机协议、加密、审批和命令全部在 [LAN 插件](plugins/transport.lan/README.md)，
+经上述通用图库/设置/对话框能力与宿主交互；不是在宿主保留协议、只把 socket 放到插件。
+旧宿主 LAN 实现、专属 UI/Bridge 已移除。协议/命令使用包内单元验证，未进行真实 socket、手机或浏览器验收。
 
-插件目录、安装/卸载/重载/回退、GitHub 和 UI 路由的实现位于 `presentation/desktop/routes/plugins.py`，由 `window_manager.py::build_bottle_app` 注册；窗口模块不再保留第二份内联插件路由。
-
-桌面 Bridge 的四个导入入口（QQNT、Telegram、抖音、微信）经固定 dispatcher 与 `app/runtime_imports.py` 进入 worker RPC，保留原方法、参数默认值、成功/取消对象及进度字段。宿主保留 sink、昵称缓存、外部导出和资源协调，不直接 import 已安装插件执行算法；显式缺失、禁用或不兼容仅返回该方法的失败哨兵，不改用其他 provider。同步与 LAN 保持宿主固定动作映射，手机版 QQ/ADB 不参与插件分派。
-
-`docs/plugin-abi-matrix.json` 与 `docs/plugin-action-matrix.json` 固定现有契约及调用方，可用 `mise exec -- python scripts/plugin_abi_matrix.py --check --abi docs/plugin-abi-matrix.json --actions docs/plugin-action-matrix.json --report <报告路径>` 离线核对。适配器属于宿主，不作为插件上下文传递；官方插件在独立 worker 进程中运行，只接收对应操作参数和窄端口，不接收完整 Config、WebUI、数据库或宿主持久目录。此边界不支持任意命令、动态 Bridge 方法、任意脚本贡献或市场；不受信任代码沙箱不提供，插件详情页 iframe 仅为受限沙箱。
+图库数据合同不变：Container 持 manifest 实例锁，`core/manifest_format.py` 唯一解析，
+生产 pull 由 `PullCommitService` journal v2 和 `MemeDB.apply_remote_pull_metadata`
+提交目录/顺序/唯一分组；恢复核对完整期望，不以同名行认定成功。
 
 ### 源码目录与依赖方向
 
 ```text
 src/
   ohmymeme/                 唯一 Python 包，可通过 python -m ohmymeme 启动
-    app/                    启动、容器、目录与设置
+    app/                    启动、容器、图库、扩展宿主/服务 owner/受控分享
     core/                   纯领域值/规则、配置、数据库、资产、导入与 manifest
-    services/               同步、局域网与更新服务
-    integrations/           平台能力与外部导入适配器
+    services/               通用对象存储同步与更新；不含插件专属协议
+    integrations/           原生平台与通用本地导入
     presentation/           pywebview、Bottle 与前端源码
-    cli/                    独立命令行入口
   webui/                    主窗口与设置窗口的源码静态资源
   resources/                启动视频、图标等运行时资源
-  wechat_keyfinder/         微信密钥提取辅助程序源码
-config/                     发布配置输入，例如 offsets.json
+packages/plugin-sdk/        独立 stdlib SDK2、worker、object-store、runtime 库存校验
+plugins/                    每包 descriptor/schema/UI/算法/工具/依赖/tests
+config/                     官方发行索引（非 runtime 白名单）
 scripts/                    开发、启动器与构建脚本
 tests/                      单元、集成、协议与发布契约测试
 ```
@@ -206,7 +203,6 @@ tests/                      单元、集成、协议与发布契约测试
 |------|------|
 | `--debug-update` | 强制弹出更新对话框（测试用） |
 | `--debug-startup` | 输出开机自启检测详情（注册表键、启动文件夹） |
-| `--debug-adb` | 输出 ADB 检测详情及运行时日志（路径、版本、adb 命令） |
 | `--debug` | 输出所有 DEBUG 级别日志 |
 | `--silent` | 启动时最小化到托盘（源码模式下需显式传入） |
 
@@ -252,26 +248,22 @@ python -m ohmymeme
 | **上传完毕提示** | 上传完成后弹窗告知结果 |
 | **下载进度条** | 下载时显示实时进度弹窗 |
 | **下载完毕提示** | 下载完成后弹窗告知结果 |
-| **从手机导入** | 通过 ADB 从 Android 手机拉取 QQ 表情包缓存并打包为 ZIP（设置页「导入」列表项，点击即开始） |
-| **从电脑导入** | 从 PC 版 QQ（QQNT）本地缓存提取收藏表情（向导式：环境检查/选账号/输出位置/进度汇总） |
-| **Telegram 导入** | 从 Telegram Desktop 本地缓存解密提取表情包（WebP/WebM，WebM 需 ffmpeg 有损 q80 转 WebP 且保留透明通道，自动跳过与动态表情重复的静态版；未自动检测到目录时可手动指定 tdata 并记忆） |
-| **抖音导入** | 通过抖音网页版 API 下载自定义表情包（需粘贴登录 Cookie，WebP 原格式保存） |
-| **微信导入** | 从微信电脑版缓存提取收藏表情（Windows，需微信运行）：辅助二进制提取密钥 → 解密数据库 → CDN 下载校验；支持多账号选择；发布版含二进制 SHA-256 防篡改（未配置真实哈希时拒绝执行） |
+| **来源扩展** | 只展示有效安装包声明的 imports 贡献；账号、工具、参数和向导由各包 iframe 提供，见上方插件 README |
 | **危险操作** | 一键清空本地/云端全部表情包（需输入 confirm 双重确认） |
-| **局域网互联** | 设置端口与连接密钥，开启后同一局域网内手机版可发现并同步表情包/配置（见下） |
-| **远程同步** | 配置 FTP / S3 / R2 / WebDAV 同步（见下） |
+| **LAN 扩展** | 完整协议和 UI 归插件；需可用运行环境，真实设备验收待授权 |
+| **远程同步** | 选择一个已声明 object-store 服务，后端设置在其插件命名空间（见下） |
 | **关于** | 版本号与检查更新、项目贡献者名单（`contributor.starsfire.top` 徽章） |
 
 ### 远程同步
 
-支持四种后端同步多台设备的表情包库：
+普通图库同步消费公开 object-store v1 角色，不以品牌决定宿主字段或路由。
+可选实现及协议设置见 [FTP/FTPS](plugins/sync.ftp/README.md)、[S3](plugins/sync.s3/README.md)、
+[R2](plugins/sync.r2/README.md)、[WebDAV](plugins/sync.webdav/README.md)。插件必须独立安装，
+并具有匹配平台的完整 payload；选择精确 `plugin_id/service_id/arguments` 后，
+上传/下载和进度复用宿主通用同步服务；连接字段和测试归各插件，选择只保存精确服务引用。
 
-- **FTP** — 服务器地址、端口、用户名/密码（留空为匿名登录）
-- **S3** — Endpoint、Region、Bucket、Access Key、Secret Key、路径前缀
-- **R2** — Account ID、Access Key ID、Secret Access Key、Bucket、路径前缀（Endpoint 自动拼接）
-- **WebDAV** — 配置项：`webdav_url`（服务地址）、`webdav_user`（用户名）、`webdav_password`（密码）、`webdav_path`（远程路径前缀，可选）。使用用户名/密码 Basic Auth 认证，密码自动加密保存；基于 Python 标准库 `urllib.request` 实现，无需新增依赖。同一批上传只对 `memes/` 目录创建一次，且已确认存在的目录进程内缓存，避免多线程上传时重复 `MKCOL` 触发远端锁
-
-配置完成后点击「测试连接」验证，然后使用标题栏的⬆上传 / ⬇下载按钮同步。
+后端凭据不进入 `sync_connection`。旧别名及必要配置覆盖来自插件迁移声明；
+SDK/宿主不靠旧类型名推断连接，不能把安全协议选择静默降级或改选其他服务。
 
 同步索引 `meme-index.json` 使用 version 4，每个表情携带相对目录 `dir`；下载时按目录落回本地分组子目录（同一文件名出现在多个分组时只落在层级最深的分组），分组结构随同步分发到其他设备。
 
@@ -281,29 +273,21 @@ python -m ohmymeme
 
 ### 局域网互联
 
-与同一局域网内的手机版 OhMyMeme 配对，无需公网即可互相同步表情包与配置：
+完整 LAN v1 协议、socket、多网卡发现、设备审批、加密、命令与配置 wire 映射
+由 [transport.lan](plugins/transport.lan/README.md) 维护；使用插件 `serve` 任务、
+通用 `task.cancel`、原生确认和受控图库/配置投影，不新增宿主 LAN 专属 Bridge。
+默认不分享密钥，密钥 export/apply 还需宿主对当前作用域的原生确认。
 
-1. **配置** — 设置页「局域网互联」设置端口（默认 17852）与连接密钥（留空表示同局域网内无需密钥，不推荐）
-2. **开启** — 勾选「开启互联访问」临时启动服务（重启后默认关闭，不写入配置）
-3. **连接** — 手机版扫描局域网发现本机，输入密钥配对；配对成功后电脑弹窗确认设备信息，允许后才开始同步
-4. **安全** — 数据帧使用 AES-GCM 会话加密；设备连接需电脑端确认；配置同步默认剔除 FTP/S3/R2/WebDAV 等密码字段，开启「允许密钥传输」（仅本次会话，弹窗警示）后才会包含密钥；`push_file` 四重校验（文件名、≤64MB、sha256、合法图片），不合法字节绝不落盘
-
-> ⚠️ 服务绑定 `0.0.0.0`，同一局域网内所有设备均可探测到本机（发现响应不含任何密钥信息）。仅在你信任的 Wi-Fi 下开启。
+当前插件单元采用内存 transport/native-dialog 桩；没有进行真实 socket/手机验收。
+旧宿主 LAN 仍待共享删除，不应把它继续留在宿主当作终态兼容约束。实际部署前还需
+独立的运行环境、平台 payload 及设备验收；只应在可信网络中显式开启监听。
 
 ### 电脑版 QQ（QQNT）收藏表情提取
 
-`ohmymeme.integrations.imports.qqnt` 提供从 PC 版 QQ（QQNT）本地缓存批量提取收藏表情的可复用模块：
-
-- 自动读取 `C:\Users\Public\Documents\Tencent\QQ\UserDataInfo.ini` 获取用户数据目录（自适应 GBK/UTF-8 编码，支持 BOM）
-- 多账号（纯数字子目录）识别，可通过 `uapis.cn` 查询昵称（本地 JSON 缓存 1 小时，可选、依赖网络）
-- 表情目录：`<UserDataSavePath>/<QQ号>/nt_qq/nt_data/Emoji/personal_emoji/Ori`
-- `os.walk` + `shutil.copy2` 复制，**逐文件容错**（失败跳过继续并通过 `on_error` 上报、清理半成品），进度/日志通过 `on_progress`/`on_log` 回调输出，不依赖任何 UI 框架；支持 `image_only` 仅提取图片、`overwrite` 覆盖已有目录（默认拒绝写入非空目录）
-- 环境探测 `get_extract_status()` 可区分「配置缺失」「路径失效」「无可用账号」三种情况
-- 已集成到设置页「从电脑导入」向导：环境检查 → 选账号 → 输出位置 → 进度与结果汇总；手动选择的配置文件/用户数据目录会持久化，提取过程支持取消；「选择配置文件/选择用户数据目录」按钮在探测成功后仍显示，指定用户数据目录后完全覆盖 INI 推导路径（应对多用户 Windows 下 `UserDataInfo.ini` 仅记录第一个用户路径的场景）
-- 复制后按文件头魔数修正扩展名（QQ 缓存文件常无扩展名或扩展名错误）
-- 无弹窗、无 `sys.exit`，失败以返回值/异常表达
-
-> ⚠️ **许可证**：本项目按 **GPL-3.0-only** 协议分发。`ohmymeme.integrations.imports.qqnt` 改编自 GPL-3.0 项目 [QQFavoriteExtract](https://github.com/VanillaNahida/QQFavoriteExtract)（作者：香草味的纳西妲），其原始署名与 GPL 说明保留在对应插件源码中。
+算法、昵称与导出策略、设置/向导及有效回归见 [QQNT 插件 README](plugins/source.qqnt/README.md)。
+不再提供宿主 `integrations.imports.qqnt` 兼容代理或专属 Bridge。其改编来源
+[QQFavoriteExtract](https://github.com/VanillaNahida/QQFavoriteExtract)（作者：香草味的纳西妲）
+的原始署名与 GPL 说明保留在插件源码；拆包不撤销 GPL-3.0-only 的再分发义务。
 
 ### 路径说明
 
@@ -314,40 +298,45 @@ python -m ohmymeme
 | 缓存原图 | `%LOCALAPPDATA%/OhMyMeme/cache/` |
 | 缩略图 | `%LOCALAPPDATA%/OhMyMeme/thumbnails/` |
 | 索引文件 | `%LOCALAPPDATA%/OhMyMeme/meme-index.json` |
+| 插件版本与活动登记 | `data_dir/plugins/` 与其 `installed.json` |
+| 插件配置与 KV | `data_dir/plugin-data/<id>/` |
+| 任务/服务工作区 | `data_dir/plugin-workspaces/` 下的临时 owner 目录，真实排空后回收 |
 
 ## 构建
 
 依赖 PyInstaller 6.0+。构建脚本使用 `src/ohmymeme/__main__.py` 作为包入口，不能依赖已移除的 `src.*` 入口。构建前请确认两个前端产物已生成：`src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`，源码运行时缺失会自动构建。
 
 > **⚠️ 注意**: PyInstaller **不支持交叉编译**。`--windows` 参数只能在 Windows 系统上使用，`--linux` 参数只能在 Linux 系统上使用，`--macos` 参数只能在 macOS 上使用。
-> 如需在本地构建其他平台安装包，请使用 [GitHub Actions](#ci-github-actions)（推送到 `main` 分支自动触发，或手动运行 workflow）。
+> 其他平台须在对应构建环境执行，参见仓库 [workflow 定义](.github/workflows/)；R7 输入/任务接线共享更新中，定义存在不证明该平台制品已验收。
+
+宿主编译器及原生依赖按项目 mise/依赖清单准备，不能据以下命令声明当前平台已验收。
+以下是构建接口示例，本次文档工作没有执行构建：
 
 ```bash
-pip install pyinstaller
 
 # 自动检测当前系统打包
-python scripts/build.py
+mise exec -- python scripts/build.py
 
 # Windows 目标（仅在 Windows 上运行）
-python scripts/build.py --windows
+mise exec -- python scripts/build.py --windows
 
 # Linux 目标（仅在 Linux 上运行）
-python scripts/build.py --linux
+mise exec -- python scripts/build.py --linux
 
 # macOS 目标（仅在 macOS 上运行，产出 .app + .dmg；架构默认按机器自动检测）
-python scripts/build.py --macos
+mise exec -- python scripts/build.py --macos
 
 # 指定 macOS 架构（arm64 / x86_64）
-python scripts/build.py --macos --arch x86_64
+mise exec -- python scripts/build.py --macos --arch x86_64
 
 # 仅打包，跳过安装包
-python scripts/build.py --build-only
+mise exec -- python scripts/build.py --build-only
 
 # 仅制作安装包（PyInstaller 已打包完时，仅 Windows）
-python scripts/build.py --installer-only
+mise exec -- python scripts/build.py --installer-only
 
 # Linux 目标指定包类型：all | appimage | deb | rpm（默认 all）
-python scripts/build.py --linux --installer-only --package deb
+mise exec -- python scripts/build.py --linux --installer-only --package deb
 ```
 
 **Windows 安装包**: 需 [InnoSetup 6/7](https://jrsoftware.org/isdl.php)。
@@ -358,17 +347,38 @@ python scripts/build.py --linux --installer-only --package deb
 
 ```bash
 # 等价于 bash scripts/installer/linux/build.sh all / deb / rpm / appimage
-python scripts/build.py --linux --installer-only --package all
-python scripts/build.py --linux --installer-only --package deb
-python scripts/build.py --linux --installer-only --package rpm
-python scripts/build.py --linux --installer-only --package appimage
+mise exec -- python scripts/build.py --linux --installer-only --package all
+mise exec -- python scripts/build.py --linux --installer-only --package deb
+mise exec -- python scripts/build.py --linux --installer-only --package rpm
+mise exec -- python scripts/build.py --linux --installer-only --package appimage
 ```
 
-> 原 Nuitka 构建脚本已移至 `scripts/nuitka/build.py`，待申诉完成后重新启用。
+### sidecar 与插件离线输入
 
-输出目录: `dist/`。冻结包内的运行时资源固定位于 `ohmymeme/webui`、`ohmymeme/resources`、`ohmymeme/adb-help.txt`、`ohmymeme/config/offsets.json` 和 `ohmymeme/config/plugin-manifest.json`。
+`scripts/plugin_payload_build.py` 只消费显式离线输入：
 
-插件 ZIP 发布渠道须区分：`.github/workflows/build.yml` 生成 ZIP 并上传 **Actions artifact**，没有自动附加到正式 Release 的步骤；`.github/workflows/nightly.yml` 则收集插件 ZIP 并上传到 `nightly` prerelease 附件。正式 Release 如需 ZIP 附件，仍须另行上传或补发布流程，不能把 artifact 等同于 Release 附件。
+| 子命令 | 必需输入 | 产物与限制 |
+| --- | --- | --- |
+| `runtime` | `--lock --artifact --sdk-root --out`，可选 `--launcher-input` | 独立 CPython/stdlib/SDK 原布局与库存，不运行或下载解释器 |
+| `payload` | `--lock --wheelhouse --out`，可选 `--payload-root` | 当前插件与依赖的完整落盘 site-packages/native payload，不借本机库存 |
+
+SDK 的 `runtime_bundle.validate_runtime_bundle` 静态验证锁、目标和完整库存。
+宿主构建可额外传 `--worker-runtime "PATH_TO_LOCKED_RUNTIME"`；没有该输入时基础图库
+仍可用，但插件不可运行。原生 launcher 源码未编译，不能据 mock 或库存声明 frozen launcher 已可用。
+
+`scripts/plugin_extension_package.py --plugin-root --payload-root --target --out`
+按描述符、schema/UI 资源及完整 payload 组装 SDK2 平台 ZIP；不得用旧 SDK1 canonical
+打包器或源码 factory import 替代。运行期不安装 Python 依赖；所有当前报告
+`release_verified: false`，库存检查和 ZIP 生成不是许可证/发布批准。
+payload 构建可经构建机 mise 管理的 `pip --no-index` 正确展开离线 wheels；
+这不是运行期 pip，也不是从宿主 venv 拷贝专属依赖。
+
+`scripts/nuitka/build.py` 对携 runtime 的 onefile/macOS app 明确拒绝，不能漏装原生文件后
+声称支持；standalone 的库存接线也不等于真实产物验收。输出仍位于 `dist/`，宿主静态
+资源为 `ohmymeme/webui` 与 `ohmymeme/resources`，插件工具/偏移/向导不再是宿主固定资产。
+
+R7 的插件独立 CI、离线构建输入与 ZIP 枚举由共享工作修改，按实际 workflow 记录结果。
+Actions artifact、nightly prerelease 附件与正式 Release 是不同渠道；不自动视为发布批准。
 
 ## 外部兼容契约
 
@@ -390,7 +400,7 @@ mise run e2e
 mise run package-smoke
 ```
 
-CI 会自动运行上述统一质量门禁。
+上述是既有质量门目标；R7 的 SDK/插件独立环境和离线构建输入正在共享更新，实际结果以对应 workflow 为准，不能据文档或历史测试数字声称当前全绿。此清单不是本地自动运行未授权浏览器/制品测试的许可。
 
 网格拖拽槽位回归探针位于 `tests/fixtures/grid_slot_probe.cjs`。
 
@@ -423,10 +433,23 @@ CI 会自动运行上述统一质量门禁。
 
 两个窗口前端基于 **Vue 3 + Naive UI**：主窗口（`frontend/main/`）通过 `shared/bridge.ts` 调用后端 `JsApi`，设置窗口（`frontend/settings-vue/`）通过自身受控桥接调用 `SettingsApi`，分别构建为 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`。这些是静态资源路径，不是可导入的 `src.*` 模块路径。
 
+扩展不进入该宿主进程执行专属算法：
+
+```text
+插件 iframe → ExtensionSlot → /api/extensions → ExtensionHost
+                                                  ↕ action / service / callback
+sidecar CPython + stdlib SDK + 单插件 payload → 插件算法、协议与依赖
+                                                  ↕ workspace 相对文件 / 公共服务
+HostServices → Container sink / 图库事务 / manifest / 受控配置 / 原生对话框
+普通同步 → ServiceOwner → 独立连接 sessions；diff/hash/pull commit 留宿主
+```
+
+旧宿主 LAN 与 SDK1 过渡路径尚待清理，不将此目标图当作已通过全宿主零专属或发布验收。
+
 ## 实现要点
 
 ### 启动时序
-启动先由 `get_init_data()` 渲染数据库数据，后台执行 `rescan_cache()`，再读取插件状态和选定同步类型，仅后端 `can_use` 时调用 `run_auto_sync()`；更新检测与后台工作并行，不依赖同步成功。**动画开启时动画播放期间即并行加载**；**动画关闭时降级 300ms 延时**。**先 rescan 再 sync**（文件与 DB 一致后再对比远端）。
+启动先由 `get_init_data()` 渲染数据库数据，后台执行 `rescan_cache()`，再读取扩展资格和精确同步连接，仅所选 object-store 服务可用时调用 `run_auto_sync()`；更新检测与后台工作并行，不依赖同步成功。**动画开启时动画播放期间即并行加载**；**动画关闭时降级 300ms 延时**。**先 rescan 再 sync**（文件与 DB 一致后再对比远端）。
 
 ### 缓存去重
 扫描缓存目录（含分组子目录）时**双重去重**：按相对路径 + 文件名查 DB 防止每次启动重复注册（不同分组下的同名文件互不顶掉），按 SHA-256 哈希查 DB 防止同图不同名重复。导入（拖入/对话框）同样有哈希去重。
@@ -468,4 +491,4 @@ GPL-3.0
 
 `docs/plugin-license-matrix.json`、`NOTICE`、`LICENSES/` 和 `THIRD-PARTY-NOTICES/` 保留既有许可证、署名、来源与分发级记录；它们不因插件拆包而失效或可随意删除，但源码/依赖变化后不能沿用旧哈希作为新发布批准。`scripts/build_notice_bundle.py` 与 `scripts/plugin_license_matrix.py` 仍保留，旧生成链依赖缺失的 `.omo` Todo14 研究/环境证据与历史 frozen staging，需恢复可审计输入并重界定“宿主制品 + 独立插件 ZIP”范围后再生成校验；本轮文档同步未执行这些工具。
 
-现有 `hash_policy` 保留源码/文档/pyproject/staging 元数据的 UTF-8/LF 规范化与许可、NOTICE、RECORD、二进制的逐字节边界，canonical `plugin-manifest.json` 仍按精确 LF 原始字节校验。不得把 legacy `License` 元数据伪造成 PEP 639 证明，也不得把历史 wheel RECORD/WHEEL/SBOM 记录表述为当前冻结运行或上游 link-map 证明。构建脚本仍要求携带 `ohmymeme/LICENSE`、`NOTICE`、`LICENSES/` 与 `THIRD-PARTY-NOTICES/`，仍排除缺少完整许可证正文的 `gmssl`。本地微信 helper 源码映射不是外部下载 EXE 的来源-二进制证明，helper 及其 CMake/OpenSSL 输入不随制品交付。
+现有 `hash_policy` 保留受控源码/文档/pyproject/staging 元数据的 UTF-8/LF 规范化与许可、NOTICE、RECORD、二进制的逐字节边界；历史 canonical manifest 的证据仍按精确 LF 原始字节核对，不能拿旧哈希为已变更的发行索引背书。不得把 legacy `License` 伪造成 PEP 639，也不得把历史 wheel RECORD/WHEEL/SBOM 当作当前冻结运行或上游 link-map 证明。构建仍保留项目 LICENSE/NOTICE/许可材料；包括历史 gmssl 正文缺口在内的拒绝约束不因依赖迁入插件而解除。微信工具及偏移归插件，C++/CMake 源码不是外部 EXE 来源-二进制证明，本轮未交付或验证这些真实原生制品。

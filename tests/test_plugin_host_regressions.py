@@ -3,19 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from ohmymeme.presentation.desktop.window_manager import _LegacyJsApi
 from ohmymeme.services.sync import service
-
-
-@pytest.mark.parametrize("approved", [True, False])
-def test_device_confirmation_targets_container_service(approved):
-    # 允许和拒绝均提交到持有确认记录的服务实例。
-    lan = Mock()
-    lan.confirm_device.return_value = True
-    api = _LegacyJsApi.__new__(_LegacyJsApi)
-    api._webui = SimpleNamespace(_container=SimpleNamespace(lan=lan))
-    assert api.lan_confirm_device(approved, "device-one") == {"ok": True}
-    lan.confirm_device.assert_called_once_with(approved, "device-one")
 
 
 @pytest.mark.parametrize("failure", ["missing", "connect", "close"])

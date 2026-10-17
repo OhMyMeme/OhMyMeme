@@ -1,14 +1,19 @@
 import hashlib
 import json
+import os
+import tempfile
 from pathlib import Path
 
 from ohmymeme_plugin_sdk.validation import validate_json
 
+from ohmymeme.core.assets import is_safe_filename
 from ohmymeme.core.config import _config_lock
 from ohmymeme.core.imports import ImportPath
 from ohmymeme.core.plugins.settings_store import _atomic_write, _json_bytes
 
 from .operations import ResourceKind
+
+MAX_SHARED_METADATA_BYTES = 64 * 1024 * 1024
 
 
 # 仅接纳协议定义的参数，身份和作用域不能由插件参数替换。
@@ -54,10 +59,20 @@ class HostServices:
         self._sink_factory = sink_factory
         self._settings = settings_store
         self._dialog = dialog
+        self._library = None
+        self._transfers = None
 
     # 原生界面就绪后装配公共对话框，不改变插件服务协议。
     def bind_dialog(self, dialog):
         self._dialog = dialog
+
+    # 容器注入公共图库投影、导出和元数据提交，不向插件暴露持久路径。
+    def bind_library(self, snapshot, export_file, apply_metadata, describe):
+        self._library = (snapshot, export_file, apply_metadata, describe)
+
+    # 共享设置是显式投影能力，不是完整 Config 的序列化出口。
+    def bind_transfers(self, transfers):
+        self._transfers = transfers
 
     # 取消与作用域结束都使后续服务调用失效。
     def _cancelled(self, scope):
@@ -82,6 +97,15 @@ class HostServices:
             raise ValueError("service_not_declared")
         methods = {
             "library.import@1": {"import_batch"},
+            "library@1": {
+                "snapshot",
+                "snapshot_file",
+                "export_file",
+                "apply_metadata",
+                "apply_metadata_file",
+                "describe",
+            },
+            "settings.transfer@1": {"export", "apply"},
             "config@1": {"read", "patch"},
             "storage@1": {"get", "put", "delete"},
             "dialog@1": {"pick_path", "confirm"},
@@ -91,6 +115,10 @@ class HostServices:
             raise ValueError("unsupported_service_method")
         if service == "library.import@1":
             return self._import(scope, arguments)
+        if service == "library@1":
+            return self._library_call(scope, method, arguments)
+        if service == "settings.transfer@1":
+            return self._transfer(plugin_id, scope, method, arguments)
         if service == "config@1":
             return self._config(plugin_id, descriptor, scope, method, arguments)
         if service == "storage@1":
@@ -104,6 +132,134 @@ class HostServices:
                 raise ValueError("service_unavailable:dialog@1")
             return self._dialog(method, arguments)
         return self._resource(descriptor, scope, arguments)
+
+    # 图库读取和短事务仍持数据库租约，操作退出前资源不能被释放。
+    def _library_call(self, scope, method, arguments):
+        if self._library is None:
+            raise ValueError("service_unavailable:library@1")
+        required = {
+            "snapshot": (),
+            "snapshot_file": (),
+            "export_file": ("filename",),
+            "apply_metadata": ("manifest",),
+            "apply_metadata_file": ("path",),
+            "describe": ("ids",),
+        }[method]
+        _arguments(arguments, required=required)
+        with _scope(scope, "operation").lease(ResourceKind.DATABASE):
+            self._require_active(scope)
+            if method == "snapshot":
+                return self._library[0]()
+            if method == "snapshot_file":
+                workspace = Path(_scope(scope, "workspace"))
+                fd, output = tempfile.mkstemp(
+                    prefix="snapshot-", suffix=".json", dir=workspace
+                )
+                target = Path(output)
+                try:
+                    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                        json.dump(
+                            self._library[0](),
+                            handle,
+                            ensure_ascii=False,
+                            allow_nan=False,
+                            separators=(",", ":"),
+                        )
+                    if target.stat().st_size > MAX_SHARED_METADATA_BYTES:
+                        raise ValueError("metadata_too_large")
+                    with target.open("rb") as handle:
+                        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                    return {
+                        "path": target.relative_to(workspace).as_posix(),
+                        "size": target.stat().st_size,
+                        "sha256": digest,
+                    }
+                except BaseException:
+                    target.unlink(missing_ok=True)
+                    raise
+            if method == "describe":
+                ids = arguments["ids"]
+                if not isinstance(ids, list) or any(
+                    type(item) is not int or item <= 0 for item in ids
+                ):
+                    raise ValueError("invalid_service_arguments")
+                return {"assets": self._library[3](ids)}
+            if method == "apply_metadata":
+                if not isinstance(arguments["manifest"], dict):
+                    raise ValueError("invalid_service_arguments")
+                self._library[2](arguments["manifest"])
+                return {"ok": True}
+            if method == "apply_metadata_file":
+                path = _local_file(_scope(scope, "workspace"), arguments["path"])
+                if path.stat().st_size > MAX_SHARED_METADATA_BYTES:
+                    raise ValueError("metadata_too_large")
+                data = path.read_bytes()
+                self._require_active(scope)
+                self._library[2](data)
+                return {"ok": True}
+            name = arguments["filename"]
+            if not isinstance(name, str) or not is_safe_filename(name):
+                raise ValueError("unsafe_filename")
+            workspace = Path(_scope(scope, "workspace"))
+            fd, output = tempfile.mkstemp(prefix="export-", dir=workspace)
+            os.close(fd)
+            target = Path(output)
+            try:
+                self._library[1](name, target)
+                with target.open("rb") as handle:
+                    digest = hashlib.file_digest(handle, "sha256").hexdigest()
+                return {
+                    "path": target.relative_to(workspace).as_posix(),
+                    "size": target.stat().st_size,
+                    "sha256": digest,
+                }
+            except BaseException:
+                target.unlink(missing_ok=True)
+                raise
+
+    # 密钥授权只存在当前任务作用域，不能由插件传 approved 绕过用户确认。
+    def _transfer(self, plugin_id, scope, method, arguments):
+        if self._transfers is None:
+            raise ValueError("service_unavailable:settings.transfer@1")
+        _arguments(
+            arguments,
+            optional=(
+                ("include_secrets",)
+                if method == "export"
+                else ("base", "plugins", "include_secrets", "selection")
+            ),
+        )
+        include = arguments.get("include_secrets", False)
+        if type(include) is not bool:
+            raise ValueError("invalid_service_arguments")
+        if include and not getattr(scope, "transfer_secret_granted", False):
+            if self._dialog is None:
+                raise ValueError("secret_transfer_denied")
+            answer = self._dialog(
+                "confirm",
+                {
+                    "title": "共享设置中的密钥",
+                    "message": (
+                        "扩展请求读取或写入共享设置中的密钥。"
+                        "仅向可信设备传输，是否允许？"
+                    ),
+                },
+            )
+            if not isinstance(answer, dict) or answer.get("approved") is not True:
+                raise ValueError("secret_transfer_denied")
+            self._require_active(scope)
+            scope.transfer_secret_granted = True
+        with _scope(scope, "operation").lease(ResourceKind.CONFIG):
+            self._require_active(scope)
+            if method == "export":
+                return self._transfers.export(plugin_id, include)
+            return self._transfers.apply(
+                plugin_id,
+                arguments.get("base", {}),
+                arguments.get("plugins", {}),
+                include,
+                selection=arguments.get("selection"),
+            )
 
     # 导入的内容校验、隐写解码和异常语义全部交给真实 sink。
     def _import(self, scope, arguments):
@@ -137,7 +293,9 @@ class HostServices:
             self._require_active(scope)
             if method == "patch":
                 self._settings.write(plugin_id, schema, arguments["patch"])
-            return self._settings.read(plugin_id, schema, include_secrets=True)
+            return self._settings.read(
+                plugin_id, schema, include_secrets=method == "read"
+            )
 
     # KV 使用独立文件和共享原子写入，不混入 schema 配置或跨插件命名空间。
     def _storage(self, plugin_id, scope, method, arguments):

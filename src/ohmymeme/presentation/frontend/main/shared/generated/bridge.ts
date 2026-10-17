@@ -198,31 +198,11 @@ export type CacheMaxSizeMb = number;
 export type CopyResizeMax = number;
 export type CopyResizeMode = number;
 export type DisabledPlugins = string[];
-export type FtpHost = string;
-export type FtpPassword = string;
-export type FtpPath = string;
-export type FtpPort = number;
-export type FtpUser = string;
 export type Hotkey = string;
 export type HotkeyShowAtMouse = boolean;
 export type HoverToPlay2 = boolean;
-export type LanPort = number;
-export type LanSecret = string;
 export type Language = string;
-export type R2AccessKeyId = string;
-export type R2AccountId = string;
-export type R2Bucket = string;
-export type R2Path = string;
-export type R2SecretAccessKey = string;
 export type RecordRecentUse = boolean;
-export type S3AccessKey = string;
-export type S3AddressingStyle = string;
-export type S3Bucket = string;
-export type S3Endpoint = string;
-export type S3Path = string;
-export type S3Region = string;
-export type S3SecretKey = string;
-export type S3SignatureVersion = string;
 export type ShowDownloadDone = boolean;
 export type ShowDownloadProgress = boolean;
 export type ShowStartupAnimation1 = boolean;
@@ -232,22 +212,18 @@ export type ShowUploadProgress = boolean;
 export type SilentStart = boolean;
 export type SyncAutoFetchIndex = boolean;
 export type SyncAutoSync = boolean;
+export type SyncConnection = SyncConnection1 | NoSyncConnection | null;
+export type PluginId = string;
+export type ServiceId = string;
 export type SyncDeleteRemote = boolean;
 export type SyncHideUploadWarning = boolean;
 export type SyncIntervalMinutes = number;
 export type SyncRemoveLocal = boolean;
 export type SyncThreads = number;
-export type SyncType = string;
-export type TgTdataPath = string;
 export type Theme = string;
 export type ThumbnailSize = number;
 export type TryOriginalImage = boolean;
 export type Version = string;
-export type WebdavPassword = string;
-export type WebdavPath = string;
-export type WebdavTimeout = number;
-export type WebdavUrl = string;
-export type WebdavUser = string;
 export type WindowX = number;
 export type WindowY = number;
 export type AutoPlayGif3 = boolean | null;
@@ -257,31 +233,11 @@ export type CacheMaxSizeMb1 = number | null;
 export type CopyResizeMax1 = number | null;
 export type CopyResizeMode1 = number | null;
 export type DisabledPlugins1 = string[] | null;
-export type FtpHost1 = string | null;
-export type FtpPassword1 = string | null;
-export type FtpPath1 = string | null;
-export type FtpPort1 = number | null;
-export type FtpUser1 = string | null;
 export type Hotkey1 = string | null;
 export type HotkeyShowAtMouse1 = boolean | null;
 export type HoverToPlay3 = boolean | null;
-export type LanPort1 = number | null;
-export type LanSecret1 = string | null;
 export type Language1 = string | null;
-export type R2AccessKeyId1 = string | null;
-export type R2AccountId1 = string | null;
-export type R2Bucket1 = string | null;
-export type R2Path1 = string | null;
-export type R2SecretAccessKey1 = string | null;
 export type RecordRecentUse1 = boolean | null;
-export type S3AccessKey1 = string | null;
-export type S3AddressingStyle1 = string | null;
-export type S3Bucket1 = string | null;
-export type S3Endpoint1 = string | null;
-export type S3Path1 = string | null;
-export type S3Region1 = string | null;
-export type S3SecretKey1 = string | null;
-export type S3SignatureVersion1 = string | null;
 export type ShowDownloadDone1 = boolean | null;
 export type ShowDownloadProgress1 = boolean | null;
 export type ShowStartupAnimation2 = boolean | null;
@@ -296,17 +252,10 @@ export type SyncHideUploadWarning1 = boolean | null;
 export type SyncIntervalMinutes1 = number | null;
 export type SyncRemoveLocal1 = boolean | null;
 export type SyncThreads1 = number | null;
-export type SyncType1 = string | null;
-export type TgTdataPath1 = string | null;
 export type Theme1 = string | null;
 export type ThumbnailSize1 = number | null;
 export type TryOriginalImage1 = boolean | null;
 export type Version1 = string | null;
-export type WebdavPassword1 = string | null;
-export type WebdavPath1 = string | null;
-export type WebdavTimeout1 = number | null;
-export type WebdavUrl1 = string | null;
-export type WebdavUser1 = string | null;
 export type WindowX1 = number | null;
 export type WindowY1 = number | null;
 /**
@@ -477,6 +426,13 @@ export interface MemePaths {
   [k: string]: string;
 }
 /**
+ * Explicitly disabled connection.
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "NoSyncConnection".
+ */
+export interface NoSyncConnection {}
+/**
  * Paged query DTO shared by bridge consumers.
  *
  * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
@@ -586,31 +542,11 @@ export interface SettingsData {
   copy_resize_max: CopyResizeMax;
   copy_resize_mode: CopyResizeMode;
   disabled_plugins: DisabledPlugins;
-  ftp_host: FtpHost;
-  ftp_password: FtpPassword;
-  ftp_path: FtpPath;
-  ftp_port: FtpPort;
-  ftp_user: FtpUser;
   hotkey: Hotkey;
   hotkey_show_at_mouse: HotkeyShowAtMouse;
   hover_to_play: HoverToPlay2;
-  lan_port: LanPort;
-  lan_secret: LanSecret;
   language: Language;
-  r2_access_key_id: R2AccessKeyId;
-  r2_account_id: R2AccountId;
-  r2_bucket: R2Bucket;
-  r2_path: R2Path;
-  r2_secret_access_key: R2SecretAccessKey;
   record_recent_use: RecordRecentUse;
-  s3_access_key: S3AccessKey;
-  s3_addressing_style: S3AddressingStyle;
-  s3_bucket: S3Bucket;
-  s3_endpoint: S3Endpoint;
-  s3_path: S3Path;
-  s3_region: S3Region;
-  s3_secret_key: S3SecretKey;
-  s3_signature_version: S3SignatureVersion;
   show_download_done: ShowDownloadDone;
   show_download_progress: ShowDownloadProgress;
   show_startup_animation: ShowStartupAnimation1;
@@ -620,24 +556,32 @@ export interface SettingsData {
   silent_start: SilentStart;
   sync_auto_fetch_index: SyncAutoFetchIndex;
   sync_auto_sync: SyncAutoSync;
+  sync_connection: SyncConnection;
   sync_delete_remote: SyncDeleteRemote;
   sync_hide_upload_warning: SyncHideUploadWarning;
   sync_interval_minutes: SyncIntervalMinutes;
   sync_remove_local: SyncRemoveLocal;
   sync_threads: SyncThreads;
-  sync_type: SyncType;
-  tg_tdata_path: TgTdataPath;
   theme: Theme;
   thumbnail_size: ThumbnailSize;
   try_original_image: TryOriginalImage;
   version: Version;
-  webdav_password: WebdavPassword;
-  webdav_path: WebdavPath;
-  webdav_timeout: WebdavTimeout;
-  webdav_url: WebdavUrl;
-  webdav_user: WebdavUser;
   window_x: WindowX;
   window_y: WindowY;
+}
+/**
+ * Opaque object-store service reference.
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "SyncConnection".
+ */
+export interface SyncConnection1 {
+  arguments: Arguments;
+  plugin_id: PluginId;
+  service_id: ServiceId;
+}
+export interface Arguments {
+  [k: string]: JsonValue;
 }
 /**
  * Known partial settings input accepted by save_settings.
@@ -653,31 +597,11 @@ export interface SettingsPatch {
   copy_resize_max?: CopyResizeMax1;
   copy_resize_mode?: CopyResizeMode1;
   disabled_plugins?: DisabledPlugins1;
-  ftp_host?: FtpHost1;
-  ftp_password?: FtpPassword1;
-  ftp_path?: FtpPath1;
-  ftp_port?: FtpPort1;
-  ftp_user?: FtpUser1;
   hotkey?: Hotkey1;
   hotkey_show_at_mouse?: HotkeyShowAtMouse1;
   hover_to_play?: HoverToPlay3;
-  lan_port?: LanPort1;
-  lan_secret?: LanSecret1;
   language?: Language1;
-  r2_access_key_id?: R2AccessKeyId1;
-  r2_account_id?: R2AccountId1;
-  r2_bucket?: R2Bucket1;
-  r2_path?: R2Path1;
-  r2_secret_access_key?: R2SecretAccessKey1;
   record_recent_use?: RecordRecentUse1;
-  s3_access_key?: S3AccessKey1;
-  s3_addressing_style?: S3AddressingStyle1;
-  s3_bucket?: S3Bucket1;
-  s3_endpoint?: S3Endpoint1;
-  s3_path?: S3Path1;
-  s3_region?: S3Region1;
-  s3_secret_key?: S3SecretKey1;
-  s3_signature_version?: S3SignatureVersion1;
   show_download_done?: ShowDownloadDone1;
   show_download_progress?: ShowDownloadProgress1;
   show_startup_animation?: ShowStartupAnimation2;
@@ -692,17 +616,10 @@ export interface SettingsPatch {
   sync_interval_minutes?: SyncIntervalMinutes1;
   sync_remove_local?: SyncRemoveLocal1;
   sync_threads?: SyncThreads1;
-  sync_type?: SyncType1;
-  tg_tdata_path?: TgTdataPath1;
   theme?: Theme1;
   thumbnail_size?: ThumbnailSize1;
   try_original_image?: TryOriginalImage1;
   version?: Version1;
-  webdav_password?: WebdavPassword1;
-  webdav_path?: WebdavPath1;
-  webdav_timeout?: WebdavTimeout1;
-  webdav_url?: WebdavUrl1;
-  webdav_user?: WebdavUser1;
   window_x?: WindowX1;
   window_y?: WindowY1;
 }

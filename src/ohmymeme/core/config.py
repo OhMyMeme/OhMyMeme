@@ -1,4 +1,4 @@
-"""配置管理 - 本地JSON配置文件，密钥字段加密存储"""
+"""宿主公共配置；扩展私有设置由独立存储管理。"""
 
 import json
 import os
@@ -7,25 +7,12 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
-from ohmymeme.core.crypto import decrypt_data, encrypt_data
-
 from .. import __version__
 
 APP_NAME = "OhMyMeme"
 
 # 当前配置文件版本（与软件版本同步，用于数据迁移）
 _CONFIG_VERSION = __version__
-
-# ~~~ 加密字段列表 ~~~（写入前自动加密，读取时自动解密）
-_SECRET_KEYS = {
-    "s3_access_key",
-    "s3_secret_key",
-    "r2_access_key_id",
-    "r2_secret_access_key",
-    "ftp_password",
-    "webdav_password",
-    "lan_secret",
-}
 
 # ~~~ 导入限制 ~~~（超过限制的图片拒绝入库）
 _IMPORT_MAX_PX = 2560  # 最长边像素上限（超过 2K）
@@ -119,7 +106,7 @@ class Config:
         # 云端同步
         "sync_auto_fetch_index": False,
         "sync_auto_sync": False,
-        "sync_type": "",  # "ftp" | "s3" | "r2" | ""
+        "sync_connection": None,
         "sync_interval_minutes": 60,
         "sync_delete_remote": False,  # 上传时删除远端文件
         "sync_remove_local": False,  # 下载时删除本地多余文件
@@ -129,44 +116,9 @@ class Config:
         "show_upload_done": True,  # 上传完毕显示提示
         "show_download_progress": True,  # 下载时显示进度条
         "show_download_done": True,  # 下载完毕显示提示
-        # FTP
-        "ftp_host": "",
-        "ftp_port": 21,
-        "ftp_user": "",
-        "ftp_password": "",
-        "ftp_path": "/",
-        # S3
-        "s3_endpoint": "",
-        "s3_region": "",
-        "s3_bucket": "",
-        "s3_access_key": "",
-        "s3_secret_key": "",
-        "s3_path": "",
-        "s3_addressing_style": "virtual",
-        "s3_signature_version": "s3",
-        # R2
-        "r2_account_id": "",
-        "r2_access_key_id": "",
-        "r2_secret_access_key": "",
-        "r2_bucket": "",
-        "r2_path": "",
-        # WebDAV
-        "webdav_url": "",
-        "webdav_user": "",
-        "webdav_password": "",
-        "webdav_path": "",
-        "webdav_timeout": 30,  # WebDAV 请求超时（秒）
         # 复制设置
         "copy_resize_mode": 1,  # 0不处理；1webp缩放；2转gif；3转gif隐写原图
         "copy_resize_max": 200,  # 缩放后最长边像素
-        # 局域网互联
-        "lan_port": 17852,  # 局域网服务端口
-        "lan_secret": "",  # 互联访问密钥（加密存储）
-        # Telegram 导入
-        "tg_tdata_path": "",  # 手动指定的 Telegram tdata 目录
-        # QQNT 导入
-        "qqnt_ini_path": "",  # 手动指定的 UserDataInfo.ini
-        "qqnt_userdata_path": "",  # 手动指定的 QQ 用户数据目录
         # UI
         "theme": "dark",
         "window_x": -1,
@@ -184,7 +136,6 @@ class Config:
         self._path = path or (_get_config_dir() / "config.json")
         self._data_dir = data_dir
         self._data = dict(self.DEFAULTS)
-        self._defined_keys = set()
         self._dirty = False
         self._changes = set()
         self._load()
@@ -192,27 +143,17 @@ class Config:
     # --- 公开属性访问 ---
 
     def get(self, key: str, default=None):
-        val = self._data.get(key, default)
-        if val is not None and key in _SECRET_KEYS:
-            dec = decrypt_data(val)
-            return dec if dec else val
-        return val
+        return self._data.get(key, default)
 
     def set(self, key: str, value):
-        if key in _SECRET_KEYS and value:
-            value = encrypt_data(str(value))
         self._data[key] = value
-        self._defined_keys.add(key)
         self._changes.add(key)
         self._dirty = True
 
     def __getattr__(self, key):
         if key.startswith("_"):
             raise AttributeError(key)
-        val = self._data.get(key)
-        if val is not None and key in _SECRET_KEYS:
-            val = decrypt_data(val)
-        return val
+        return self._data.get(key)
 
     def __setattr__(self, key, value):
         if key.startswith("_"):
@@ -221,55 +162,8 @@ class Config:
             self.set(key, value)
 
     def to_dict(self) -> dict:
-        """导出纯文本字典（密钥已解密），用于界面展示"""
-        result = {}
-        for k, v in self._data.items():
-            if k == "plugins":
-                continue
-            if v is not None and k in _SECRET_KEYS:
-                result[k] = decrypt_data(v) or ""
-            else:
-                result[k] = v
-        return result
-
-    def get_plugin_value(
-        self, provider_id, key, legacy_key, default=None, secret=False
-    ):
-        """读取插件私有配置，历史扁平键优先。"""
-        if legacy_key in self._defined_keys:
-            return self.get(legacy_key, default)
-        plugins = self._data.get("plugins", {})
-        if not isinstance(plugins, dict):
-            raise ConfigCorrupt("invalid plugin configuration")
-        provider = plugins.get(provider_id, {})
-        if not isinstance(provider, dict):
-            raise ConfigCorrupt("invalid plugin configuration")
-        value = provider.get(key, default)
-        if secret and value:
-            return decrypt_data(value) or value
-        return value
-
-    def set_plugin_value(self, provider_id, key, value, secret=False):
-        """写入插件私有配置，不改写历史扁平键。"""
-        plugins = self._data.get("plugins", {})
-        if not isinstance(plugins, dict):
-            raise ConfigCorrupt("invalid plugin configuration")
-        provider = plugins.get(provider_id, {})
-        if not isinstance(provider, dict):
-            raise ConfigCorrupt("invalid plugin configuration")
-        if secret and value:
-            value = encrypt_data(str(value))
-        self._data["plugins"] = plugins | {provider_id: provider | {key: value}}
-        self._changes.add("plugins")
-        self._dirty = True
-
-    def export_for_lan(self, include_secrets=False):
-        """导出保持旧 LAN 形状的扁平配置。"""
-        result = self.to_dict()
-        if not include_secrets:
-            for key in _SECRET_KEYS:
-                result.pop(key, None)
-        return result
+        """仅展示宿主拥有的公共设置。"""
+        return {key: self._data[key] for key in self.DEFAULTS}
 
     def update_from_dict(self, d: dict):
         """从字典批量更新"""
@@ -289,12 +183,9 @@ class Config:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         if self._path.exists():
             raw = self._read_raw()
-            self._defined_keys = set(raw)
             for k in self.DEFAULTS:
                 if k in raw:
                     self._data[k] = raw[k]
-            if "plugins" in raw:
-                self._data["plugins"] = raw["plugins"]
             self._migrate(raw)
 
     def _migrate(self, raw):

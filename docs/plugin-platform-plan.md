@@ -1,29 +1,33 @@
 # OhMyMeme 完整插件平台规划
 
-原规划日期：2026-10-09；源码基线校正：2026-10-17。
+原规划日期：2026-10-09；当前实现说明校正：2026-10-18。
 
-状态：后续完整平台的历史规划，M0–M9 的 SDK、清单 v2、动态业务角色、扩展点和示例仍是目标契约，不代表当前程序已经提供。当前 P0–P6 解耦执行和其中已落地的运行时、状态/存储所有权工作，不等于本规划的全部里程碑完成。
+状态：**历史完整平台方案，不是当前 SDK2 的接口规范或阶段清单**。已批准的严格实现以
+[R0–R8 执行记录](plugin-neutral-host-implementation.md) 为准；本轮不修改下文历史里程碑、
+checkbox 或旧验收结论。SDK2 描述符/动作/服务/独立运行时已经实现，不能继续称为全未开始；
+但这也不意味着下文广泛的 AI/搜索/事件/主题/市场能力已经交付或全计划完成。
 
 “只交付规划文档”是原规划轮次的历史边界，不撤销 [AGENTS 顶部](../AGENTS.md#当前改造授权) 的现行实施授权。后续仍按实际消费方、迁移/恢复和测试推进，不能把“已写规划”或“底座已解耦”标记为“完整平台已完成”。
 
 ## 0. 阅读方式与文档效力
 
-- 第 1 节描述按当前源码确认的基线；第 2～12 节定义目标；第 13～15 节规定实施和验收。
-- 本文是从“固定官方插件化”走向“完整第三方插件平台”的后续总规划。
+- 本页“当前实现快照”之后的第 1～15 节均保留为历史方案，不能作为新代码的字段、方法或兼容禁令。
+- 现行接口见 [独立 SDK 文档](../packages/plugin-sdk/README.md)、[项目结构](project-structure.md) 与 [worker 协议](plugin-worker-protocol.md)，不照抄旧示例 `ohmymeme.plugin_sdk`、`ui.json` 或 `handle_action` 形状。
 - [旧子进程计划](plugin-runtime-plan.md)和[旧 UI 注入计划](plugin-ui-injection-plan.md)保留历史决策及实施记录；其中市场、固定设置页导入、配置声明位置等旧设想不直接作为本平台的实施要求。
-- [README](../README.md)、[AGENTS](../AGENTS.md)与[项目结构](project-structure.md)的现行行为约束仍有效。只有对应里程碑落地、验证后，才同步修改“当前支持能力”的描述。
+- [README](../README.md)、[AGENTS](../AGENTS.md) 与严格记录的当前事实优先。下文“九个固定身份”“专属 Bridge 保留”“LAN 协议留宿主”“宿主 Python 供应依赖”等旧决定已被严格目标覆盖，不能阻止专属实现完整迁出。
 - 动态业务 provider 注册是本规划的目标；任意 Python 方法调用、动态 pywebview Bridge、宿主 DOM 注入不是目标。开放业务接口与放开内部对象是两件事。
 - 本规划不开展安全审计。能力授权、输入校验和信任提示仅作为平台功能契约设计；不声称现有 worker 能隔离恶意代码。
 
-### 当前基线补充与证据边界
+### 当前实现快照（2026-10-18）
 
-- 官方按需 GitHub/ZIP 安装，启动不种子；第三方管理仍限本地 ZIP 和白名单 UI。不存在公开 `ohmymeme.plugin_sdk`、通用角色注册与本规划全部图库/命令/事件 API，后文示例不应被实现方直接当作当前 ABI。
-- `PluginCatalog` 与两窗共享实现 `frontend/shared/plugin-state.ts` 已统一 `can_use` 门控、失败重试和聚焦/可见刷新；配置意图与进程有效启用分开，`pending_restart` 提示重启，不以状态查询启动 worker。
-- 本轮 P4/P5 工作树已有单份 core manifest 格式、显式 DB/assets 与实例锁、实例同步进度、pull 元数据事务/journal v2、共享资产路径切根、watcher 排空/rebind 和合法空目录迁移。它们保留现行 DB 身份/manifest v4/LAN v1，是可复用底座，不是新 SDK 的验收。
-- 插件依赖仍由宿主供应 boto3/botocore、cryptography、curl_cffi 等共享基础包，`runtime_modules` 只是显式声明/资格检查；`gmssl` 仍排除于冻结构建，不得声称依赖全独立或抖音冻结版可用。
-- 真实 Frozen/GitHub/设备 LAN 尚须独立证据；历史 frozen staging、许可证矩阵与缺失 `.omo` 的 Todo14 生成输入需再生成/重界定范围，保留所有许可材料和脚本。`build.yml` 只上传 ZIP artifact，只有 nightly 流程附 prerelease，不能承诺正式 Release 自动附包。
+- `packages/plugin-sdk` 为纯 stdlib 独立包：plugin.json schema v2、显式 Registrar、request/task、object-store v1 会话、settings/schema/迁移、包内资源和 imports/settings/menus iframe。工厂、动作和服务签名以实际 SDK 为准，SDK1 不由新 worker 执行。
+- `ExtensionHost/HostServices/ServiceOwner/ConfigurationTransfer` 已有实际消费方：图库提交/投影、配置/存储/对话框/资源及受控配置分享。普通同步保存 `sync_connection={plugin_id,service_id,arguments}`，不以品牌/顺序猜服务。
+- R0/R1/R2 完成；R3 Telegram 生产源码经真实隔离 worker 的 TDF$/TDEF 两图假数据导入原型通过。R4 五来源 SDK2 与宿主来源删除已在工作树落地。R5 主体/服务 owner 已实现、字段/UI 共享收口中；R6 完整 LAN 在插件，旧宿主协议/UI/Bridge 待删除；R7 构建/CI/文档进行中，不能提前宣布全宿主零专属。
+- 运行环境为显式 sidecar CPython、SDK 和当前插件完整 payload，缺失 fail-closed，不借宿主 venv、冻结 EXE 或邻包依赖。构建输入为离线锁/wheelhouse/runtime artifact，平台 ZIP 使用通用组装器；运行期不 pip。
+- 来源 helper/昵称/ADB/偏移/专属 Wizard 与测试归包内；完整 LAN 的加密/设备审批/命令也归插件，宿主保留公共图库事务、原生确认和受控设置授权，不能恢复专属 callback。
+- DB 身份、manifest v4、远端扁平布局、备份与 LAN v1 当前保持。R8 真实 freeze/install/browser/device 未授权、不执行。launcher 未编译，报告 `release_verified: false`；原型/库存/旧许可证矩阵不是新发布批准，缺失 `.omo` 原始证据仍保留待核。
 
-## 1. 当前基线与缺口
+## 1. 原规划时的基线与缺口（历史）
 
 ### 1.1 可以复用的底座
 
