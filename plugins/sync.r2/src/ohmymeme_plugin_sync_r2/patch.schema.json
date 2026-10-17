@@ -1,0 +1,15 @@
+{
+  "type": "object", "additionalProperties": false,
+  "properties": {
+    "account_id": {"type": "string"}, "bucket": {"type": "string"}, "path": {"type": "string"},
+    "endpoint": {"type": "string"}, "region": {"type": "string"},
+    "addressing_style": {"type": "string", "enum": ["virtual", "path"]},
+    "multipart_threshold": {"type": "integer", "minimum": 1}, "multipart_part_size": {"type": "integer", "minimum": 1},
+    "access_key_id": {"type": "object", "additionalProperties": false, "required": ["operation"], "properties": {
+      "operation": {"type": "string", "enum": ["keep", "set", "clear"]}, "value": {"type": "string", "x-secret": true}
+    }},
+    "secret_access_key": {"type": "object", "additionalProperties": false, "required": ["operation"], "properties": {
+      "operation": {"type": "string", "enum": ["keep", "set", "clear"]}, "value": {"type": "string", "x-secret": true}
+    }}
+  }
+}

@@ -1,0 +1,11 @@
+{
+  "type": "object", "additionalProperties": false,
+  "properties": {
+    "host": {"type": "string"}, "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+    "user": {"type": "string"}, "path": {"type": "string"},
+    "tls": {"type": "boolean"}, "tls_ca": {"type": "string"}, "tls_protect_data": {"type": "boolean"},
+    "password": {"type": "object", "additionalProperties": false, "required": ["operation"], "properties": {
+      "operation": {"type": "string", "enum": ["keep", "set", "clear"]}, "value": {"type": "string", "x-secret": true}
+    }}
+  }
+}

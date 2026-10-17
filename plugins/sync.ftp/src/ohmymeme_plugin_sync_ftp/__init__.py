@@ -1,12 +1,14 @@
 import logging
+import os
 import ssl
 from ftplib import FTP, FTP_TLS, error_perm
 
-from ohmymeme.core.plugins.network_config import SyncError, validate_sync_config
+from .config import Plugin, SyncError, protect_backend, validate_sync_config
 
 logger = logging.getLogger(__name__)
 
 
+@protect_backend
 class FtpBackend:
     def __init__(self, config, secrets):
         # Each connection owns its immutable config and operation secret accessor.
@@ -16,7 +18,7 @@ class FtpBackend:
 
     def connect(self):
         # FTPS retains certificate verification and protected-data defaults.
-        self.close()
+        self._close_connection()
         password = self.secrets.get("password") or ""
         ftp = None
         try:
@@ -42,7 +44,7 @@ class FtpBackend:
     def ensure_remote_dir(self, path):
         # Create remote parents using the existing absolute FTP path convention.
         sofar = ""
-        for part in path.strip("/").split("/"):
+        for part in self._path(path).strip("/").split("/"):
             if not part:
                 continue
             sofar += "/" + part
@@ -52,31 +54,39 @@ class FtpBackend:
                 self.ftp.mkd(sofar)
                 self.ftp.cwd(sofar)
 
+    def _path(self, path):
+        # SDK 的远端路径相对连接根，插件独立应用自己的目录设置。
+        root = self.config.path.strip("/")
+        return "/" + "/".join(filter(None, (root, path.lstrip("/"))))
+
     def upload_file(self, local_path, remote_path):
         # The host supplies only an operation staging path.
         try:
             with open(local_path, "rb") as stream:
-                self.ftp.storbinary("STOR %s" % remote_path, stream)
+                self.ftp.storbinary("STOR %s" % self._path(remote_path), stream)
             return True
         except Exception:
-            logger.warning("upload failed %s", remote_path)
+            logger.warning("FTP 上传失败")
             return False
 
     def download_file(self, remote_path, local_path):
         # Download bytes without interpreting host files or manifests.
+        temporary = local_path.with_suffix(local_path.suffix + ".tmp")
         try:
             local_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(local_path, "wb") as stream:
-                self.ftp.retrbinary("RETR %s" % remote_path, stream.write)
+            with open(temporary, "wb") as stream:
+                self.ftp.retrbinary("RETR %s" % self._path(remote_path), stream.write)
+            os.replace(temporary, local_path)
             return True
         except Exception:
-            logger.warning("download failed %s", remote_path)
+            temporary.unlink(missing_ok=True)
+            logger.warning("FTP 下载失败")
             return False
 
     def file_exists(self, path):
         # Preserve the legacy unavailable/missing false result.
         try:
-            self.ftp.size(path)
+            self.ftp.size(self._path(path))
             return True
         except Exception:
             return False
@@ -84,7 +94,7 @@ class FtpBackend:
     def delete_file(self, path):
         # FTP 550 remains idempotent success, unlike WebDAV 404.
         try:
-            self.ftp.delete(path)
+            self.ftp.delete(self._path(path))
             return True
         except error_perm as error:
             return "550" in str(error)
@@ -94,14 +104,26 @@ class FtpBackend:
     def list_files(self, path):
         # Listing errors must propagate, not resemble an empty remote.
         names = []
-        self.ftp.retrlines("NLST %s" % path, names.append)
+        self.ftp.retrlines("NLST %s" % self._path(path), names.append)
         return [n.split("/")[-1] for n in names if n and not n.endswith("/")]
 
     def test_connection(self):
         # FTP login already performs the legacy connection probe.
+        self.ftp.voidcmd("NOOP")
+
+    def clear_directory_cache(self):
+        # FTP 不保留跨 run 的目录缓存。
         pass
 
     def close(self):
+        # 关闭后撤销本会话的凭据快照，重复关闭仍安全。
+        try:
+            self._close_connection()
+        finally:
+            if isinstance(self.secrets, dict):
+                self.secrets.clear()
+
+    def _close_connection(self):
         # Failed QUIT still closes the control socket.
         ftp, self.ftp = self.ftp, None
         if ftp is not None:
@@ -111,23 +133,6 @@ class FtpBackend:
                 ftp.close()
 
 
-class Plugin:
-    provider_id = "sync.ftp"
-    api_version = 1
-
-    def start(self, context):
-        # Connections are created per host operation, not at provider activation.
-        pass
-
-    def stop(self):
-        # The host adapter owns backend close and secret revocation.
-        pass
-
-    def create_backend(self, config, secrets):
-        # Never share a connection between worker threads.
-        return FtpBackend(config, secrets)
-
-
 def create_plugin():
     # Entry-point factory has no host implementation dependency.
-    return Plugin()
+    return Plugin(FtpBackend)

@@ -9,6 +9,7 @@ from types import MappingProxyType
 
 from .context import PluginContext
 from .contracts import TaskCancelled
+from .object_store import ObjectStoreSessions, workspace
 from .registry import Registrar
 from .rpc import RpcChannel, RpcError
 from .validation import apply_defaults, validate_value
@@ -96,8 +97,16 @@ class PluginWorker:
         self.closed = threading.Event()
         self.drained = threading.Event()
         self.drained.set()
+        self._services = ObjectStoreSessions(
+            lambda owner, event, uses, values: WorkerContext(
+                owner, self.channel, event, uses, values
+            ),
+            self._lock,
+            self._refresh_drained,
+            self._admit_service,
+        )
 
-    # 只分派四种公共方法。
+    # 仅分派已冻结的公共动作、会话和生命周期方法。
     def handle_request(self, method, params):
         if type(params) is not dict:
             raise RpcError(-32602, "parameters must be an object")
@@ -107,12 +116,17 @@ class PluginWorker:
             return self.invoke(params)
         if method == "task.cancel":
             return self.cancel(params)
-        if method == "runtime.shutdown":
+        if method == "service.open":
             with self._lock:
-                self._stopping = True
-                for task in self._tasks.values():
-                    task["cancel"].set()
-            return {"ok": True}
+                if self._registrar is None or self._stopping:
+                    raise RpcError("invalid_state", "worker not accepting services")
+            return self._services.open(params, self._descriptor, self._registrar)
+        if method == "service.call":
+            return self._services.call(params)
+        if method == "service.close":
+            return self._services.close(params)
+        if method == "runtime.shutdown":
+            return self.shutdown(cleanup=False)
         raise RpcError(-32601, "unknown runtime method")
 
     # 从安装目录重新读取声明，加载前核对动作、入口和实例注册。
@@ -190,6 +204,10 @@ class PluginWorker:
                 raise RpcError("task_duplicate", "task already exists")
             if self._tasks:
                 raise RpcError("task_busy", "single worker already in use")
+            if not self._services.idle:
+                self._services.require_scope(
+                    task_id, workspace(params.get("workspace"))
+                )
             task = spec.get("task") or {}
             concurrency = task.get("concurrency", "single")
             if concurrency not in ("single", "parallel"):
@@ -208,6 +226,7 @@ class PluginWorker:
             self._tasks[task_id] = {
                 "action": action_id, "cancel": event, "resources": resources,
                 "cancellable": bool(task.get("cancellable", False)),
+                "workspace": params.get("workspace"),
             }
             self.drained.clear()
         try:
@@ -232,41 +251,88 @@ class PluginWorker:
             context.check_cancelled()
             return result
         except TaskCancelled:
+            self._services.cancel_owner(task_id)
             raise RpcError("task_cancelled", "task cancelled") from None
         except RpcError:
+            self._services.cancel_owner(task_id)
             raise
         except Exception:
+            self._services.cancel_owner(task_id)
             raise RpcError("action_failed", "plugin action failed") from None
         finally:
             with self._lock:
                 self._tasks.pop(task_id, None)
-                if not self._tasks:
-                    self.drained.set()
+                self._refresh_drained()
+
+    # drained 只在动作、未返回的工厂与真实连接都已退出时成立。
+    def _refresh_drained(self):
+        with self._lock:
+            if not self._tasks and self._services.idle:
+                self.drained.set()
+            else:
+                self.drained.clear()
+
+    # 与动作准入共用全局锁，避免工厂校验期间另一个 owner 抢入。
+    def _admit_service(self, owner, root):
+        if self._stopping:
+            raise RpcError("invalid_state", "worker not accepting services")
+        if any(key != owner for key in self._tasks):
+            raise RpcError("owner_busy", "worker has another action owner")
+        active = self._tasks.get(owner)
+        if active is not None:
+            if active["cancel"].is_set():
+                raise RpcError("task_cancelled", "service owner cancelled")
+            if root != workspace(active["workspace"]):
+                raise RpcError("owner_scope_mismatch", "owner workspace changed")
 
     # 取消仅设置当前任务事件，完成或未知任务不影响其他任务。
     def cancel(self, params):
         with self._lock:
             record = self._tasks.get(params.get("task_id"))
+            service_cancelled = self._services.cancel_owner(
+                params.get("task_id"),
+                remember=record is not None and record["cancellable"],
+            )
             if record is None:
+                if service_cancelled:
+                    return {"cancelled": True}
                 return {"cancelled": False, "reason": "task_unknown"}
-            if not record["cancellable"]:
+            if not record["cancellable"] and not service_cancelled:
                 return {"cancelled": False, "reason": "not_cancellable"}
             record["cancel"].set()
             return {"cancelled": True}
+
+    # 控制请求不等待阻塞调用；主循环和宿主 deadline 负责真实排空。
+    def shutdown(self, cleanup=True):
+        with self._lock:
+            self._stopping = True
+            for task in self._tasks.values():
+                task["cancel"].set()
+            self._services.shutdown(cleanup=cleanup)
+        return {"ok": True}
 
 
 # 执行通道生命周期，宿主在 shutdown 响应后负责整树排空。
 def run(arguments, reader, writer):
     worker = PluginWorker(arguments.plugin_id, arguments.package_root,
                           arguments.payload_root, arguments.generation)
+
+    def disconnected(_reason):
+        # EOF/传输失败与显式 shutdown 使用相同的取消和资源归属。
+        worker.shutdown()
+        worker.closed.set()
+
     channel = RpcChannel(reader, writer, on_request=worker.handle_request,
-                         on_close=lambda _reason: worker.closed.set(),
+                         on_close=disconnected,
                          on_request_complete=lambda method: worker.closed.set()
                          if method == "runtime.shutdown" else None)
     worker.channel = channel
-    channel.start()
-    worker.closed.wait()
-    worker.handle_request("runtime.shutdown", {})
-    worker.drained.wait()
-    channel.close("runtime shutdown")
+    try:
+        channel.start()
+        worker.closed.wait()
+    finally:
+        worker.shutdown()
+        worker.drained.wait()
+        worker._services.finish()
+        channel.close("runtime shutdown")
     return 0

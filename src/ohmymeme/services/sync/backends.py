@@ -1,324 +1,179 @@
+import copy
 import shutil
-import sys
 import tempfile
-from functools import wraps
+import threading
+import uuid
 from pathlib import Path
 
 from ohmymeme.core.assets import is_safe_filename
-from ohmymeme.core.plugins.network_config import (
-    SYNC_CONFIGS,
-    SYNC_SECRETS,
-    SyncError,
-    validate_sync_config,
-)
-from ohmymeme.core.plugins.policy import PluginSecretPort, redact
 
 
-def _redact_exception(error, secrets):
-    # Keep exception classes/codes, including structured SDK errors and URL reasons.
-    seen = set()
-
-    def clean(value):
-        if isinstance(value, BaseException):
-            if id(value) in seen:
-                return value
-            seen.add(id(value))
-            value.args = clean(value.args)
-            value.__dict__.update(clean(value.__dict__))
-            for name in ("strerror", "filename", "filename2"):
-                text = getattr(value, name, None)
-                if isinstance(text, str):
-                    setattr(value, name, redact(text, secrets))
-            value.__cause__ = None
-            value.__context__ = None
-            value.__traceback__ = None
-            return value
-        if isinstance(value, dict):
-            return {key: clean(item) for key, item in redact(value, secrets).items()}
-        if isinstance(value, (tuple, list)):
-            return type(value)(clean(item) for item in value)
-        return redact(value, secrets)
-
-    return clean(error)
+class SyncError(RuntimeError):
+    pass
 
 
-def _protect_errors(method):
-    # Only explicitly decorated host methods cross this boundary; no dynamic action API.
-    @wraps(method)
-    def protected(self, *args, **kwargs):
-        port = vars(self).get("_secret_port")
-        secrets = port._values() if port is not None else None
-        try:
-            return method(self, *args, **kwargs)
-        except Exception as error:
-            if secrets is None:
-                # Construction may have created the scope after entering this guard.
-                port = vars(self).get("_secret_port")
-                secrets = port._values() if port is not None else ()
-            try:
-                safe = _redact_exception(error, secrets)
-            finally:
-                if port is not None and vars(self).get("_closed"):
-                    port._secrets.clear()
-            raise safe.with_traceback(None) from None
-
-    return protected
+# 连接选择只包含不透明服务引用，不解释插件设置或读取密钥。
+def connection(cfg):
+    value = cfg.get("sync_connection")
+    if not value:
+        raise SyncError("同步连接未配置")
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"plugin_id", "service_id", "arguments"}
+        or not isinstance(value["plugin_id"], str)
+        or not value["plugin_id"]
+        or not isinstance(value["service_id"], str)
+        or not value["service_id"]
+        or not isinstance(value["arguments"], dict)
+    ):
+        raise SyncError("同步连接配置无效")
+    return copy.deepcopy(value)
 
 
-def configuration(cfg, provider_id):
-    # Project legacy/namespaced values into a non-global, secret-free record.
-    kind = provider_id.split(".")[1]
-
-    def read(key, default, secret=False):
-        legacy = f"{kind}_{key}"
-        getter = getattr(cfg, "get_plugin_value", None)
-        if callable(getter):
-            return getter(provider_id, key, legacy, default=default, secret=secret)
-        return cfg.get(legacy, default)
-
-    record = SYNC_CONFIGS[provider_id]
-    values = {k: read(k, v) for k, v in record._field_defaults.items()}
-    if provider_id == "sync.ftp":
-        if type(values["tls"]) is not bool:
-            raise SyncError("ftp_tls: expected bool")
-        values["tls"] = values["tls"] or cfg.get("sync_type") == "ftps"
-    snapshot = validate_sync_config(provider_id, record(**values))
-    secrets = {}
-    for key in SYNC_SECRETS[provider_id]:
-        value = read(key, "", secret=True)
-        if type(value) is not str:
-            raise SyncError(f"{kind}_{key}: expected str")
-        if provider_id == "sync.r2" and not value:
-            raise SyncError(f"{kind}_{key}: not configured")
-        secrets[key] = value
-    return snapshot, secrets
-
-
-class _SessionBackend:
-    """宿主适配层看到的 backend 端口：固定方法经会话 RPC 转发到 worker。"""
-
-    def __init__(self, session):
-        self._session = session
-
-    def connect(self):
-        return self._session.call("connect")
-
-    def upload_file(self, local_path, remote_path):
-        return self._session.call("upload_file", (str(local_path), remote_path))
-
-    def download_file(self, remote_path, local_path):
-        return self._session.call("download_file", (remote_path, str(local_path)))
-
-    def list_files(self, path):
-        return self._session.call("list_files", (path,))
-
-    def ensure_remote_dir(self, path):
-        return self._session.call("ensure_remote_dir", (path,))
-
-    def file_exists(self, path):
-        return self._session.call("file_exists", (path,))
-
-    def delete_file(self, path):
-        return self._session.call("delete_file", (path,))
-
-    def test_connection(self):
-        return self._session.call("test_connection")
-
-    def clear_directory_cache(self):
-        return self._session.call("clear_directory_cache")
-
-    def close(self):
-        self._session.close()
-
-    def __getattr__(self, name):
-        # 读取转发给会话；写入仍落在适配器实例上
-        return getattr(self._session, name)
-
-
-class _SyncBackend:
-    provider_id = None
-
-    @_protect_errors
-    def __init__(self, cfg, registry=None, enabled=None, runtime=None):
-        # Validate before runtime admission, even when the provider is disabled.
-        snapshot, secrets = configuration(cfg, self.provider_id)
+class ObjectStoreBackend:
+    # 每个适配器持有独立连接和 staging，worker 租约由整个同步操作的 owner 持有。
+    def __init__(self, owner, arguments=None):
+        self._lock = threading.RLock()
         self._closed = False
-        self._secret_port = PluginSecretPort(secrets)
-        self._temporary = None
-        if enabled is not None and self.provider_id not in enabled:
-            self._closed = True
-            raise SyncError(f"{self.provider_id}: provider_disabled")
-        if runtime is None:
-            self._closed = True
-            raise SyncError(f"{self.provider_id}: provider_unavailable")
+        self._workspace = Path(owner.scope.workspace)
+        self._staging = Path(
+            tempfile.mkdtemp(prefix="object-store-", dir=self._workspace)
+        )
         try:
-            self._session = runtime.open_backend(
-                self.provider_id, snapshot, secrets, enabled=enabled
-            )
-        except Exception as error:
-            self._closed = True
-            raise SyncError(str(error)) from error
-        self._backend = _SessionBackend(self._session)
+            self._session = owner.open(arguments=arguments or {})
+        except Exception:
+            raise SyncError("对象存储会话创建失败") from None
 
-    @_protect_errors
-    def connect(self):
-        # Failed connects cannot retain usable credentials or partial connections.
+    # 同一连接串行化；错误只暴露固定方法名，不保留插件异常参数。
+    def _call(self, method, arguments=None):
         if self._closed:
-            raise SyncError("operation scope is closed")
+            raise SyncError("对象存储会话已关闭")
         try:
-            self._backend.connect()
-        except Exception as error:
-            self.close()
-            raise SyncError(str(error)) from error
+            return self._session.call(method, arguments=arguments or {}, timeout=60)
+        except Exception:
+            raise SyncError("对象存储调用失败: " + method) from None
 
-    def _stage(self):
-        # Persistent host paths never enter a network implementation.
-        if self._closed:
-            raise SyncError("operation scope is closed")
-        if self._temporary is None:
-            self._temporary = tempfile.TemporaryDirectory(prefix="ohmm-sync-")
-        return Path(self._temporary.name) / "payload"
-
-    @_protect_errors
-    def upload_file(self, local_path, remote_path):
-        # Copy each host asset into the backend's independent operation workspace.
-        try:
-            staged = self._stage()
-            shutil.copyfile(local_path, staged)
-            return self._boolean(
-                self._backend.upload_file(staged, remote_path), "upload_file"
-            )
-        except OSError:
-            return False
-        finally:
-            if self._temporary is not None:
-                (Path(self._temporary.name) / "payload").unlink(missing_ok=True)
-
-    @_protect_errors
-    def download_file(self, remote_path, local_path):
-        # Only successful byte transfers are projected back to the host destination.
-        try:
-            staged = self._stage()
-            if not self._boolean(
-                self._backend.download_file(remote_path, staged), "download_file"
-            ):
-                return False
-            local_path = Path(local_path)
-            local_path.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(staged, local_path)
-            return True
-        except OSError:
-            return False
-        finally:
-            if self._temporary is not None:
-                (Path(self._temporary.name) / "payload").unlink(missing_ok=True)
-
-    @_protect_errors
-    def list_files(self, path):
-        # Remote names are untrusted; unsafe children must never reach deletion code.
-        self._ensure_open()
-        names = self._backend.list_files(path)
-        if not isinstance(names, list):
-            raise SyncError("list_files: expected list")
-        return [name for name in names if is_safe_filename(name)]
-
+    # 不把 truthy 的畸形结果当作已提交的传输或删除。
     def _boolean(self, value, method):
-        # Malformed truthy provider results cannot be treated as committed transfers.
         if type(value) is not bool:
-            raise SyncError(f"{method}: expected bool")
+            raise SyncError("对象存储返回类型无效: " + method)
         return value
 
-    def _ensure_open(self):
-        # No closed adapter can issue a new network operation.
+    # 临时文件名不携带宿主持久路径，每个文件和会话使用独立位置。
+    def _stage(self):
         if self._closed:
-            raise SyncError("operation scope is closed")
+            raise SyncError("对象存储会话已关闭")
+        path = self._staging / uuid.uuid4().hex
+        return path, path.relative_to(self._workspace).as_posix()
 
-    @_protect_errors
-    def ensure_remote_dir(self, path):
-        # Directory semantics stay provider-specific.
-        self._ensure_open()
-        return self._backend.ensure_remote_dir(path)
+    # 所有对象存储连接每轮均清目录缓存，无协议分支。
+    def connect(self):
+        with self._lock:
+            try:
+                result = self._call("connect")
+                if result is False:
+                    raise SyncError("对象存储连接失败")
+                self._call("clear_directory_cache")
+                return result
+            except Exception:
+                self.close()
+                raise
 
-    @_protect_errors
-    def file_exists(self, path):
-        # Preserve false versus exception without selecting a fallback provider.
-        self._ensure_open()
-        return self._boolean(self._backend.file_exists(path), "file_exists")
+    # RPC 返回前保留文件；超时等异常交给 owner 排空进程后统一回收。
+    def upload_file(self, local_path, remote_path):
+        with self._lock:
+            staged, relative = self._stage()
+            try:
+                shutil.copyfile(local_path, staged)
+            except OSError:
+                staged.unlink(missing_ok=True)
+                return False
+            result = self._call("upload_file", {"path": relative, "key": remote_path})
+            staged.unlink(missing_ok=True)
+            return self._boolean(result, "upload_file")
 
-    @_protect_errors
-    def delete_file(self, path):
-        # Only the host's validated remote path is supplied to the provider.
-        self._ensure_open()
-        return self._boolean(self._backend.delete_file(path), "delete_file")
+    # 只把成功的普通 staging 文件复制到宿主指定位置。
+    def download_file(self, remote_path, local_path):
+        with self._lock:
+            staged, relative = self._stage()
+            result = self._boolean(
+                self._call("download_file", {"key": remote_path, "path": relative}),
+                "download_file",
+            )
+            if not result:
+                staged.unlink(missing_ok=True)
+                return False
+            try:
+                if staged.is_symlink() or not staged.resolve().is_relative_to(
+                    self._workspace.resolve()
+                ):
+                    raise SyncError("对象存储下载路径无效")
+                target = Path(local_path)
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(staged, target)
+                return True
+            except OSError:
+                return False
+            finally:
+                staged.unlink(missing_ok=True)
 
-    @_protect_errors
+    # 不允许未知行类型或危险 basename 进入宿主差异和删除算法。
+    def list_files(self, prefix):
+        with self._lock:
+            names = self._call("list_files", {"prefix": prefix})
+            if not isinstance(names, list):
+                raise SyncError("对象存储返回类型无效: list_files")
+            return [
+                name
+                for name in names
+                if is_safe_filename(name)
+                and not any(ord(char) < 32 or char in ':<>"|?*' for char in name)
+            ]
+
+    # namespace 只由图库算法定义，底层 prefix 归插件所有。
+    def ensure_remote_dir(self, prefix):
+        with self._lock:
+            return self._call("ensure_remote_dir", {"prefix": prefix})
+
+    # 存在性必须为真实布尔值，不代选其他服务。
+    def file_exists(self, key):
+        with self._lock:
+            return self._boolean(self._call("file_exists", {"key": key}), "file_exists")
+
+    # 删除失败与结果不确定仍由图库同步算法复核。
+    def delete_file(self, key):
+        with self._lock:
+            return self._boolean(self._call("delete_file", {"key": key}), "delete_file")
+
+    # 探测调用不传宿主配置或密钥。
     def test_connection(self):
-        # Connection probes retain their existing public diagnostics, without secrets.
-        self._ensure_open()
-        return self._backend.test_connection()
+        with self._lock:
+            result = self._call("test_connection")
+            if result is False:
+                raise SyncError("对象存储连接测试失败")
+            return result
 
-    def __getattr__(self, name):
-        # Preserve published backend operations and the legacy inspection attributes.
-        return getattr(self._backend, name)
+    # 公共无害方法允许每轮主动丢弃连接缓存。
+    def clear_directory_cache(self):
+        with self._lock:
+            return self._call("clear_directory_cache")
 
-    @_protect_errors
+    # 先排空连接，再回收 staging；关闭失败留给 owner 的树级租约兜底。
     def close(self):
-        # Closing revokes operation secrets and removes only host-owned staging.
-        if self._closed:
-            return
-        primary = sys.exception()
-        failure = None
-        self._closed = True
-        try:
-            self._backend.close()
-        except Exception as error:
-            failure = error
-        finally:
-            self._secret_port._secrets.clear()
-            if self._temporary is not None:
-                try:
-                    self._temporary.cleanup()
-                except Exception as error:
-                    if failure is None:
-                        failure = error
-                else:
-                    self._temporary = None
-        if failure is not None:
-            if primary is None:
-                raise failure
-            primary.add_note("Sync backend cleanup failed while handling this error")
+        with self._lock:
+            if self._closed:
+                return
+            try:
+                self._session.close()
+            except Exception:
+                raise SyncError("对象存储会话关闭失败") from None
+            self._closed = True
+            shutil.rmtree(self._staging)
 
 
-class _FtpBackend(_SyncBackend):
-    provider_id = "sync.ftp"
-
-
-class _S3Backend(_SyncBackend):
-    provider_id = "sync.s3"
-
-
-class _R2Backend(_SyncBackend):
-    provider_id = "sync.r2"
-
-
-class _WebDAVBackend(_SyncBackend):
-    provider_id = "sync.webdav"
-
-
-def get_backend(cfg, registry=None, enabled=None, runtime=None):
-    # Select exactly one provider; absence never selects a different backend.
-    kind = cfg.get("sync_type", "")
-    backend = (
-        {
-            "ftp": _FtpBackend,
-            "ftps": _FtpBackend,
-            "s3": _S3Backend,
-            "r2": _R2Backend,
-            "webdav": _WebDAVBackend,
-        }.get(kind)
-        if isinstance(kind, str)
-        else None
-    )
-    if backend is None:
-        raise SyncError("No sync type configured")
-    return backend(cfg, registry, enabled, runtime)
+# 保留算法既有调用形状；生产必须显式绑定工厂，绝不按配置拼接 provider。
+def get_backend(cfg=None, registry=None, enabled=None, runtime=None):
+    factory = getattr(runtime, "backend_factory", None)
+    if not callable(factory):
+        raise SyncError("对象存储服务未绑定")
+    return factory()

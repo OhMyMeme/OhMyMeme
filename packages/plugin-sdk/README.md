@@ -1,7 +1,7 @@
 # 插件 SDK 2
 
 独立分发包 `ohmymeme-plugin-sdk==2.0.0`，Python ≥3.12，仅标准库。
-本文描述纯契约层，不提供解释器或宿主实现，不加载任何具体来源。
+本包提供契约与纯标准库 worker 协议实现，不提供解释器或宿主业务实现，不加载任何具体来源。
 worker、RPC 和 bootstrap 由独立 runtime 实现消费这些契约。
 
 ## 描述符
@@ -20,12 +20,15 @@ worker、RPC 和 bootstrap 由独立 runtime 实现消费这些契约。
 ID，value 为 `module:create_plugin`。所有声明路径为包内 POSIX 相对路径。
 
 动作 execution 为 request 或 task。task 必须声明 cancellable、concurrency
-（single/parallel）及 resources；资源暂仅 library.read/library.write/config.write。
+（single/parallel）及 resources；资源包含 library.read/library.write/config.write。
+长驻任务使用 library.transaction，仅在公共图库回调中取得短事务，不在整个
+监听生命周期持有图库互斥；该标记不能绕过宿主的 mutation、DB lease 或导入校验。
 uses 是 `service-name@positive-version` 列表，不是可直接执行的 Python 名称。
 服务暂只声明 object-store 协议版本 1：id/protocol/version/open_schema/uses。
 贡献槽位只支持 imports/settings/menus，view 只支持 iframe；actions 引用本插件
 的已声明动作。resources 支持本地 id/path/sha256 声明，migrations 支持
-legacy-flat-config-v1 的 source/target/secret 映射规则；解析不执行迁移或下载。
+legacy-flat-config-v1 的 source/target/secret 映射规则及
+legacy-service-selection-v1 的精确值别名到本插件服务/设置补丁声明；解析不执行迁移或下载。
 未知格式、字段和服务协议明确拒绝。当前独立执行器只提供 single，parallel
 虽能表达于契约但执行器明确拒绝，不能假装并发执行已受支持。
 
@@ -44,6 +47,43 @@ default、title、description、x-secret。`$schema` 只允许 2020-12 URI 作�
 boolean 不作为 integer/number；enum 递归按具体类型比较（1、1.0、true 不同）。
 x-secret 仅为声明标记，SDK 不承担宿主的加密存储和传输脱敏。
 
+## 旧服务选择声明
+
+`normalize_descriptor(document, root=None)` 与 `load_descriptor(root)` 接口不变。
+`migrations` 新增第二个封闭分支，字段必须恰为：
+
+```json
+{
+  "id": "selection-v1",
+  "from": "legacy-service-selection-v1",
+  "source": "previous_choice_field",
+  "aliases": {"old_value": {}, "another_value": {"enabled": true}},
+  "service": "declared_object_store_service_id"
+}
+```
+
+`source` 为不解释含义的字符串，`service` 为已声明服务的非空 ID；
+`aliases` 为非空对象，别名为原样保留的字符串，
+每个值为本插件 settings 的 partial patch。`service` 必须引用本描述符已声明的
+object-store v1 服务。SDK 不认识旧字段名或别名含义，不做大小写折叠、表达式、
+脚本或条件匹配；执行方只能按旧数据的字符串精确相等选择对应补丁。
+
+补丁只验证实际提供的值，递归对象不要求其他 `required` 字段，不补默认值；
+数组是完整替换值，数组项仍执行完整 schema 校验。字段类型、未知属性与其他
+值约束保持严格。任何实际涉及 `x-secret` 的补丁均拒绝，包括直接明文、密文或
+自定义操作对象；整体替换包含密钥的对象/数组也拒绝，不能通过 null/空数组清除
+密钥。判定只依据 schema 标记，不猜字段名或密文前缀。
+
+旧 `legacy-flat-config-v1` 仍仅允许 `id/from/rules`；新分支没有 `rules`。
+结构 schema 表达两类字段的类型并拒绝未知字段，解析器再按 `from` 检查分支的
+精确字段集合、服务引用与补丁约束。两类迁移的 ID 在同一列表内必须唯一。
+normalized 迁移保持原数据，`raw_document` 独立保留未展开的原始声明。
+
+SDK 不读取旧配置、不选择服务、不写配置、不处理安装状态/冲突，也不覆盖现存
+连接。宿主消费方须先按 `from` 分流，不得对新分支读取 `migration["rules"]`。
+旧归档读取、字段迁移后应用别名补丁、连接写入、未知/未安装别名保留及冲突处理
+均由宿主通用机制实现，插件声明提供具体值与补丁，不增加宿主品牌分支。
+
 ## 注册和上下文
 
 ```python
@@ -59,6 +99,61 @@ result = registrar.dispatch("import", context, arguments)
 注册必须恰好覆盖声明，无遗漏/重复/额外项，不使用任意 getattr 分发。
 描述符声明带 schema 时校验输入/结果；也可用纯 ID 集合注册，由调用方校验。
 服务实例的方法契约及其关闭由运行时负责，SDK 不做任意方法反射执行。
+
+## object-store v1 会话 RPC
+
+插件通过 `registrar.service(service_id, factory)` 绑定
+`factory(context, arguments) -> instance`。工厂读取只读 `context.settings`；
+`context.task_id` 为 `owner_task_id`，回调权限仅来自该服务的 `uses`，不借动作权限。
+工厂只构造本连接，连接网络应留给后续 `connect()`；工厂在返回实例前若自行取得
+资源又抛异常，必须自行释放未返回的资源。SDK 负责所有已返回实例的真实关闭。
+
+- `service.open` 参数必须为
+  `{service, owner_task_id, workspace, settings, arguments}`，返回 `{handle}`。
+  `service` 为描述符的服务 ID，必须声明 `object-store`/版本 `1`；
+  `arguments` 按 `open_schema` 校验，`settings` 按插件配置 schema 补默认值并校验。
+  `workspace` 是宿主当前 owner 的实际临时目录，不能是图库或其他任务目录。
+- `service.call` 参数为 `{handle, method, arguments}`，无参数方法允许省略
+  `arguments` 或传 `{}`。只支持以下显式分派，不对输入名称做任意 `getattr`：
+
+| method | arguments | 实例方法签名 |
+| --- | --- | --- |
+| connect | `{}` | `connect()` |
+| test_connection | `{}` | `test_connection()` |
+| clear_directory_cache | `{}` | `clear_directory_cache()` |
+| upload_file | `{path, key}` | `upload_file(Path, remote_path)` |
+| download_file | `{key, path}` | `download_file(remote_path, Path)` |
+| list_files | `{prefix}` | `list_files(prefix)` |
+| ensure_remote_dir | `{prefix}` | `ensure_remote_dir(prefix)` |
+| file_exists | `{key}` | `file_exists(key)` |
+| delete_file | `{key}` | `delete_file(key)` |
+
+结果保留原 JSON 值，不把 `False` 转为成功，不过滤或改写 `list[dict]`；无返回值
+的控制方法可返回 JSON `null`。后续宿主负责布尔结果、远端列表及业务内容过滤。
+`path` 只能为该连接工作区的 POSIX 相对文件路径；上传文件必须存在，下载可创建
+受控父目录及新文件，绝对路径、点段、反斜杠、盘符/ADS、符号链接和 junction
+均拒绝。`key/prefix` 为远端字符串，不得被当成本地文件路径解释。
+
+- `service.close` 参数 `{handle}`，返回 `{ok: true}`。真实 `instance.close()`
+  成功后才删除 handle；关闭失败返回 `service_close_failed`，仍持有实例与 handle，
+  可以再次 `service.close`。显式关闭一个连接不取消同 owner 其他正常连接。
+  `close()` 的失败必须抛异常，不能用返回 `False` 表示未释放资源。
+- 同 owner 可开多连接，但工作区必须一致；跨 owner 并发返回 `owner_busy`。
+  动作与服务不共用 busy 记录，同 owner 动作可与连接共存。每个连接独立加锁，
+  不允许 call/close 同时使用同一实例；不同连接由 RPC 业务线程并行执行。
+- `task.cancel {task_id: owner_task_id}` 通知该 owner 全部 context，并用独立四线程
+  清理池等待活动工厂/调用退出再关闭。工厂/实例调用失败也会取消并关闭该 owner
+  其余连接。协议、schema 和路径准入失败没有执行插件方法，不取消其他正常连接。
+  取消回复不代表排空，`worker.drained` 在会话/工厂真实退出前保持未置位。
+- `runtime.shutdown` 先停止准入并取消所有 context；RPC 回复发送后由 worker 主循环
+  关闭连接并等待动作、工厂及清理线程退出。EOF/通道失败使用相同清理路径。
+  阻塞网络或永久关闭失败不能假装完成；实例保持可回收，宿主 deadline 整树回收。
+
+稳定错误包含 `service_unknown`、`service_protocol_unsupported`、
+`service_handle_unknown`、`service_method_unknown`、`invalid_service_arguments`、
+`path_invalid`、`owner_busy`、`owner_scope_mismatch`、`task_cancelled`、
+`service_open_failed`、`service_call_failed`、`service_close_failed` 和 `invalid_state`。
+执行错误不回传底层异常中的凭据。此接口不公开 socket、LAN 或任意插件方法。
 
 `PluginContext(task_id, call, report=None, log=None, cancelled=None, uses=())`
 注入回调，不持有宿主对象。call 回调签名为
@@ -76,5 +171,6 @@ report/log 在取消后仍可用于报告清理结果；宿主必须独立复核
 ## 单元测试
 
 仓库根执行 `mise exec -- python -m pytest packages/plugin-sdk/tests -q`。
+会话及动作兼容单元：`mise exec -- python -m pytest tests/sdk/test_worker_services.py tests/sdk/test_worker_execution.py -q`。
 包内 conftest 只在当前 pytest 进程临时加入本包 src，不改环境变量、用户环境
 或宿主导入路径。测试只覆盖 SDK 契约，不代表宿主真实图库提交或 worker 验收。

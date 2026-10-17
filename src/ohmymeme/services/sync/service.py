@@ -8,21 +8,36 @@ import os
 import tempfile
 import threading
 import time
+import uuid
 from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, TypeVar
 
 from ohmymeme.app.manifest_service import ManifestService, ManifestValidationError
+from ohmymeme.app.operations import (
+    OperationBusyError,
+    OperationClosedError,
+    OperationContextPort,
+    ResourceKind,
+)
 from ohmymeme.app.pull_commit_service import PullCommitError, PullCommitService
 from ohmymeme.app.remote_mutation_coordinator import (
     RemoteMutationCoordinator,
     RemoteMutationLease,
 )
-from ohmymeme.app.remote_mutation_errors import RemoteMutationWorkerError
+from ohmymeme.app.remote_mutation_errors import (
+    RemoteMutationBarrierError,
+    RemoteMutationBusyError,
+    RemoteMutationClosedError,
+    RemoteMutationConflictError,
+    RemoteMutationInvalidWorkerCountError,
+    RemoteMutationReentrantError,
+    RemoteMutationWorkerError,
+)
 from ohmymeme.core.assets import AssetPaths, locate_in, resolve_in
 from ohmymeme.core.config import Config, get_config
 from ohmymeme.core.database import MemeDB, get_db
@@ -33,7 +48,7 @@ from ohmymeme.core.manifest import build as build_manifest
 from ohmymeme.core.manifest import load as load_manifest
 
 from . import planning
-from .backends import SyncError, get_backend
+from .backends import ObjectStoreBackend, SyncError, connection, get_backend
 
 logger = logging.getLogger(__name__)
 
@@ -54,8 +69,8 @@ class _SyncRuntime:
     coordinator: RemoteMutationCoordinator
     lease: RemoteMutationLease | None
     legacy_lock: bool = False
-    enabled_plugins: object = None
-    backend_runtime: object = None
+    backend_factory: Callable[[], Any] | None = None
+    operation: OperationContextPort | None = None
     progress: dict | None = None
     progress_lock: Any = None
 
@@ -85,59 +100,146 @@ class SyncService:
         self._build_manifest = build_manifest
         self._write_manifest = write_manifest
         self._coordinator = coordinator
-        self._enabled = None if enabled is None else frozenset(enabled)
-        self._plugin_runtime = plugin_runtime
+        self._extensions: Any = None
         self._progress = copy.deepcopy(_SYNC_DEFAULTS)
         self._progress_lock = threading.Lock()
 
+    def bind_extensions(self, host) -> None:
+        # 生产只绑定通用宿主的服务引用和操作协调器。
+        self._extensions = host
+
+    def _sync_operation(
+        self,
+        kind: str,
+        callback: Callable[[], _LegacyResult],
+        mutate: bool = False,
+        commit: Callable[[_LegacyResult], bool] | None = None,
+    ) -> _LegacyResult:
+        # 一次网络操作只准入一次；传输线程共享 owner 和上下文，不重开图库任务。
+        host = self._extensions
+        if host is None:
+            raise SyncError("对象存储服务未绑定")
+        if self._config.get("sync_connection") is None:
+            host.resolve_connection()
+        reference = connection(self._config)
+        key = "plugin:%s:sync.%s:%s" % (reference["plugin_id"], kind, uuid.uuid4())
+        results: list[_LegacyResult] = []
+        failures: list[BaseException] = []
+        caller = copy_context()
+
+        def execute(operation: OperationContextPort) -> None:
+            # 写操作保留既有 library-state lease，读探测不申请图库写互斥。
+            try:
+                with ExitStack() as resources:
+                    resources.enter_context(operation.lease(ResourceKind.CONFIG))
+                    resources.enter_context(operation.lease(ResourceKind.DATABASE))
+                    lease = (
+                        resources.enter_context(
+                            self._coordinator.mutation("sync." + kind)
+                        )
+                        if mutate
+                        else None
+                    )
+                    if operation.cancel_requested:
+                        raise SyncError("同步已取消")
+                    try:
+                        owner = host.service_owner(
+                            reference["plugin_id"], reference["service_id"], operation
+                        )
+                    except Exception:
+                        raise SyncError("对象存储服务不可用") from None
+                    resources.enter_context(owner)
+
+                    def backend_factory():
+                        # 共享 worker 租约，每个传输连接仍独立 open。
+                        return ObjectStoreBackend(owner, reference["arguments"])
+
+                    with self._bind(lease, backend_factory, operation):
+                        result = callback()
+                        if lease is not None and not operation.cancel_requested:
+                            if commit is None or commit(result):
+                                lease.commit()
+                        results.append(result)
+            except BaseException as error:
+                safe = (
+                    error
+                    if isinstance(
+                        error,
+                        (
+                            SyncError,
+                            RemoteMutationBarrierError,
+                            RemoteMutationBusyError,
+                            RemoteMutationClosedError,
+                            RemoteMutationConflictError,
+                            RemoteMutationInvalidWorkerCountError,
+                            RemoteMutationReentrantError,
+                            RemoteMutationWorkerError,
+                        ),
+                    )
+                    else SyncError("同步操作失败")
+                )
+                failures.append(safe)
+                with self._bind(None):
+                    _update_sync_state(
+                        status="cancelled" if operation.cancel_requested else "error",
+                        error=str(safe),
+                    )
+                if not operation.cancel_requested:
+                    raise SyncError("同步操作失败") from None
+
+        host.coordinator.start(
+            key, lambda operation: caller.run(execute, operation), group="sync"
+        )
+        while True:
+            snapshot = host.coordinator.wait(key, timeout=0.1)
+            if not snapshot.inventory.threads:
+                break
+        if failures:
+            raise failures[0]
+        if not results:
+            raise SyncError("同步操作未完成")
+        return results[0]
+
     def push(self, delete_remote: bool | None = None) -> dict:
-        with self._coordinator.mutation("sync.push") as lease:
-            with self._bind(lease):
-                result = _push_impl(delete_remote)
-                lease.commit()
-                return result
+        # 同步 API 保持同步等待，后台真实记录持有进程与临时资源。
+        return self._sync_operation("push", lambda: _push_impl(delete_remote), True)
 
     def pull(self, remove_local: bool | None = None) -> dict:
-        with self._coordinator.mutation("sync.pull") as lease:
-            with self._bind(lease):
-                result = _pull_impl(remove_local)
-                lease.commit()
-                return result
+        # pull journal 和取消仍由既有提交服务负责。
+        return self._sync_operation("pull", lambda: _pull_impl(remove_local), True)
 
     def upload_index(self) -> bool:
-        with self._coordinator.mutation("sync.upload_index") as lease:
-            with self._bind(lease):
-                result = _upload_index_impl()
-                if result:
-                    lease.commit()
-                return result
+        # 索引发布与其他远端写操作使用相同 owner 生命周期。
+        return self._sync_operation("upload_index", _upload_index_impl, True, bool)
 
     def delete_all_remote(self) -> dict:
-        with self._coordinator.mutation("sync.delete_all") as lease:
-            with self._bind(lease):
-                result = _delete_all_remote_impl()
-                if result.get("ok"):
-                    lease.commit()
-                return result
+        # 删除仅在算法报告成功时推进持久变更代次。
+        return self._sync_operation(
+            "delete_all",
+            _delete_all_remote_impl,
+            True,
+            lambda result: bool(result.get("ok")),
+        )
 
     def cleanup_remote_orphans(self, delete: bool = False) -> dict:
-        if not delete:
-            with self._bind(None):
-                return _cleanup_remote_orphans_impl(False)
-        with self._coordinator.mutation("sync.cleanup") as lease:
-            with self._bind(lease):
-                result = _cleanup_remote_orphans_impl(delete)
-                if result.get("ok"):
-                    lease.commit()
-                return result
+        # 扫描同样可追踪，但只有真实删除申请图库写 lease。
+        return self._sync_operation(
+            "cleanup",
+            lambda: _cleanup_remote_orphans_impl(delete),
+            delete,
+            lambda result: bool(result.get("ok")),
+        )
 
     def download_index(self) -> dict | None:
-        with self._bind(None):
-            return download_index()
+        # 远端只读不占图库写锁。
+        return self._sync_operation("download_index", download_index)
 
     def sync_test(self) -> str:
-        with self._bind(None):
-            return sync_test()
+        # 保留探测结果字符串形状，未配置同样返回清晰原因。
+        try:
+            return self._sync_operation("test", sync_test)
+        except (SyncError, OperationBusyError, OperationClosedError) as error:
+            return str(error)
 
     def get_sync_progress(self) -> dict:
         with self._bind(None):
@@ -172,7 +274,12 @@ class SyncService:
             return _load_runtime_manifest()
 
     @contextmanager
-    def _bind(self, lease: RemoteMutationLease | None) -> Iterator[None]:
+    def _bind(
+        self,
+        lease: RemoteMutationLease | None,
+        backend_factory: Callable[[], Any] | None = None,
+        operation: OperationContextPort | None = None,
+    ) -> Iterator[None]:
         token = _SYNC_RUNTIME.set(
             _SyncRuntime(
                 self._config,
@@ -182,8 +289,8 @@ class SyncService:
                 self._coordinator,
                 lease,
                 False,
-                self._enabled,
-                self._plugin_runtime,
+                backend_factory,
+                operation,
                 self._progress,
                 self._progress_lock,
             )
@@ -330,6 +437,9 @@ def _update_sync_state(**kw):
     state, lock = _progress_state()
     with lock:
         state.update(**kw)
+    runtime = _runtime()
+    if runtime is not None and runtime.operation is not None and "progress" in kw:
+        runtime.operation.update_progress(min(1.0, max(0.0, kw["progress"] / 100)))
 
 
 def _progress_state():
@@ -348,6 +458,10 @@ def _increment_sync_progress(files_add=0, bytes_add=0, current_file=""):
         state["bytes_done"] += bytes_add
         if current_file:
             state["current_file"] = current_file
+        progress = min(0.99, state["files_done"] / max(1, state["files_total"]))
+    runtime = _runtime()
+    if runtime is not None and runtime.operation is not None:
+        runtime.operation.update_progress(progress)
 
 
 def get_sync_progress() -> dict:
@@ -364,12 +478,25 @@ def get_sync_progress() -> dict:
 
 
 def _get_backend():
+    # 工厂与 operation 一起随 ContextVar 传播给传输线程。
+    _check_cancelled()
     runtime = _runtime()
     return get_backend(
-        _runtime_config(),
-        enabled=runtime.enabled_plugins if runtime else None,
-        runtime=runtime.backend_runtime if runtime else None,
+        runtime.config if runtime is not None else None,
+        runtime=runtime,
     )
+
+
+def _operation_cancelled():
+    # owner 的生命周期取消与图库提交取消消费同一真实操作上下文。
+    runtime = _runtime()
+    return bool(runtime and runtime.operation and runtime.operation.cancel_requested)
+
+
+def _check_cancelled():
+    # 文件边界停止后续远端变更，已启动传输仍由线程池排空。
+    if _operation_cancelled():
+        raise SyncError("同步已取消")
 
 
 def _chunk_list(lst, n):
@@ -438,6 +565,7 @@ def _push_worker(entries, remote_root, cache_dir, remote_memes, rel_paths=None):
     }
     try:
         for entry in entries:
+            _check_cancelled()
             fname = entry["filename"]
             local_file = locate_in(cache_dir, fname, (rel_paths or {}).get(fname, ""))
             fsize = (
@@ -600,14 +728,13 @@ def _pull_worker(entries, remote_root, cache_dir, db):
     }
     local_idx = {}
     try:
-        from ohmymeme.core.manifest import load as _load_manifest
-
-        ld = _load_manifest()
+        ld = _load_runtime_manifest()
         local_idx = {m["filename"]: m for m in ld.get("memes", [])}
     except Exception:
         pass
     try:
         for fname, rentry in entries:
+            _check_cancelled()
             if not _safe_remote_fname(fname):
                 local_results["skipped"] += 1
                 _increment_sync_progress(files_add=1)
@@ -884,8 +1011,6 @@ def _push_impl(delete_remote: bool = None) -> dict:
     try:
         bk = _get_backend()
         bk.connect()
-        if cfg.get("sync_type") == "webdav":
-            bk.clear_directory_cache()
         remote_memes = _fetch_remote_memes(bk, remote_root)
         bk.ensure_remote_dir(remote_root)
         local_idx = {m["filename"]: m for m in local["memes"]}
@@ -961,6 +1086,8 @@ def _push_impl(delete_remote: bool = None) -> dict:
             if lease is not None:
                 lease.wait_for_workers(timeout=1)
 
+        _check_cancelled()
+
         if aggregated["errors"] > 0:
             _update_sync_state(failed_items=aggregated["failed"])
             msg = "%d 个文件上传失败，未更新远端 manifest" % aggregated["errors"]
@@ -1019,7 +1146,7 @@ def _push_impl(delete_remote: bool = None) -> dict:
         merged_file = None
         try:
             # 远端仍保留、但本地清单没有的项合并进待上传清单，避免孤儿
-            data = load_manifest()
+            data = _load_runtime_manifest()
             local_fnames = {m["filename"] for m in data["memes"]}
             kept = [
                 m
@@ -1062,7 +1189,9 @@ def _push_impl(delete_remote: bool = None) -> dict:
         logger.info("sync push done: %s", results)
         return results
     except Exception as e:
-        _update_sync_state(status="error", error=str(e))
+        _update_sync_state(
+            status="cancelled" if _operation_cancelled() else "error", error=str(e)
+        )
         raise
     finally:
         if bk is not None:
@@ -1114,7 +1243,14 @@ def _pull_with_commit(remove_local, cancelled=None):
         def download(meme, destination):
             _update_sync_state(current_file=meme.filename)
             path = remote_root.rstrip("/") + "/" + REMOTE_MEME_DIR + "/" + meme.filename
-            return backend.download_file(path, destination)
+            try:
+                _check_cancelled()
+                return backend.download_file(path, destination)
+            except SyncError:
+                # 当前 stage 尚未进入 journal；交回提交服务前先清本文件。
+                Path(destination).unlink(missing_ok=True)
+                code = "cancelled" if _operation_cancelled() else "download_failed"
+                raise PullCommitError(code + ":" + meme.filename) from None
 
         result = PullCommitService(
             assets,
@@ -1237,9 +1373,14 @@ def _pull_impl(remove_local: bool = None, cancelled=None) -> dict:
         raise SyncError("同步正在进行中")
     try:
         _reset_sync_state("download", 0, 0)
-        return _pull_with_commit(remove_local, cancelled)
+        return _pull_with_commit(
+            remove_local,
+            lambda: _operation_cancelled() or bool(cancelled and cancelled()),
+        )
     except Exception as error:
-        _update_sync_state(status="error", error=str(error))
+        _update_sync_state(
+            status="cancelled" if _operation_cancelled() else "error", error=str(error)
+        )
         raise
     finally:
         if owns_sync_lock:

@@ -1,0 +1,11 @@
+{
+  "type": "object", "additionalProperties": false,
+  "properties": {
+    "url": {"type": "string", "default": "", "title": "WebDAV URL"},
+    "user": {"type": "string", "default": "", "title": "用户名"},
+    "password": {"type": "string", "default": "", "x-secret": true, "title": "密码"},
+    "path": {"type": "string", "default": "", "title": "远端根目录"},
+    "timeout": {"type": "integer", "default": 30, "minimum": 1, "title": "请求超时（秒）"},
+    "ca_file": {"type": "string", "default": "", "title": "自定义 CA 文件（空为系统信任库）"}
+  }
+}

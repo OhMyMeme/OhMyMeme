@@ -1,15 +1,16 @@
 import logging
 
-from ohmymeme.core.plugins.network_config import SyncError, validate_sync_config
+from .config import Plugin, SyncError, protect_backend, validate_sync_config
 
 logger = logging.getLogger(__name__)
 
 
+@protect_backend
 class S3Backend:
     provider_id = "sync.s3"
 
     def __init__(self, config, secrets):
-        # R2 shares only this pure network implementation, not registry selection.
+        # 本包独立持有 S3 算法，不与其他插件共享后端。
         self.config = validate_sync_config(self.provider_id, config)
         self.secrets = secrets
         self.client = None
@@ -24,9 +25,11 @@ class S3Backend:
         import boto3
         from botocore.config import Config
 
-        self.close()
+        self._close_connection()
         access = self.secrets.get("access_key") or ""
         secret = self.secrets.get("secret_key") or ""
+        if not access or not secret:
+            raise SyncError("S3 凭据未配置，禁止使用环境凭据链")
         kwargs = {
             "endpoint_url": self.config.endpoint,
             "aws_access_key_id": access,
@@ -102,7 +105,7 @@ class S3Backend:
                 raise
             return True
         except Exception:
-            logger.warning("upload failed %s", remote_path)
+            logger.warning("S3 上传失败")
             return False
 
     def download_file(self, remote_path, local_path):
@@ -120,7 +123,7 @@ class S3Backend:
                 stream.write(raw)
             return True
         except Exception:
-            logger.warning("download failed %s", remote_path)
+            logger.warning("S3 下载失败")
             return False
 
     def file_exists(self, path):
@@ -142,7 +145,7 @@ class S3Backend:
             self.client.delete_object(Bucket=self.bucket, Key=self._key(path))
             return True
         except Exception:
-            logger.warning("delete failed %s", path)
+            logger.warning("S3 删除失败")
             return False
 
     def list_files(self, path):
@@ -169,32 +172,27 @@ class S3Backend:
 
     def test_connection(self):
         # Preserve the existing client-construction probe.
+        self.client.head_bucket(Bucket=self.bucket)
+
+    def clear_directory_cache(self):
+        # 对象存储没有物理目录缓存。
         pass
 
     def close(self):
+        # 凭据和 HTTP 池属于本会话，关闭后不再保留明文快照。
+        try:
+            self._close_connection()
+        finally:
+            if isinstance(self.secrets, dict):
+                self.secrets.clear()
+
+    def _close_connection(self):
         # Close the SDK HTTP pool, not only the Python reference.
         client, self.client = self.client, None
         if client is not None:
             client.close()
 
 
-class Plugin:
-    provider_id = "sync.s3"
-    api_version = 1
-
-    def start(self, context):
-        # Activation is independent of operation-scoped HTTP clients.
-        pass
-
-    def stop(self):
-        # Host operations drain and close their own network clients.
-        pass
-
-    def create_backend(self, config, secrets):
-        # Backends are independent even if the registry caches this factory object.
-        return S3Backend(config, secrets)
-
-
 def create_plugin():
     # Resolve only network implementation owned by this distribution.
-    return Plugin()
+    return Plugin(S3Backend)

@@ -1,0 +1,15 @@
+{
+  "type": "object", "additionalProperties": false,
+  "properties": {
+    "account_id": {"type": "string", "default": "", "title": "Cloudflare 账号 ID"},
+    "bucket": {"type": "string", "default": "", "title": "存储桶"},
+    "path": {"type": "string", "default": "", "title": "对象前缀"},
+    "endpoint": {"type": "string", "default": "", "title": "自定义 endpoint（空为账号派生）"},
+    "region": {"type": "string", "default": "auto", "title": "区域"},
+    "access_key_id": {"type": "string", "default": "", "x-secret": true, "title": "Access Key ID"},
+    "secret_access_key": {"type": "string", "default": "", "x-secret": true, "title": "Secret Access Key"},
+    "addressing_style": {"type": "string", "default": "virtual", "enum": ["virtual", "path"], "title": "寻址风格"},
+    "multipart_threshold": {"type": "integer", "default": 8388608, "minimum": 1, "title": "分片上传阈值（字节）"},
+    "multipart_part_size": {"type": "integer", "default": 5242880, "minimum": 1, "title": "分片大小（字节，至少按 5 MiB 执行）"}
+  }
+}

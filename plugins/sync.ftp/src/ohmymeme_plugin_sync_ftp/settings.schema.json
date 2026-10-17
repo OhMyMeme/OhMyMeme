@@ -1,0 +1,13 @@
+{
+  "type": "object", "additionalProperties": false,
+  "properties": {
+    "host": {"type": "string", "default": "", "title": "FTP 主机"},
+    "port": {"type": "integer", "default": 21, "minimum": 1, "maximum": 65535, "title": "端口"},
+    "user": {"type": "string", "default": "", "title": "用户名"},
+    "password": {"type": "string", "default": "", "x-secret": true, "title": "密码"},
+    "path": {"type": "string", "default": "/", "title": "远端根目录"},
+    "tls": {"type": "boolean", "default": false, "title": "显式 FTPS"},
+    "tls_ca": {"type": "string", "default": "", "title": "自定义 CA 文件（空为系统信任库）"},
+    "tls_protect_data": {"type": "boolean", "default": true, "title": "FTPS 加密数据通道"}
+  }
+}

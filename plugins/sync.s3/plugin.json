@@ -1,12 +1,32 @@
 {
-  "api_version": 1,
-  "capabilities": [
-    "network.remote",
-    "sync.remote"
+  "schema_version": 2, "id": "sync.s3", "version": "0.1.0", "display_name": "S3 / OSS",
+  "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+  "runtime": {
+    "entry_point": {"group": "ohmymeme.plugins.v2", "name": "sync.s3", "value": "ohmymeme_plugin_sync_s3:create_plugin"},
+    "payloads": [
+      {"tag": "cp312-cp312-win_amd64", "root": "payloads/cp312-cp312-win_amd64"},
+      {"tag": "cp312-cp312-linux_x86_64", "root": "payloads/cp312-cp312-linux_x86_64"},
+      {"tag": "cp312-cp312-macosx_aarch64", "root": "payloads/cp312-cp312-macosx_aarch64"},
+      {"tag": "cp312-cp312-macosx_x86_64", "root": "payloads/cp312-cp312-macosx_x86_64"}
+    ]
+  },
+  "settings": {"version": 1, "schema": "src/ohmymeme_plugin_sync_s3/settings.schema.json"},
+  "services": [{"id": "store", "protocol": "object-store", "version": 1, "open_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "uses": []}],
+  "actions": [
+    {"id": "save-settings", "execution": "request", "uses": ["config@1"], "input_schema": "src/ohmymeme_plugin_sync_s3/patch.schema.json", "result_schema": {"type": "object"}},
+    {"id": "test", "execution": "request", "uses": [], "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "result_schema": {"type": "object", "additionalProperties": false, "required": ["ok", "error"], "properties": {"ok": {"type": "boolean"}, "error": {"type": "string"}}}}
   ],
-  "entry": "ohmymeme_plugin_sync_s3:create_plugin",
-  "id": "sync.s3",
-  "name": "ohmymeme-plugin-sync-s3",
-  "package_root": "ohmymeme_plugin_sync_s3",
-  "runtime_modules": ["boto3", "botocore"]
+  "contributes": [{"id": "connection", "slot": "settings", "label": "S3 / OSS 连接", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_sync_s3/ui/index.html"}, "actions": ["save-settings", "test"]}],
+  "migrations": [{"id": "s3-settings-v1", "from": "legacy-flat-config-v1", "rules": [
+    {"source": "s3_endpoint", "target": "endpoint", "secret": false},
+    {"source": "s3_region", "target": "region", "secret": false},
+    {"source": "s3_bucket", "target": "bucket", "secret": false},
+    {"source": "s3_path", "target": "path", "secret": false},
+    {"source": "s3_addressing_style", "target": "addressing_style", "secret": false},
+    {"source": "s3_signature_version", "target": "signature_version", "secret": false},
+    {"source": "s3_access_key", "target": "access_key", "secret": true},
+    {"source": "s3_secret_key", "target": "secret_key", "secret": true},
+    {"source": "s3_multipart_threshold", "target": "multipart_threshold", "secret": false},
+    {"source": "s3_multipart_part_size", "target": "multipart_part_size", "secret": false}
+  ]}, {"id": "s3-service-selection-v1", "from": "legacy-service-selection-v1", "source": "sync_type", "aliases": {"s3": {}}, "service": "store"}]
 }

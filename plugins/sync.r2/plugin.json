@@ -1,12 +1,32 @@
 {
-  "api_version": 1,
-  "capabilities": [
-    "network.remote",
-    "sync.remote"
+  "schema_version": 2, "id": "sync.r2", "version": "0.1.0", "display_name": "Cloudflare R2",
+  "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+  "runtime": {
+    "entry_point": {"group": "ohmymeme.plugins.v2", "name": "sync.r2", "value": "ohmymeme_plugin_sync_r2:create_plugin"},
+    "payloads": [
+      {"tag": "cp312-cp312-win_amd64", "root": "payloads/cp312-cp312-win_amd64"},
+      {"tag": "cp312-cp312-linux_x86_64", "root": "payloads/cp312-cp312-linux_x86_64"},
+      {"tag": "cp312-cp312-macosx_aarch64", "root": "payloads/cp312-cp312-macosx_aarch64"},
+      {"tag": "cp312-cp312-macosx_x86_64", "root": "payloads/cp312-cp312-macosx_x86_64"}
+    ]
+  },
+  "settings": {"version": 1, "schema": "src/ohmymeme_plugin_sync_r2/settings.schema.json"},
+  "services": [{"id": "store", "protocol": "object-store", "version": 1, "open_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "uses": []}],
+  "actions": [
+    {"id": "save-settings", "execution": "request", "uses": ["config@1"], "input_schema": "src/ohmymeme_plugin_sync_r2/patch.schema.json", "result_schema": {"type": "object"}},
+    {"id": "test", "execution": "request", "uses": [], "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "result_schema": {"type": "object", "additionalProperties": false, "required": ["ok", "error"], "properties": {"ok": {"type": "boolean"}, "error": {"type": "string"}}}}
   ],
-  "entry": "ohmymeme_plugin_sync_r2:create_plugin",
-  "id": "sync.r2",
-  "name": "ohmymeme-plugin-sync-r2",
-  "package_root": "ohmymeme_plugin_sync_r2",
-  "runtime_modules": ["boto3", "botocore"]
+  "contributes": [{"id": "connection", "slot": "settings", "label": "R2 连接", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_sync_r2/ui/index.html"}, "actions": ["save-settings", "test"]}],
+  "migrations": [{"id": "r2-settings-v1", "from": "legacy-flat-config-v1", "rules": [
+    {"source": "r2_account_id", "target": "account_id", "secret": false},
+    {"source": "r2_bucket", "target": "bucket", "secret": false},
+    {"source": "r2_path", "target": "path", "secret": false},
+    {"source": "r2_endpoint", "target": "endpoint", "secret": false},
+    {"source": "r2_region", "target": "region", "secret": false},
+    {"source": "r2_addressing_style", "target": "addressing_style", "secret": false},
+    {"source": "r2_access_key_id", "target": "access_key_id", "secret": true},
+    {"source": "r2_secret_access_key", "target": "secret_access_key", "secret": true},
+    {"source": "r2_multipart_threshold", "target": "multipart_threshold", "secret": false},
+    {"source": "r2_multipart_part_size", "target": "multipart_part_size", "secret": false}
+  ]}, {"id": "r2-service-selection-v1", "from": "legacy-service-selection-v1", "source": "sync_type", "aliases": {"r2": {}}, "service": "store"}]
 }

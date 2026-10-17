@@ -1,4 +1,4 @@
-"""Narrow wire contract shared by FTP, WebDAV, S3, and R2 adapters."""
+"""公共对象存储端口，不包含具体后端协议知识。"""
 
 from pathlib import Path
 from typing import Protocol
@@ -22,5 +22,7 @@ class RemoteBackendPort(Protocol):
     def list_files(self, path: str) -> list[str]: ...
 
     def test_connection(self) -> None: ...
+
+    def clear_directory_cache(self) -> None: ...
 
     def close(self) -> None: ...

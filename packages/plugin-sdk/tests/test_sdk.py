@@ -78,6 +78,13 @@ def document():
     }
 
 
+def test_transactional_library_access_is_an_explicit_task_resource():
+    # 长驻任务只在回调期间写图库，不能被迫全程持有图库互斥。
+    value = document()
+    value["actions"][0]["task"]["resources"] = ["library.transaction"]
+    assert normalize_descriptor(value)["actions"][0]["task"]["resources"] == ["library.transaction"]
+
+
 # 基础类型、空值、typed enum 以及结构和数值界限必须严格。
 @pytest.mark.parametrize("value,schema,valid", [
     (True, {"type": "integer"}, False),

@@ -1,12 +1,25 @@
 {
-  "api_version": 1,
-  "capabilities": [
-    "network.remote",
-    "sync.remote"
+  "schema_version": 2, "id": "sync.ftp", "version": "0.1.0", "display_name": "FTP / 显式 FTPS",
+  "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+  "runtime": {
+    "entry_point": {"group": "ohmymeme.plugins.v2", "name": "sync.ftp", "value": "ohmymeme_plugin_sync_ftp:create_plugin"},
+    "payloads": [{"tag": "py3-none-any", "root": "payloads/py3-none-any"}]
+  },
+  "settings": {"version": 1, "schema": "src/ohmymeme_plugin_sync_ftp/settings.schema.json"},
+  "services": [{"id": "store", "protocol": "object-store", "version": 1, "open_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "uses": []}],
+  "actions": [
+    {"id": "save-settings", "execution": "request", "uses": ["config@1"], "input_schema": "src/ohmymeme_plugin_sync_ftp/patch.schema.json", "result_schema": {"type": "object"}},
+    {"id": "test", "execution": "request", "uses": [], "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "result_schema": {"type": "object", "additionalProperties": false, "required": ["ok", "error"], "properties": {"ok": {"type": "boolean"}, "error": {"type": "string"}}}}
   ],
-  "entry": "ohmymeme_plugin_sync_ftp:create_plugin",
-  "id": "sync.ftp",
-  "name": "ohmymeme-plugin-sync-ftp",
-  "package_root": "ohmymeme_plugin_sync_ftp",
-  "runtime_modules": []
+  "contributes": [{"id": "connection", "slot": "settings", "label": "FTP / FTPS 连接", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_sync_ftp/ui/index.html"}, "actions": ["save-settings", "test"]}],
+  "migrations": [{"id": "ftp-settings-v1", "from": "legacy-flat-config-v1", "rules": [
+    {"source": "ftp_host", "target": "host", "secret": false},
+    {"source": "ftp_port", "target": "port", "secret": false},
+    {"source": "ftp_user", "target": "user", "secret": false},
+    {"source": "ftp_password", "target": "password", "secret": true},
+    {"source": "ftp_path", "target": "path", "secret": false},
+    {"source": "ftp_tls", "target": "tls", "secret": false},
+    {"source": "ftp_tls_ca", "target": "tls_ca", "secret": false},
+    {"source": "ftp_tls_protect_data", "target": "tls_protect_data", "secret": false}
+  ]}, {"id": "ftp-service-selection-v1", "from": "legacy-service-selection-v1", "source": "sync_type", "aliases": {"ftp": {}, "ftps": {"tls": true}}, "service": "store"}]
 }

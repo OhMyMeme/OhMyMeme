@@ -7,11 +7,18 @@ name = "ohmymeme-plugin-sync-ftp"
 version = "0.1.0"
 description = "OhMyMeme FTP sync plugin"
 requires-python = ">=3.12"
+dependencies = ["ohmymeme-plugin-sdk>=2,<3"]
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 
-[project.entry-points."ohmymeme.plugins.v1"]
+[project.optional-dependencies]
+qa = ["pytest>=8"]
+
+[project.entry-points."ohmymeme.plugins.v2"]
 "sync.ftp" = "ohmymeme_plugin_sync_ftp:create_plugin"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+ohmymeme_plugin_sync_ftp = ["*.json", "ui/*"]

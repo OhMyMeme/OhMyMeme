@@ -76,6 +76,75 @@ def _uses(values):
         raise ValidationError("descriptor: invalid versioned service name")
 
 
+def _partial_settings_schema(schema):
+    # 对象补丁不要求未提供的字段；数组项仍按完整值校验。
+    result = deepcopy(schema)
+    result.pop("required", None)
+    for key, child in result.get("properties", {}).items():
+        result["properties"][key] = _partial_settings_schema(child)
+    if type(result.get("additionalProperties")) is dict:
+        result["additionalProperties"] = _partial_settings_schema(
+            result["additionalProperties"]
+        )
+    return result
+
+
+def _contains_secret(schema):
+    # 整体替换对象或数组也不能绕过嵌套密钥的显式操作边界。
+    children = list(schema.get("properties", {}).values())
+    children.extend(
+        schema[key] for key in ("items", "additionalProperties")
+        if type(schema.get(key)) is dict
+    )
+    return schema.get("x-secret") is True or any(
+        _contains_secret(child) for child in children
+    )
+
+
+def _reject_selection_secrets(value, schema):
+    # 只消费 schema 的 x-secret 标记，不根据字段名或密文字样猜测。
+    if schema.get("x-secret") is True or (
+        type(value) is not dict and _contains_secret(schema)
+    ):
+        raise ValidationError("descriptor: selection patch cannot contain x-secret")
+    if type(value) is dict:
+        properties = schema.get("properties", {})
+        additional = schema.get("additionalProperties", {})
+        additional = additional if type(additional) is dict else {}
+        for key, child in value.items():
+            _reject_selection_secrets(child, properties.get(key, additional))
+    elif type(value) is list:
+        for child in value:
+            _reject_selection_secrets(child, schema.get("items", {}))
+
+
+def _migrations(result):
+    # 分支字段封闭，不执行匹配、配置写入或服务选择。
+    services = {item["id"]: item for item in result["services"]}
+    settings = result["settings"]["schema"]
+    partial = _partial_settings_schema(settings)
+    for migration in result["migrations"]:
+        if migration["from"] == "legacy-flat-config-v1":
+            expected = {"id", "from", "rules"}
+        else:
+            expected = {"id", "from", "source", "aliases", "service"}
+        if set(migration) != expected:
+            raise ValidationError("descriptor: invalid migration branch fields")
+        if migration["from"] == "legacy-service-selection-v1":
+            service = services.get(migration["service"])
+            if (
+                not service
+                or service["protocol"] != "object-store"
+                or service["version"] != 1
+            ):
+                raise ValidationError(
+                    "descriptor: selection requires declared object-store service"
+                )
+            for patch in migration["aliases"].values():
+                _reject_selection_secrets(patch, settings)
+                validate_value(patch, partial)
+
+
 # 解析描述符并展开字段 schema；raw_document 永远保留传入的原始数据。
 def normalize_descriptor(document, root=None):
     structure = descriptor_schema()
@@ -137,12 +206,15 @@ def normalize_descriptor(document, root=None):
             raise ValidationError("descriptor: request action cannot declare task")
         if "library.import@1" in action["uses"] and (
             action["execution"] != "task"
-            or "library.write" not in action["task"]["resources"]
+            or not {"library.write", "library.transaction"}.intersection(action["task"]["resources"])
         ):
-            raise ValidationError("descriptor: library import requires library.write task")
+            raise ValidationError(
+                "descriptor: library import requires library.write task or library.transaction task"
+            )
     for service in result["services"]:
         service["open_schema"] = _resolve_schema(service["open_schema"], root)
         _uses(service["uses"])
+    _migrations(result)
     action_ids = {item["id"] for item in result["actions"]}
     for contribution in result["contributes"]:
         _relative(contribution["view"]["entry"], root)

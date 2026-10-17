@@ -70,7 +70,7 @@
             "properties": {
               "cancellable": {"type": "boolean"},
               "concurrency": {"type": "string", "enum": ["single", "parallel"]},
-              "resources": {"type": "array", "items": {"type": "string", "enum": ["library.read", "library.write", "config.write"]}}
+              "resources": {"type": "array", "items": {"type": "string", "enum": ["library.read", "library.write", "library.transaction", "config.write"]}}
             }
           }
         }
@@ -127,10 +127,16 @@
       "type": "array",
       "items": {
         "type": "object", "additionalProperties": false,
-        "required": ["id", "from", "rules"],
+        "required": ["id", "from"],
         "properties": {
           "id": {"type": "string", "minLength": 1, "maxLength": 128},
-          "from": {"type": "string", "enum": ["legacy-flat-config-v1"]},
+          "from": {"type": "string", "enum": ["legacy-flat-config-v1", "legacy-service-selection-v1"]},
+          "source": {"type": "string"},
+          "service": {"type": "string", "minLength": 1},
+          "aliases": {
+            "type": "object", "minProperties": 1,
+            "additionalProperties": {"type": "object"}
+          },
           "rules": {
             "type": "array", "minItems": 1,
             "items": {

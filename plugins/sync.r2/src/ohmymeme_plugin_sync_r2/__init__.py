@@ -1,10 +1,11 @@
 import logging
 
-from ohmymeme.core.plugins.network_config import SyncError, validate_sync_config
+from .config import Plugin, SyncError, protect_backend, validate_sync_config
 
 logger = logging.getLogger(__name__)
 
 
+@protect_backend
 class R2Backend:
     provider_id = "sync.r2"
 
@@ -24,7 +25,7 @@ class R2Backend:
         import boto3
         from botocore.config import Config
 
-        self.close()
+        self._close_connection()
         access = self.secrets.get("access_key_id")
         secret = self.secrets.get("secret_access_key")
         if not access or not secret:
@@ -99,7 +100,7 @@ class R2Backend:
                 raise
             return True
         except Exception:
-            logger.warning("upload failed %s", remote_path)
+            logger.warning("R2 上传失败")
             return False
 
     def download_file(self, remote_path, local_path):
@@ -116,7 +117,7 @@ class R2Backend:
             local_path.write_bytes(raw)
             return True
         except Exception:
-            logger.warning("download failed %s", remote_path)
+            logger.warning("R2 下载失败")
             return False
 
     def file_exists(self, path):
@@ -138,7 +139,7 @@ class R2Backend:
             self.client.delete_object(Bucket=self.bucket, Key=self._key(path))
             return True
         except Exception:
-            logger.warning("delete failed %s", path)
+            logger.warning("R2 删除失败")
             return False
 
     def list_files(self, path):
@@ -165,32 +166,27 @@ class R2Backend:
 
     def test_connection(self):
         # Preserve the client-construction-only connection probe.
+        self.client.head_bucket(Bucket=self.bucket)
+
+    def clear_directory_cache(self):
+        # 每次 run 的目录缓存端口在对象存储中是空操作。
         pass
 
     def close(self):
+        # 同时撤销凭据快照和客户端所有权。
+        try:
+            self._close_connection()
+        finally:
+            if isinstance(self.secrets, dict):
+                self.secrets.clear()
+
+    def _close_connection(self):
         # Release the SDK HTTP pool once.
         client, self.client = self.client, None
         if client is not None:
             client.close()
 
 
-class Plugin:
-    provider_id = "sync.r2"
-    api_version = 1
-
-    def start(self, context):
-        # Activation never opens an ambient or shared S3 connection.
-        pass
-
-    def stop(self):
-        # Host operation adapters own independent backend lifetimes.
-        pass
-
-    def create_backend(self, config, secrets):
-        # The R2 distribution owns every backend operation.
-        return R2Backend(config, secrets)
-
-
 def create_plugin():
     # Every invocation returns a distinct provider instance.
-    return Plugin()
+    return Plugin(R2Backend)

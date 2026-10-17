@@ -1,0 +1,10 @@
+{
+  "type": "object", "additionalProperties": false,
+  "properties": {
+    "url": {"type": "string"}, "user": {"type": "string"}, "path": {"type": "string"},
+    "timeout": {"type": "integer", "minimum": 1}, "ca_file": {"type": "string"},
+    "password": {"type": "object", "additionalProperties": false, "required": ["operation"], "properties": {
+      "operation": {"type": "string", "enum": ["keep", "set", "clear"]}, "value": {"type": "string", "x-secret": true}
+    }}
+  }
+}

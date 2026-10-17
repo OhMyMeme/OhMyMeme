@@ -28,18 +28,8 @@ def _chunk_list(lst, n):
 
 
 def _remote_root(cfg) -> str:
-    """返回远端根路径：FTP→ftp_path，WebDAV→webdav_path，对象存储→空"""
-    st = cfg.get("sync_type", "")
-    if st in ("ftp", "ftps"):
-        provider, key, default = "sync.ftp", "ftp_path", "/"
-    elif st == "webdav":
-        provider, key, default = "sync.webdav", "webdav_path", ""
-    else:
-        return ""
-    getter = getattr(cfg, "get_plugin_value", None)
-    if callable(getter):
-        return getter(provider, "path", key, default=default)
-    return cfg.get(key, default)
+    # 图库只定义逻辑 namespace，底层存储 prefix 由服务自行处理。
+    return ""
 
 
 def _safe_remote_fname(name: str) -> bool:
@@ -54,7 +44,7 @@ def _safe_remote_dir(name: str) -> bool:
 
 def _fetch_remote_memes(bk, remote_root, config=None):
     """下载远端 manifest 并返回 {filename: entry} 字典（无 manifest 返回 {}）"""
-    cfg = config or get_config()
+    cfg = config if config is not None else get_config()
     remote_path = remote_root.rstrip("/") + "/" + REMOTE_INDEX
     if not bk.file_exists(remote_path):
         return {}

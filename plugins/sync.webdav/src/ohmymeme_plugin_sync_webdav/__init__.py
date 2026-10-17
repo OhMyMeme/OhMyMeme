@@ -9,16 +9,9 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from urllib.parse import quote, unquote, urlparse
 
-from ohmymeme.core.plugins.network_config import SyncError, validate_sync_config
+from .config import Plugin, SyncError, protect_backend, validate_sync_config
 
 logger = logging.getLogger(__name__)
-_dav_dirs = set()
-_dav_dirs_lock = threading.Lock()
-
-
-def clear_directory_cache():
-    with _dav_dirs_lock:
-        _dav_dirs.clear()
 
 
 def quote_path(path):
@@ -26,6 +19,7 @@ def quote_path(path):
     return "/".join(quote(part, safe="") for part in path.split("/"))
 
 
+@protect_backend
 class WebDAVBackend:
     def __init__(self, config, secrets):
         # Configuration is a narrow immutable record, never the host Config.
@@ -35,9 +29,12 @@ class WebDAVBackend:
         self.auth_header = ""
         self.timeout = config.timeout
         self.ssl_context = None
+        self._dav_dirs = set()
+        self._dav_dirs_lock = threading.Lock()
 
     def connect(self):
         # Preserve encoded URL segments and per-connection CA verification.
+        self.clear_directory_cache()
         parsed = urlparse(self.config.url)
         self.base_url = "%s://%s%s" % (
             parsed.scheme,
@@ -55,9 +52,12 @@ class WebDAVBackend:
             ).decode("ascii")
             self.auth_header = "Basic %s" % token
 
-    def _url(self, remote_path):
+    def _url(self, remote_path, include_root=True):
         # Remote paths retain the old per-segment escaping rules.
-        encoded = quote_path(remote_path.lstrip("/"))
+        root = self.config.path.strip("/") if include_root else ""
+        relative = "/".join(filter(None, (root,
+                                          remote_path.lstrip("/"))))
+        encoded = quote_path(relative)
         return self.base_url.rstrip("/") + ("/" + encoded if encoded else "")
 
     def _request(self, method, url, data=None, headers=None):
@@ -75,28 +75,31 @@ class WebDAVBackend:
         )
 
     def clear_directory_cache(self):
-        clear_directory_cache()
+        # 每个会话独立去重；宿主每个 run 调此端口重新检查远端目录。
+        with self._dav_dirs_lock:
+            self._dav_dirs.clear()
 
     def ensure_remote_dir(self, path):
         # Cache checks and MKCOL share one lock so concurrent workers issue it once.
         relative = ""
-        for part in filter(None, path.strip("/").split("/")):
+        parts = "/".join((self.config.path.strip("/"), path.strip("/")))
+        for part in filter(None, parts.split("/")):
             relative += "/" + part
-            url = self._url(relative)
-            with _dav_dirs_lock:
-                if url in _dav_dirs:
+            url = self._url(relative, include_root=False)
+            with self._dav_dirs_lock:
+                if url in self._dav_dirs:
                     continue
                 try:
                     with self._request("MKCOL", url):
                         pass
-                    _dav_dirs.add(url)
+                    self._dav_dirs.add(url)
                     continue
                 except urllib.error.HTTPError as error:
                     if error.code == 405:
-                        _dav_dirs.add(url)
+                        self._dav_dirs.add(url)
                         continue
-                    if 300 <= error.code < 400 and self.file_exists(relative):
-                        _dav_dirs.add(url)
+                    if 300 <= error.code < 400 and self._exists_url(url):
+                        self._dav_dirs.add(url)
                         continue
                     raise SyncError(
                         "MKCOL %s 失败: HTTP %d" % (url, error.code)
@@ -121,7 +124,7 @@ class WebDAVBackend:
                 ) as response:
                     return 200 <= response.status < 300
         except Exception:
-            logger.warning("upload failed %s", remote_path)
+            logger.warning("WebDAV 上传失败")
             return False
 
     def download_file(self, remote_path, local_path):
@@ -136,14 +139,18 @@ class WebDAVBackend:
             return True
         except Exception:
             temporary.unlink(missing_ok=True)
-            logger.warning("download failed %s", remote_path)
+            logger.warning("WebDAV 下载失败")
             return False
 
     def file_exists(self, path):
+        # 连接根只拼接一次，集合复核使用同一 URL 级实现。
+        return self._exists_url(self._url(path))
+
+    def _exists_url(self, url):
         # Only unsupported PROPFIND can fall back to HEAD on the same provider.
         try:
             with self._request(
-                "PROPFIND", self._url(path), headers={"Depth": "0"}
+                "PROPFIND", url, headers={"Depth": "0"}
             ) as r:
                 return r.status in (200, 207)
         except urllib.error.HTTPError as error:
@@ -151,7 +158,7 @@ class WebDAVBackend:
                 return False
             if error.code in (405, 501):
                 try:
-                    with self._request("HEAD", self._url(path)) as response:
+                    with self._request("HEAD", url) as response:
                         return response.status in (200, 204)
                 except urllib.error.HTTPError as fallback:
                     if fallback.code == 404:
@@ -169,7 +176,7 @@ class WebDAVBackend:
 
     def test_connection(self):
         # Keep the existing permission/network probe and its public diagnostics.
-        url = self._url(self.config.path)
+        url = self._url("")
         try:
             with self._request("PROPFIND", url, headers={"Depth": "0"}) as response:
                 if response.status not in (200, 207):
@@ -244,25 +251,11 @@ class WebDAVBackend:
     def close(self):
         # Drop derived authentication as soon as the operation closes.
         self.auth_header = ""
-
-
-class Plugin:
-    provider_id = "sync.webdav"
-    api_version = 1
-
-    def start(self, context):
-        # The factory has no network resources until a host operation requests them.
-        pass
-
-    def stop(self):
-        # Per-operation adapters revoke their own authentication.
-        pass
-
-    def create_backend(self, config, secrets):
-        # Return an independent connection/authentication state.
-        return WebDAVBackend(config, secrets)
+        self.clear_directory_cache()
+        if isinstance(self.secrets, dict):
+            self.secrets.clear()
 
 
 def create_plugin():
     # No host network implementation is imported by the factory.
-    return Plugin()
+    return Plugin(WebDAVBackend)

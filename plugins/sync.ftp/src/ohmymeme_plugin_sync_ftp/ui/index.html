@@ -1,0 +1,15 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FTP / FTPS 连接设置</title><style>body{font:14px system-ui;margin:16px;color:CanvasText;background:Canvas}label{display:block;margin:12px 0}input:not([type=checkbox]),select{box-sizing:border-box;max-width:100%;padding:6px}input:not([type=checkbox]){width:100%}button{padding:7px 14px}small,p{line-height:1.6}#status{white-space:pre-wrap}</style>
+<h2>FTP / 显式 FTPS</h2><p>FTP 明文传输不适合不可信网络。FTPS 使用证书校验，默认同时加密数据通道；CA 留空使用系统信任库。路径由本插件相对连接根处理。</p>
+<form id="form"><fieldset id="fields" disabled><legend>连接参数</legend>
+<label>主机<input data-setting="host" data-type="string" data-default='""' autocomplete="off"></label>
+<label>端口<input data-setting="port" data-type="integer" data-default="21" type="number" min="1" max="65535"></label>
+<label>用户名（空为匿名登录）<input data-setting="user" data-type="string" data-default='""' autocomplete="off"></label>
+<label>密码 <span id="secret-state-password"></span><select data-secret-op="password"><option value="keep">保持不变</option><option value="set">设置新值</option><option value="clear">清除</option></select><input data-setting="password" data-type="secret" type="password" autocomplete="new-password" disabled></label>
+<label>远端根目录<input data-setting="path" data-type="string" data-default='"/"'></label>
+<label><input data-setting="tls" data-type="boolean" data-default="false" type="checkbox">启用显式 FTPS</label>
+<label>CA 文件（插件运行时可访问的路径）<input data-setting="tls_ca" data-type="string" data-default='""'></label>
+<label><input data-setting="tls_protect_data" data-type="boolean" data-default="true" type="checkbox">FTPS 保护数据通道（建议保持开启）</label>
+<button type="submit">保存设置</button> <button id="test" type="button">保存并测试连接</button>
+</fieldset></form><p id="status" role="status" aria-live="polite">等待宿主初始化…</p>
+<p>密码只显示是否已配置。旧 FTPS 选择关系仍需宿主通用连接迁移确认，请核对 TLS 开关；保存不会上传或删除图库。</p><script src="settings.js"></script></html>

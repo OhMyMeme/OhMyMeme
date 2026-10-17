@@ -1,0 +1,15 @@
+{
+  "type": "object", "additionalProperties": false,
+  "properties": {
+    "endpoint": {"type": "string", "default": "", "title": "S3 / OSS endpoint"},
+    "region": {"type": "string", "default": "", "title": "区域"},
+    "bucket": {"type": "string", "default": "", "title": "存储桶"},
+    "path": {"type": "string", "default": "", "title": "对象前缀"},
+    "access_key": {"type": "string", "default": "", "x-secret": true, "title": "Access Key"},
+    "secret_key": {"type": "string", "default": "", "x-secret": true, "title": "Secret Key"},
+    "addressing_style": {"type": "string", "default": "virtual", "enum": ["virtual", "path"], "title": "寻址风格"},
+    "signature_version": {"type": "string", "default": "s3", "enum": ["s3", "s3v4"], "title": "签名版本"},
+    "multipart_threshold": {"type": "integer", "default": 8388608, "minimum": 1, "title": "分片上传阈值（字节）"},
+    "multipart_part_size": {"type": "integer", "default": 5242880, "minimum": 1, "title": "分片大小（字节，至少按 5 MiB 执行）"}
+  }
+}
