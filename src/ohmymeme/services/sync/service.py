@@ -799,9 +799,10 @@ def download_index() -> Optional[dict]:
     )
     os.close(fd)
     tmp = Path(tmp_name)
-    bk = _get_backend()
-    bk.connect()
+    bk = None
     try:
+        bk = _get_backend()
+        bk.connect()
         remote_path = remote_root.rstrip("/") + "/" + REMOTE_INDEX
         if not bk.file_exists(remote_path):
             return None
@@ -815,9 +816,11 @@ def download_index() -> Optional[dict]:
         logger.warning("download_index failed: %s", e)
         raise SyncError("远端 manifest 解析失败: %s" % e)
     finally:
-        bk.close()
-        if tmp.exists():
-            tmp.unlink()
+        try:
+            if bk is not None:
+                bk.close()
+        finally:
+            tmp.unlink(missing_ok=True)
 
 
 def push(delete_remote: bool = None) -> dict:
@@ -1374,7 +1377,11 @@ def _pull_impl(remove_local: bool = None, cancelled=None) -> dict:
     if owns_sync_lock and not _sync_run_lock.acquire(blocking=False):
         raise SyncError("同步正在进行中")
     try:
+        _reset_sync_state("download", 0, 0)
         return _pull_with_commit(remove_local, cancelled)
+    except Exception as error:
+        _update_sync_state(status="error", error=str(error))
+        raise
     finally:
         if owns_sync_lock:
             _sync_run_lock.release()

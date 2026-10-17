@@ -110,6 +110,7 @@ class LanServer:
         self._lock = threading.Lock()
         self._running = False
         self._starting = False
+        self._stopping = False
         self._udp_sock = None
         self._tcp_sock = None
         self._threads = []
@@ -142,12 +143,22 @@ class LanServer:
         self._confirm_cb = _confirm_cb
         self._operation_context = None
         self._start_ready = threading.Event()
+        self._start_token = None
         self._start_ok = False
         self._stop_deadline = None
         self._commands = CommandHandlers(self, sync_service)
 
     def start(self, port: int, secret: str) -> bool:
         """绑定 UDP/TCP listener 并启动服务线程。"""
+        with self._lock:
+            if self._running or self._starting or self._stopping:
+                return False
+            token = object()
+            ready = threading.Event()
+            self._start_token = token
+            self._start_ready = ready
+            self._starting = True
+            self._start_ok = False
         try:
             validate_lan_config(LanTransportConfig(port=port))
             if type(secret) is not str:
@@ -160,103 +171,137 @@ class LanServer:
                 raise ValueError("transport.lan: provider_disabled")
             if self._plugin_runtime is None:
                 raise ValueError("lan_runtime: 插件运行时不可用")
-            transport = self._plugin_runtime.open_lan(LanTransportConfig(port=port))
         except (ValueError, RuntimeError, TypeError, AttributeError, OSError) as error:
             with _lan_lock:
                 _lan_state["status"] = "error"
                 _lan_state["last_error"] = str(error)
+            self._complete_start(False, token)
             return False
-        with self._lock:
-            if self._running or self._starting:
-                return False
-            self._starting = True
-            self._start_ok = False
-            self._start_ready.clear()
-            self._transport = transport
         if self._coordinator is not None:
             existing = self._coordinator.query(TaskKind.LAN_SERVICE)
             if existing is not None and existing.state.value == "running":
-                self._complete_start(False)
+                self._complete_start(False, token)
                 return False
             try:
                 self._coordinator.start(
                     TaskKind.LAN_SERVICE,
-                    lambda context: self._run_coordinated(context, port, secret),
+                    lambda context: self._run_coordinated(context, port, secret, token),
                 )
             except (OperationBusyError, OperationClosedError) as error:
-                self._complete_start(False)
+                self._complete_start(False, token)
                 with _lan_lock:
                     _lan_state["last_error"] = str(error)
                 return False
-            if not self._start_ready.wait(timeout=_LAN_START_TIMEOUT):
-                if self._operation_context is not None:
-                    self._coordinator.cancel(TaskKind.LAN_SERVICE)
-                self._complete_start(False)
+            if not ready.wait(timeout=_LAN_START_TIMEOUT):
+                with self._lock:
+                    owned = self._start_token is token
+                    context = self._operation_context
+                    if owned:
+                        self._start_token = None
+                        self._starting = False
+                        self._start_ok = False
+                if owned:
+                    if context is not None:
+                        self._coordinator.cancel(TaskKind.LAN_SERVICE)
+                    self._stop_resources(time.monotonic() + _LAN_STOP_TIMEOUT)
+                    with _lan_lock:
+                        _lan_state["status"] = "error"
+                        _lan_state["last_error"] = "LAN 服务启动超时"
                 return False
-            return self._start_ok
-        return self._start_service(port, secret)
+            with self._lock:
+                return self._start_token is token and self._start_ok
+        return self._start_service(port, secret, token=token)
 
-    def _run_coordinated(self, context, port, secret):
+    def _run_coordinated(self, context, port, secret, token):
         # Sessions can still reach host persistence until every child has exited.
+        with self._lock:
+            if self._start_token is not token or not self._starting:
+                return
+            self._operation_context = context
         with context.lease(ResourceKind.DATABASE), context.lease(ResourceKind.CONFIG):
             try:
-                if not self._start_service(port, secret, context):
+                if not self._start_service(port, secret, context, token):
                     return
                 _ = context.wait_cancelled()
             finally:
                 deadline = context.shutdown_deadline
-                self._stop_resources(
-                    deadline
-                    or self._stop_deadline
-                    or time.monotonic() + _LAN_STOP_TIMEOUT
-                )
-                self._operation_context = None
-                self._secret = ""
+                with self._lock:
+                    owned = self._start_token is token
+                if owned:
+                    self._stop_resources(
+                        deadline
+                        or self._stop_deadline
+                        or time.monotonic() + _LAN_STOP_TIMEOUT
+                    )
+                with self._lock:
+                    if self._operation_context is context:
+                        self._operation_context = None
 
-    def _start_service(self, port, secret, context=None):
-        self._operation_context = context
-        self._port = port
-        self._secret = secret
+    def _start_service(self, port, secret, context=None, token=None):
+        # 仅本次有效启动可接管 transport；晚完成会话就地关闭。
+        transport = None
         try:
-            self._transport.open(
-                context.register_socket if context is not None else None
-            )
-            self._port = self._transport.port
-            self._udp_sock = self._transport.udp
-            self._tcp_sock = self._transport.tcp
-            self._udp_pktinfo = self._transport.pktinfo
-        except (OSError, ValueError) as error:
-            self._cleanup_sockets()
+            with self._lock:
+                if self._start_token is not token or not self._starting:
+                    return False
+            if context is not None and context.cancel_requested:
+                self._complete_start(False, token)
+                return False
+            transport = self._plugin_runtime.open_lan(LanTransportConfig(port=port))
+            transport.open(context.register_socket if context is not None else None)
+        except (OSError, ValueError, RuntimeError, TypeError, AttributeError) as error:
+            if transport is not None:
+                transport.close()
+            with self._lock:
+                if self._start_token is not token:
+                    return False
             with _lan_lock:
                 _lan_state["status"] = "error"
-                _lan_state["last_error"] = f"端口 {self._port} 无法监听: {error}"
-            with self._lock:
-                self._running = False
-            self._complete_start(False)
+                _lan_state["last_error"] = f"端口 {port} 无法监听: {error}"
+            self._complete_start(False, token)
             return False
         with self._lock:
-            self._running = True
-            self._operation_context = context
+            owned = self._start_token is token and self._starting
+            if owned and context is not None and context.cancel_requested:
+                owned = False
+            if owned:
+                self._transport = transport
+                self._port = transport.port
+                self._secret = secret
+                self._udp_sock = transport.udp
+                self._tcp_sock = transport.tcp
+                self._udp_pktinfo = transport.pktinfo
+                self._running = True
+                self._operation_context = context
+                with _lan_lock:
+                    _lan_state["status"] = "running"
+                    _lan_state["port"] = self._port
+                    _lan_state["start_time"] = int(time.time())
+                    _lan_state["last_error"] = ""
+        if not owned:
+            transport.close()
+            self._complete_start(False, token)
+            return False
         self._spawn_thread(self._udp_loop)
         self._spawn_thread(self._tcp_loop)
-        with _lan_lock:
-            _lan_state["status"] = "running"
-            _lan_state["port"] = self._port
-            _lan_state["start_time"] = int(time.time())
-            _lan_state["last_error"] = ""
         logger.info(f"LAN 服务已启动，端口 {self._port}")
-        self._complete_start(True)
-        return True
+        return self._complete_start(True, token)
 
     @property
     def port(self):
         return self._port
 
-    def _complete_start(self, result):
+    def _complete_start(self, result, token=None):
+        # 完成信号只属于当前启动代次。
         with self._lock:
+            if self._start_token is not token:
+                return False
             self._starting = False
-            self._start_ok = result
-        self._start_ready.set()
+            self._start_ok = bool(result and self._running)
+            if not self._start_ok:
+                self._start_token = None
+            self._start_ready.set()
+            return self._start_ok
 
     def stop(self):
         """停止 listener 并等待现有服务线程。"""
@@ -275,11 +320,18 @@ class LanServer:
         self._stop_resources(deadline)
 
     def _stop_resources(self, deadline):
+        # 先撤销启动资格并唤醒会话，再回收当前 transport。
         with self._lock:
-            if not self._running and not self._starting:
+            if self._stopping:
                 return
+            if not self._running and not self._starting and self._transport is None:
+                return
+            self._stopping = True
             self._running = False
             self._starting = False
+            self._start_token = None
+            self._start_ok = False
+            self._start_ready.set()
             sessions = tuple(self._session_sockets)
             self._session_sockets.clear()
             waits = tuple(self._session_waits)
@@ -316,12 +368,32 @@ class LanServer:
             _lan_state["start_time"] = 0
             _lan_state["clients"] = []
         logger.info("LAN 服务已停止")
+        with self._lock:
+            self._stopping = False
 
     def _cleanup_sockets(self):
-        if self._transport is not None:
-            self._transport.close()
-        self._udp_sock = None
-        self._tcp_sock = None
+        # 摘下当前会话后关闭，避免后续启动复用已关闭代理。
+        with self._lock:
+            transport = self._transport
+            self._transport = None
+            self._udp_sock = None
+            self._tcp_sock = None
+        if transport is not None:
+            transport.close()
+
+    def _listener_failed(self, error):
+        # 监听失效统一交给 operation 收尾，避免监听线程相互 join。
+        with self._lock:
+            if not self._running:
+                return
+            context = self._operation_context
+        with _lan_lock:
+            _lan_state["status"] = "error"
+            _lan_state["last_error"] = f"LAN 监听已断开: {error}"
+        if context is not None and self._coordinator is not None:
+            self._coordinator.cancel(TaskKind.LAN_SERVICE)
+        else:
+            self._stop_resources(time.monotonic() + _LAN_STOP_TIMEOUT)
 
     def _spawn_thread(self, target):
         with self._lock:
@@ -336,12 +408,15 @@ class LanServer:
             self._threads.append(thread)
 
     def _udp_loop(self):
+        # UDP 接收失联时停止整个服务，而非静默退出。
+        transport = self._transport
         while self._running:
             try:
-                discovery = self._transport.receive_discovery()
+                discovery = transport.receive_discovery()
             except socket.timeout:
                 continue
-            except OSError:
+            except OSError as error:
+                self._listener_failed(error)
                 break
             if discovery is None:
                 continue
@@ -354,7 +429,7 @@ class LanServer:
                 "need_secret": bool(self._secret),
             }
             try:
-                self._transport.send_discovery(
+                transport.send_discovery(
                     json.dumps(reply, ensure_ascii=False).encode("utf-8"),
                     addr,
                     source,
@@ -363,12 +438,15 @@ class LanServer:
                 pass
 
     def _tcp_loop(self):
+        # TCP 接收失联时停止整个服务，而非保留 running 状态。
+        transport = self._transport
         while self._running:
             try:
-                conn, addr = self._transport.accept()
+                conn, addr = transport.accept()
             except socket.timeout:
                 continue
-            except OSError:
+            except OSError as error:
+                self._listener_failed(error)
                 break
             if not self._register_session_socket(conn):
                 continue
@@ -629,12 +707,9 @@ class LanServer:
 
     def get_lan_ip(self):
         """返回当前 LAN 地址。"""
-        if self._plugin_runtime is None:
+        if self._enabled is not None and "transport.lan" not in self._enabled:
             return "127.0.0.1"
-        try:
-            return self._plugin_runtime.get_lan_ip()
-        except Exception:
-            return "127.0.0.1"
+        return get_lan_ip(self._plugin_runtime)
 
     def _cmd_get_config(self) -> dict:
         return self._commands._cmd_get_config()
@@ -729,10 +804,11 @@ def confirm_device(approved: bool, confirm_id: str = ""):
 
 
 def get_lan_ip(plugin_runtime=None) -> str:
-    """获取本机局域网 IP；无 runtime 时返回回环地址。"""
+    """获取本机局域网 IP；查询前核验安装状态，不启动缺失插件。"""
     if plugin_runtime is None:
         return "127.0.0.1"
     try:
+        plugin_runtime._resolve_spec("transport.lan")
         return plugin_runtime.get_lan_ip()
     except Exception:
         return "127.0.0.1"

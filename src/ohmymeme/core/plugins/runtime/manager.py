@@ -32,6 +32,7 @@ RESTART_LIMIT = 3
 RESTART_BACKOFF = 4.0
 IDLE_TTL = 300.0
 MAX_WORKERS = 8
+LAN_CHUNK_BYTES = protocol.MAX_FRAME_BYTES // 4
 
 
 class PluginRuntimeError(RuntimeError):
@@ -77,12 +78,14 @@ class RuntimeSyncSession:
     def __init__(self, worker, session_id):
         self._worker = worker
         self.session_id = session_id
+        self._close_lock = threading.Lock()
+        self._closed = False
+        worker.retain()
 
     # 调用 backend 方法并保留异常类别语义
     def call(self, method, args=(), timeout=None):
-        channel = self._worker.channel
         try:
-            return channel.call(
+            return self._worker.call(
                 "sync.call",
                 {
                     "session_id": self.session_id,
@@ -100,19 +103,22 @@ class RuntimeSyncSession:
                 from ohmymeme.core.plugins.network_config import SyncError
 
                 raise SyncError(error.message) from None
-            if name == "OSError":
+            if name == "OSError" or error.code == "channel_closed":
                 raise OSError(error.message) from None
             raise
 
     # 关闭会话并回收 worker 内 backend
     def close(self):
-        channel = self._worker.channel
-        if channel is None or channel.is_closed():
-            return
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
         try:
-            channel.call("sync.close", {"session_id": self.session_id}, timeout=15.0)
+            self._worker.call("sync.close", {"session_id": self.session_id}, timeout=15.0)
         except (ChannelClosed, RpcError):
             pass
+        finally:
+            self._worker.release()
 
 
 class RuntimeLanConnection:
@@ -124,6 +130,9 @@ class RuntimeLanConnection:
         self.connection_id = connection_id
         self.address = address
         self._closed = False
+        self._close_lock = threading.Lock()
+        self._send_lock = threading.Lock()
+        worker.retain()
 
     # 统一转发并保留超时/OS 异常类别
     def _call(self, method, params=None, timeout=None):
@@ -133,7 +142,7 @@ class RuntimeLanConnection:
         }
         payload.update(params or {})
         try:
-            return self._worker.channel.call(method, payload, timeout=timeout)
+            return self._worker.call(method, payload, timeout=timeout)
         except RpcError as error:
             data = error.data if isinstance(error.data, dict) else {}
             name = data.get("exception")
@@ -153,31 +162,46 @@ class RuntimeLanConnection:
     def receive_bytes(self, size):
         if self._closed:
             raise OSError("connection closed")
-        result = self._call("lan.connection.receive", {"size": int(size)}, timeout=None)
+        result = self._call(
+            "lan.connection.receive",
+            {"size": min(int(size), LAN_CHUNK_BYTES)},
+            timeout=None,
+        )
         return base64.b64decode(result.get("data") or "")
 
     # 写入字节
     def send_bytes(self, data):
-        if self._closed:
-            raise OSError("connection closed")
-        self._call(
-            "lan.connection.send",
-            {"data": base64.b64encode(bytes(data)).decode("ascii")},
-            timeout=None,
-        )
+        with self._send_lock:
+            if self._closed:
+                raise OSError("connection closed")
+            data = memoryview(data)
+            for offset in range(0, len(data), LAN_CHUNK_BYTES):
+                self._call(
+                    "lan.connection.send",
+                    {
+                        "data": base64.b64encode(
+                            data[offset : offset + LAN_CHUNK_BYTES]
+                        ).decode("ascii")
+                    },
+                    timeout=None,
+                )
 
+    # 更新底层连接超时
     def settimeout(self, timeout):
         self._call("lan.connection.settimeout", {"timeout": timeout}, timeout=15.0)
 
     # 幂等关闭；worker 失联时静默
     def close(self):
-        if self._closed:
-            return
-        self._closed = True
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
         try:
             self._call("lan.connection.close", timeout=15.0)
         except (ChannelClosed, RpcError, OSError):
             pass
+        finally:
+            self._worker.release()
 
 
 class RuntimeLanTransport:
@@ -191,12 +215,15 @@ class RuntimeLanTransport:
         self.tcp = None
         self.pktinfo = pktinfo
         self._closed = False
+        self._close_lock = threading.Lock()
+        worker.retain()
 
+    # 转发 transport 调用并保留 OS 异常语义
     def _call(self, method, params=None, timeout=None):
         payload = {"session_id": self.session_id}
         payload.update(params or {})
         try:
-            return self._worker.channel.call(method, payload, timeout=timeout)
+            return self._worker.call(method, payload, timeout=timeout)
         except RpcError as error:
             data = error.data if isinstance(error.data, dict) else {}
             name = data.get("exception")
@@ -252,13 +279,16 @@ class RuntimeLanTransport:
 
     # 幂等关闭整个 LAN 会话
     def close(self):
-        if self._closed:
-            return
-        self._closed = True
+        with self._close_lock:
+            if self._closed:
+                return
+            self._closed = True
         try:
             self._call("lan.close", timeout=15.0)
         except (ChannelClosed, RpcError, OSError):
             pass
+        finally:
+            self._worker.release()
 
 
 class WorkerHandle:
@@ -279,6 +309,33 @@ class WorkerHandle:
         self.pinging = False
         self.operations = {}
         self.lock = threading.RLock()
+        self.sessions = 0
+        self.active_calls = 0
+
+    # 长会话持有 worker，直至显式关闭
+    def retain(self):
+        with self.lock:
+            self.sessions += 1
+            self.last_activity = time.monotonic()
+
+    # 会话关闭后从当前时刻重新计算空闲期
+    def release(self):
+        with self.lock:
+            self.sessions -= 1
+            self.last_activity = time.monotonic()
+
+    # 业务调用执行期间禁止空闲回收，心跳不经过此入口
+    def call(self, method, params=None, timeout=REQUEST_TIMEOUT):
+        with self.lock:
+            if self.closed or self.stopping or self.channel is None:
+                raise ChannelClosed("worker closed")
+            self.active_calls += 1
+        try:
+            return self.channel.call(method, params, timeout=timeout)
+        finally:
+            with self.lock:
+                self.active_calls -= 1
+                self.last_activity = time.monotonic()
 
 
 class PluginRuntimeManager:
@@ -315,6 +372,7 @@ class PluginRuntimeManager:
             if (
                 worker is not None
                 and not worker.closed
+                and not worker.stopping
                 and worker.ready.is_set()
                 and worker.ready_ok
             ):
@@ -327,6 +385,7 @@ class PluginRuntimeManager:
                 if (
                     worker is not None
                     and not worker.closed
+                    and not worker.stopping
                     and worker.ready.is_set()
                     and worker.ready_ok
                 ):
@@ -591,7 +650,9 @@ class PluginRuntimeManager:
     def _forget_operation(self, record):
         with self._lock:
             self._operations.pop(record.op_id, None)
-        record.worker.operations.pop(record.op_id, None)
+        with record.worker.lock:
+            record.worker.operations.pop(record.op_id, None)
+            record.worker.last_activity = time.monotonic()
 
     # 启动一次插件操作
     def start_operation(
@@ -628,9 +689,10 @@ class PluginRuntimeManager:
         )
         with self._lock:
             self._operations[op_id] = record
-        worker.operations[op_id] = record
+        with worker.lock:
+            worker.operations[op_id] = record
         try:
-            result = worker.channel.call(
+            result = worker.call(
                 "operation.start",
                 {
                     "op_id": op_id,
@@ -656,7 +718,7 @@ class PluginRuntimeManager:
     # 执行插件声明过的 UI 动作（worker 按 ui.json allowlist 校验）
     def call_ui_action(self, plugin_id, name, payload=None):
         worker = self.ensure(plugin_id)
-        return worker.channel.call(
+        return worker.call(
             "ui.action",
             {"name": str(name), "payload": dict(payload or {})},
             timeout=REQUEST_TIMEOUT,
@@ -669,7 +731,7 @@ class PluginRuntimeManager:
         worker = self.ensure(provider_id)
         session_id = uuid.uuid4().hex
         payload = config._asdict() if hasattr(config, "_asdict") else dict(config)
-        worker.channel.call(
+        worker.call(
             "sync.open",
             {
                 "session_id": session_id,
@@ -686,7 +748,7 @@ class PluginRuntimeManager:
         worker = self.ensure("transport.lan")
         session_id = uuid.uuid4().hex
         payload = config._asdict() if hasattr(config, "_asdict") else dict(config)
-        result = worker.channel.call(
+        result = worker.call(
             "lan.open",
             {"session_id": session_id, "config": payload},
             timeout=REQUEST_TIMEOUT,
@@ -701,7 +763,7 @@ class PluginRuntimeManager:
     # 查询本机 LAN IP
     def get_lan_ip(self):
         worker = self.ensure("transport.lan")
-        result = worker.channel.call("lan.get_ip", {}, timeout=REQUEST_TIMEOUT)
+        result = worker.call("lan.get_ip", {}, timeout=REQUEST_TIMEOUT)
         return str(result.get("ip") or "")
 
     # 请求取消操作，worker 失联时静默放弃
@@ -735,7 +797,7 @@ class PluginRuntimeManager:
                 "nickname_lookup": nickname_lookup,
             }
         try:
-            return worker.channel.call(
+            return worker.call(
                 "plugin.query",
                 {
                     "method": method,
@@ -764,8 +826,7 @@ class PluginRuntimeManager:
                 ]
             now = time.monotonic()
             for worker in workers:
-                if not worker.operations and now - worker.last_activity > IDLE_TTL:
-                    self._stop_worker(worker, "idle", intentional=True)
+                if self._reap_idle(worker, now):
                     continue
                 if not worker.pinging:
                     worker.pinging = True
@@ -776,12 +837,27 @@ class PluginRuntimeManager:
                         daemon=True,
                     ).start()
 
+    # 在持有状态锁时确认无业务使用，再标记并回收空闲 worker
+    def _reap_idle(self, worker, now):
+        with worker.lock:
+            if (
+                worker.closed
+                or worker.stopping
+                or worker.operations
+                or worker.sessions
+                or worker.active_calls
+                or now - worker.last_activity <= IDLE_TTL
+            ):
+                return False
+            worker.stopping = True
+        self._stop_worker(worker, "idle", intentional=True)
+        return True
+
     # 单个 worker 的探活，失败累计后强制回收
     def _ping_worker(self, worker):
         try:
             worker.channel.call("ping", {}, timeout=PING_TIMEOUT)
             worker.ping_failures = 0
-            worker.last_activity = time.monotonic()
         except Exception:
             worker.ping_failures += 1
             if worker.ping_failures >= PING_FAILURE_LIMIT:

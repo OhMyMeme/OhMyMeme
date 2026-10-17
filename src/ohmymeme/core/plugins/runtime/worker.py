@@ -575,7 +575,8 @@ class PluginWorker:
             raise RpcError(protocol.ERROR_OPERATION_UNKNOWN, "unknown connection")
         if method == "lan.connection.receive":
             try:
-                data = connection.receive_bytes(int(params.get("size") or 0))
+                size = min(int(params.get("size") or 0), protocol.MAX_FRAME_BYTES // 4)
+                data = connection.receive_bytes(size)
             except Exception as error:
                 raise self._lan_error(error)
             return {"data": base64.b64encode(data).decode("ascii")}

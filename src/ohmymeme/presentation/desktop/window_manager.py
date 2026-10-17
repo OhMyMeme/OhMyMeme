@@ -733,9 +733,11 @@ class _LegacyJsApi:
         return self._webui.open_settings()
 
     def lan_confirm_device(self, approved: bool, confirm_id: str = "") -> dict:
+        # 将确认提交到实际持有连接的容器服务。
         from ohmymeme.services import lan
 
-        lan.confirm_device(bool(approved), confirm_id)
+        service = getattr(getattr(self._webui, "_container", None), "lan", lan)
+        service.confirm_device(bool(approved), confirm_id)
         return {"ok": True}
 
     def get_settings(self) -> dict:
