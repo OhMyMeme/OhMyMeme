@@ -1,13 +1,57 @@
 {
-  "api_version": 1,
-  "capabilities": [
-    "filesystem.read",
-    "import.submit",
-    "process.ffmpeg"
-  ],
-  "entry": "ohmymeme_plugin_telegram:create_plugin",
+  "schema_version": 2,
   "id": "source.telegram",
-  "name": "ohmymeme-plugin-telegram",
-  "package_root": "ohmymeme_plugin_telegram",
-  "runtime_modules": ["cryptography", "PIL", "tgcrypto"]
+  "version": "0.1.0",
+  "display_name": "Telegram Desktop",
+  "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+  "runtime": {
+    "entry_point": {"group": "ohmymeme.plugins.v2", "name": "source.telegram", "value": "ohmymeme_plugin_telegram:create_plugin"},
+    "payloads": [
+      {"tag": "cp312-cp312-win_amd64", "root": "payloads/cp312-cp312-win_amd64"},
+      {"tag": "cp312-cp312-linux_x86_64", "root": "payloads/cp312-cp312-linux_x86_64"},
+      {"tag": "cp312-cp312-macosx_aarch64", "root": "payloads/cp312-cp312-macosx_aarch64"},
+      {"tag": "cp312-cp312-macosx_x86_64", "root": "payloads/cp312-cp312-macosx_x86_64"}
+    ]
+  },
+  "settings": {
+    "version": 1,
+    "schema": {
+      "type": "object", "additionalProperties": false,
+      "properties": {
+        "tdata_path": {"type": "string", "default": "", "title": "tdata 目录"},
+        "convert_webm": {"type": "boolean", "default": true, "title": "WebM 转 WebP"},
+        "ffmpeg_path": {"type": "string", "default": "", "title": "显式选择的 ffmpeg 文件"}
+      }
+    }
+  },
+  "actions": [
+    {
+      "id": "inspect", "execution": "request", "uses": [],
+      "input_schema": {"type": "object", "additionalProperties": false, "properties": {"tdata_path": {"type": "string"}}},
+      "result_schema": {"type": "object", "additionalProperties": false, "required": ["path", "valid", "error_code", "error"], "properties": {"path": {"type": "string"}, "valid": {"type": "boolean"}, "error_code": {"type": "string"}, "error": {"type": "string"}}}
+    },
+    {
+      "id": "pick-path", "execution": "request", "uses": ["dialog@1", "config@1"],
+      "input_schema": {"type": "object", "additionalProperties": false, "properties": {}},
+      "result_schema": {"type": "object", "additionalProperties": false, "properties": {"cancelled": {"type": "boolean"}, "path": {"type": "string"}, "valid": {"type": "boolean"}, "error_code": {"type": "string"}, "error": {"type": "string"}}}
+    },
+    {
+      "id": "pick-tool", "execution": "request", "uses": ["dialog@1", "config@1"],
+      "input_schema": {"type": "object", "additionalProperties": false, "properties": {}},
+      "result_schema": {"type": "object", "additionalProperties": false, "properties": {"cancelled": {"type": "boolean"}, "path": {"type": "string"}, "error": {"type": "string"}, "error_code": {"type": "string"}}}
+    },
+    {
+      "id": "save-settings", "execution": "request", "uses": ["config@1"],
+      "input_schema": {"type": "object", "additionalProperties": false, "properties": {"tdata_path": {"type": "string"}, "convert_webm": {"type": "boolean"}, "ffmpeg_path": {"type": "string"}}},
+      "result_schema": {"type": "object"}
+    },
+    {
+      "id": "import", "execution": "task", "uses": ["library.import@1"],
+      "task": {"cancellable": true, "concurrency": "single", "resources": ["library.write"]},
+      "input_schema": {"type": "object", "additionalProperties": false, "properties": {"passcode": {"type": "string", "x-secret": true}}},
+      "result_schema": "schemas/import-result.json"
+    }
+  ],
+  "contributes": [{"id": "telegram-import", "slot": "imports", "label": "Telegram Desktop", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_telegram/ui/index.html"}, "actions": ["inspect", "pick-path", "pick-tool", "save-settings", "import"]}],
+  "migrations": [{"id": "telegram-settings-v1", "from": "legacy-flat-config-v1", "rules": [{"source": "tg_tdata_path", "target": "tdata_path", "secret": false}]}]
 }

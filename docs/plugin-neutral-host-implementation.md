@@ -102,3 +102,13 @@ R0：完成基线/归属清单与上述通用接口静态复核，读取 PyPA/CP
 `scripts/plugin_payload_build.py` 从显式离线锁和 wheelhouse 校验平台标签、版本/markers/extras 依赖闭包、摘要及许可材料；构建期调用受控离线 pip 完整 spread，不在用户运行期安装。通用 runtime 从锁定归档物化，受限内部文件链接物化为副本、保留原相对路径，拒绝目录链接等未支持输入。Windows native launcher 源码清除继承 DLL 路径，取得 Job 监管确认后才创建 sidecar；没有合格 launcher 的冻结宿主明确不可用。两个宿主构建入口可显式接收 --worker-runtime，经纯静态库存校验后原布局附带；Nuitka onefile/macOS app 携 runtime 尚不支持并明确拒绝。
 
 离线 builder 与 bundle 装配 mock 组合 122 项通过，launcher mock 17 项通过。R2 勾选仅代表该阶段的实现与已授权本机隔离原型完成，不代表发布批准：本轮未取得或运行发布 runtime/wheel 资产、未编译 launcher、未执行真实冻结/安装/浏览器/其他平台验收；这些仍属于 R8 待授权项。当前执行器只支持 single，parallel 明确拒绝，材料与报告的 release_verified 均为 false。
+
+SDK2 ZIP 由 `scripts/plugin_extension_package.py` 从通用描述符和已物化单平台 payload 组装，核验完整库存、锁、资源、schema 与 UI，拒绝缺负载的源码包冒充可运行包。31 项纯单元及 prepare_zip 临时解析通过；未执行真实安装，不表示许可批准。
+
+### R3：Telegram 纵向切片
+
+Telegram 专属实现、配置与旧键映射、完整 iframe、工具选择、错误翻译、算法和回归均归 `plugins/source.telegram`。插件只依赖 SDK2 与自身库，不再 import 宿主；密码仅为操作参数，ffmpeg 不搜索宿主 PATH。旧有效算法覆盖迁为 32 个 Python、5 个内存 iframe 单元，另有独立编码夹具的 7 项单元，均通过。
+
+真实本机原型使用插件当前生产入口：独立编码的 key_datas/TDF$/TDEF 与两张 WebP 假数据，经独立解释器中原生 IGE/CTR 解密、插件导入、公共 callback、隔离 Container 的 SQLite/缓存/manifest 提交，逐图字节及 SHA-256 一致。`telegram-production-report.json` 记录 imported=2、manifest_count=2；没有读取真实账号，没有执行 ffmpeg、网络或真实安装。
+
+宿主专属 Telegram 删除与其余来源共用 Bridge/UI/生成矩阵，工作树中已完成移除；这些共享生成物按 R4 统一收口，避免迁回任何专属 shim。R3 勾选待共享删除提交完成，不把插件侧提交单独冒充全部宿主边界已经发布。

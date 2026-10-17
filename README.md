@@ -10,6 +10,8 @@ SDK2 公共契约位于 `packages/plugin-sdk`；设置页通用扩展入口使�
 
 构建期可用 `scripts/plugin_payload_build.py` 从显式锁与离线输入物化 runtime/payload，宿主构建以 `--worker-runtime` 接收已校验运行环境；运行期不执行 pip。未提供运行环境时仅基础图库可用。原型库存、构建输入检查与当前发布验收是不同的证据。
 
+SDK2 单平台插件 ZIP 由 `scripts/plugin_extension_package.py` 组装。Telegram 已迁为自有 SDK2 动作/配置/界面与测试，详情见 `plugins/source.telegram/README.md`；真实账号、浏览器与发布产物验收仍未执行。
+
 本文描述当前源码及本轮工作树实现，不等于发布验收：真实冻结产物启动、真实 GitHub 仓库导入及真实设备 LAN 联调仍须另有证据。历史 staging、许可证矩阵和旧计划中的通过记录不能替代这些验收。
 
 ### **QQ交流群：891636253**

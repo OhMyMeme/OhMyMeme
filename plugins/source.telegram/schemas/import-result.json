@@ -1,0 +1,19 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "progress", "message", "error", "error_code", "total", "done", "imported", "rejected", "convert_failed", "skipped_static", "elapsed_s"],
+  "properties": {
+    "status": {"type": "string", "enum": ["done", "error", "cancelled"]},
+    "progress": {"type": "integer", "minimum": 0, "maximum": 100},
+    "message": {"type": "string"},
+    "error": {"type": "string"},
+    "error_code": {"type": "string", "enum": ["", "invalid_tdata", "no_tdata", "bad_key", "no_cache", "no_ffmpeg", "no_tgcrypto", "no_cryptography", "no_pillow", "invalid_import_result", "import_failed", "process_not_drained"]},
+    "total": {"type": "integer", "minimum": 0},
+    "done": {"type": "integer", "minimum": 0},
+    "imported": {"type": "integer", "minimum": 0},
+    "rejected": {"type": "integer", "minimum": 0},
+    "convert_failed": {"type": "integer", "minimum": 0},
+    "skipped_static": {"type": "integer", "minimum": 0},
+    "elapsed_s": {"type": "integer", "minimum": 0}
+  }
+}
