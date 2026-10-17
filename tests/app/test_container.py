@@ -1,4 +1,6 @@
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
@@ -9,6 +11,122 @@ from plugin_fixtures import install_official  # noqa: E402
 
 from ohmymeme.app.container import Container  # noqa: E402
 from ohmymeme.core.domain import TaskKind  # noqa: E402
+
+
+def test_manifest_concurrent_containers_keep_owned_dependencies(tmp_path, monkeypatch):
+    # 两个实例同时读库和发布，不修改模块级兼容 getter
+    from ohmymeme.core import manifest
+
+    first = Container(tmp_path / "first")
+    second = Container(tmp_path / "second")
+    barrier = threading.Barrier(2)
+    original_write = manifest._write
+    original_getters = manifest.get_config, manifest.get_db
+
+    def fail():
+        # 实例路径不得触及兼容 getter
+        raise AssertionError("global getter called")
+
+    def overlapping_write(data, assets=None):
+        # 强制两个实例的写入阶段重叠
+        barrier.wait(timeout=5)
+        original_write(data, assets=assets)
+
+    monkeypatch.setattr(manifest, "get_config", fail)
+    monkeypatch.setattr(manifest, "get_db", fail)
+    monkeypatch.setattr(manifest, "_write", overlapping_write)
+    try:
+        for container, name in ((first, "first"), (second, "second")):
+            container.db.add_meme(name + ".png", file_hash=name[0] * 64)
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            jobs = [
+                executor.submit(container.build_manifest)
+                for container in (first, second)
+            ]
+            for job in jobs:
+                job.result(timeout=10)
+        assert manifest.load(assets=first.assets)["memes"][0]["filename"] == "first.png"
+        assert manifest.load(assets=second.assets)["memes"][0]["filename"] == "second.png"
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            jobs = [
+                executor.submit(
+                    container._write_manifest_data,
+                    {
+                        "version": 4,
+                        "memes": [],
+                        "collections": [{"name": name, "filenames": []}],
+                    },
+                )
+                for container, name in ((first, "one"), (second, "two"))
+            ]
+            for job in jobs:
+                job.result(timeout=10)
+        assert manifest.load(assets=first.assets)["collections"][0]["name"] == "one"
+        assert manifest.load(assets=second.assets)["collections"][0]["name"] == "two"
+        assert (manifest.get_config, manifest.get_db) == (fail, fail)
+        assert first._manifest_lock is not second._manifest_lock
+    finally:
+        first.close()
+        second.close()
+        monkeypatch.setattr(manifest, "get_config", original_getters[0])
+        monkeypatch.setattr(manifest, "get_db", original_getters[1])
+
+
+def test_manifest_publication_lock_covers_database_read_and_direct_write(
+    tmp_path, monkeypatch
+):
+    # 读取旧投影期间阻止直接发布，保证后续新投影不会被旧构建覆盖
+    from ohmymeme.core import manifest
+
+    container = Container(tmp_path / "app")
+    reading = threading.Event()
+    release = threading.Event()
+    writer_started = threading.Event()
+    writing = threading.Event()
+    original_search = container.db.search
+    original_write = manifest._write
+
+    def blocked_search(*args, **kwargs):
+        # 暂停在构建最早的数据库读取阶段
+        reading.set()
+        assert release.wait(timeout=5)
+        return original_search(*args, **kwargs)
+
+    def observed_write(data, assets=None):
+        # 观察实际文件发布是否过早进入
+        writing.set()
+        original_write(data, assets=assets)
+
+    def direct_write():
+        # 与构建并发提交一个新清单
+        writer_started.set()
+        container._write_manifest_data({"version": 4, "memes": [], "collections": []})
+
+    monkeypatch.setattr(container.db, "search", blocked_search)
+    monkeypatch.setattr(manifest, "_write", observed_write)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            build = executor.submit(container.build_manifest)
+            try:
+                assert reading.wait(timeout=5)
+                write = executor.submit(direct_write)
+                assert writer_started.wait(timeout=5)
+                assert not writing.wait(timeout=0.1)
+            finally:
+                release.set()
+            build.result(timeout=5)
+            write.result(timeout=5)
+        # 同线程重入发布锁可立即提交，不能使用非重入协调器
+        with container._manifest_lock:
+            container._write_manifest_data(
+                {"version": 4, "memes": [], "collections": []}
+            )
+        assert container.assets.manifest_path.exists()
+    finally:
+        release.set()
+        container.close()
 
 
 def test_containers_isolate_config_database_and_manifest(tmp_path):

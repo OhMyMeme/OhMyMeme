@@ -1,5 +1,6 @@
 """云端同步 - FTP / S3 (兼容 R2/MinIO) 实现"""
 
+import copy
 import hashlib
 import json
 import logging
@@ -14,7 +15,7 @@ from contextlib import contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, TypeVar
+from typing import Any, Optional, TypeVar
 
 from ohmymeme.app.manifest_service import ManifestService, ManifestValidationError
 from ohmymeme.app.pull_commit_service import PullCommitError, PullCommitService
@@ -54,9 +55,10 @@ class _SyncRuntime:
     coordinator: RemoteMutationCoordinator
     lease: RemoteMutationLease | None
     legacy_lock: bool = False
-    backend_registry: object = None
     enabled_plugins: object = None
     backend_runtime: object = None
+    progress: dict | None = None
+    progress_lock: Any = None
 
 
 _SYNC_RUNTIME: ContextVar[_SyncRuntime | None] = ContextVar(
@@ -84,9 +86,10 @@ class SyncService:
         self._build_manifest = build_manifest
         self._write_manifest = write_manifest
         self._coordinator = coordinator
-        self._registry = registry
         self._enabled = None if enabled is None else frozenset(enabled)
         self._plugin_runtime = plugin_runtime
+        self._progress = copy.deepcopy(_SYNC_DEFAULTS)
+        self._progress_lock = threading.Lock()
 
     def push(self, delete_remote: bool | None = None) -> dict:
         with self._coordinator.mutation("sync.push") as lease:
@@ -138,7 +141,8 @@ class SyncService:
             return sync_test()
 
     def get_sync_progress(self) -> dict:
-        return get_sync_progress()
+        with self._bind(None):
+            return get_sync_progress()
 
     def apply_remote_order(
         self, remote_data: dict, lease: RemoteMutationLease | None = None
@@ -179,9 +183,10 @@ class SyncService:
                 self._coordinator,
                 lease,
                 False,
-                self._registry,
                 self._enabled,
                 self._plugin_runtime,
+                self._progress,
+                self._progress_lock,
             )
         )
         try:
@@ -283,8 +288,8 @@ def _run_legacy_mutation(
             return result
 
 
-# 同步进度状态（全局，供 JS 轮询）
-_sync_state = {
+# 仅旧模块入口使用的进度；容器路径使用 SyncService 自有状态。
+_SYNC_DEFAULTS = {
     "status": "idle",  # idle | uploading | downloading | done | error
     "direction": "",  # upload | download
     "progress": 0,  # 0-100
@@ -299,11 +304,12 @@ _sync_state = {
     "error": "",
     "failed_items": [],  # [{filename, status: error|unknown, error}]
 }
+_sync_state = copy.deepcopy(_SYNC_DEFAULTS)
 
 
 def _reset_sync_state(direction, files_total, bytes_total):
-    global _sync_state
-    _sync_state.update(
+    # 在同一状态锁内重置本轮计数。
+    _update_sync_state(
         status="idle",
         direction=direction,
         progress=0,
@@ -321,35 +327,47 @@ def _reset_sync_state(direction, files_total, bytes_total):
 
 
 def _update_sync_state(**kw):
-    with _sync_lock:
-        _sync_state.update(**kw)
+    # 写入当前实例的进度，旧入口才回退模块状态。
+    state, lock = _progress_state()
+    with lock:
+        state.update(**kw)
+
+
+def _progress_state():
+    # ContextVar 只负责传播所属实例，不再共享可变进度。
+    runtime = _runtime()
+    if runtime is not None and runtime.progress is not None:
+        return runtime.progress, runtime.progress_lock
+    return _sync_state, _sync_lock
 
 
 def _increment_sync_progress(files_add=0, bytes_add=0, current_file=""):
     """原子递增进度计数器（多线程安全）"""
-    with _sync_lock:
-        _sync_state["files_done"] += files_add
-        _sync_state["bytes_done"] += bytes_add
+    state, lock = _progress_state()
+    with lock:
+        state["files_done"] += files_add
+        state["bytes_done"] += bytes_add
         if current_file:
-            _sync_state["current_file"] = current_file
+            state["current_file"] = current_file
 
 
 def get_sync_progress() -> dict:
     """返回当前同步进度（供 JS 轮询）"""
-    s = _sync_state
+    state, lock = _progress_state()
+    with lock:
+        s = copy.deepcopy(state)
     if s["start_time"] > 0 and s["status"] in ("uploading", "downloading"):
         elapsed = max(time.time() - s["start_time"], 0.001)
         s["speed"] = s["bytes_done"] / elapsed
         if s["bytes_total"] > 0:
             s["progress"] = min(int(s["bytes_done"] * 100 / s["bytes_total"]), 99)
-    return dict(s)
+    return s
 
 
 def _get_backend():
     runtime = _runtime()
     return get_backend(
         _runtime_config(),
-        registry=runtime.backend_registry if runtime else None,
         enabled=runtime.enabled_plugins if runtime else None,
         runtime=runtime.backend_runtime if runtime else None,
     )
@@ -1055,6 +1073,7 @@ def _push_impl(delete_remote: bool = None) -> dict:
 
 
 def _apply_pulled_metadata(projection, database):
+    # 生产数据库一次提交目录、排序和唯一分组；保留旧假端口适配
     data = projection.to_data()
     method = getattr(database, "apply_remote_pull_metadata", None)
     if method is not None:
@@ -1103,10 +1122,10 @@ def _pull_with_commit(remove_local, cancelled=None):
             lambda manifest: _apply_pulled_metadata(manifest, database),
             lambda manifest: _runtime_write_manifest(manifest.to_data()),
             _runtime_build_manifest,
-            lambda record: all(
-                database.get_by_filename(entry["filename"])
-                for entry in record["entries"]
-            ),
+            lambda record: PullCommitService.metadata_matches(database, record),
+            previous_location=lambda filename: (
+                database.get_by_filename(filename) or {}
+            ).get("rel_path"),
         ).commit(projection, download, cancelled=cancelled)
     except PullCommitError as error:
         _update_sync_state(status="error", error=str(error))

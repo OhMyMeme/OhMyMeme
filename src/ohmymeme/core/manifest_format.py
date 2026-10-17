@@ -1,8 +1,4 @@
-"""Manifest 格式校验与纯数据投影，不依赖应用或桌面层。
-
-已废弃：活动实现为 `ohmymeme.app.manifest_service`（两者曾字节级重复，当前无导入方）；
-保留同步维护以兼容既有引用，新代码请使用 app 层实现。
-"""
+"""Manifest 格式校验与纯数据投影，不依赖应用或桌面层。"""
 
 import json
 import math

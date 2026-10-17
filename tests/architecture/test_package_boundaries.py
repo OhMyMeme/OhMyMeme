@@ -51,6 +51,7 @@ def test_src_imports_are_removed() -> None:
 def test_core_does_not_depend_on_outer_layers() -> None:
     """Given core modules, they do not depend on outer layers."""
     forbidden = (
+        "ohmymeme.app",
         "ohmymeme.services",
         "ohmymeme.integrations",
         "ohmymeme.presentation",

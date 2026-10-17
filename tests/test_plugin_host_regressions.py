@@ -57,3 +57,18 @@ def test_pull_connection_failure_clears_previous_progress(monkeypatch):
     assert state["status"] == "error"
     assert state["files_done"] == 0
     assert state["error"] == "missing"
+
+
+def test_sync_instances_do_not_share_progress():
+    # 实例进度既不污染另一实例，也不继承旧模块入口状态。
+    first = service.SyncService(None, None, None, None, None)
+    second = service.SyncService(None, None, None, None, None)
+    with first._bind(None):
+        service._update_sync_state(status="uploading", files_done=3)
+        service._increment_sync_progress(files_add=2, bytes_add=100)
+    assert first.get_sync_progress()["files_done"] == 5
+    assert second.get_sync_progress()["status"] == "idle"
+    assert second.get_sync_progress()["bytes_done"] == 0
+    snapshot = first.get_sync_progress()
+    snapshot["failed_items"].append({"filename": "not-persisted"})
+    assert first.get_sync_progress()["failed_items"] == []

@@ -12,8 +12,8 @@ from ohmymeme.core.config import Config
 from ohmymeme.core.database import MemeDB
 from ohmymeme.core.imports import HostImportSink, ImageImportService
 from ohmymeme.core.manifest import build as build_manifest
-from ohmymeme.core.plugins.manifest import CANONICAL_PROVIDERS, canonical_descriptor
-from ohmymeme.core.plugins.registry import PluginCatalog, PluginRegistry
+from ohmymeme.core.plugins.manifest import CANONICAL_PROVIDERS
+from ohmymeme.core.plugins.registry import PluginCatalog
 from ohmymeme.core.plugins.runtime import PluginRuntimeManager, seeding
 from ohmymeme.core.recovery import StorageRecovery
 from ohmymeme.integrations.platform.hotkey import GlobalHotkey
@@ -60,6 +60,7 @@ class Container:
         self.recovery.recover_before_database(cache_root)
         self.db = MemeDB(self.config.db_path)
         self.assets = AssetPaths(self.config.data_dir, self.config.cache_dir)
+        self._manifest_lock = threading.RLock()
         ImageImportService(self.db, self.assets, self.build_manifest).recover()
         self.pull_commit = PullCommitService(
             self.assets,
@@ -79,13 +80,6 @@ class Container:
         )
         self.folders = FolderSyncService(self.config, self.db, self.build_manifest)
         self.settings = Settings(self.config, is_auto_start_enabled, set_auto_start)
-        self.plugins = PluginRegistry(
-            tuple(
-                canonical_descriptor(provider_id)
-                for provider_id, _, _ in CANONICAL_PROVIDERS
-            ),
-            discovered_entry_points=(),
-        )
         disabled = self.config.get("disabled_plugins", None)
         disabled = set(disabled) if isinstance(disabled, (list, tuple)) else set()
         self.enabled_plugins = (
@@ -105,7 +99,6 @@ class Container:
             self.build_manifest,
             self._write_manifest_data,
             self.remote_mutations,
-            registry=self.plugins,
             enabled=self.enabled_plugins,
             plugin_runtime=self.plugin_runtime,
         )
@@ -122,7 +115,6 @@ class Container:
             database=self.db,
             build_manifest=self.build_manifest,
             import_service_factory=self.create_raw_import_service,
-            registry=self.plugins,
             mutation_coordinator=self.remote_mutations,
             enabled=self.enabled_plugins,
             plugin_runtime=self.plugin_runtime,
@@ -130,14 +122,10 @@ class Container:
         self.recovery.finish_manifest(self.build_manifest)
 
     def build_manifest(self) -> None:
-        from ohmymeme.core import manifest
-
-        old_config, old_db = manifest.get_config, manifest.get_db
-        manifest.get_config, manifest.get_db = lambda: self.config, lambda: self.db
-        try:
-            build_manifest()
-        finally:
-            manifest.get_config, manifest.get_db = old_config, old_db
+        # 串行化本实例的数据库投影与发布，保持导入和恢复立即提交
+        with self._manifest_lock:
+            assets = AssetPaths(self.config.data_dir, self.config.cache_dir)
+            build_manifest(db=self.db, assets=assets)
 
     def _apply_pull_projection(self, projection):
         self.db.apply_remote_pull_metadata(projection.to_data())
@@ -148,17 +136,14 @@ class Container:
     def _write_manifest_data(self, data: dict) -> None:
         from ohmymeme.core import manifest
 
-        old_config, old_db = manifest.get_config, manifest.get_db
-        manifest.get_config, manifest.get_db = lambda: self.config, lambda: self.db
-        try:
-            manifest._write(data)
-        finally:
-            manifest.get_config, manifest.get_db = old_config, old_db
+        # 与重建共用可重入发布锁，不重进远端变更协调器
+        with self._manifest_lock:
+            assets = AssetPaths(self.config.data_dir, self.config.cache_dir)
+            manifest._write(data, assets=assets)
 
     def _pull_metadata_committed(self, record):
-        return all(
-            self.db.get_by_filename(entry["filename"]) for entry in record["entries"]
-        )
+        # 与运行期 pull 共用完整状态期望，旧 basename 行不构成提交证据
+        return PullCommitService.metadata_matches(self.db, record)
 
     def create_webui(self, update_debug=False, silent_start=False):
         from ohmymeme.presentation.desktop.window_manager import WebUI

@@ -1,4 +1,4 @@
-"""manifest v4（dir 字段）解析、向后兼容与两份实现一致性测试。"""
+"""manifest v4（dir 字段）解析、兼容导出与原子写入测试。"""
 
 import pytest
 
@@ -104,7 +104,8 @@ def test_parse_tolerates_unknown_fields_around_dir():
 
 @pytest.mark.parametrize("raw", [_data(2), _data(3, ""), _data(4, "group/sub")])
 def test_both_manifest_implementations_agree(raw):
-    # Given: the app-layer service and the legacy core duplicate
+    # app 兼容入口与 core 使用同一个解析类型
+    assert ManifestService is CoreManifestService
     app_projection = ManifestService().parse_data(raw).to_data()
     core_projection = CoreManifestService().parse_data(raw).to_data()
 
@@ -114,7 +115,7 @@ def test_both_manifest_implementations_agree(raw):
 
 def test_both_manifest_implementations_reject_unsafe_directory():
     for service in (ManifestService(), CoreManifestService()):
-        # 两份实现各自定义校验异常，均以 ValueError 子类与同一 code 拒绝
+        # 两个导入入口均以同一校验异常拒绝非法目录
         with pytest.raises(ValueError) as raised:
             service.parse_data(_data(4, "../up"))
 
@@ -180,3 +181,103 @@ def test_build_guards_unconverged_duplicate_names(tmp_path, monkeypatch, caplog)
     # Then: 只声明最小 id 的一条并告警，避免远端扁平目录互相覆盖
     assert [(m["filename"], m["dir"]) for m in memes] == [("dup.png", "alpha")]
     assert any("同名未收敛" in message for message in caplog.messages)
+
+
+@pytest.mark.parametrize("failure", ["serialize", "flush", "fsync", "replace"])
+def test_atomic_write_failure_preserves_previous_manifest(tmp_path, monkeypatch, failure):
+    # 各发布阶段失败均不覆盖旧清单，也不删除其他写入者的临时文件
+    from ohmymeme.core import manifest
+    from ohmymeme.core.assets import AssetPaths
+
+    assets = AssetPaths(tmp_path, tmp_path / "cache")
+    manifest._write(_data(4, "old"), assets=assets)
+    previous = assets.manifest_path.read_bytes()
+    foreign_tmp = assets.manifest_path.with_name(assets.manifest_path.name + ".other.tmp")
+    foreign_tmp.write_bytes(b"other writer")
+
+    def fail(*args, **kwargs):
+        # 模拟序列化、刷新或替换失败
+        raise OSError("write failed")
+
+    if failure == "serialize":
+        monkeypatch.setattr(manifest.json, "dump", fail)
+    elif failure == "flush":
+        original_dump = manifest.json.dump
+
+        def fail_flush(data, output, **kwargs):
+            # 写入正文后在显式 flush 阶段失败
+            original_dump(data, output, **kwargs)
+            output.flush = fail
+
+        monkeypatch.setattr(manifest.json, "dump", fail_flush)
+    else:
+        monkeypatch.setattr(manifest.os, failure, fail)
+
+    with pytest.raises(OSError, match="write failed"):
+        manifest._write(_data(4, "new"), assets=assets)
+
+    assert assets.manifest_path.read_bytes() == previous
+    assert list(tmp_path.glob("*.tmp")) == [foreign_tmp]
+    assert foreign_tmp.read_bytes() == b"other writer"
+
+
+def test_explicit_manifest_dependencies_never_use_global_getters(tmp_path, monkeypatch):
+    # 显式构建、写入与读取全部只消费调用方依赖
+    from ohmymeme.core import manifest
+    from ohmymeme.core.assets import AssetPaths
+
+    def fail():
+        # 若访问全局工厂立即失败
+        raise AssertionError("global getter called")
+
+    monkeypatch.setattr(manifest, "get_db", fail)
+    monkeypatch.setattr(manifest, "get_config", fail)
+    assets = AssetPaths(tmp_path, tmp_path / "cache")
+    manifest.build(db=_ManifestDb([{"filename": "owned.png"}]), assets=assets)
+    assert manifest.load(assets=assets)["memes"][0]["filename"] == "owned.png"
+
+
+def test_partial_manifest_dependencies_are_rejected(tmp_path):
+    # 不完整注入不得偷偷混用全局依赖
+    from ohmymeme.core import manifest
+    from ohmymeme.core.assets import AssetPaths
+
+    with pytest.raises(ValueError, match="supplied together"):
+        manifest.build(db=_ManifestDb([]))
+    with pytest.raises(ValueError, match="supplied together"):
+        manifest.build(assets=AssetPaths(tmp_path, tmp_path / "cache"))
+
+
+def test_concurrent_atomic_writes_use_distinct_temporary_files(tmp_path, monkeypatch):
+    # 即使两个兼容调用直接写同一路径，也只发布完整文件并清理自己的临时文件
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+
+    from ohmymeme.core import manifest
+    from ohmymeme.core.assets import AssetPaths
+
+    assets = AssetPaths(tmp_path, tmp_path / "cache")
+    barrier = threading.Barrier(2)
+    temporary_names = set()
+    names_lock = threading.Lock()
+    original_dump = manifest.json.dump
+
+    def overlapping_dump(data, output, **kwargs):
+        # 在两份临时文件都打开时重叠写入
+        with names_lock:
+            temporary_names.add(output.name)
+        barrier.wait(timeout=5)
+        original_dump(data, output, **kwargs)
+
+    monkeypatch.setattr(manifest.json, "dump", overlapping_dump)
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        jobs = [
+            executor.submit(manifest._write, _data(4, name), assets=assets)
+            for name in ("first", "second")
+        ]
+        for job in jobs:
+            job.result(timeout=10)
+
+    assert len(temporary_names) == 2
+    assert not list(tmp_path.glob("*.tmp"))
+    assert manifest.load(assets=assets)["memes"][0]["dir"] in ("first", "second")

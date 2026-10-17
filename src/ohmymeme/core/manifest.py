@@ -3,13 +3,14 @@
 import json
 import logging
 import os
-
-from ohmymeme.app.manifest_service import ManifestService, ManifestValidationError
+from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from .assets import INDEX_FILENAME as _INDEX_FILENAME
 from .assets import AssetPaths, is_safe_dir
 from .config import get_config
 from .database import get_db
+from .manifest_format import ManifestService, ManifestValidationError
 
 logger = logging.getLogger(__name__)
 INDEX_FILENAME = _INDEX_FILENAME
@@ -56,20 +57,29 @@ def _build_collection_tree(db, parent_id=None, empty_ids=None, derived_ids=None)
     return items
 
 
-def _write(data):
-    path = _index_path()
-    tmp = path.with_name(path.name + ".tmp")
+def _write(data, assets=None):
+    # 在目标目录独占临时文件，失败仅回收本次写入的临时文件
+    path = _index_path() if assets is None else assets.manifest_path
+    tmp = None
     projection = ManifestService().parse_data(data)
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with tmp.open("w", encoding="utf-8") as output:
+        with NamedTemporaryFile(
+            mode="w",
+            encoding="utf-8",
+            dir=path.parent,
+            prefix=path.name + ".",
+            suffix=".tmp",
+            delete=False,
+        ) as output:
+            tmp = Path(output.name)
             json.dump(projection.to_data(), output, ensure_ascii=False, indent=2)
             output.flush()
             os.fsync(output.fileno())
         os.replace(tmp, path)
     finally:
-        if tmp.exists():
-            tmp.unlink()
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def _row_dir(row):
@@ -117,11 +127,13 @@ def _guard_duplicate_names(order, selected):
     return guarded
 
 
-def build():
+def build(db=None, assets=None):
     """从数据库重建完整索引并写入磁盘。"""
-    db = get_db()
+    if db is None and assets is None:
+        db, assets = get_db(), _assets()
+    elif db is None or assets is None:
+        raise ValueError("db and assets must be supplied together")
     rows = db.search(keyword="", tags=None, limit=999999)
-    assets = _assets()
     selected = {}
     order = []
     for row in rows:
@@ -162,7 +174,7 @@ def build():
     )
     data = {"version": 4, "memes": memes, "collections": collections}
     try:
-        _write(data)
+        _write(data, assets=assets)
         for collection_id in empty_ids:
             db.delete_collection(collection_id)
         logger.debug(
@@ -174,9 +186,9 @@ def build():
     return memes
 
 
-def load():
+def load(assets=None):
     """加载索引文件，不存在时返回空结构。"""
-    path = _index_path()
+    path = _index_path() if assets is None else assets.manifest_path
     if not path.exists():
         return {"version": 4, "memes": [], "collections": []}
     try:

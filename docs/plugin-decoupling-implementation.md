@@ -5,7 +5,7 @@
 - [x] P1：功能接线、资源生命周期和内部传输修复
 - [x] P2：独立安装与运行依赖闭环
 - [x] P3：统一插件状态与业务入口门控
-- [ ] P4：manifest、容器与同步状态所有权收敛
+- [x] P4：manifest、容器与同步状态所有权收敛
 - [ ] P5：表现层职责迁移与扩展调用收敛
 - [ ] P6：残留清理、文档与交付记录
 
@@ -51,3 +51,5 @@ P1：确认 Bridge 已连接实际 LanServer 实例；LAN 启动采用代次占�
 P2：Telegram 校验、QQNT 路径推导走 inspect RPC；微信 helper 的宿主校验不再导入插件。R2 自包含，移除 S3 provider 包依赖。安装元数据保留 API 版本和 runtime_modules；两套冻结构建显式包含 ImportRuntime/boto3/botocore。开发环境显式安装测试源码包，CI 定义不受 editable 影响的隔离 ZIP 验证入口。本地仅执行导入边界单元 23 passed、依赖/打包/可选 crypto 静态与 mock 单元 41 passed；未运行隔离 ZIP 进程、实际构建或安装联调。宿主基础依赖供应为明确过渡方案，gmssl 仍排除。历史 staging-manifest/许可证矩阵尚未重生成，不作为本轮制品可用证明。
 
 P3：Container 的 PluginCatalog 统一目录、当前有效启用态、依赖及加载失败原因；查询无副作用。Facade 在原生对话框前拒绝不可用插件，runtime 在 ensure 前二次接纳；版本变更阻止新调用并先停止旧 worker。两个窗口严格使用 can_use，未加载/状态失败不放行；来源、LAN、同步候选、菜单及自动同步共用状态，保留重启生效语义。前端针对性单测 75 passed、类型检查通过；后端目录/Bridge/变更接纳单元 7 passed，相关安装/导入边界单元合计 46 passed。未运行双窗口浏览器联调。
+
+P4：manifest 格式唯一实现移到 core，app 只兼容导出；Container 显式注入并以实例 RLock 串行发布，使用唯一临时文件和原子替换。同步进度归实例，旧模块 API 仅在边缘保留，移除无消费者 registry 接线。pull 同一 SQL 事务更新目录、排序和唯一归属；journal v2 保存完整元数据期望，恢复核验 hash/目录/排序/成员而非仅 basename。manifest/格式直接单元 57 passed，pull 专项与既有单元 30 passed；整合后 Container/进度/恢复/边界相关单元 38 passed（这些数字存在重叠，不相加作全项目测试数）。旧 v1 journal 若停在无法判明提交结果的 metadata_committing，保留现场报 legacy_metadata_commit_unknown，不能自动判成功；需人工核验。未运行集成/制品测试。

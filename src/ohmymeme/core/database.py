@@ -1040,7 +1040,161 @@ class MemeDB:
                 raise
 
     def apply_remote_pull_metadata(self, remote_data: dict):
-        self.apply_remote_metadata(remote_data, register_memes=True)
+        # 同一事务提交图片目录、排序和唯一目录分组，不等待文件监控修复
+        groups, members = self._pull_metadata_plan(remote_data)
+        with self._lock:
+            conn = self._get_conn()
+            try:
+                group_ids = {}
+                for path, (order, derived) in groups.items():
+                    parent_id = group_ids.get(path[:-1])
+                    row = conn.execute(
+                        "SELECT id FROM collections WHERE name=? COLLATE NOCASE "
+                        "AND parent_id IS ? ORDER BY id",
+                        (path[-1], parent_id),
+                    ).fetchone()
+                    if row is None:
+                        cursor = conn.execute(
+                            "INSERT INTO collections "
+                            "(name, parent_id, sort_order, derived) "
+                            "VALUES (?, ?, ?, ?)",
+                            (path[-1], parent_id, order, int(derived)),
+                        )
+                        group_ids[path] = cursor.lastrowid
+                    else:
+                        group_ids[path] = row[0]
+                        conn.execute(
+                            "UPDATE collections SET sort_order=?, "
+                            "derived=MAX(derived, ?) WHERE id=?",
+                            (order, int(derived), row[0]),
+                        )
+                for order, meme in enumerate(remote_data.get("memes", [])):
+                    rows = conn.execute(
+                        "SELECT id FROM memes WHERE filename=? ORDER BY id",
+                        (meme["filename"],),
+                    ).fetchall()
+                    if len(rows) > 1:
+                        raise sqlite3.IntegrityError("ambiguous_pull_filename")
+                    values = (
+                        meme["sha256"],
+                        meme["name"],
+                        meme["file_size"],
+                        meme.get("dir", ""),
+                        order,
+                    )
+                    if rows:
+                        meme_id = rows[0][0]
+                        conn.execute(
+                            "UPDATE memes SET file_hash=?, original_name=?, "
+                            "file_size=?, rel_path=?, sort_order=?, "
+                            "updated_at=datetime('now','localtime') WHERE id=?",
+                            (*values, meme_id),
+                        )
+                    else:
+                        cursor = conn.execute(
+                            "INSERT INTO memes (file_hash, original_name, file_size, "
+                            "rel_path, sort_order, filename) VALUES (?, ?, ?, ?, ?, ?)",
+                            (*values, meme["filename"]),
+                        )
+                        meme_id = cursor.lastrowid
+                    conn.execute(
+                        "DELETE FROM meme_collections WHERE meme_id=?", (meme_id,)
+                    )
+                    path, member_order = members[meme["filename"]]
+                    if path:
+                        conn.execute(
+                            "INSERT INTO meme_collections "
+                            "(meme_id, collection_id, sort_order) VALUES (?, ?, ?)",
+                            (meme_id, group_ids[path], member_order),
+                        )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
+
+    @staticmethod
+    def _pull_metadata_plan(remote_data):
+        # 目录为归属真源；重复树引用只取实际目录对应的最深分组及成员顺序
+        groups = {}
+        orders = {}
+
+        def walk(collections, parent=()):
+            # 按远端树顺序登记分组，父节点始终先于子节点
+            for order, collection in enumerate(collections):
+                path = (*parent, collection["name"])
+                groups[path] = (order, False)
+                for member_order, filename in enumerate(collection["filenames"]):
+                    orders[(path, filename)] = member_order
+                walk(collection.get("children", []), path)
+
+        walk(remote_data.get("collections", []))
+        members = {}
+        for order, meme in enumerate(remote_data.get("memes", [])):
+            directory = meme.get("dir", "")
+            path = tuple(directory.split("/")) if directory else ()
+            for depth in range(1, len(path) + 1):
+                prefix = path[:depth]
+                existing = groups.get(prefix)
+                if existing is None:
+                    sibling_orders = [
+                        value[0]
+                        for key, value in groups.items()
+                        if key[:-1] == prefix[:-1]
+                    ]
+                    groups[prefix] = (max(sibling_orders, default=-1) + 1, True)
+                else:
+                    groups[prefix] = (existing[0], True)
+            members[meme["filename"]] = (
+                path,
+                orders.get((path, meme["filename"]), order),
+            )
+        return groups, members
+
+    def pull_metadata_matches(self, remote_data):
+        # 在同一只读快照中核验期望状态；这是状态证据而非精确事务 receipt
+        groups, members = self._pull_metadata_plan(remote_data)
+        with self._lock:
+            conn = self._get_conn()
+            conn.execute("SAVEPOINT pull_metadata_check")
+            try:
+                group_ids = {}
+                for path, (order, derived) in groups.items():
+                    parent_id = group_ids.get(path[:-1])
+                    row = conn.execute(
+                        "SELECT id, sort_order, derived FROM collections "
+                        "WHERE name=? COLLATE NOCASE AND parent_id IS ? ORDER BY id",
+                        (path[-1], parent_id),
+                    ).fetchone()
+                    if row is None or row[1] != order or (derived and not row[2]):
+                        return False
+                    group_ids[path] = row[0]
+                for order, meme in enumerate(remote_data.get("memes", [])):
+                    rows = conn.execute(
+                        "SELECT id, file_hash, rel_path, sort_order, original_name, "
+                        "file_size FROM memes WHERE filename=?",
+                        (meme["filename"],),
+                    ).fetchall()
+                    expected = (
+                        meme["sha256"],
+                        meme.get("dir", ""),
+                        order,
+                        meme["name"],
+                        meme["file_size"],
+                    )
+                    if len(rows) != 1 or tuple(rows[0])[1:] != expected:
+                        return False
+                    path, member_order = members[meme["filename"]]
+                    actual = conn.execute(
+                        "SELECT collection_id, sort_order FROM meme_collections "
+                        "WHERE meme_id=?",
+                        (rows[0][0],),
+                    ).fetchall()
+                    expected_members = [(group_ids[path], member_order)] if path else []
+                    if [tuple(row) for row in actual] != expected_members:
+                        return False
+                return True
+            finally:
+                conn.execute("RELEASE SAVEPOINT pull_metadata_check")
 
     def record_use(self, meme_id: int):
         with self._lock:

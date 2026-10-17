@@ -25,9 +25,7 @@ from ohmymeme.app.operations import (
     ResourceKind,
 )
 from ohmymeme.core.domain import TaskKind
-from ohmymeme.core.plugins.manifest import canonical_descriptor
 from ohmymeme.core.plugins.network_config import LanTransportConfig, validate_lan_config
-from ohmymeme.core.plugins.registry import PluginRegistry
 from ohmymeme.services.lan import protocol as lan_protocol
 from ohmymeme.services.lan.commands import (
     MAX_FILE_SIZE,
@@ -128,11 +126,6 @@ class LanServer:
         self._logger = logger
         self._coordinator = coordinator or OperationCoordinator()
         self._mutation_coordinator = mutation_coordinator
-        self._registry = (
-            registry
-            if registry is not None
-            else PluginRegistry((canonical_descriptor("transport.lan"),))
-        )
         self._enabled = None if enabled is None else frozenset(enabled)
         self._plugin_runtime = plugin_runtime
         self._transport = None
