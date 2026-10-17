@@ -1,0 +1,47 @@
+# 插件解耦与架构改造执行记录
+
+## Steps
+- [x] P0：证据校正与平台、数据演进决策
+- [ ] P1：功能接线、资源生命周期和内部传输修复
+- [ ] P2：独立安装与运行依赖闭环
+- [ ] P3：统一插件状态与业务入口门控
+- [ ] P4：manifest、容器与同步状态所有权收敛
+- [ ] P5：表现层职责迁移与扩展调用收敛
+- [ ] P6：残留清理、文档与交付记录
+
+## 范围与执行规则
+
+基线：`ef6adb9b`。用户授权实施完整计划，允许通用扩展平台、独立插件拆分与增强插件系统，也允许调整 DB 身份模型、manifest、LAN 协议和存储布局；允许不代表必须同时升级全部格式。本轮不整体换栈、不建设市场、不自动联网安装依赖，不降低既有校验。
+
+只使用 `roy/gpt-6.1-sol` 委派子任务。独立文件面可并行编写，主会话负责阶段复核与提交；子任务不自行提交、不覆盖其他任务文件。每阶段只提交已复核的明确文件，不使用全目录暂存。针对性单元测试属于实施检查；真实冻结构建、安装联调、浏览器和 LAN 集成测试未经单独授权不运行。未执行的验证明确记为待验证。
+
+阶段依赖：P0 → P1；P1 后 P2 的导入边界与分发材料可分工；P3 在 P2 元数据/状态契约确定后接入；P4 manifest 可独立编写，合入时与 P2/P3 的容器装配对齐；P5 在这些所有权确定后迁出实现；P6 最后收敛。每阶段分别复核、提交。
+
+## 网络最佳实践参考
+
+- [PyPA entry points](https://packaging.python.org/en/latest/specifications/entry-points/)：入口声明属于安装元数据，发现与加载应分开；项目的版本目录 ZIP 不是已安装的 Python distribution，不能依赖全局 editable 包发现它。
+- [PyInstaller hidden imports](https://pyinstaller.org/en/stable/when-things-go-wrong.html#listing-hidden-imports)：动态加载的模块必须显式收集，源码可导入不能证明冻结制品可导入。
+- [VS Code contribution points](https://code.visualstudio.com/api/references/contribution-points)：UI 声明、命令实现与启用条件分离；本项目借鉴生命周期与声明方式，不照搬其全部平台。
+- [Python 3.12 socket](https://docs.python.org/3.12/library/socket.html)：TCP 是字节流，recv 可能短读，sendall 与关闭语义必须由代理保持；内部 RPC 分块不应改变外部 LAN 协议。
+- [SQLite transactions](https://www.sqlite.org/lang_transaction.html)、[backup](https://www.sqlite.org/backup.html)：DB 事务不能替代文件/DB 复合提交，保留 backup API 与显式恢复记录，不在长磁盘 I/O 期间持有写事务。
+- [Python 3.12 os.replace](https://docs.python.org/3.12/library/os.html#os.replace)：原子替换只保证单个路径替换，使用同目录唯一临时文件、flush/fsync、replace，不把它宣称为跨文件系统或多文件事务。
+
+## P0 实施边界
+
+复核区分代码事实与制品推断。LAN 允许和拒绝均需修复实例接线；tgcrypto 有回退，不是必然断点；没有实际冻结运行前不得声称已验证 PyInstaller 插件可用。
+
+平台沿用已有子进程、声明式扩展点和插件配置命名空间，补齐统一无副作用的可用状态、依赖声明与实际调用边界，不另造第二套 registry。官方固定 UI 暂作兼容呈现，先做到装载状态一致，再按真实消费方迁移，不引入无消费方的通用机制。
+
+本轮保留现有 DB、manifest v4、备份格式及 LAN v1：当前故障来自调用接线、模块路径、资源所有权和状态不一致，尚不需要改变跨设备身份即可修复。稳定资产身份和路径分离、空目录迁移保真、目录改名身份跟随仍是后续数据演进需求，不以创建未消费的 UUID 列冒充完成。内部 RPC 采用有界字节分块，不改变手机端协议。
+
+运行依赖选择明确的宿主基础集合过渡方案：插件实现仍独立安装，宿主冻结集合显式提供所需第三方模块与 SDK；安装元数据记录所需运行模块，目录查询不导入插件即可报告缺失。暂不建设原生 wheel 解析器/独立 Python 环境。此选择完成运行依赖闭环，不声称插件专属依赖已从宿主安装包全部剥离；gmssl 既有排除策略保持，抖音在不具备依赖的制品上明确不可用。
+
+P3 的状态契约约定：保留 `available`、`enabled` 字段，新增 `configured_enabled`、`effective_enabled`、`pending_restart`、`compatible`、`can_use`、`reason`。统一目录读取安装元数据、启动启用快照和模块可用性，不调用 `ensure`、不执行插件。`can_use` 是业务门控的唯一判断；第三方声明式 UI/action 使用相同判断。保持启停重启生效，不添加没有 drain 支撑的热禁用。
+
+R2 改为自包含实现，不允许借开发环境发现 S3 包；先消除未声明跨插件 import，不为单一代码复用建立依赖安装平台。官方 UI 组件可暂作兼容 renderer，由统一状态控制；现有第三方贡献与动作路径继续作为实际可消费扩展点，不将固定九项身份误认为全部平台能力。
+
+数据调查补充：生产 pull 必须在同一 DB 事务中写入 `rel_path` 与最深唯一分组，恢复判据不能只检查 basename 已存在；P4 一并处理这些真实提交路径。存储切换的旧 sink/mover/watch 路径引用需在 P5 收口，不能仅替换 Container.assets 对象。空目录本地迁移与云端空目录往返是不同承诺，后者本轮不新增。
+
+## 阶段结果
+
+P0：已静态复核平台与数据方案，并读取上述官方资料。选择当前格式不变、统一状态目录、宿主明确基础依赖集合与独立插件实现；未运行实际冻结构建。后续结果记录具体检查范围与未执行项目，不以静态契约替代最终制品运行证据。

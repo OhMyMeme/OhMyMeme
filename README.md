@@ -2,6 +2,8 @@
 
 轻量化跨平台表情包管理系统 — 突破表情包上限，快捷键呼出、搜索即复制。
 
+插件解耦与架构改造的范围、阶段状态及验证边界见 [执行记录](docs/plugin-decoupling-implementation.md)。
+
 ### **QQ交流群：891636253**
 
 ![picture](https://raw.githubusercontent.com/OhMyMeme/OhMyMeme/refs/heads/dev/resource/picture.gif)
