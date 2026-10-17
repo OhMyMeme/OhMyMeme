@@ -104,7 +104,7 @@ class FacadeBase:
         return {
             "ok": True,
             "schema": schema,
-            "values": host.settings.read(plugin_id, schema),
+            "values": host.migrate_settings(plugin_id),
         }
 
     # 显式密钥操作和插件字段校验统一交给通用配置存储。

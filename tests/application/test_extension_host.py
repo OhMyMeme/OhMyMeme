@@ -274,3 +274,104 @@ def test_cancelled_startup_does_not_quarantine_environment(host, monkeypatch):
     assert value.get_task(ref["task_id"])["state"] == "cancelled"
     assert value.get_task(ref["task_id"])["error"] is None
     assert value.status("future.unlisted")["can_use"]
+
+
+def test_completed_worker_does_not_delete_workspace_during_callback(host, monkeypatch):
+    # 即使 worker 提前结束，尚未退出的宿主回调仍保有工作目录。
+    value, _, _ = host
+    entered, release, worker_returned = (threading.Event() for _ in range(3))
+    callback_threads = []
+
+    def dispatch(*args):
+        # 模拟真实导入事务正在读取 staging，禁止并发删除。
+        entered.set()
+        assert release.wait(5)
+        assert args[2].workspace.is_dir()
+        return {"imported_ids": [], "rejected": 0}
+
+    def start(plugin_id, root, declaration, generation, register_process=None):
+        class Handle:
+            def call(self, method, params, timeout=None):
+                # 故意让运输先返回而回调线程尚未结束。
+                thread = threading.Thread(
+                    target=value.worker_call,
+                    args=(
+                        plugin_id,
+                        "callback.call",
+                        {
+                            "task_id": params["task_id"],
+                            "service": "library.import@1",
+                            "method": "import_batch",
+                            "arguments": {"items": []},
+                        },
+                    ),
+                )
+                callback_threads.append(thread)
+                thread.start()
+                assert entered.wait(5)
+                worker_returned.set()
+                return {"imported_ids": [], "rejected": 0}
+
+        return Handle()
+
+    monkeypatch.setattr(value.services, "dispatch", dispatch)
+    monkeypatch.setattr(value.executor, "start", start)
+    task = value.start_task("future.unlisted", "submit", {})
+    try:
+        assert worker_returned.wait(5)
+        scope = value._tasks[task["task_id"]]
+        assert scope.active and scope.workspace.is_dir()
+        assert value.get_task(task["task_id"])["state"] == "running"
+    finally:
+        release.set()
+        value.coordinator.wait(task["task_id"], 5)
+        for thread in callback_threads:
+            thread.join(5)
+    assert value.get_task(task["task_id"])["state"] == "completed"
+    assert not scope.workspace.exists()
+
+
+def test_enable_intent_does_not_change_current_process(host):
+    # 开关只持久化意图，本次进程的可用性保持启动快照。
+    value, _, _ = host
+    state = value.set_enabled("future.unlisted", False)
+    assert state["can_use"] and state["pending_restart"]
+    assert not state["configured_enabled"] and state["effective_enabled"]
+    with pytest.raises(ValueError, match="boolean"):
+        value.set_enabled("future.unlisted", "false")
+
+
+def test_legacy_archive_and_plugin_owned_migration(tmp_path):
+    # 基础设置后续保存不会覆盖逐字节旧档，未知字段由插件映射消费。
+    original = b'{"old_source_path":"fixture-path", "unrecognized": [1, 2]}\n'
+    config_path = tmp_path / "config.json"
+    config_path.write_bytes(original)
+    config = Config(config_path, tmp_path / "data")
+    coordinator = OperationCoordinator()
+    value = ExtensionHost(config, coordinator, lambda: None, runtime=Runtime())
+    declaration = descriptor()
+    declaration["settings"]["schema"] = {
+        "type": "object",
+        "properties": {"path": {"type": "string", "default": ""}},
+        "additionalProperties": False,
+    }
+    declaration["migrations"] = [
+        {
+            "id": "old-path",
+            "from": "legacy-flat-config-v1",
+            "rules": [{"source": "old_source_path", "target": "path", "secret": False}],
+        }
+    ]
+    package = tmp_path / "migration.zip"
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("plugin.json", json.dumps(declaration))
+    value.install_zip(package)
+    assert value.migrate_settings("future.unlisted") == {"path": "fixture-path"}
+    assert value.migrate_settings("future.unlisted") == {"path": "fixture-path"}
+    config.set("hotkey", "ctrl+shift+y")
+    config.save()
+    restarted = ExtensionHost(config, coordinator, lambda: None)
+    assert restarted.settings.has_legacy()
+    archive = config.data_dir / "plugin-data/legacy/config.v1.json"
+    assert archive.read_bytes() == original
+    assert json.loads(archive.read_bytes())["unrecognized"] == [1, 2]

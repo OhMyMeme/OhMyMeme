@@ -74,6 +74,42 @@ class LaunchSpec:
     cwd: Path
     payloadroot: Path
     digest: str
+    launcher: bool = False
+
+
+# 可选原生启动器必须位于 runtime 内并匹配显式摘要。
+def _windows_launcher(root, document):
+    if "launcher" not in document:
+        if "launcher_sha256" in document:
+            raise IsolatedRuntimeError("launcher_invalid", "launcher path required")
+        if getattr(sys, "frozen", False):
+            raise IsolatedRuntimeError("frozen_launcher_required")
+        return None
+    value = document["launcher"]
+    path = _inside(root, value)
+    digest = document.get("launcher_sha256")
+    if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
+        raise IsolatedRuntimeError("launcher_invalid", "launcher SHA-256 required")
+    unresolved = root / value
+    if any(part.is_symlink() for part in (unresolved, *unresolved.parents)):
+        raise IsolatedRuntimeError("unsafe_path", value)
+    if path.suffix.lower() != ".exe" or not path.is_file():
+        raise IsolatedRuntimeError("launcher_missing")
+    try:
+        actual = hashlib.sha256(path.read_bytes()).hexdigest()
+    except OSError as error:
+        raise IsolatedRuntimeError("launcher_missing") from error
+    if actual != digest:
+        raise IsolatedRuntimeError("launcher_hash_mismatch")
+    return path
+
+
+# Job 登记完成后才放行启动器，避免先创建 sidecar 再分配 Job 的竞态。
+def _release_launcher(process):
+    if process.pid not in process_tree._JOB_HANDLES:
+        raise IsolatedRuntimeError("launcher_job_required")
+    process.stdin.write(b"OHMYMEME-LAUNCHER-1\n")
+    process.stdin.flush()
 
 
 class IsolatedRuntime:
@@ -83,11 +119,6 @@ class IsolatedRuntime:
 
     # 纯文件解析，不启动解释器或导入插件。
     def resolve_descriptor(self, descriptor, package_dir):
-        if os.name == "nt" and getattr(sys, "frozen", False):
-            raise IsolatedRuntimeError(
-                "frozen_launcher_required",
-                "isolated native launcher not materialized",
-            )
         if any(
             action.get("task", {}).get("concurrency") == "parallel"
             for action in descriptor.get("actions", [])
@@ -104,6 +135,7 @@ class IsolatedRuntime:
         }
         if not required.issubset(document) or document["schema_version"] != 1:
             raise IsolatedRuntimeError("runtime_invalid")
+        launcher = _windows_launcher(self.root, document) if os.name == "nt" else None
         if not isinstance(document["revision"], str) or not document["revision"]:
             raise IsolatedRuntimeError("runtime_invalid", "runtime revision required")
         if not re.fullmatch(r"3\.\d+", str(document["python_version"])):
@@ -215,7 +247,9 @@ class IsolatedRuntime:
             "--package-root",
             str(package),
         )
-        return LaunchSpec(argv, env, payload, payload, digest)
+        if launcher is not None:
+            argv = (str(launcher), "--", *argv)
+        return LaunchSpec(argv, env, payload, payload, digest, launcher is not None)
 
     # 将解析失败映射为管理页可消费的惰性状态。
     def status(self, descriptor, package_dir):
@@ -415,6 +449,8 @@ class Supervisor:
         channel = None
         handle = None
         try:
+            if spec.launcher:
+                _release_launcher(process)
             channel = self._channel_factory(
                 process.stdout,
                 process.stdin,

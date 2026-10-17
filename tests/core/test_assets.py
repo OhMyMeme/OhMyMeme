@@ -41,6 +41,26 @@ def test_source_locator_resolves_fixed_resources_without_creating_user_data(
     assert not user_data_dir.exists()
 
 
+def test_runtime_locator_selects_frozen_sidecar_without_executing_it(
+    tmp_path, monkeypatch
+):
+    # 仅模拟启动器资源根，不能当作真实冻结产物验收。
+    bundle = tmp_path / "bundle"
+    monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
+    locator = ResourceLocator.for_runtime(tmp_path / "data")
+    assert locator.worker_runtime_dir == bundle / "ohmymeme/worker-runtime"
+    assert locator.webui_dir == bundle / "ohmymeme/webui"
+
+
+def test_source_runtime_locator_keeps_checkout_sidecar_root(tmp_path):
+    # 源码不会回退当前解释器目录寻找插件环境。
+    locator = ResourceLocator.for_runtime(tmp_path / "data")
+    assert (
+        locator.worker_runtime_dir
+        == Path(__file__).resolve().parents[2] / "src/worker-runtime"
+    )
+
+
 def test_frozen_locator_resolves_simulated_package_resources_without_user_data_io(
     tmp_path,
 ):

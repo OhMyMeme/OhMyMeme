@@ -55,3 +55,5 @@ mise.*.local.lock
 
 # OMO 本地工作状态
 .omo/
+/src/worker-runtime/
+/plugins/*/payloads/

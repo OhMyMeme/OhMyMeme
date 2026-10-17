@@ -72,7 +72,7 @@ class Container:
             self._pull_metadata_committed,
         )
         self.pull_commit.recover()
-        self.resource_locator = ResourceLocator.for_source(self.config.data_dir)
+        self.resource_locator = ResourceLocator.for_runtime(self.config.data_dir)
         self.catalog = LibraryService(
             self.config,
             MemeDbLibraryPort(self.db),
@@ -124,9 +124,7 @@ class Container:
             self.config, self.operations, self.create_import_sink
         )
         self.extensions.legacy_change = self.plugin_runtime.plugin_change
-        runtime = IsolatedRuntime(
-            self.resource_locator.webui_dir.parent / "worker-runtime"
-        )
+        runtime = IsolatedRuntime(self.resource_locator.worker_runtime_dir)
 
         def extension_request(plugin_id, generation, method, params):
             # 通道身份和代次由监管器绑定，不由插件参数选择。

@@ -34,7 +34,7 @@ def bridge(request):
         Path("unused"),
         {"settings": {"schema": schema}},
     )
-    host.settings.read.return_value = {"custom": {"configured": True}}
+    host.migrate_settings.return_value = {"custom": {"configured": True}}
     host.settings.write.return_value = {"custom": {"configured": False}}
     host.list_plugins.return_value = [{"id": "example.alpha", "can_use": True}]
     host.invoke.return_value = {"custom": [None, True]}
@@ -89,7 +89,7 @@ def test_generic_methods_delegate_to_extension_host(bridge):
         "schema": schema,
         "values": {"custom": {"configured": True}},
     }
-    host.settings.read.assert_called_once_with("example.alpha", schema)
+    host.migrate_settings.assert_called_once_with("example.alpha")
     patch = {"custom": {"operation": "clear"}}
     assert facade.plugin_config_patch("example.alpha", patch) == {
         "ok": True,
@@ -158,7 +158,7 @@ def test_host_errors_do_not_expose_secret_values(bridge, error):
         ("plugin_task_start", "start_task", ("example.alpha", "run", {}), []),
         ("plugin_task_get", "get_task", ("task:example",), "private"),
         ("plugin_task_cancel", "cancel_task", ("task:example",), None),
-        ("plugin_config_get", "settings.read", ("example.alpha",), []),
+        ("plugin_config_get", "migrate_settings", ("example.alpha",), []),
         ("plugin_config_patch", "settings.write", ("example.alpha", {}), []),
     ],
 )

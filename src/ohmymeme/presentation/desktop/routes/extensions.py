@@ -73,6 +73,13 @@ def register_extension_routes(owner, app, bottle):
         payload = bottle.request.json or {}
         return {"ok": True, "plugin": host.activate(plugin_id, payload["revision"])}
 
+    @app.route("/api/extensions/<plugin_id>/enabled", method="POST")
+    @reply
+    def enabled(plugin_id):
+        # 启停修改为重启后的配置意图，不以按钮切换假报热生效。
+        payload = bottle.request.json or {}
+        return {"ok": True, "plugin": host.set_enabled(plugin_id, payload["enabled"])}
+
     @app.route("/api/extensions/<plugin_id>/invoke", method="POST")
     @reply
     def invoke(plugin_id):
@@ -112,7 +119,7 @@ def register_extension_routes(owner, app, bottle):
         return {
             "ok": True,
             "schema": descriptor["settings"]["schema"],
-            "values": host.settings.read(plugin_id, descriptor["settings"]["schema"]),
+            "values": host.migrate_settings(plugin_id),
         }
 
     @app.route("/api/extensions/<plugin_id>/settings", method="POST")

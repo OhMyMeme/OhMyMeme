@@ -14,6 +14,7 @@ Usage:
     python scripts/build.py --build-only     # build only, skip installer
     python scripts/build.py --package deb    # Linux package type: all|appimage|deb|rpm
     python scripts/build.py --lang en        # force English output
+    python scripts/build.py --worker-runtime <locked-runtime-dir>  # explicit sidecar tree
 """
 
 import os
@@ -262,7 +263,15 @@ def clean():
         spec_file.unlink()
 
 
-def build_pyinstaller(target=None):
+def build_pyinstaller(target=None, worker_runtime=None):
+    # 显式工件必须在清理输出、前端构建或调用冻结工具之前静态校验。
+    runtime = None
+    if worker_runtime is not None:
+        from ohmymeme_plugin_sdk.runtime_bundle import validate_runtime_bundle
+
+        runtime = validate_runtime_bundle(worker_runtime, target or platform.system())
+        if any(runtime.is_relative_to(path.resolve()) for path in _compiler_cleanup_paths()):
+            raise ValueError("worker runtime overlaps build cleanup paths")
     _assert_external_helper_not_packaged()
     check_pyinstaller()
     ensure_vue_frontend()
@@ -297,12 +306,12 @@ def build_pyinstaller(target=None):
             "--hidden-import", "ohmymeme.app.bootstrap",
             "--collect-data", "ohmymeme_plugin_sdk",
             "--hidden-import", "ohmymeme.core.plugins.import_runtime",
-            "--collect-all", "boto3",
-            "--collect-all", "botocore",
-            "--collect-all", "curl_cffi",
             "--collect-submodules", "watchdog",
             str(PROJECT_ROOT / "scripts" / "launcher.py"),
         ]
+
+        if runtime is not None:
+            cmd += ["--add-data", str(runtime) + sep + "ohmymeme/worker-runtime"]
 
         exclude = [
             "numpy", "PyQt5", "PyQt5.QtCore", "PyQt5.QtGui",
@@ -620,6 +629,8 @@ if __name__ == "__main__":
                         help="Only build installer (assumes PyInstaller already ran)")
     parser.add_argument("--build-only", action="store_true",
                         help="Only run PyInstaller, skip installer")
+    parser.add_argument("--worker-runtime", default=None,
+                        help="Explicit locked runtime directory; omitted = base library only")
     parser.add_argument("--package", choices=["all", "appimage", "deb", "rpm"], default="all",
                         help="Linux package type to build (default: all)")
     parser.add_argument("--arch", choices=["arm64", "x86_64", "aarch64"], default=None,
@@ -633,6 +644,8 @@ if __name__ == "__main__":
                               help="Build for macOS (.app + .dmg)")
     parser.set_defaults(target_windows=False, target_linux=False, target_macos=False)
     args = parser.parse_args()
+    if args.installer_only and args.worker_runtime is not None:
+        parser.error("--worker-runtime requires a host build, not --installer-only")
 
     # --- language detection ---
     if args.lang:
@@ -683,7 +696,7 @@ if __name__ == "__main__":
                 print(L("installer_only_unsupported", target))
                 sys.exit(1)
         else:
-            version = build_pyinstaller(target=target)
+            version = build_pyinstaller(target=target, worker_runtime=args.worker_runtime)
             if args.build_only:
                 pass
             elif target == "Windows":

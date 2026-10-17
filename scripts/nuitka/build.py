@@ -11,6 +11,7 @@ Windows 额外依赖: InnoSetup 6/7 (ISCC.exe) — 制作安装包
     python scripts/build.py --nuitka-only          # 仅 Nuitka 构建，跳过安装包
     python scripts/build.py --installer-only       # 仅制作安装包(Nuitka 已构建)
     python scripts/build.py --onefile              # 单文件模式
+    python scripts/nuitka/build.py --worker-runtime <locked-runtime-dir>  # 仅 standalone
 """
 
 import os
@@ -171,7 +172,21 @@ def clean():
         shutil.rmtree(dist_src, ignore_errors=True)
 
 
-def build_nuitka(onefile=False, use_clang=False, target=None):
+def build_nuitka(onefile=False, use_clang=False, target=None, worker_runtime=None):
+    # https://nuitka.net/user-documentation/user-manual.html#data-files
+    # .py/.dll/.exe 不是 Nuitka data；只支持 standalone 后完整复制独立运行时。
+    runtime = None
+    resolved_target = target or platform.system()
+    if worker_runtime is not None:
+        if onefile or resolved_target == "Darwin":
+            raise ValueError(
+                "worker runtime unsupported with Nuitka onefile/macOS app; use PyInstaller"
+            )
+        from ohmymeme_plugin_sdk.runtime_bundle import validate_runtime_bundle
+
+        runtime = validate_runtime_bundle(worker_runtime, resolved_target)
+        if any(runtime.is_relative_to(path.resolve()) for path in _compiler_cleanup_paths()):
+            raise ValueError("worker runtime overlaps build cleanup paths")
     _assert_external_helper_not_packaged()
     check_nuitka()
     clean()
@@ -236,7 +251,6 @@ def build_nuitka(onefile=False, use_clang=False, target=None):
             "--nofollow-import-to=PyQt6",
             "--nofollow-import-to=PySide2",
             "--nofollow-import-to=PySide6",
-            "--nofollow-import-to=boto3.docs",
         ]
         nofollow_opts.extend(
             "--nofollow-import-to=" + module
@@ -247,17 +261,10 @@ def build_nuitka(onefile=False, use_clang=False, target=None):
             "--include-package=ohmymeme_plugin_sdk",
             "--include-package-data=ohmymeme_plugin_sdk",
             "--include-module=ohmymeme.core.plugins.import_runtime",
-            "--include-package=boto3",
-            "--include-package=botocore",
-            "--include-package-data=boto3",
-            "--include-package-data=botocore",
-            "--include-distribution-metadata=boto3",
-            "--include-distribution-metadata=botocore",
             "--include-package=PIL",
             "--include-package=pystray",
             "--include-package=pyperclip",
             "--include-package=cryptography",
-            "--include-package=curl_cffi",
             "--include-package=keyboard",
             "--include-package=bottle",
             "--include-package=watchdog",
@@ -306,6 +313,14 @@ def build_nuitka(onefile=False, use_clang=False, target=None):
         else:
             # 查找实际生成的 .dist 目录
             dist_dirs = sorted(BUILD_DIR.glob("*.dist"))
+            if runtime is not None:
+                from ohmymeme_plugin_sdk.runtime_bundle import copy_runtime_bundle
+
+                if len(dist_dirs) != 1:
+                    raise ValueError("worker runtime requires exactly one Nuitka .dist output")
+                copy_runtime_bundle(
+                    runtime, dist_dirs[0] / "ohmymeme" / "worker-runtime", resolved_target
+                )
             if dist_dirs:
                 print("打包完成: %s" % dist_dirs[-1])
 
@@ -389,6 +404,8 @@ if __name__ == "__main__":
                         help="仅制作安装包（假设 Nuitka 已构建）")
     parser.add_argument("--clang", action="store_true", dest="use_clang",
                         help="使用 Clang 编译器")
+    parser.add_argument("--worker-runtime", default=None,
+                        help="显式锁定 runtime 目录；仅 standalone，省略则不附带插件运行时")
     target_group = parser.add_mutually_exclusive_group()
     target_group.add_argument("--windows", action="store_true", dest="target_windows",
                               help="构建 Windows 目标")
@@ -396,6 +413,8 @@ if __name__ == "__main__":
                               help="构建 Linux 目标")
     parser.set_defaults(onefile=False, use_clang=False, target_windows=False, target_linux=False)
     args = parser.parse_args()
+    if args.installer_only and args.worker_runtime is not None:
+        parser.error("--worker-runtime requires a host build, not --installer-only")
 
     if args.target_windows:
         target = "Windows"
@@ -410,7 +429,8 @@ if __name__ == "__main__":
             sys.exit(1)
         build_installer(get_version())
     else:
-        version = build_nuitka(onefile=args.onefile, use_clang=args.use_clang, target=target)
+        version = build_nuitka(onefile=args.onefile, use_clang=args.use_clang,
+                               target=target, worker_runtime=args.worker_runtime)
         make_installer = not args.nuitka_only and (target is None or target == "Windows")
         if make_installer:
             build_installer(version)

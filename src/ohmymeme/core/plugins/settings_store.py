@@ -204,22 +204,40 @@ class PluginSettingsStore:
             return self._transform(validated, schema, "mask")
 
     # 原始字节和未知字段均完整保留，重复捕获只能是同一份内容。
+    def capture_initial_legacy(self, source_path):
+        # 首次启用迁移时备份原文件，后续基础设置保存不能覆盖旧档。
+        with _config_lock(self._legacy):
+            if self._legacy.exists():
+                return self._legacy
+            if not Path(source_path).is_file():
+                return None
+            return self._capture_legacy(source_path, [])
+
+    # 查询旧档存在性不读取或执行插件的迁移规则。
+    def has_legacy(self):
+        return self._legacy.is_file()
+
+    # 原始字节和未知字段均完整保留，重复捕获只能是同一份内容。
     def capture_legacy(self, source_path, base_keys):
+        with _config_lock(self._legacy):
+            return self._capture_legacy(source_path, base_keys)
+
+    # 调用方持同一旧档锁，避免重复捕获和首次捕获嵌套加锁。
+    def _capture_legacy(self, source_path, base_keys):
         base_keys = list(base_keys)
         if any(not isinstance(key, str) for key in base_keys):
             raise ValueError("Invalid legacy base keys")
         raw = Path(source_path).read_bytes()
         metadata = {"base_keys": sorted(set(base_keys))}
-        with _config_lock(self._legacy):
-            if self._legacy.exists() and self._legacy.read_bytes() != raw:
-                raise ValueError("Legacy archive already contains different bytes")
-            if self._legacy_meta.exists():
-                if json.loads(self._legacy_meta.read_bytes()) != metadata:
-                    raise ValueError("Legacy archive base keys conflict")
-            else:
-                _atomic_write(self._legacy_meta, _json_bytes(metadata))
-            if not self._legacy.exists():
-                _atomic_write(self._legacy, raw)
+        if self._legacy.exists() and self._legacy.read_bytes() != raw:
+            raise ValueError("Legacy archive already contains different bytes")
+        if self._legacy_meta.exists():
+            if json.loads(self._legacy_meta.read_bytes()) != metadata:
+                raise ValueError("Legacy archive base keys conflict")
+        else:
+            _atomic_write(self._legacy_meta, _json_bytes(metadata))
+        if not self._legacy.exists():
+            _atomic_write(self._legacy, raw)
         return self._legacy
 
     # 将插件提供的点分路径解析为 schema 内声明的对象属性。

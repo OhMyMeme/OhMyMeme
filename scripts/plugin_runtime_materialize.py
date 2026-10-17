@@ -4,6 +4,8 @@ import json
 import shutil
 from pathlib import Path
 
+# 本文件仅保留本机库存原型；锁定 wheel/artifact 构建入口见 plugin_payload_build.py。
+# 原型不会变为发布来源，release_verified 始终为 false。
 
 # 写入本次原型的结构化清单，不修改任何源码输入。
 def _write(path, value):
@@ -154,7 +156,11 @@ def materialize_payload(source_root, inventory_path, destination, module_roots=(
 
 # 命令只物化明确的本地输入，不联网、不 pip、不启动 runtime。
 def main(argv=None):
-    parser = argparse.ArgumentParser()
+    parser = argparse.ArgumentParser(
+        description="Local prototype only (release_verified=false)",
+        epilog=("Locked offline builds: mise exec -- python "
+                "scripts/plugin_payload_build.py --help"),
+    )
     commands = parser.add_subparsers(dest="command", required=True)
     runtime = commands.add_parser("runtime")
     runtime.add_argument("--python-root", required=True)

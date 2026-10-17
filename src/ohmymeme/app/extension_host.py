@@ -23,6 +23,9 @@ class ExtensionHost:
         self.coordinator = coordinator
         self.packages = PackageStore(config.data_dir)
         self.settings = PluginSettingsStore(config.data_dir)
+        source = getattr(config, "_path", None)
+        if source is not None:
+            self.settings.capture_initial_legacy(source)
         self.services = HostServices(sink_factory, self.settings)
         self.executor = executor
         self.runtime = runtime
@@ -147,6 +150,7 @@ class ExtensionHost:
             ):
                 raise ValueError("plugin_busy")
             arguments = validate_value(copy.deepcopy(arguments), action["input_schema"])
+            self.migrate_settings(plugin_id)
             values = self.settings.read(
                 plugin_id, descriptor["settings"]["schema"], include_secrets=True
             )
@@ -165,6 +169,7 @@ class ExtensionHost:
                 operation=None,
                 handle=None,
                 active=True,
+                accepting_callbacks=True,
                 arguments=arguments,
                 settings=values,
                 result=None,
@@ -268,6 +273,8 @@ class ExtensionHost:
             raise
         finally:
             try:
+                with self._changed:
+                    scope.accepting_callbacks = False
                 for lease in leases:
                     lease.release()
             except Exception:
@@ -276,6 +283,8 @@ class ExtensionHost:
                 raise
             finally:
                 with self._changed:
+                    while scope.callbacks:
+                        self._changed.wait()
                     scope.active = False
                     scope.handle = None
                     scope.arguments = None
@@ -292,6 +301,7 @@ class ExtensionHost:
                 scope is None
                 or scope.plugin_id != plugin_id
                 or not scope.active
+                or not scope.accepting_callbacks
                 or scope.operation is None
                 or (generation is not None and str(generation) != str(scope.generation))
                 or scope.generation != self._generations.get(plugin_id, 0)
@@ -346,17 +356,20 @@ class ExtensionHost:
                 "generation": scope.generation,
                 "state": str(snapshot.state),
                 "cancel_requested": snapshot.cancel_requested,
+                "cancellable": scope.action.get("task", {}).get("cancellable", True),
                 "progress": copy.deepcopy(scope.progress),
                 "result": copy.deepcopy(scope.result),
                 "error": scope.error,
             }
 
     # 取消只请求停止，实际完成仍以协调器排空结果为准。
-    def cancel_task(self, task_id):
+    def cancel_task(self, task_id, force=False):
         with self._lock:
             scope = self._tasks[task_id]
             if not scope.active:
                 return self.get_task(task_id)
+            if not force and scope.action.get("task", {}).get("cancellable") is False:
+                raise ValueError("task_not_cancellable")
             self.coordinator.cancel(task_id)
             handle = scope.handle
         if handle is not None:
@@ -381,7 +394,7 @@ class ExtensionHost:
         changed = False
         try:
             for key in keys:
-                self.cancel_task(key)
+                self.cancel_task(key, force=True)
                 self.coordinator.wait(key, 10)
             deadline = time.monotonic() + 10
             with self._changed:
@@ -424,6 +437,38 @@ class ExtensionHost:
         with self.packages.prepare_zip(path) as prepared:
             with self.change(prepared.plugin_id, "install"):
                 return self.packages.commit(prepared)
+
+    # 迁移只使用已安装且有效启用插件的声明，不猜测旧字段的含义。
+    def migrate_settings(self, plugin_id):
+        with self._lock:
+            if self._closed or plugin_id in self._changing:
+                raise ValueError("plugin_changing")
+            _, _, descriptor = self.descriptor(plugin_id)
+            rules = [
+                rule
+                for migration in descriptor.get("migrations", [])
+                for rule in migration["rules"]
+            ]
+            if rules and plugin_id not in self._disabled and self.settings.has_legacy():
+                return self.settings.migrate(
+                    plugin_id, descriptor["settings"]["schema"], rules
+                )
+            return self.settings.read(plugin_id, descriptor["settings"]["schema"])
+
+    # 启停意图与本进程有效值分开，保存不启动或关闭业务 worker。
+    def set_enabled(self, plugin_id, enabled):
+        if type(enabled) is not bool:
+            raise ValueError("enabled_must_be_boolean")
+        with self._lock:
+            self.descriptor(plugin_id)
+            disabled = set(self.config.get("disabled_plugins", []) or [])
+            if enabled:
+                disabled.discard(plugin_id)
+            else:
+                disabled.add(plugin_id)
+            self.config.set("disabled_plugins", sorted(disabled))
+            self.config.save()
+            return self.status(plugin_id)
 
     # 卸载保留插件数据及已导入图库。
     def uninstall(self, plugin_id):

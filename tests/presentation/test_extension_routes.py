@@ -101,3 +101,12 @@ def test_assets_are_confined_to_declared_view_tree(routes):
     callback = callbacks[("GET", "/api/extensions/<plugin_id>/ui/<asset:path>")]
     assert callback("new.external", "ui/index.html") is bottle.static_file.return_value
     assert callback("new.external", "module.py")["ok"] is False
+
+
+def test_enable_route_only_updates_configured_intent(routes):
+    # 运行时启停不是 HTTP 控制器自行解释的业务。
+    callbacks, host, bottle, _ = routes
+    bottle.request.json = {"enabled": False}
+    result = callbacks[("POST", "/api/extensions/<plugin_id>/enabled")]("new.external")
+    assert result["ok"]
+    host.set_enabled.assert_called_once_with("new.external", False)

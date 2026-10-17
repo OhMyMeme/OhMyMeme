@@ -3,7 +3,7 @@
 ## Steps
 - [x] R0：全文件归属与接口冻结
 - [x] R1：SDK v2、配置、动作与任务公共边界
-- [ ] R2：独立 worker、依赖 payload 与隔离原型
+- [x] R2：独立 worker、依赖 payload 与隔离原型
 - [ ] R3：Telegram 完整纵向迁移
 - [ ] R4：其他来源及手机版 QQ 迁移
 - [ ] R5：四同步后端专属内容迁移
@@ -93,8 +93,12 @@ R0：完成基线/归属清单与上述通用接口静态复核，读取 PyPA/CP
 
 直接相关 SDK/任务/配置/安装存储/宿主/图库回调/运行时单元组合 301 项通过；窗口装配、路由和 Bridge 相关组合 100 项通过。前端通用扩展 Vitest 14 项、类型检查通过。此处数字为不同选择集，不声称互不重叠或完整门禁。未知合成插件已通过真实 sink 写入隔离 SQLite、图片缓存与 manifest；旧 SDK1 路径只用于尚未迁移的调用方，R7 必删。
 
-### R2：本机隔离原型已执行，交付链尚待收口
+### R2：独立执行器、离线交付代码与本机隔离原型
 
 批准的临时目录 `C:/Users/abbey/AppData/Local/Temp/opencode/sdk2-r2-9436` 保存三份原生探针报告及 library-report.json。显式复制本机 mise CPython 3.12.14 的独立解释器/stdlib（不含 site-packages），为每个探针分别选择本地依赖库存；worker 使用 -I -S，不读取 .pth、官方 editable、宿主源码或邻包。Telegram IGE/CTR 固定向量和 PNG/WebP 编解码通过；S3、R2 各自 boto3/botocore 模型及 Stubber 本地路径通过，未访问云服务。模块实际来源均为本探针 payload。未知合成来源还经真实进程和公共 callback 完成隔离 Container 的 SQLite/缓存/manifest 提交。
 
-以上是本机原型，不是发布 wheel 来源/锁定依赖闭包、冻结包、真实安装或 Telegram 全生产路径验证。当前执行器明确拒绝 parallel；Windows 冻结宿主缺独立 native launcher 时 fail-closed。跨平台 runtime 制品、完整交付物化/许可链及异常进程树真实验证未完成，因此 R2 保持未勾选；不能用原型通过替代所有完成条件。
+生命周期原型另验证协作取消收到 task_cancelled，以及不协作 worker 连同真实后代在 Job Object 中整树结束，租约排空后才回收工作目录；结果在 lifecycle-report.json。宿主单元补齐“worker 已返回但导入回调未退出”的 staging 保留、启动前取消、旧配置归档及迁移。首次归档的非重入锁问题已经相关用例发现并修复。
+
+`scripts/plugin_payload_build.py` 从显式离线锁和 wheelhouse 校验平台标签、版本/markers/extras 依赖闭包、摘要及许可材料；构建期调用受控离线 pip 完整 spread，不在用户运行期安装。通用 runtime 从锁定归档物化，受限内部文件链接物化为副本、保留原相对路径，拒绝目录链接等未支持输入。Windows native launcher 源码清除继承 DLL 路径，取得 Job 监管确认后才创建 sidecar；没有合格 launcher 的冻结宿主明确不可用。两个宿主构建入口可显式接收 --worker-runtime，经纯静态库存校验后原布局附带；Nuitka onefile/macOS app 携 runtime 尚不支持并明确拒绝。
+
+离线 builder 与 bundle 装配 mock 组合 122 项通过，launcher mock 17 项通过。R2 勾选仅代表该阶段的实现与已授权本机隔离原型完成，不代表发布批准：本轮未取得或运行发布 runtime/wheel 资产、未编译 launcher、未执行真实冻结/安装/浏览器/其他平台验收；这些仍属于 R8 待授权项。当前执行器只支持 single，parallel 明确拒绝，材料与报告的 release_verified 均为 false。

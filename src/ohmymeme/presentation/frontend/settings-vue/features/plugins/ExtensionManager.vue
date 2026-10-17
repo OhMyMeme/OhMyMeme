@@ -48,6 +48,16 @@ async function uninstall(plugin: ExtensionPlugin) {
   } catch (e) { failure(e) } finally { busy.value = false; notifyExtensionsChanged() }
 }
 
+// 保存重启生效的启停意图，不把配置保存误报为运行时热切换。
+async function toggleEnabled(plugin: ExtensionPlugin) {
+  busy.value = true
+  state.revoke()
+  try {
+    await extensionRequest(extensionPath(plugin.id) + '/enabled', { enabled: plugin.configured_enabled === false })
+    message.value = '启停设置已保存，重启后生效'
+  } catch (e) { failure(e) } finally { busy.value = false; notifyExtensionsChanged() }
+}
+
 // JSON 编辑器显示真实 schema；秘密只显示配置状态并默认 keep。
 async function edit(plugin: ExtensionPlugin) {
   const generation = ++editorGeneration
@@ -99,6 +109,7 @@ async function save() {
       <p role="status">{{ extensionStatus(plugin) }}</p>
       <pre v-if="plugin.runtime_health">{{ JSON.stringify(plugin.runtime_health) }}</pre>
       <NButton size="small" :disabled="busy || loading || !!error || plugin.schema_version !== 2" @click="edit(plugin)">查看 / 编辑配置</NButton>
+      <NButton size="small" :disabled="busy || loading || !!error || plugin.schema_version !== 2" @click="toggleEnabled(plugin)">{{ plugin.configured_enabled === false ? '启用' : '禁用' }}（重启生效）</NButton>
       <NButton size="small" :disabled="busy || loading || !!error" @click="uninstall(plugin)">卸载</NButton>
     </article>
     <div v-if="selected">

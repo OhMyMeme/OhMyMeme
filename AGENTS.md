@@ -38,6 +38,7 @@ JsApi / SettingsApi → SQLite (WAL) + 本地缓存 + 远端同步
 ## 核心原则
 
 - SDK2 公共契约归 `packages/plugin-sdk`，`app/extension_host.py`、`extension_services.py` 与 `core/plugins/{package_store,settings_store,isolated_runtime}.py` 只实现通用扩展边界；不得新增具体来源分支。独立运行时/payload 缺失必须 fail-closed，不能借宿主 Python/依赖；本机原型不是发布制品证据。
+- SDK2 离线构建输入由 `scripts/plugin_payload_build.py` 校验/物化，`runtime_bundle.py` 负责宿主打包前的通用库存检查；`--worker-runtime` 不代表发布批准。Nuitka 携 runtime 的 onefile/macOS app 未支持，必须明确拒绝而非漏装原生文件。
 - **不得重构该项目** — 仅做最小必要修改，不改变现有架构、设计模式、代码组织
 - **尽量不创建新文件** — 优先修改现有文件
 - **增改同步** — 增加新功能或创建新文件后，同步修改 `README.md` 和 `AGENTS.md` 中对应描述

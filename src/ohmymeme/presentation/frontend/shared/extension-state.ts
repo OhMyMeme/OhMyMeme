@@ -8,6 +8,7 @@ export interface ExtensionContribution {
 export interface ExtensionPlugin {
   id: string; label?: string; version?: string; schema_version: number
   can_use: boolean; reason?: string; runtime_health?: unknown
+  configured_enabled?: boolean; effective_enabled?: boolean; pending_restart?: boolean
   descriptor?: { settings?: { schema: Record<string, unknown> }; actions: ExtensionAction[]; contributes: ExtensionContribution[] }
 }
 export const extensionChangeEvent = 'ohmymeme:extensions-changed'
@@ -101,6 +102,7 @@ export function notifyExtensionsChanged() { window.dispatchEvent(new Event(exten
 // 管理页保留 SDK1 和 runtime 缺失的可诊断状态。
 export function extensionStatus(plugin: ExtensionPlugin): string {
   if (plugin.schema_version !== 2) return 'upgrade_required：需要升级为 SDK 2'
+  if (plugin.pending_restart) return (plugin.configured_enabled ? '启用' : '禁用') + '设置已保存，重启后生效'
   if (plugin.reason === 'runtime_missing' || plugin.runtime_health === 'runtime_missing') return 'runtime_missing：运行时未安装'
   return plugin.can_use ? '可用' : String(plugin.reason || '不可用')
 }

@@ -116,6 +116,10 @@ class ResourceLocator:
         return self._static_root / "resources"
 
     @property
+    def worker_runtime_dir(self):
+        return self._static_root / "worker-runtime"
+
+    @property
     def adb_help_path(self):
         return self._static_root / "adb-help.txt"
 
@@ -138,6 +142,20 @@ class ResourceLocator:
         if self.frozen_layout:
             return self.package_root / "config"
         return self.package_root.parent.parent / "config"
+
+    @classmethod
+    def for_runtime(cls, user_data_dir):
+        # PyInstaller 与 Nuitka 的运行资源使用冻结布局，源码保留原布局。
+        import sys
+
+        bundle = getattr(sys, "_MEIPASS", None)
+        if bundle is not None:
+            return cls.for_frozen(bundle, user_data_dir)
+        if "__compiled__" in globals():
+            return cls.for_frozen(Path(__file__).resolve().parents[2], user_data_dir)
+        if getattr(sys, "frozen", False):
+            return cls.for_frozen(Path(sys.executable).parent, user_data_dir)
+        return cls.for_source(user_data_dir)
 
     @classmethod
     def for_source(cls, user_data_dir):

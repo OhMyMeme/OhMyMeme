@@ -1,0 +1,328 @@
+import hashlib
+import importlib.util
+import json
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from ohmymeme_plugin_sdk.runtime_bundle import (
+    copy_runtime_bundle,
+    validate_runtime_bundle,
+)
+
+
+# 使用精确 UTF-8 字节，供原样复制断言。
+def write_json(path, document):
+    path.write_text(json.dumps(document, indent=2) + "\n", encoding="utf-8")
+
+
+# 假工件只有占位字节，绝不是已编译或可执行的 runtime。
+def runtime_fixture(tmp_path, target="Windows"):
+    root = tmp_path / "runtime input"
+    files = {
+        "python/python.exe": b"mock CPython",
+        "python/python312.dll": b"native DLL must survive",
+        "python/python312.zip": b"mock stdlib archive",
+        "python/DLLs/_ssl.pyd": b"native extension must survive",
+        "python/Lib/encodings/__init__.py": b"# mock stdlib\n",
+        "executor/ohmymeme_plugin_sdk/plugin.schema.json": b'{"type":"object"}\n',
+        "executor/ohmymeme_plugin_sdk/resources/nested.json": b'{"untouched":true}\n',
+        "launcher/worker-launcher.exe": b"mock launcher, not compiled",
+    }
+    for name in (
+        "__init__",
+        "bootstrap",
+        "context",
+        "contracts",
+        "descriptor",
+        "registry",
+        "rpc",
+        "validation",
+        "worker",
+    ):
+        files[f"executor/ohmymeme_plugin_sdk/{name}.py"] = b"# mock SDK source\n"
+    for name, data in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    platform = {
+        "Windows": "win_amd64",
+        "Linux": "linux_x86_64",
+        "Darwin": "macosx_x86_64",
+    }[target]
+    tag = "cp312-cp312-" + platform
+    source = {"url": "https://example.invalid/locked-runtime", "sha256": "a" * 64}
+    lock = {
+        "schema_version": 1,
+        "python_version": "3.12.14",
+        "target_tag": tag,
+        "executable": "python.exe",
+        "stdlib_paths": ["python312.zip", "DLLs", "Lib"],
+        "artifact": {"source": source},
+        "launcher": {
+            "sha256": hashlib.sha256(files["launcher/worker-launcher.exe"]).hexdigest()
+        },
+    }
+    write_json(root / "runtime.lock", lock)
+    document = {
+        "schema_version": 1,
+        "python_version": "3.12",
+        "target_tag": tag,
+        "executable": "python/python.exe",
+        "sdk_root": "executor",
+        "stdlib_paths": ["python/python312.zip", "python/DLLs", "python/Lib"],
+        "revision": hashlib.sha256((root / "runtime.lock").read_bytes()).hexdigest(),
+        "launcher": "launcher/worker-launcher.exe",
+        "launcher_sha256": lock["launcher"]["sha256"],
+        "provenance": {
+            "kind": "locked-runtime-artifact",
+            "release_verified": False,
+            "runtime_execution": "untested",
+            "source": source,
+        },
+    }
+    write_json(root / "runtime.json", document)
+    seal(root)
+    return root
+
+
+# 封存 fixture 的实际库存，不使用生产 builder 以免引入 packaging 依赖。
+def seal(root):
+    provenance = json.loads((root / "runtime.json").read_text("utf-8"))["provenance"]
+    files = {
+        path.relative_to(root).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in root.rglob("*")
+        if path.is_file() and path.name != "inventory.json"
+    }
+    write_json(
+        root / "inventory.json",
+        {"schema_version": 1, "provenance": provenance, "files": files},
+    )
+
+
+# 比较全部文件，包括原生库、SDK 源码、schema 和嵌套资源。
+def tree_bytes(root):
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in root.rglob("*")
+        if path.is_file()
+    }
+
+
+@pytest.mark.parametrize("target", ["Windows", "Linux", "Darwin"])
+# 仅验证声明的 OS 标签，不执行跨平台 CPython 或解析平台 ABI。
+def test_copy_preserves_complete_inventory_and_sdk(tmp_path, target):
+    root = runtime_fixture(tmp_path, target)
+    before = tree_bytes(root)
+    destination = tmp_path / "bundle" / "ohmymeme" / "worker-runtime"
+    assert validate_runtime_bundle(root, target) == root.resolve()
+    copy_runtime_bundle(root, destination, target)
+    assert tree_bytes(destination) == before
+    document = json.loads((destination / "runtime.json").read_text("utf-8"))
+    assert document["provenance"]["release_verified"] is False
+
+
+@pytest.mark.parametrize(
+    "failure", ["extra", "missing", "hash", "bad-hash", "lock", "duplicate"]
+)
+# 库存不多不少、逐文件 SHA-256、runtime.lock 与重复键都不得跳过。
+def test_inventory_rejects_changed_inputs(tmp_path, failure):
+    root = runtime_fixture(tmp_path)
+    if failure == "extra":
+        (root / "unlisted.dll").write_bytes(b"extra")
+    elif failure == "missing":
+        (root / "python/python312.dll").unlink()
+    elif failure == "hash":
+        (root / "python/python312.dll").write_bytes(b"changed")
+    elif failure == "lock":
+        (root / "runtime.lock").unlink()
+        seal(root)
+    else:
+        path = root / "inventory.json"
+        if failure == "duplicate":
+            path.write_text('{"schema_version":1,"schema_version":1}', encoding="utf-8")
+        else:
+            value = json.loads(path.read_text("utf-8"))
+            value["files"]["python/python312.dll"] = "bad hash"
+            write_json(path, value)
+    with pytest.raises((ValueError, OSError)):
+        validate_runtime_bundle(root, "Windows")
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "provenance",
+        "release",
+        "target",
+        "revision",
+        "python",
+        "executable",
+        "stdlib",
+        "sdk",
+        "launcher",
+        "launcher-hash",
+        "launcher-object",
+        "escape",
+    ],
+)
+# 即使攻击者重新封存库存，关键结构与锁的身份仍须一致。
+def test_descriptor_rejections(tmp_path, failure):
+    root = runtime_fixture(tmp_path)
+    document = json.loads((root / "runtime.json").read_text("utf-8"))
+    if failure == "provenance":
+        document["provenance"]["kind"] = "development-venv"
+    elif failure == "release":
+        document["provenance"]["release_verified"] = True
+    elif failure == "target":
+        document["target_tag"] = "cp312-cp312-linux_x86_64"
+    elif failure == "revision":
+        document["revision"] = "0" * 64
+    elif failure == "python":
+        document["python_version"] = "3.13"
+    elif failure == "executable":
+        (root / "python/python.exe").unlink()
+    elif failure == "stdlib":
+        shutil.rmtree(root / "python/Lib")
+    elif failure == "sdk":
+        (root / "executor/ohmymeme_plugin_sdk/worker.py").unlink()
+    elif failure == "launcher":
+        (root / "launcher/worker-launcher.exe").unlink()
+    elif failure == "launcher-hash":
+        document["launcher_sha256"] = "0" * 64
+    elif failure == "launcher-object":
+        document["launcher"] = {
+            "path": document["launcher"],
+            "sha256": document["launcher_sha256"],
+        }
+    else:
+        document["sdk_root"] = "../host"
+    write_json(root / "runtime.json", document)
+    seal(root)
+    with pytest.raises((ValueError, OSError)):
+        validate_runtime_bundle(root, "Windows")
+
+
+# 副本目的地必须是新目录，绝不覆盖现存目录或修改来源。
+def test_copy_refuses_existing_destination(tmp_path):
+    root = runtime_fixture(tmp_path)
+    before = tree_bytes(root)
+    with pytest.raises(ValueError, match="destination must be new"):
+        copy_runtime_bundle(root, root, "Windows")
+    assert tree_bytes(root) == before
+
+
+@pytest.fixture(params=["pyinstaller", "nuitka"])
+# 导入构建脚本但替换所有外部工具、清理及版本读写。
+def build_script(request, tmp_path, monkeypatch):
+    project = Path(__file__).resolve().parents[2]
+    path = project / (
+        "scripts/build.py"
+        if request.param == "pyinstaller"
+        else "scripts/nuitka/build.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "mock_bundle_build_" + request.param, path
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(module, "BUILD_DIR", tmp_path / "dist")
+    monkeypatch.setattr(module, "get_version", Mock(return_value="0.0.0"))
+    monkeypatch.setattr(module, "clean", Mock())
+    monkeypatch.setattr(module, "_assert_external_helper_not_packaged", Mock())
+    if request.param == "pyinstaller":
+        monkeypatch.setattr(module, "check_pyinstaller", Mock())
+        monkeypatch.setattr(module, "ensure_vue_frontend", Mock())
+    else:
+        monkeypatch.setattr(module, "check_nuitka", Mock())
+
+    # 假编译器只创建输出目录，不执行构建、launcher 或网络。
+    def run(_command, **_kwargs):
+        if request.param == "nuitka":
+            (module.BUILD_DIR / "__main__.dist").mkdir(parents=True, exist_ok=True)
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(module, "_run_bounded", Mock(side_effect=run))
+    return request.param, module
+
+
+# 统一调用两种构建入口，保留既有默认参数行为。
+def call_build(kind, module, **kwargs):
+    function = (
+        module.build_pyinstaller if kind == "pyinstaller" else module.build_nuitka
+    )
+    return function(target="Windows", **kwargs)
+
+
+# 默认构建不猜测 venv，不附带插件运行环境，仍能走既有入口。
+def test_existing_build_without_runtime(build_script):
+    kind, module = build_script
+    assert call_build(kind, module) == "0.0.0"
+    command = module._run_bounded.call_args.args[0]
+    assert not any("worker-runtime" in arg for arg in command)
+    assert not (module.BUILD_DIR / "__main__.dist/ohmymeme/worker-runtime").exists()
+
+
+# PyInstaller 使用整个原布局 data 输入，Nuitka 编译后完整复制而不使用 include-data。
+def test_build_includes_native_files_without_collect(build_script, tmp_path):
+    kind, module = build_script
+    root = runtime_fixture(tmp_path)
+    before = tree_bytes(root)
+    assert call_build(kind, module, worker_runtime=root) == "0.0.0"
+    command = module._run_bounded.call_args.args[0]
+    if kind == "pyinstaller":
+        sep = ";" if module.IS_WINDOWS else ":"
+        assert str(root) + sep + "ohmymeme/worker-runtime" in command
+        assert (
+            command[command.index(str(root) + sep + "ohmymeme/worker-runtime") - 1]
+            == "--add-data"
+        )
+    else:
+        assert not any(str(root) in argument for argument in command)
+        destination = module.BUILD_DIR / "__main__.dist/ohmymeme/worker-runtime"
+        assert tree_bytes(destination) == before
+        validate_runtime_bundle(destination, "Windows")
+    for package in ("boto3", "botocore", "curl_cffi"):
+        assert package not in command
+        assert not any(argument.endswith("=" + package) for argument in command)
+    assert tree_bytes(root) == before
+
+
+# 错输入必须先于工具探测、前端编译、清理和冻结命令被拒绝。
+def test_bad_runtime_rejected_before_build(build_script, tmp_path):
+    kind, module = build_script
+    root = runtime_fixture(tmp_path)
+    (root / "python/python312.dll").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="inventory hash mismatch"):
+        call_build(kind, module, worker_runtime=root)
+    module._run_bounded.assert_not_called()
+    module.clean.assert_not_called()
+    if kind == "pyinstaller":
+        module.check_pyinstaller.assert_not_called()
+        module.ensure_vue_frontend.assert_not_called()
+    else:
+        module.check_nuitka.assert_not_called()
+
+
+# clean 将删除的目录不能成为显式 runtime 的来源。
+def test_runtime_cannot_be_inside_cleaned_output(build_script, tmp_path):
+    kind, module = build_script
+    root = runtime_fixture(module.BUILD_DIR)
+    with pytest.raises(ValueError, match="overlaps build cleanup"):
+        call_build(kind, module, worker_runtime=root)
+    module.clean.assert_not_called()
+    module._run_bounded.assert_not_called()
+
+
+@pytest.mark.parametrize("onefile,target", [(True, "Windows"), (False, "Darwin")])
+@pytest.mark.parametrize("build_script", ["nuitka"], indirect=True)
+# 没有可靠嵌入路径的模式明确不支持；无输入默认行为不受影响。
+def test_nuitka_runtime_unsupported_modes(build_script, tmp_path, onefile, target):
+    kind, module = build_script
+    root = runtime_fixture(tmp_path)
+    with pytest.raises(ValueError, match="unsupported"):
+        module.build_nuitka(onefile=onefile, target=target, worker_runtime=root)
+    module.clean.assert_not_called()
+    module._run_bounded.assert_not_called()
