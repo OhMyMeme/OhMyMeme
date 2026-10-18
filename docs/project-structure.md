@@ -103,6 +103,7 @@ OhMyMeme/
 │   │           ├── settings-vue/app/           独立设置窗口壳、导航、保存与脏状态
 │   │           ├── settings-vue/features/plugins/ExtensionManager.vue
 │   │           ├── settings-vue/features/plugins/ExtensionSlot.vue
+│   │           ├── settings-vue/features/plugins/installFailure.ts 安装失败原因中文文案
 │   │           └── settings-vue/ 其他分组      基础/备份/日志/关于/通用连接
 │   ├── webui/                                 宿主两窗口 HTML 与静态资源
 │   │   └── dist/                              [generated] 两个 Vite IIFE JS

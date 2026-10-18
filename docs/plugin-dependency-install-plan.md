@@ -6,7 +6,7 @@
 - [x] D2：镜像源设置与并发择优（核心：dependency_index.py；宿主设置项与 UI 在 D5 接线）
 - [x] D3：插件自带 wheel 路径（打包器 --dependencies 与 dependency_install.prepare_dependencies）
 - [x] D4：自定义编译脚本路径（核心：dependency_build.py，未确认零进程；原生确认框在 D5 接线）
-- [ ] D5：安装流程、任务与前端接线
+- [x] D5：安装流程、任务与前端接线（同步安装；取消任务化留待后续，见文末）
 - [ ] D6：插件迁移、文档与门禁
 
 ## 背景与目标
@@ -110,3 +110,10 @@ D0 → D1 →（D2 ∥ D3）→ D4 → D5 → D6。
 - 锁由谁生成：建议提供开发期脚本从 `pip download --only-binary` 结果生成锁，作者提交锁文件。
 - 国内镜像列表需维护，默认列表放配置，可被用户覆盖。
 - Windows 上原生包常无编译环境，D4 的实际成功率低，文档应引导优先预编译。
+
+## 实施偏离记录
+
+- D1：宿主运行时无 packaging/pip，物化核心用纯标准库实现，未从 plugin_payload_build.py 抽取共享代码。
+- D2：默认 aliyun 基址已含 /pypi，JSON 路径会先 404 再回退 simple，功能正确，仅多一次请求。
+- D5：安装保持同步 HTTP 调用，未任务化；cancelled 参数已贯通核心，但前端尚无取消入口，需要后续用通用任务 key 与资源组接入。GitHub 安装路由未接 allow_build。
+- D5：save_settings 桥接为 void，后端拒绝不会抛到前端，前端以回读配置判断是否生效。

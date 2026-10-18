@@ -10,6 +10,7 @@ export interface ExtensionPlugin {
   can_use: boolean; reason?: string; runtime_health?: unknown
   configured_enabled?: boolean; effective_enabled?: boolean; pending_restart?: boolean
   active?: string; generation?: string | number; available?: boolean; environment_compatible?: boolean
+  dependencies?: { declared: boolean; materialized: boolean }
   descriptor?: { settings?: { schema: Record<string, unknown> }; actions: ExtensionAction[]; contributes: ExtensionContribution[]; services?: ExtensionService[] }
 }
 export interface ExtensionService { id: string; protocol: string; version: number; open_schema?: Record<string, unknown> }

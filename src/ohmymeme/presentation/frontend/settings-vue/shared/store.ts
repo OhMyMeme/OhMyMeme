@@ -72,6 +72,9 @@ export async function save(): Promise<void> {
     record_recent_use: s.record_recent_use !== false,
     show_startup_animation: s.show_startup_animation !== false,
     ...sync,
+    // 依赖镜像属于公共设置：空列表回落默认镜像，自动测速开关默认开启。
+    dependency_indexes: Array.isArray(s.dependency_indexes) ? s.dependency_indexes : null,
+    dependency_probe: s.dependency_probe !== false,
   }
   await api('save_settings', patch)
   notifyExtensionsChanged()
