@@ -81,13 +81,11 @@ def _fake_webui(hotkey_show_at_mouse, root, visible=False):
 def test_config_io(tmp_path):
     cfg = Config(tmp_path / "config.json")
     cfg.set("hotkey", "Ctrl+Shift+X")
-    cfg.set("s3_secret_key", "test_secret_123")
     cfg.set("auto_start", True)
     cfg.save()
 
     cfg2 = Config(tmp_path / "config.json")
     assert cfg2.get("hotkey") == "Ctrl+Shift+X"
-    assert cfg2.get("s3_secret_key") == "test_secret_123"
     assert cfg2.get("auto_start")
 
 
@@ -509,8 +507,6 @@ def test_webui_html_exists():
     settings_html = (HTML_DIR / "vue-settings.html").read_text(encoding="utf-8")
     assert 'id="app-mount"' in settings_html
     assert 'src="/dist/settings-vue.js"' in settings_html
-    # 插件详情页 iframe 协议资产保留（非 Vue 入口也不删除）
-    assert (HTML_DIR / "import-frame.js").exists()
     # 两窗口页面路由只返回 Vue 入口，产物缺失返回 503，不再回退旧 index/settings
     desktop = (
         root
@@ -518,7 +514,8 @@ def test_webui_html_exists():
         / "ohmymeme"
         / "presentation"
         / "desktop"
-        / "window_manager.py"
+        / "routes"
+        / "pages.py"
     ).read_text(encoding="utf-8")
     assert '"vue.html"' in desktop and '"vue-settings.html"' in desktop
     assert '"index.html"' not in desktop
@@ -526,7 +523,6 @@ def test_webui_html_exists():
     settings_vue = frontend / "settings-vue"
     assert (settings_vue / "app" / "SettingsShell.vue").exists()
     assert (settings_vue / "shared" / "bridge.ts").exists()
-    assert (settings_vue / "shared" / "plugin-ui.ts").exists()
     assert (settings_vue / "shared" / "store.ts").exists()
     shell = (settings_vue / "app" / "SettingsShell.vue").read_text(encoding="utf-8")
     for label in (
@@ -790,7 +786,7 @@ def test_sorting_visual_feedback_static_contract():
     assert re.search(r"if\s*\(sortEnabled\.value\)\s*return", main_window)
     assert re.search(r"function onCardClick\(meme: Meme\)", main_window)
     assert re.search(r"function toggleSelected\(id: number\)", main_window)
-    # ESC 优先级：LAN 确认 → 右键菜单 → 活动框选/排序手势（第一次不退出整理）→ 退出整理 → 隐藏窗口
+    # ESC 优先级：右键菜单 → 活动框选/排序手势（第一次不退出整理）→ 退出整理 → 隐藏窗口
     esc = re.search(
         r"function onDocKeydown\(e: KeyboardEvent\)\s*\{(?P<body>.*?)\n\}",
         main_window,
@@ -798,7 +794,6 @@ def test_sorting_visual_feedback_static_contract():
     )
     assert esc, "ESC ordering must remain locally inspectable"
     esc_body = esc.group("body")
-    assert esc_body.index("lanConfirmVisible") < esc_body.index("ctx.visible")
     assert esc_body.index("marqueeSession") < esc_body.index("sortEnabled.value")
     assert esc_body.index("drag.dragState.active") < esc_body.index("sortEnabled.value")
 

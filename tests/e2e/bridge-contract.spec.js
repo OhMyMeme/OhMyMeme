@@ -10,7 +10,6 @@ const files = new Map([
   ['/dist/ohmymeme.js', ['dist/ohmymeme.js', 'text/javascript; charset=utf-8']],
   ['/settings/', ['vue-settings.html', 'text/html; charset=utf-8']],
   ['/dist/settings-vue.js', ['dist/settings-vue.js', 'text/javascript; charset=utf-8']],
-  ['/api/plugin-ui', ['plugin-ui.json', 'application/json; charset=utf-8']],
 ])
 
 function startServer() {

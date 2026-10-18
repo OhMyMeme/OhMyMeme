@@ -1,8 +1,6 @@
-import ast
 import base64
 import json
 from io import BytesIO
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -257,60 +255,3 @@ def test_upload_body_helper_keeps_bounded_read_contract():
     stream = Mock(read=Mock(return_value=b"{}"))
     assert upload.read_upload_body(stream) == b"{}"
     stream.read.assert_called_once_with(upload.UPLOAD_BODY_LIMIT + 1)
-
-
-def test_window_builder_only_assembles_modules_in_original_route_order(env):
-    # 只编译 builder AST，避免 import 窗口模块触发平台探测或 GUI 导入
-    path = (
-        Path(__file__).parents[2]
-        / "src/ohmymeme/presentation/desktop/window_manager.py"
-    )
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    builder = next(
-        node
-        for node in ast.walk(tree)
-        if isinstance(node, ast.FunctionDef) and node.name == "build_bottle_app"
-    )
-    assert not any(
-        isinstance(node, ast.FunctionDef)
-        for node in ast.walk(builder)
-        if node is not builder
-    )
-    hooks = Mock()
-
-    def plugins(owner, app, bottle):
-        # 插件模块已单独测试，此处只保留其注册槽位
-        assert owner is env.owner and bottle is env.bottle
-        app.route("/api/plugin-ui")(Mock())
-
-    env.bottle.Bottle = Mock(return_value=env.app)
-    namespace = {
-        "__package__": "ohmymeme.presentation.desktop",
-        "bottle": env.bottle,
-        "install_security_hooks": hooks,
-        "register_plugin_routes": plugins,
-    }
-    exec(
-        compile(ast.Module(body=[builder], type_ignores=[]), str(path), "exec"),
-        namespace,
-    )
-
-    assert namespace["build_bottle_app"](env.owner) is env.app
-
-    hooks.assert_called_once_with(env.app, env.bottle, env.owner._port)
-    assert list(env.app.routes) == [
-        ("/", "GET"),
-        ("/settings/", "GET"),
-        ("/api/plugin-ui", "GET"),
-        ("/api/contributors", "GET"),
-        ("/api/thumb/<meme_id>/<filename>", "GET"),
-        ("/api/original/<meme_id>/<filename>", "GET"),
-        ("/api/upload/", "POST"),
-        ("/resources/<filepath:path>", "GET"),
-        ("/<filepath:path>", "GET"),
-    ]
-    for (route, _method), callback in env.app.routes.items():
-        if route != "/api/plugin-ui":
-            assert callback.__module__.startswith(
-                "ohmymeme.presentation.desktop.routes."
-            )

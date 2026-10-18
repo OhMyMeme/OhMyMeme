@@ -145,8 +145,6 @@ body {
 
 /* Sync status */
 #s-sync-status { font-size: 11.5px; color: var(--gray-11); margin-top: 6px; }
-.ftp-row { display: flex; gap: 8px; }
-.ftp-row > * { flex: 1; }
 .form-group { margin-bottom: 10px; }
 .form-group:last-child { margin-bottom: 0; }
 
