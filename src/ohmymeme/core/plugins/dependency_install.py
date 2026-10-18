@@ -1,6 +1,8 @@
+from .dependency_build import BuiltWheelSource
 from .dependency_materializer import DependencyError, LocalWheelSource, materialize
 
 BUNDLED_LABEL = "bundled"
+BUILT_LABEL = "built"
 
 
 # 记录来源是否真正交付过 wheel，供安装状态投影展示。
@@ -53,6 +55,30 @@ def _dependency_sources(prepared, dependencies, sources_factory):
     return sources
 
 
+# 仅在提供构建上下文且描述符为当前标签声明构建时追加构建来源。
+def _build_source(prepared, dependencies, tag, build_context):
+    if not isinstance(build_context, dict) or not _build_declared(dependencies, tag):
+        return None
+    keys = ("python_executable", "workspace_parent", "confirm")
+    if any(key not in build_context for key in keys):
+        return None
+    rows = {}
+    for row in dependencies.get("build") or []:
+        if isinstance(row, dict) and isinstance(row.get("tag"), str):
+            rows[row["tag"]] = row
+    if tag not in rows:
+        return None
+    source = BuiltWheelSource(
+        prepared.package_dir,
+        rows,
+        build_context["python_executable"],
+        build_context["workspace_parent"],
+        build_context["confirm"],
+        tag,
+    )
+    return _TrackedWheelSource(BUILT_LABEL, source)
+
+
 # 失败时按最深优先回收本次新建的空目录，暂存包不残留结构。
 def _prune_empty(directories):
     for path in directories:
@@ -63,7 +89,9 @@ def _prune_empty(directories):
 
 
 # 在 commit 前把声明依赖物化进暂存包目录，并重算暂存指纹。
-def prepare_dependencies(prepared, runtime_tags, sources_factory, cancelled=None):
+def prepare_dependencies(
+    prepared, runtime_tags, sources_factory, cancelled=None, build_context=None
+):
     descriptor = prepared.descriptor
     dependencies = descriptor.get("runtime", {}).get("dependencies")
     if not isinstance(dependencies, dict):
@@ -80,12 +108,19 @@ def prepare_dependencies(prepared, runtime_tags, sources_factory, cancelled=None
         created.append(probe)
         probe = probe.parent
     sources = _dependency_sources(prepared, dependencies, sources_factory)
+    built = _build_source(prepared, dependencies, tag, build_context)
+    if built is not None:
+        sources.append(built)
     lock_path = prepared.package_dir / dependencies["lock"]
     try:
         result = materialize(lock_path, tag, target, sources, cancelled)
     except DependencyError as error:
         _prune_empty(created)
-        if error.reason == "wheel_missing" and _build_declared(dependencies, tag):
+        if (
+            error.reason == "wheel_missing"
+            and built is None
+            and _build_declared(dependencies, tag)
+        ):
             raise DependencyError("build_required", tag) from error
         raise
     except BaseException:
