@@ -180,6 +180,20 @@ def normalize_descriptor(document, root=None):
     _unique([item["tag"] for item in payloads], "payload tag")
     for item in payloads:
         _relative(item["root"], root)
+    dependencies = result["runtime"].get("dependencies")
+    if dependencies is not None:
+        _relative(dependencies["lock"], root)
+        if "wheels" in dependencies:
+            _relative(dependencies["wheels"], root)
+        tags = {item["tag"] for item in payloads}
+        builds = dependencies.get("build", [])
+        _unique([item["tag"] for item in builds], "dependency build tag")
+        for item in builds:
+            _relative(item["script"], root)
+            if item["tag"] not in tags:
+                raise ValidationError(
+                    "descriptor: dependency build tag not declared in payloads"
+                )
     if "settings" in result:
         result["settings"]["schema"] = _resolve_schema(
             result["settings"]["schema"], root

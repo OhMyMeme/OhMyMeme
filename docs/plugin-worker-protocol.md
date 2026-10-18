@@ -28,6 +28,7 @@ R8 freeze/install/browser/device 未授权、不执行，launcher 源码未编�
 宿主启动前已固定插件 ID、活动版本、payload 与 generation；worker 收到
 `runtime.initialize {plugin_id,generation}` 后重新读取包内 plugin.json，核对身份、
 API/平台与入口，加载 `module:create_plugin` 并执行显式注册/冻结。
+描述符 `runtime.dependencies` 仅声明安装期物化输入，worker 不读取、不下载、不执行其中任何内容。
 成功返回协议版本 `2`、plugin_id、generation 和声明动作列表。
 SDK1 条目只能被管理目录标为需升级，不能送入这条新执行链。
 

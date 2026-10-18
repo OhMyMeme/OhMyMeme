@@ -16,6 +16,9 @@ worker、RPC 和 bootstrap 由独立 runtime 实现消费这些契约。
 `descriptor_schema()` 返回随包 `plugin.schema.json` 的结构约束；解析器额外
 检查 schema 子集、task 条件、唯一 ID、包内路径及贡献动作引用。
 `runtime.payloads` 只描述已构建 payload，不下载/安装依赖，也不探测可运行性。
+`runtime.dependencies` 为可选块，只声明安装期物化输入（`lock`、可选 `wheels` 与
+`build`），描述符解析不下载、不执行任何内容；存在该字段时 `payloads[].root`
+表示安装期物化目标目录，`build[].tag` 必须唯一且出现在 `payloads` 中。
 引擎区间必须包含 API2。入口 group 为 `ohmymeme.plugins.v2`，name 等于插件
 ID，value 为 `module:create_plugin`。所有声明路径为包内 POSIX 相对路径。
 
