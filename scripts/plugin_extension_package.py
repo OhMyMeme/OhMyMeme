@@ -11,6 +11,12 @@ from pathlib import Path, PurePosixPath
 
 from ohmymeme_plugin_sdk import load_descriptor
 
+from ohmymeme.core.plugins.dependency_materializer import (
+    DependencyError,
+    read_lock,
+    validate_wheel_archive,
+)
+
 MAX_FILE_BYTES = 128 * 1024 * 1024
 MAX_TOTAL_BYTES = 512 * 1024 * 1024
 MAX_MEMBERS = 20000
@@ -355,17 +361,181 @@ def pack_extension(plugin_root, payload_root, target_tag, output_dir):
         raise PackagingError("payload_build_required: " + str(error)) from error
 
 
+# 依赖模式的目标标签必须来自描述符已声明的 payload。
+def dependency_targets(document, target_tag_list):
+    require(isinstance(target_tag_list, (list, tuple)) and bool(target_tag_list),
+            "dependency target missing")
+    declared = {row["tag"] for row in document["runtime"]["payloads"]}
+    tags = []
+    for tag in target_tag_list:
+        require(isinstance(tag, str) and all(segment(part) for part in tag.split("-")),
+                "unsafe dependency target")
+        require(tag in declared, "dependency target not declared: " + str(tag))
+        require(tag not in tags, "duplicate dependency target: " + tag)
+        tags.append(tag)
+    return tags
+
+
+# 锁只能引用已声明的 payload 标签，其余平台条目留在锁内不参与本次打包。
+def locked_rows(document, lock):
+    declared = {row["tag"] for row in document["runtime"]["payloads"]}
+    rows = {}
+    for row in lock["wheels"]:
+        require(row["tag"] in declared, "lock tag not declared: " + row["tag"])
+        key = row["filename"].casefold()
+        require(key not in rows, "duplicate locked wheel: " + row["filename"])
+        rows[key] = row
+    return rows
+
+
+# 每个目标标签都必须有锁条目，否则该包在此平台永远无法完成物化。
+def require_targets_locked(lock, tags):
+    for tag in tags:
+        require(any(row["tag"] == tag for row in lock["wheels"]),
+                "lock has no wheels for " + tag)
+
+
+# 收录自带 wheel 目录内的全部 wheel，并逐项核对锁摘要与归档结构。
+def bundled_wheels(plugin, dependencies, locked, tags):
+    if "wheels" not in dependencies:
+        return {}
+    directory = relative(plugin, dependencies["wheels"])
+    require(directory.is_dir(), "bundled wheel directory missing")
+    wanted = set(tags)
+    result = {}
+    for path in sorted(directory.glob("*.whl")):
+        name = dependencies["wheels"] + "/" + path.name
+        path = relative(plugin, name)
+        require(path.is_file(), "bundled wheel missing: " + name)
+        row = locked.get(path.name.casefold())
+        require(row is not None, "wheel not locked: " + path.name)
+        require(row["tag"] in wanted, "wheel tag not packaged: " + path.name)
+        require(digest(path) == row["sha256"], "wheel hash mismatch: " + path.name)
+        try:
+            validate_wheel_archive(path)
+        except DependencyError as error:
+            raise PackagingError(
+                "payload_build_required: wheel rejected: " + error.reason) from error
+        require(name not in result, "duplicate bundled wheel: " + name)
+        result[name] = path
+    return result
+
+
+# 目录项只由本次收录的文件推导，不额外写入空目录。
+def member_directories(files):
+    names = set()
+    for name in files:
+        parent = PurePosixPath(name).parent
+        while str(parent) not in (".", ""):
+            names.add(str(parent))
+            parent = parent.parent
+    return sorted(names)
+
+
+# 只收录锁与声明文件，依赖由安装期物化，不携带已物化 payload。
+def pack_dependency_extension(plugin_root, target_tag_list, output_dir):
+    try:
+        root = Path(plugin_root)
+        require(not root.is_symlink() and not root.is_junction(),
+                "linked input root")
+        plugin = root.resolve(strict=True)
+        require(plugin.is_dir(), "plugin root missing")
+        relative(plugin, "plugin.json")
+        document = copy.deepcopy(load_descriptor(plugin)["raw_document"])
+        require(document["id"] not in ("installed.json", "installed.json.lock"),
+                "reserved package identity")
+        dependencies = document["runtime"].get("dependencies")
+        require(isinstance(dependencies, dict), "dependency declaration missing")
+        for row in document["runtime"]["payloads"]:
+            require(not (plugin / row["root"]).exists(), "payload content present")
+        tags = dependency_targets(document, target_tag_list)
+        lock_path = relative(plugin, dependencies["lock"])
+        require(lock_path.is_file(), "dependency lock missing")
+        try:
+            lock, _raw = read_lock(lock_path)
+        except DependencyError as error:
+            raise PackagingError(
+                "payload_build_required: " + error.reason) from error
+        locked = locked_rows(document, lock)
+        require_targets_locked(lock, tags)
+        files = declared_files(plugin, document)
+        for name in ("plugin.json", "package-report.json"):
+            require(name not in files, "reserved package metadata overlap")
+        for name, path in bundled_wheels(plugin, dependencies, locked, tags).items():
+            require(name not in files, "bundled wheel overlaps declared file")
+            files[name] = path
+        files[dependencies["lock"]] = lock_path
+        for name in files:
+            require(name != "payloads" and not name.startswith("payloads/"),
+                    "payload content in dependency package")
+        report = {
+            "id": document["id"], "version": document["version"],
+            "mode": "dependencies", "target": ",".join(tags), "targets": tags,
+            "source_provenance": {"kind": "bundled-wheels",
+                                  "release_verified": False},
+            "release_verified": False, "license_approved": False,
+            "runtime_execution": "not-performed",
+            "lock_sha256": digest(lock_path), "report_tag": "prototype-package",
+        }
+        files["plugin.json"] = json_bytes(document)
+        files["package-report.json"] = json_bytes(report)
+        directories = member_directories(files)
+        members = plan_members(files, directories, {})
+        filename = (f"OhMyMeme-extension-{document['id']}-v{document['version']}"
+                    f"-deps.zip")
+        require(len(filename) <= 240 and all(segment(part) for part in (
+            document["id"], document["version"])), "unsafe archive filename")
+        output = Path(output_dir).resolve()
+        require(not output.is_relative_to(plugin), "output overlaps inputs")
+        output.mkdir(parents=True, exist_ok=True)
+        target = output / filename
+        guard = output / (filename + ".lock")
+        handle = os.open(guard, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        os.close(handle)
+        temporary = None
+        try:
+            handle, temporary = tempfile.mkstemp(prefix=".extension-", dir=output)
+            os.close(handle)
+            write_archive(Path(temporary), members, directories)
+            archive_sha = digest(temporary)
+            require(not target.is_symlink() and not target.is_junction(),
+                    "linked output")
+            if target.exists():
+                require(target.is_file() and digest(target) == archive_sha,
+                        "different archive already exists")
+            else:
+                os.replace(temporary, target)
+            return {**report, "path": str(target), "sha256": archive_sha}
+        finally:
+            if temporary is not None:
+                Path(temporary).unlink(missing_ok=True)
+            guard.unlink(missing_ok=True)
+    except (OSError, ValueError, TypeError, KeyError) as error:
+        if isinstance(error, PackagingError):
+            raise
+        raise PackagingError("payload_build_required: " + str(error)) from error
+
+
 # CLI 只接收明确的本地输入并输出非批准报告。
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Package one SDK2 offline extension")
     parser.add_argument("--plugin-root", required=True)
-    parser.add_argument("--payload-root", required=True)
-    parser.add_argument("--target", required=True)
+    parser.add_argument("--payload-root")
+    parser.add_argument("--dependencies", action="store_true")
+    parser.add_argument("--target", action="append", default=[])
     parser.add_argument("--out", required=True)
     args = parser.parse_args(argv)
     try:
-        result = pack_extension(
-            args.plugin_root, args.payload_root, args.target, args.out)
+        if args.dependencies:
+            if args.payload_root is not None or not args.target:
+                parser.error("--dependencies needs --target and no --payload-root")
+            result = pack_dependency_extension(
+                args.plugin_root, args.target, args.out)
+        else:
+            if args.payload_root is None or len(args.target) != 1:
+                parser.error("payload mode needs --payload-root and one --target")
+            result = pack_extension(
+                args.plugin_root, args.payload_root, args.target[0], args.out)
     except PackagingError as error:
         parser.exit(2, str(error) + "\n")
     print(json.dumps(result, ensure_ascii=False, indent=2))

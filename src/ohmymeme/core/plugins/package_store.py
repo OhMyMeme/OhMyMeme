@@ -103,6 +103,13 @@ class PreparedPackage:
     def package_dir(self):
         return Path(self._temporary.name)
 
+    # 物化改变暂存内容后重算描述符与指纹，临时目录仍归本对象所有。
+    def refresh(self):
+        self.descriptor = load_descriptor(self.package_dir)
+        # revision 含 payload 指纹，同一 ZIP 在不同平台物化后 revision 不同属预期。
+        self.revision = self.version + "-" + _fingerprint(self.package_dir)
+        return self
+
     # 上下文退出后自动回收未提交的解包数据。
     def __enter__(self):
         return self

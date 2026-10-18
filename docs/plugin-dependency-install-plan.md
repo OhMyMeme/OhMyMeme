@@ -4,7 +4,7 @@
 - [x] D0：规则与描述符契约冻结
 - [x] D1：依赖物化核心（锁、wheel 来源、哈希校验、目标目录）
 - [x] D2：镜像源设置与并发择优（核心：dependency_index.py；宿主设置项与 UI 在 D5 接线）
-- [ ] D3：插件自带 wheel 路径
+- [x] D3：插件自带 wheel 路径（打包器 --dependencies 与 dependency_install.prepare_dependencies）
 - [ ] D4：自定义编译脚本路径（需确认、受限）
 - [ ] D5：安装流程、任务与前端接线
 - [ ] D6：插件迁移、文档与门禁

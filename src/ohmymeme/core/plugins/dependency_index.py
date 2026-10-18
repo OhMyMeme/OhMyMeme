@@ -472,9 +472,7 @@ class IndexWheelSource:
         if urls:
             return urls
         try:
-            urls = self._simple_candidates(
-                base, distribution, filename, cancelled
-            )
+            urls = self._simple_candidates(base, distribution, filename, cancelled)
         except DependencyError as error:
             if error.reason == "cancelled":
                 raise
@@ -537,9 +535,7 @@ class IndexWheelSource:
         for href in parser.hrefs:
             absolute = urllib.parse.urljoin(url, href)
             parts = urllib.parse.urlsplit(absolute)
-            segment = urllib.parse.unquote(
-                parts.path.rstrip("/").rsplit("/", 1)[-1]
-            )
+            segment = urllib.parse.unquote(parts.path.rstrip("/").rsplit("/", 1)[-1])
             if segment != filename:
                 continue
             found.append(
