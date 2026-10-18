@@ -2,7 +2,7 @@
 
 ## Steps
 - [x] D0：规则与描述符契约冻结
-- [ ] D1：依赖物化核心（锁、wheel 来源、哈希校验、目标目录）
+- [x] D1：依赖物化核心（锁、wheel 来源、哈希校验、目标目录）
 - [ ] D2：镜像源设置与并发择优
 - [ ] D3：插件自带 wheel 路径
 - [ ] D4：自定义编译脚本路径（需确认、受限）
@@ -44,7 +44,7 @@
 
 - 读取并校验锁；按当前平台标签选条目；对每条按来源顺序取 wheel：包内 `wheels/`、本地缓存、镜像下载。
 - 下载使用标准库 `urllib` 到临时目录，限制体积与重定向，流式算 sha256，不符即删除；不依赖宿主 pip。
-- 通过校验后由现有 `validate_wheels`/`build_payload` 逻辑解包到 `payloads/<tag>.tmp`，封存后原子重命名。逻辑从 `scripts/plugin_payload_build.py` 抽出到核心库，脚本改为调用核心库，避免两份实现。
+- 通过校验后解压到 `payloads/<tag>.tmp`，封存后原子重命名。宿主运行时无 `packaging`/pip，核心库用纯标准库实现 wheel 文件名/标签匹配、zip 成员安全检查和解压（仅 purelib/platlib，拒绝 scripts/headers/data）；`scripts/plugin_payload_build.py` 保留其构建期闭包验证，不合并为一份实现（偏离原稿“抽出”，以免无关重构）。锁由作者预展开传递依赖，宿主不做依赖闭包求解。
 - 产出结构化结果与错误码：`wheel_missing`、`hash_mismatch`、`tag_mismatch`、`network_failed`、`build_required`。
 - 全程可取消，返回可回收记录。
 
