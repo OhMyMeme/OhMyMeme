@@ -13,7 +13,6 @@ config.json
 *.db
 cache/
 thumbnails/
-ftp_test/
 
 # IDE
 .vscode/
@@ -26,9 +25,6 @@ ftp_test/
 .DS_Store
 Thumbs.db
 
-# ADB 自动下载
-.adb/
-
 # 本地契约校验脚本（不上传，个人使用）
 scripts/check_contract.py
 
@@ -39,7 +35,6 @@ scripts/check_contract.py
 *.rpm
 *.dmg
 nuitka-crash-report.xml
-cookie.txt
 uv.lock
 node_modules/
 src/webui/dist/
