@@ -1,2 +1,0 @@
-[ohmymeme.plugins.v1]
-sync.s3 = ohmymeme_plugin_sync_s3:create_plugin

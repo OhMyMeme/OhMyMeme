@@ -1,2 +1,0 @@
-[ohmymeme.plugins.v1]
-sync.ftp = ohmymeme_plugin_sync_ftp:create_plugin

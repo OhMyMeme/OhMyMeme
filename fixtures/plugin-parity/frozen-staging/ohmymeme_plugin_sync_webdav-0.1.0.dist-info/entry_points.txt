@@ -1,2 +1,0 @@
-[ohmymeme.plugins.v1]
-sync.webdav = ohmymeme_plugin_sync_webdav:create_plugin

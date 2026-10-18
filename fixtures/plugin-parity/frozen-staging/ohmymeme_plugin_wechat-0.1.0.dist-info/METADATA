@@ -1,9 +1,0 @@
-Metadata-Version: 2.4
-Name: ohmymeme-plugin-wechat
-Version: 0.1.0
-Summary: OhMyMeme WeChat source plugin
-License-Expression: GPL-3.0-only
-Requires-Python: >=3.12
-License-File: LICENSE
-Requires-Dist: cryptography>=41.0.0
-Dynamic: license-file

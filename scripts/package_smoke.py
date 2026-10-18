@@ -28,9 +28,6 @@ FROZEN_DATA_TARGETS = (
     "ohmymeme/webui",
     "ohmymeme/resources",
     "ohmymeme/LICENSE",
-    "ohmymeme/NOTICE",
-    "ohmymeme/LICENSES",
-    "ohmymeme/THIRD-PARTY-NOTICES",
 )
 
 
@@ -236,9 +233,8 @@ def _validate_source_contracts():
         forbidden = re.search(r"\bohmymeme_plugin_(?!sdk\b)[A-Za-z0-9_]+", source)
         if forbidden or "--include-plugin-directory" in source:
             raise ContractViolation("frozen plugins are still bundled by " + compiler)
-    for path in ("NOTICE", "LICENSES/GPL-3.0-only.txt", "LICENSES/README.md"):
-        if not (ROOT / path).is_file():
-            raise ContractViolation("notice source missing: %s" % path)
+    if not (ROOT / "LICENSE").is_file():
+        raise ContractViolation("license source missing: LICENSE")
     for destination in FROZEN_DATA_TARGETS:
         if destination not in build_script or destination not in nuitka_build:
             raise ContractViolation("frozen data target is missing: %s" % destination)

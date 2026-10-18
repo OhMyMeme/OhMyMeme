@@ -113,8 +113,6 @@ OhMyMeme/
 │   ├── build.py / launcher.py                 宿主 PyInstaller/安装器输入与启动
 │   ├── nuitka/build.py                        standalone 输入；携 runtime 的 onefile/macOS 拒绝
 │   ├── hooks/ / installer/                    GTK hook 与各平台安装器定义
-│   ├── build_notice_bundle.py                 历史许可生成链（缺 .omo 原始输入）
-│   └── plugin_license_matrix.py               历史许可核对工具，保留且不伪造新批准
 ├── tests/                                     [test] 宿主通用应用/恢复/前端/契约与 SDK 桩
 │   ├── sdk/                                   通用 action/service/stdio/取消/排空单元
 │   ├── core/                                  安装/设置/隔离库存等通用边界
@@ -122,8 +120,7 @@ OhMyMeme/
 │   └── frontend/                              虚拟网格、手势、主题与扩展容器桩
 ├── .github/workflows/                          宿主/SDK/逐插件隔离 CI 与显式平台负载输入
 ├── docs/                                      架构/协议与明确标为历史的旧计划
-├── fixtures/plugin-parity/                     [test/历史] 旧 staging/inventory/负例，非新验收
-├── LICENSE / NOTICE / LICENSES/ / THIRD-PARTY-NOTICES/  保留许可与署名证据
+├── LICENSE                                   项目自身 GPL-3.0 许可
 ├── mise.toml / mise.lock                       共享开发工具链与任务
 ├── pyproject.toml / setup.py / requirements* / environment.yml
 ├── package.json / package-lock.json / tsconfig.json
@@ -186,8 +183,8 @@ payload 及 descriptor/schema/UI。`--worker-runtime` 为宿主构建可选输�
 当前报告 `release_verified: false`，声明平台槽位不证明任何平台真实 native 可用。
 
 官方 `config/plugin-manifest.json` 为发行索引，不构成 SDK2 runtime 白名单。旧 canonical
-ZIP/工厂探针、editable 及历史 frozen-staging 不证明新交付。许可证、NOTICE、旧矩阵
-及其精确哈希必须保留；缺失 `.omo` 原始证据时不能伪造再生成或新发布批准。
+ZIP/工厂探针与 editable 不证明新交付。第三方许可矩阵与 NOTICE 打包已移除，只保留根
+`LICENSE`；缺失 payload/runtime 仍 fail-closed。
 
 ## 阅读与修改入口
 

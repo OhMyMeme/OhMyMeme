@@ -4,9 +4,9 @@
 
 当前用户已批准实施严格插件化，执行记录见 [宿主零专属插件内容](docs/plugin-neutral-host-implementation.md)。插件专属 UI、配置、动作、任务、协议、依赖、工具与专属测试归插件；宿主只保留通用能力。不得恢复固定品牌白名单、专属 Wizard/Bridge、兼容算法代理或宿主供应插件专属依赖。按批准阶段复核和提交，未满足完成条件不得勾选。
 
-2026-10-18 实施快照：R0–R6 代码迁移已完成，来源、后端及完整 LAN 均归 SDK2 插件，宿主 SDK1/专属接线已移除。Telegram 生产解密导入与未知对象存储往返经真实隔离 worker 假数据原型通过；前端已构建，源码及两个 bundle 的声明派生边界检查通过。R7 代码/CI/文档清理完成，但缺最终 runtime/wheel/payload 与许可输入，发布证据未重建；R8 实物验收未授权，不能宣称整轮或发布验收完成。历史 [有限解耦记录](docs/plugin-decoupling-implementation.md) 不覆盖现行授权。
+2026-10-18 实施快照：R0–R6 代码迁移已完成，来源、后端及完整 LAN 均归 SDK2 插件，宿主 SDK1/专属接线已移除。Telegram 生产解密导入与未知对象存储往返经真实隔离 worker 假数据原型通过；前端已构建，源码及两个 bundle 的声明派生边界检查通过。R7 代码/CI/文档清理完成，但缺最终 runtime/wheel/payload，发布证据未重建；R8 实物验收未授权，不能宣称整轮或发布验收完成。历史 [有限解耦记录](docs/plugin-decoupling-implementation.md) 不覆盖现行授权。
 
-用户允许必要的通用平台、DB/manifest/协议/存储变更，但每项须有消费方、迁移/恢复说明和测试，不因授权而全面重写。当前保留 DB 身份、manifest v4、远端扁平布局和 LAN v1。仅授权 `Temp/opencode` 隔离假数据原型及最小单元；R8 真实冻结、安装、浏览器与设备验收未授权，不执行。源码原型、native 原语、静态库存、CI 定义与许可证历史记录都不是发布批准，当前报告 `release_verified: false`。
+用户允许必要的通用平台、DB/manifest/协议/存储变更，但每项须有消费方、迁移/恢复说明和测试，不因授权而全面重写。当前保留 DB 身份、manifest v4、远端扁平布局和 LAN v1。仅授权 `Temp/opencode` 隔离假数据原型及最小单元；R8 真实冻结、安装、浏览器与设备验收未授权，不执行。源码原型、native 原语、静态库存与 CI 定义都不是发布批准，当前报告 `release_verified: false`。
 
 ## 项目概述
 轻量化跨平台表情包管理系统，突破表情包数量限制，支持全局快捷键呼出、搜索复制、FTP/S3/R2 同步、局域网互联。
@@ -182,7 +182,7 @@ tests/
 - `scripts/plugin_payload_build.py` 用显式锁、离线 wheelhouse 和 runtime artifact 构建完整库存；SDK 的 `runtime_bundle.py` 在宿主构建前校验库存，`scripts/plugin_extension_package.py` 生成包含 descriptor/schema/UI 和完整平台 payload 的 SDK2 ZIP。单纯源码目录、工厂 import、旧 editable/SDK1 canonical ZIP 都不是依赖交付证明；运行期不 pip。
 - `--worker-runtime` 是宿主构建的可选显式输入；缺省不包含可执行扩展环境，但基础图库可用。Nuitka 携 runtime 的 onefile/macOS app 未实现，必须明确拒绝。原生 launcher 当前只有源码及假数据证据、未编译；不保证任意平台 native payload 已实际运行，库存/ZIP 报告不是发布批准。
 - 官方包不随应用启动种子或自动安装。SDK2 管理消费完整平台 ZIP；GitHub 入口只接受应用发行仓库的匹配 Release ZIP，第三方仍用本地 ZIP。缺制品明确 `payload_build_required`，不下载源码替代或运行时 pip；匹配 ABI 读取 sidecar 而非宿主 Python。安装来源独立记录，不代表发布/许可批准。卸载不删图库，启用意图与本进程有效状态分离。
-- 保留 `NOTICE`、`LICENSES/`、`THIRD-PARTY-NOTICES/`、历史许可证矩阵和原校验工具。缺失 `.omo` 原始研究/环境输入、历史 frozen staging 与旧精确哈希不得当作新 payload/runtime 的发布批准，也不能为迎合旧 fixture 倒改实际边界。微信插件内 C++/CMake/offsets 源码不证明外部 helper EXE 可复现。
+- 第三方许可矩阵与 NOTICE 打包工具链已移除，仅保留项目根 `LICENSE`（GPL-3.0）。缺失 payload/runtime 仍须 fail-closed，不得以历史证据冒充新发布批准。微信插件内 C++/CMake/offsets 源码不证明外部 helper EXE 可复现。
 - 不提供 marketplace、签名背书或不受信任 Python 沙箱。iframe 的 DOM/网络隔离不等于 OS 权限隔离；插件进程仍以用户权限运行。SDK2 以声明发现业务，不新增任意 Bridge、宿主代码反射或脚本/条件 DSL。
 
 ## 关键实现细节
@@ -432,8 +432,6 @@ tests/
 - 运行宿主的专属所有权才是零专属判据。公共剪贴板/原生拖拽中 QQ、微信等应用兼容说明不是插件专属算法，不得机械删掉 CF_HDROP 等必要兼容逻辑。
 
 ## 构建 & 测试
-- Todo14 许可证工具 `scripts/build_notice_bundle.py` 与 `scripts/plugin_license_matrix.py` 及全部许可材料保留；其 `.omo/evidence/pluginized-recomposition-parity/` 原始研究/环境输入当前不可用。宿主 sidecar 与各插件完整 payload/ZIP 必须按实际交付范围重新形成证据，旧 frozen-staging、矩阵或缺证据时的 skip 不代表新发布批准；本轮不修改历史哈希或运行旧许可生成链。
-- 许可约束不因迁移而放松：保留受控文本 UTF-8/LF 规范化，以及许可/NOTICE/wheel RECORD/二进制/canonical 历史 manifest 的逐字节边界（canonical 历史证据为精确 LF bytes）。legacy License 原样记录，只有完整正文支持的 evidence_expression 可用于发布，不能伪造 PEP 639。native payload 需实际 wheel 摘要、WHEEL/RECORD、notices 及可用 SBOM/DELVEWHEEL 等分发级记录，不冒充上游 link-map。缺失/变更库存、RECORD 映射、摘要、NOASSERTION 运行时、未知分发或错误范围仍须拒绝；历史 gmssl 正文缺口不能靠搬入插件绕过。宿主构建保留 LICENSE/NOTICE/许可材料；插件工具源码或外部 helper 不能被当作已编译制品来源证明，未授权的工具/制品不得冒交付。
 ```bash
 mise install python node npm --locked
 mise run setup

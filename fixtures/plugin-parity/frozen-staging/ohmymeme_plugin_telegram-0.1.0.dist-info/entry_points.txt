@@ -1,2 +1,0 @@
-[ohmymeme.plugins.v1]
-source.telegram = ohmymeme_plugin_telegram:create_plugin

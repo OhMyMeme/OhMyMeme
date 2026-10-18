@@ -204,15 +204,6 @@ def build_nuitka(onefile=False, use_clang=False, target=None, worker_runtime=Non
             "--include-data-files="
             + str(PROJECT_ROOT / "LICENSE")
             + "=ohmymeme/LICENSE",
-            "--include-data-files="
-            + str(PROJECT_ROOT / "NOTICE")
-            + "=ohmymeme/NOTICE",
-            "--include-data-dir="
-            + str(PROJECT_ROOT / "LICENSES")
-            + "=ohmymeme/LICENSES",
-            "--include-data-dir="
-            + str(PROJECT_ROOT / "THIRD-PARTY-NOTICES")
-            + "=ohmymeme/THIRD-PARTY-NOTICES",
         ]
 
         nofollow_opts = [

@@ -1,2 +1,0 @@
-[ohmymeme.plugins.v1]
-source.qqnt = ohmymeme_plugin_qqnt:create_plugin

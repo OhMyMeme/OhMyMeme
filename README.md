@@ -487,8 +487,6 @@ Windows 上 GIF 复制同时写入三个剪贴板格式：`CF_DIB`（首帧 BMP�
 
 ## 许可证
 
-GPL-3.0
+GPL-3.0，完整文本见根目录 `LICENSE`。
 
-`docs/plugin-license-matrix.json`、`NOTICE`、`LICENSES/` 和 `THIRD-PARTY-NOTICES/` 保留既有许可证、署名、来源与分发级记录；它们不因插件拆包而失效或可随意删除，但源码/依赖变化后不能沿用旧哈希作为新发布批准。`scripts/build_notice_bundle.py` 与 `scripts/plugin_license_matrix.py` 仍保留，旧生成链依赖缺失的 `.omo` Todo14 研究/环境证据与历史 frozen staging，需恢复可审计输入并重界定“宿主制品 + 独立插件 ZIP”范围后再生成校验；本轮文档同步未执行这些工具。
-
-现有 `hash_policy` 保留受控源码/文档/pyproject/staging 元数据的 UTF-8/LF 规范化与许可、NOTICE、RECORD、二进制的逐字节边界；历史 canonical manifest 的证据仍按精确 LF 原始字节核对，不能拿旧哈希为已变更的发行索引背书。不得把 legacy `License` 伪造成 PEP 639，也不得把历史 wheel RECORD/WHEEL/SBOM 当作当前冻结运行或上游 link-map 证明。构建仍保留项目 LICENSE/NOTICE/许可材料；包括历史 gmssl 正文缺口在内的拒绝约束不因依赖迁入插件而解除。微信工具及偏移归插件，C++/CMake 源码不是外部 EXE 来源-二进制证明，本轮未交付或验证这些真实原生制品。
+第三方许可矩阵、`NOTICE`、`LICENSES/` 与 `THIRD-PARTY-NOTICES/` 及其打包工具链已移除，不再随构建分发。微信工具及偏移归插件，C++/CMake 源码不是外部 EXE 来源-二进制证明，本轮未交付或验证这些真实原生制品。
