@@ -19,6 +19,13 @@ worker、RPC 和 bootstrap 由独立 runtime 实现消费这些契约。
 `runtime.dependencies` 为可选块，只声明安装期物化输入（`lock`、可选 `wheels` 与
 `build`），描述符解析不下载、不执行任何内容；存在该字段时 `payloads[].root`
 表示安装期物化目标目录，`build[].tag` 必须唯一且出现在 `payloads` 中。
+`build` 条目声明受限构建入口（`script`、`output`、`timeout_seconds`，可选
+`output_sha256` 与 `requires_toolchain`）。宿主以
+`python -I -B -u <script> --output-dir <dir> --tag <tag> --wheel <文件名>` 运行脚本，
+工作目录为临时工作区，环境变量只保留白名单键并把 TEMP/TMP/HOME 指向工作区；
+脚本必须在 `<dir>` 中仅输出该文件名的 wheel，退出码 0 表示成功，宿主随后复核
+归档结构、平台标签与 SHA-256（必须等于锁中摘要），超时或取消会回收进程树。
+脚本以用户权限运行、无沙箱，只接受通过校验的 wheel，且须经原生确认才开始执行。
 引擎区间必须包含 API2。入口 group 为 `ohmymeme.plugins.v2`，name 等于插件
 ID，value 为 `module:create_plugin`。所有声明路径为包内 POSIX 相对路径。
 

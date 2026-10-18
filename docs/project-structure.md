@@ -79,6 +79,10 @@ OhMyMeme/
 │   │   │   └── plugins/
 │   │   │       ├── package_store.py           SDK2 ZIP 安装、活动版本、卸载
 │   │   │       ├── settings_store.py          plugin-data/schema/密钥/旧字节归档
+│   │   │       ├── dependency_materializer.py 依赖锁/标签/归档校验、wheel 获取与原子换入
+│   │   │       ├── dependency_index.py        镜像探测与逐源下载回退，官方 PyPI 最后回退
+│   │   │       ├── dependency_install.py      安装暂存阶段物化依赖并重算暂存指纹
+│   │   │       ├── dependency_build.py        受限构建脚本、超时/取消与产物复核
 │   │   │       ├── isolated_runtime.py        显式 sidecar/payload 库存与 Supervisor
 │   │   │       └── runtime/                    纯 channel/protocol/process_tree，不含业务 worker
 │   │   ├── integrations/platform/             通用托盘/热键/剪贴板/拖拽/系统/监控
@@ -117,10 +121,15 @@ OhMyMeme/
 ├── tests/                                     [test] 宿主通用应用/恢复/前端/契约与 SDK 桩
 │   ├── sdk/                                   通用 action/service/stdio/取消/排空单元
 │   ├── core/                                  安装/设置/隔离库存等通用边界
+│   │   └── test_dependency_{materializer,index,install,build}.py
+│   │                                          依赖锁/镜像回退/暂存物化/受限构建单元
+│   ├── app/test_extension_dependencies.py     安装期物化、镜像设置与构建确认接线
 │   ├── application/ / recovery/                图库、目录、存储、备份、pull 恢复
 │   └── frontend/                              虚拟网格、手势、主题与扩展容器桩
+│       └── extension_dependencies.test.ts     依赖状态、镜像与失败文案
 ├── .github/workflows/                          宿主/SDK/逐插件隔离 CI 与显式平台负载输入
 ├── docs/                                      架构/协议与明确标为历史的旧计划
+│   └── plugin-dependency-install-plan.md      安装期依赖物化 D0–D6 与实施偏离记录
 ├── LICENSE                                   项目自身 GPL-3.0 许可
 ├── mise.toml / mise.lock                       共享开发工具链与任务
 ├── pyproject.toml / setup.py / requirements* / environment.yml

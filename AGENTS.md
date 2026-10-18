@@ -82,13 +82,17 @@ src/              # 源码根与固定运行时静态资产
       pull_commit_service.py # pull 文件替换、journal v2、完整元数据期望与恢复
       operation_coordinator.py # 任务准入、取消和资源排空
       remote_mutation_coordinator.py # 持久变更 lease 与互斥
-      extension_host.py # 描述符、动作/任务、状态、迁移与版本变更门禁
+      extension_host.py # 描述符、动作/任务、状态、迁移、版本变更门禁与安装期依赖物化/构建确认
       extension_services.py # 图库/配置/存储/对话框/资源等公共 callback
       extension_sessions.py # ServiceOwner/ServiceSession、共享 worker 租约和独立连接
       extension_transfer.py # 受控配置分享投影，不输出完整 Config
     core/         # 纯领域值/规则、Config、Crypto、SQLite、资产、导入和 Manifest
       ports/      # 领域端口（含 fs_watch.py：FsWatcherPort 抽象）
       plugins/    # SDK2 package_store/settings_store/isolated_runtime/github_source
+        dependency_materializer.py # 依赖锁/平台标签/归档校验、wheel 获取与原子换入
+        dependency_index.py # 镜像探测与逐源下载回退，官方 PyPI 始终最后回退
+        dependency_install.py # 安装暂存阶段物化依赖并重算暂存指纹
+        dependency_build.py # 受限构建脚本：白名单环境、超时/取消、产物复核，须原生确认
       manifest_format.py # 唯一 manifest 格式解析/投影，读 2/3/4、写 4
       recovery.py # 存储切换 marker、文件及空目录迁移/回滚
     services/     # 更新与通用对象存储同步；不含插件网络协议
@@ -179,9 +183,10 @@ tests/
 - `config/plugin-manifest.json` 为官方发行项目索引，不作为 SDK2 运行时品牌白名单，也不编进宿主。执行身份、动作、服务和 UI 来自活动安装版本的描述符，不扫描宿主环境 entry point。
 - 算法、字段/校验、工具/资源、iframe 和专属回归均在各插件。详细实现与依赖见各包 README： [QQNT](plugins/source.qqnt/README.md)、[手机版 QQ](plugins/source.qq-mobile/README.md)、[Telegram](plugins/source.telegram/README.md)、[抖音](plugins/source.douyin/README.md)、[微信](plugins/source.wechat/README.md)、[FTP](plugins/sync.ftp/README.md)、[S3](plugins/sync.s3/README.md)、[R2](plugins/sync.r2/README.md)、[WebDAV](plugins/sync.webdav/README.md)、[LAN](plugins/transport.lan/README.md)。不得在根指南维护第二份专属算法或来源参数矩阵。
 - 基础图库不依赖安装任何业务插件。独立 sidecar CPython 保持 stdlib/动态扩展布局，`-I -S -u -B` 启动；只加载 sidecar stdlib/SDK 与当前包已物化 payload。缺 runtime、匹配 payload，或目标环境要求但缺原生 launcher 时必须 fail-closed，不能借宿主冻结 EXE、venv/site-packages、PATH 工具或其他插件依赖补齐。
-- `scripts/plugin_payload_build.py` 用显式锁、离线 wheelhouse 和 runtime artifact 构建完整库存；SDK 的 `runtime_bundle.py` 在宿主构建前校验库存，`scripts/plugin_extension_package.py` 生成包含 descriptor/schema/UI 和完整平台 payload 的 SDK2 ZIP。单纯源码目录、工厂 import、旧 editable/SDK1 canonical ZIP 都不是依赖交付证明；运行期不 pip；仅安装阶段可按带哈希锁、仅 wheel、不执行 setup.py 的规则物化依赖（见 [docs/plugin-dependency-install-plan.md](docs/plugin-dependency-install-plan.md)），自定义构建脚本须原生确认。当前 D0 只冻结描述符契约，物化尚未实现。
+- `scripts/plugin_payload_build.py` 用显式锁、离线 wheelhouse 和 runtime artifact 构建完整库存；SDK 的 `runtime_bundle.py` 在宿主构建前校验库存，`scripts/plugin_extension_package.py` 生成包含 descriptor/schema/UI 和完整平台 payload 的 SDK2 ZIP。单纯源码目录、工厂 import、旧 editable/SDK1 canonical ZIP 都不是依赖交付证明；运行期不 pip；仅安装阶段可按带哈希锁、仅 wheel、不执行 setup.py 的规则物化依赖（见 [docs/plugin-dependency-install-plan.md](docs/plugin-dependency-install-plan.md)），自定义构建脚本须原生确认。安装期物化已实现（D1–D5）：`core/plugins/dependency_materializer.py` 负责锁/标签/归档校验与原子换入，`dependency_index.py` 负责镜像探测与逐源回退（官方 PyPI 最后回退），`dependency_install.py` 在暂存阶段物化并重算指纹，`dependency_build.py` 以受限脚本构建且须原生确认。运行期仍不 pip、不联网；缺 wheel 且无可用来源仍 fail-closed；报告仍为 `release_verified: false`，真实联网下载与真实编译验收未执行。
 - `--worker-runtime` 是宿主构建的可选显式输入；缺省不包含可执行扩展环境，但基础图库可用。Nuitka 携 runtime 的 onefile/macOS app 未实现，必须明确拒绝。原生 launcher 当前只有源码及假数据证据、未编译；不保证任意平台 native payload 已实际运行，库存/ZIP 报告不是发布批准。
-- 官方包不随应用启动种子或自动安装。SDK2 管理消费完整平台 ZIP；GitHub 入口只接受应用发行仓库的匹配 Release ZIP，第三方仍用本地 ZIP。缺制品明确 `payload_build_required`，不下载源码替代或运行时 pip；安装期仅按前述带哈希锁、仅 wheel 规则物化（当前 D0 仅契约，未实现物化）；匹配 ABI 读取 sidecar 而非宿主 Python。安装来源独立记录，不代表发布/许可批准。卸载不删图库，启用意图与本进程有效状态分离。
+- 官方包不随应用启动种子或自动安装。SDK2 管理消费完整平台 ZIP；GitHub 入口只接受应用发行仓库的匹配 Release ZIP，第三方仍用本地 ZIP。缺制品明确 `payload_build_required`，不下载源码替代或运行时 pip；安装期仅按前述带哈希锁、仅 wheel 规则物化（D1–D5 已实现；缺 wheel 且无可用来源仍 fail-closed）；匹配 ABI 读取 sidecar 而非宿主 Python。安装来源独立记录，不代表发布/许可批准。卸载不删图库，启用意图与本进程有效状态分离。
+- `plugin.json` 的 `runtime.dependencies` 只声明安装期物化输入：`lock`（必需，锁格式 `{schema_version: 1, wheels: [{distribution, version, filename, sha256, tag}]}`）、可选 `wheels` 包内目录与可选 `build` 受限构建声明。宿主设置 `dependency_indexes`/`dependency_probe` 提供自定义镜像与安装时自动测速，只读列表与显式测速走 `/api/extensions/dependency-indexes` 及其 `/probe`，本地 ZIP 以 `install?allow_build=1` 显式请求构建。稳定错误码为 `lock_invalid`、`wheel_missing`、`hash_mismatch`、`tag_mismatch`、`wheel_unsafe`、`network_failed`、`build_required`、`cancelled`、`target_exists`。构建脚本以用户权限运行、无沙箱，只接受通过校验的 wheel；GitHub 安装路由暂未接 `allow_build`；安装为同步调用，取消尚无前端入口。
 - 第三方许可矩阵与 NOTICE 打包工具链已移除，仅保留项目根 `LICENSE`（GPL-3.0）。缺失 payload/runtime 仍须 fail-closed，不得以历史证据冒充新发布批准。微信插件内 C++/CMake/offsets 源码不证明外部 helper EXE 可复现。
 - 不提供 marketplace、签名背书或不受信任 Python 沙箱。iframe 的 DOM/网络隔离不等于 OS 权限隔离；插件进程仍以用户权限运行。SDK2 以声明发现业务，不新增任意 Bridge、宿主代码反射或脚本/条件 DSL。
 

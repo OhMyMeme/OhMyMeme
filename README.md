@@ -80,6 +80,15 @@ request/task 动作和 object-store 服务工厂。官方发行索引 `config/pl
 
 完整公共 API 见 [SDK 文档](packages/plugin-sdk/README.md) 与 [worker 协议](docs/plugin-worker-protocol.md)；各插件条件及未经验证的限制以包内说明为准。
 
+### 依赖安装
+
+插件 ZIP 可以只带代码与依赖锁（记录每个 wheel 的文件名与 SHA-256）。安装时宿主在插件私有目录
+物化依赖：优先用插件自带 wheel，其次从镜像下载并按锁校验哈希与平台标签，失败自动换源，官方
+PyPI 始终最后回退；运行期仍不 pip、不联网。设置窗口「通用扩展 → 依赖镜像」可自定义镜像地址并
+手动测速，也可开启安装时自动测速择优。缺当前平台预编译依赖时，可勾选「允许在本机运行插件的
+构建脚本」后重试，宿主会弹出原生确认（脚本以当前用户权限运行，无沙箱）。缺 wheel 且无可用来源
+时安装明确失败，不影响已安装版本；本能力尚未做真实联网与真实编译验收。
+
 ### 下载
 
 从 [Releases](https://github.com/OhMyMeme/OhMyMeme/releases/latest) 下载对应系统的安装包或可执行文件，直接运行。

@@ -7,7 +7,7 @@
 - [x] D3：插件自带 wheel 路径（打包器 --dependencies 与 dependency_install.prepare_dependencies）
 - [x] D4：自定义编译脚本路径（核心：dependency_build.py，未确认零进程；原生确认框在 D5 接线）
 - [x] D5：安装流程、任务与前端接线（同步安装；取消任务化留待后续，见文末）
-- [ ] D6：插件迁移、文档与门禁
+- [x] D6：文档同步与门禁核对（各插件依赖锁待有真实 wheelhouse 后补，不在本轮）
 
 ## 背景与目标
 
@@ -117,3 +117,4 @@ D0 → D1 →（D2 ∥ D3）→ D4 → D5 → D6。
 - D2：默认 aliyun 基址已含 /pypi，JSON 路径会先 404 再回退 simple，功能正确，仅多一次请求。
 - D5：安装保持同步 HTTP 调用，未任务化；cancelled 参数已贯通核心，但前端尚无取消入口，需要后续用通用任务 key 与资源组接入。GitHub 安装路由未接 allow_build。
 - D5：save_settings 桥接为 void，后端拒绝不会抛到前端，前端以回读配置判断是否生效。
+- D6：文档与门禁核对已完成，但 6 个有第三方依赖的插件未生成实际依赖锁（缺真实 wheel 与哈希），插件迁移待有真实 wheelhouse 后补；未做真实联网下载与真实编译验收。
