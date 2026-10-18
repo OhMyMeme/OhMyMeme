@@ -1,5 +1,8 @@
 """设置应用用例。"""
 
+from ohmymeme.core.plugins.dependency_index import normalize_indexes
+from ohmymeme.core.plugins.dependency_materializer import DependencyError
+
 
 class Settings:
     """协调配置与平台设置副作用，不依赖桌面 UI。"""
@@ -16,6 +19,11 @@ class Settings:
     def save_settings(self, settings):
         if not isinstance(settings, dict):
             return None
+        if "dependency_indexes" in settings:
+            try:
+                normalize_indexes(settings["dependency_indexes"])
+            except DependencyError as error:
+                raise ValueError("dependency_indexes_invalid") from error
         if "auto_start" in settings:
             self._set_auto_start(settings["auto_start"])
         self._config.update_from_dict(settings)

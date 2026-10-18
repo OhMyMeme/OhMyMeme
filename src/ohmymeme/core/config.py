@@ -130,6 +130,8 @@ class Config:
         "record_recent_use": True,  # 复制时记录最近使用
         "show_startup_animation": True,  # 启动时播放启动动画（关闭时降级 300ms 延时）
         "disabled_plugins": [],  # 已禁用的插件 ID 列表（重启后生效）
+        "dependency_indexes": None,  # 插件依赖镜像列表（None=使用默认镜像）
+        "dependency_probe": True,  # 安装依赖前是否并发探测镜像
     }
 
     def __init__(self, path: Path = None, data_dir: Path = None):

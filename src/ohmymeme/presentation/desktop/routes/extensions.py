@@ -72,6 +72,8 @@ def register_extension_routes(owner, app, bottle):
         length = int(bottle.request.content_length or 0)
         if length <= 0 or length > 512 * 1024 * 1024:
             raise ValueError("package_size")
+        query = getattr(bottle.request, "query", None)
+        allow_build = query is not None and query.get("allow_build") == "1"
         path = None
         try:
             with tempfile.NamedTemporaryFile(
@@ -85,11 +87,26 @@ def register_extension_routes(owner, app, bottle):
                         raise ValueError("incomplete_package")
                     output.write(chunk)
                     remaining -= len(chunk)
-            result = host.install_zip(path)
+            if allow_build:
+                result = host.install_zip(path, build_confirm=host.native_build_confirm)
+            else:
+                result = host.install_zip(path)
             return {"ok": True, "plugin": result["id"], "version": result["version"]}
         finally:
             if path:
                 os.unlink(path)
+
+    @app.route("/api/extensions/dependency-indexes")
+    @reply
+    def dependency_indexes():
+        # 列表只规范化配置，不探测镜像。
+        return {"ok": True, **host.dependency_indexes()}
+
+    @app.route("/api/extensions/dependency-indexes/probe", method="POST")
+    @reply
+    def probe_dependency_indexes():
+        # 探测是显式用户操作，沿用统一 POST 来源校验。
+        return {"ok": True, **host.probe_dependency_indexes()}
 
     @app.route("/api/extensions/github/inspect", method="POST")
     @reply

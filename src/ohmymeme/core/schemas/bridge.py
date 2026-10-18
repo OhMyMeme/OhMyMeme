@@ -248,6 +248,8 @@ class SettingsData(BridgeModel):
     record_recent_use: bool
     show_startup_animation: bool
     disabled_plugins: list[str]
+    dependency_indexes: list[str] | None
+    dependency_probe: bool
 
 
 class SettingsPatch(BridgeModel):
@@ -285,6 +287,8 @@ class SettingsPatch(BridgeModel):
     record_recent_use: bool | None = None
     show_startup_animation: bool | None = None
     disabled_plugins: list[str] | None = None
+    dependency_indexes: list[str] | None = None
+    dependency_probe: bool | None = None
 
 
 class ChildCollection(BridgeModel):

@@ -1,8 +1,10 @@
 import copy
+import json
 import logging
 import tempfile
 import threading
 import time
+import urllib.parse
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
@@ -11,12 +13,52 @@ from types import SimpleNamespace
 from ohmymeme_plugin_sdk import load_descriptor, validate_value
 
 from ohmymeme import __repository__, __version__
+from ohmymeme.core.plugins.dependency_index import (
+    DEFAULT_INDEXES,
+    IndexWheelSource,
+    normalize_indexes,
+    probe_indexes,
+)
+from ohmymeme.core.plugins.dependency_install import prepare_dependencies
 from ohmymeme.core.plugins.github_source import GithubSource, GitHubSourceError
 from ohmymeme.core.plugins.package_store import PackageStore
 from ohmymeme.core.plugins.settings_store import PluginSettingsStore
 
 from .extension_services import HostServices
 from .extension_transfer import ConfigurationTransfer
+
+
+# 解析封闭根目录内的相对路径，拒绝越界与跨盘形式。
+def _contained(root, value):
+    if not isinstance(value, str) or not value or "\\" in value or ":" in value:
+        return None
+    relative = Path(value)
+    if relative.is_absolute() or ".." in relative.parts:
+        return None
+    path = (Path(root) / relative).resolve()
+    if not path.is_relative_to(Path(root).resolve()):
+        return None
+    return path
+
+
+# 镜像事件只保留结果字段，并去掉可能出现的查询串。
+def _dependency_event(event):
+    index = event.get("index") if isinstance(event, dict) else None
+    if isinstance(index, str):
+        parts = urllib.parse.urlsplit(index)
+        if parts.scheme and parts.netloc:
+            index = urllib.parse.urlunsplit(
+                (parts.scheme, parts.netloc, parts.path, "", "")
+            )
+        else:
+            index = index.split("?", 1)[0].split("#", 1)[0]
+    result = event.get("result") if isinstance(event, dict) else None
+    reason = event.get("reason") if isinstance(event, dict) else None
+    return {
+        "index": index if isinstance(index, str) else "",
+        "result": result if isinstance(result, str) else "",
+        "reason": reason if isinstance(reason, str) else None,
+    }
 
 
 class ExtensionHost:
@@ -72,6 +114,7 @@ class ExtensionHost:
             "runtime_health": "untested",
             "reason": "plugin_missing",
             "generation": self._generations.get(plugin_id, 0),
+            "dependencies": {"declared": False, "materialized": False},
         }
         try:
             spec, root, descriptor = self.descriptor(plugin_id)
@@ -80,6 +123,7 @@ class ExtensionHost:
                 version=spec["version"],
                 label=descriptor["display_name"],
                 descriptor=descriptor,
+                dependencies=self._dependencies_state(descriptor, root),
             )
             if self.runtime is None or self.executor is None:
                 row["reason"] = "runtime_missing"
@@ -475,13 +519,132 @@ class ExtensionHost:
 
         return ServiceOwner(self, plugin_id, service_id, operation)
 
-    # 安装数据和业务运行分离；准备失败不停止现有版本。
-    def install_zip(self, path, source=None):
-        with self.packages.prepare_zip(path) as prepared:
-            with self.change(prepared.plugin_id, "install"):
-                return self.packages.commit(
-                    prepared, source=source or {"kind": "local-zip"}
+    # 依赖平台标签只取已装配运行时，不读取宿主解释器。
+    def _runtime_tags(self):
+        if self.runtime is None:
+            return ("py3-none-any",)
+        target = getattr(self.runtime, "target_tags", None)
+        if not callable(target):
+            return ("py3-none-any",)
+        return target()
+
+    # 依赖状态只检查声明与选定载荷库存，不启动 worker。
+    def _dependencies_state(self, descriptor, root):
+        dependencies = descriptor.get("runtime", {}).get("dependencies")
+        declared = isinstance(dependencies, dict)
+        materialized = False
+        if declared:
+            rows = descriptor.get("runtime", {}).get("payloads", [])
+            try:
+                tags = self._runtime_tags()
+            except (ValueError, OSError):
+                tags = ("py3-none-any",)
+            selected = next(
+                (row for tag in tags for row in rows if row.get("tag") == tag), None
+            )
+            if selected is not None:
+                payload = _contained(root, selected.get("root"))
+                materialized = bool(
+                    payload is not None and (payload / "inventory.json").is_file()
                 )
+        return {"declared": declared, "materialized": materialized}
+
+    # 镜像探测只在真正需要下载时惰性执行，全部不可达时保留原顺序。
+    def _dependency_sources(self, events, cancelled):
+        def sources():
+            # 供应商只在 prepare_dependencies 确认需要物化后才会被调用。
+            indexes = normalize_indexes(self.config.get("dependency_indexes"))
+            if bool(self.config.get("dependency_probe", True)):
+                probed = probe_indexes(indexes, cancelled=cancelled)
+                reachable = [item for item in probed if "error" not in item]
+                if reachable:
+                    indexes = reachable
+            return [
+                IndexWheelSource(
+                    indexes,
+                    on_event=lambda event: events.append(_dependency_event(event)),
+                )
+            ]
+
+        return sources
+
+    # 构建上下文只使用运行时清单内的解释器；缺失时不提供构建来源。
+    def _build_context(self, build_confirm):
+        if build_confirm is None or self.runtime is None:
+            return None
+        executable = self._runtime_executable()
+        if executable is None:
+            return None
+        return {
+            "python_executable": str(executable),
+            "workspace_parent": str(Path(self.config.data_dir) / "dependency-build"),
+            "confirm": build_confirm,
+        }
+
+    # 只解析 runtime.json 声明的相对解释器路径。
+    def _runtime_executable(self):
+        root = getattr(self.runtime, "root", None)
+        if root is None:
+            return None
+        root = Path(root)
+        try:
+            document = json.loads((root / "runtime.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            return None
+        if not isinstance(document, dict):
+            return None
+        executable = _contained(root, document.get("executable"))
+        if executable is None or not executable.is_file():
+            return None
+        return executable
+
+    # 构建确认默认拒绝，只显示声明信息与脚本摘要。
+    def native_build_confirm(self, info):
+        if not isinstance(info, dict):
+            return False
+        digest = info.get("script_sha256")
+        message = (
+            "插件目录：%s\n脚本：%s\nSHA-256：%s\n目标标签：%s\n"
+            "超时：%s 秒\n需要编译器：%s\n"
+            "该脚本将以当前用户权限运行，请只信任来源可靠的插件。"
+            % (
+                info.get("plugin_dir", ""),
+                info.get("script", ""),
+                digest[:12] if isinstance(digest, str) else "",
+                info.get("tag", ""),
+                info.get("timeout_seconds", ""),
+                "是" if info.get("requires_toolchain") else "否",
+            )
+        )
+        try:
+            return self.services.confirm("允许在本机运行构建脚本", message)
+        except Exception:
+            return False
+
+    # 安装数据和业务运行分离；准备失败不停止现有版本。
+    def install_zip(self, path, source=None, *, build_confirm=None, cancelled=None):
+        events = []
+        with self.packages.prepare_zip(path) as prepared:
+            materialized = prepare_dependencies(
+                prepared,
+                self._runtime_tags(),
+                self._dependency_sources(events, cancelled),
+                cancelled=cancelled,
+                build_context=self._build_context(build_confirm),
+            )
+            metadata = (
+                {"kind": "local-zip"} if source is None else copy.deepcopy(source)
+            )
+            if materialized.get("status") == "installed":
+                metadata["dependencies"] = {
+                    "status": materialized["status"],
+                    "tag": materialized.get("tag"),
+                    "lock_sha256": materialized.get("lock_sha256"),
+                    "used": list(materialized.get("used", [])),
+                    "events": events,
+                }
+            with self.change(prepared.plugin_id, "install"):
+                return self.packages.commit(prepared, source=metadata)
 
     # 仓库授权独立于插件身份，新官方插件不需要修改宿主 ID 表。
     def _github(self, repo, ref):
@@ -506,11 +669,30 @@ class ExtensionHost:
         source, repo, ref = self._github(repo, ref)
         return source.inspect(repo, ref, plugin_id)
 
+    # 只返回规范化配置与默认镜像，不执行网络探测。
+    def dependency_indexes(self):
+        return {
+            "indexes": normalize_indexes(self.config.get("dependency_indexes")),
+            "defaults": [dict(item) for item in DEFAULT_INDEXES],
+        }
+
+    # 显式探测只在用户请求时访问镜像。
+    def probe_dependency_indexes(self):
+        configured = normalize_indexes(self.config.get("dependency_indexes"))
+        return {"indexes": probe_indexes(configured)}
+
     # 下载/静态验证不变更活动版本；成功后复用同一安装事务与排空门禁。
-    def install_github(self, repo, ref, plugin_id, asset_name):
+    def install_github(
+        self, repo, ref, plugin_id, asset_name, *, build_confirm=None, cancelled=None
+    ):
         source, repo, ref = self._github(repo, ref)
         with source.fetch(repo, ref, plugin_id, asset_name) as fetched:
-            return self.install_zip(fetched.package_file, source=fetched.metadata)
+            return self.install_zip(
+                fetched.package_file,
+                source=fetched.metadata,
+                build_confirm=build_confirm,
+                cancelled=cancelled,
+            )
 
     # 迁移只使用已安装且有效启用插件的声明，不猜测旧字段的含义。
     def migrate_settings(self, plugin_id):

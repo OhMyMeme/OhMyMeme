@@ -66,6 +66,13 @@ class HostServices:
     def bind_dialog(self, dialog):
         self._dialog = dialog
 
+    # 安装流程复用同一原生确认通道，未绑定时默认拒绝。
+    def confirm(self, title, message):
+        if self._dialog is None:
+            return False
+        answer = self._dialog("confirm", {"title": title, "message": message})
+        return isinstance(answer, dict) and answer.get("approved") is True
+
     # 容器注入公共图库投影、导出和元数据提交，不向插件暴露持久路径。
     def bind_library(self, snapshot, export_file, apply_metadata, describe):
         self._library = (snapshot, export_file, apply_metadata, describe)
