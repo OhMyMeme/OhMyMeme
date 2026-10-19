@@ -136,6 +136,7 @@ scripts/
   plugin_payload_build.py # 显式离线锁 + wheelhouse/runtime artifact 物化
   plugin_extension_package.py # 按 descriptor 与完整平台 payload 组装 SDK2 ZIP
   plugin_inventory.py / plugin_checks.py # 动态枚举、逐插件隔离 QA 与平台 ZIP 聚合
+  plugin_stage_windows.py # 开发期本机组装（runtime/依赖锁/依赖 ZIP），产物不入库、不是发布证据
   launcher.py     # PyInstaller 入口
   hooks/          # 自定义 PyInstaller hooks（Linux GTK: WebKit2/Soup typelib 收集，内置无对应 hook）
     hook-gi.repository.WebKit2.py
