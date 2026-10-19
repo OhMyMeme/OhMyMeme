@@ -24,6 +24,8 @@ REASON_CODES = (
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _LOCK_TAG = re.compile(r"[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+")
 _CPYTHON = re.compile(r"cp3(\d+)")
+_PY3_TARGET = re.compile(r"(?:cp3|py3)(\d*)")
+_PY3_MINOR = re.compile(r"py3(\d+)")
 _RESERVED = re.compile(r"^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])$", re.I)
 
 
@@ -163,6 +165,26 @@ def _abi3_compatible(file_python, file_abi, target_python, target_abi):
     return False
 
 
+# 纯 Python wheel 可满足任意 CPython 3 目标标签。
+def _pure_python_compatible(file_python, file_abi, file_platform, target_python):
+    if "none" not in file_abi or "any" not in file_platform:
+        return False
+    match = _PY3_TARGET.fullmatch(target_python)
+    if match is None:
+        return False
+    ceiling = int(match.group(1)) if match.group(1) else None
+    for value in file_python:
+        if value == "py3":
+            return True
+        found = _PY3_MINOR.fullmatch(value) or _CPYTHON.fullmatch(value)
+        if found is None:
+            continue
+        minor = int(found.group(1))
+        if ceiling is None or minor <= ceiling:
+            return True
+    return False
+
+
 # 平台标签按 Linux 发行版族、macOS 架构族与 Windows 精确规则匹配。
 def _platform_matches(value, target):
     if value == target:
@@ -194,6 +216,8 @@ def wheel_matches_tag(filename, tag):
         return False
     target_python, target_abi, target_platform = target
     file_python, file_abi, file_platform = parsed
+    if _pure_python_compatible(file_python, file_abi, file_platform, target_python):
+        return True
     python_ok = target_python in file_python
     abi_ok = target_abi in file_abi
     if not python_ok or not abi_ok:
@@ -232,7 +256,8 @@ def validate_wheel_archive(path):
             raise DependencyError("wheel_unsafe", "encrypted " + name)
         parts = name.rstrip("/").split("/")
         if parts[0].endswith(".data") and (
-            len(parts) < 2 or parts[1] not in ("purelib", "platlib")
+            len(parts) < 2
+            or parts[1] not in ("purelib", "platlib", "scripts", "headers")
         ):
             raise DependencyError("wheel_unsafe", "data scheme " + name)
         if len(parts) == 2 and parts[0].endswith(".dist-info"):
@@ -370,6 +395,8 @@ def _extract_wheel(path, site, owned, cancelled):
                 raise DependencyError("wheel_unsafe", name)
             parts = name.split("/")
             if parts[0].endswith(".data"):
+                if len(parts) >= 2 and parts[1] in ("scripts", "headers"):
+                    continue
                 if len(parts) < 3 or parts[1] not in ("purelib", "platlib"):
                     raise DependencyError("wheel_unsafe", name)
                 parts = parts[2:]

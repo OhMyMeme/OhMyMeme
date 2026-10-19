@@ -292,8 +292,8 @@ def test_duplicate_member_rejected(tmp_path):
     assert error.value.reason == "wheel_unsafe"
 
 
-@pytest.mark.parametrize("scheme", ["scripts", "headers", "data"])
-# 仅 purelib/platlib 数据目录可进入 payload。
+@pytest.mark.parametrize("scheme", ["data", "unknown"])
+# 未知数据目录与 data scheme 仍拒绝。
 def test_data_scheme_members_rejected(tmp_path, scheme):
     members = wheel_members()
     members[f"demo-1.0.data/{scheme}/payload.txt"] = "x"
@@ -301,6 +301,71 @@ def test_data_scheme_members_rejected(tmp_path, scheme):
     with pytest.raises(DependencyError) as error:
         validate_wheel_archive(path)
     assert error.value.reason == "wheel_unsafe"
+
+
+# scripts 数据目录成员校验后跳过，不写入 site-packages。
+def test_data_scripts_skipped(tmp_path):
+    members = wheel_members()
+    members["demo-1.0.data/scripts/tool.py"] = "print('tool')\n"
+    wheel = build_wheel(tmp_path / "wheels", members=members)
+    lock = tmp_path / "dependencies.lock"
+    write_lock(lock, [lock_row(wheel)])
+    target = tmp_path / "payload"
+    result = materialize(
+        lock, "py3-none-any", target, [LocalWheelSource(tmp_path / "wheels")]
+    )
+    site = target / "site-packages"
+    assert result["root"] == target
+    assert not (site / "tool.py").exists()
+    assert not any(path.name == "tool.py" for path in site.rglob("*"))
+    assert payload_digest(target) == digest(target / "inventory.json")
+
+
+# headers 数据目录成员校验后跳过，不影响物化摘要。
+def test_data_headers_skipped(tmp_path):
+    members = wheel_members()
+    members["demo-1.0.data/headers/demo.h"] = "#pragma once\n"
+    wheel = build_wheel(tmp_path / "wheels", members=members)
+    lock = tmp_path / "dependencies.lock"
+    write_lock(lock, [lock_row(wheel)])
+    target = tmp_path / "payload"
+    materialize(lock, "py3-none-any", target, [LocalWheelSource(tmp_path / "wheels")])
+    site = target / "site-packages"
+    assert not any(path.suffix == ".h" for path in site.rglob("*"))
+    assert payload_digest(target) == digest(target / "inventory.json")
+
+
+# data 数据目录在物化阶段仍整体拒绝。
+def test_data_scheme_data_rejected_on_materialize(tmp_path):
+    members = wheel_members()
+    members["demo-1.0.data/data/x.txt"] = "x"
+    wheel = build_wheel(tmp_path / "wheels", members=members)
+    lock = tmp_path / "dependencies.lock"
+    write_lock(lock, [lock_row(wheel)])
+    with pytest.raises(DependencyError) as error:
+        materialize(
+            lock,
+            "py3-none-any",
+            tmp_path / "payload",
+            [LocalWheelSource(tmp_path / "wheels")],
+        )
+    assert error.value.reason == "wheel_unsafe"
+
+
+# 原生目标标签可带纯 Python wheel 完成物化。
+def test_pure_python_wheel_materializes_for_native_tag(tmp_path):
+    wheel = build_wheel(tmp_path / "wheels")
+    lock = tmp_path / "dependencies.lock"
+    write_lock(lock, [lock_row(wheel, tag="cp312-cp312-win_amd64")])
+    target = tmp_path / "payloads" / "cp312-cp312-win_amd64"
+    result = materialize(
+        lock,
+        "cp312-cp312-win_amd64",
+        target,
+        [LocalWheelSource(tmp_path / "wheels")],
+    )
+    assert result["tag"] == "cp312-cp312-win_amd64"
+    assert (target / "site-packages" / "demo" / "__init__.py").is_file()
 
 
 # 两个 wheel 写同一路径时整体拒绝且不留目标目录。
@@ -469,7 +534,17 @@ def test_read_lock_rejects_invalid_documents(tmp_path, document):
         ("demo-1.0-cp312-abi3-win_amd64.whl", "cp312-cp312-win_amd64", True),
         ("demo-1.0-cp313-abi3-win_amd64.whl", "cp312-cp312-win_amd64", False),
         ("demo-1.0-cp312-cp312-win_amd64.whl", "py3-none-any", False),
-        ("demo-1.0-py3-none-any.whl", "cp312-cp312-win_amd64", False),
+        ("demo-1.0-py3-none-any.whl", "cp312-cp312-win_amd64", True),
+        ("demo-1.0-py2.py3-none-any.whl", "cp312-cp312-win_amd64", True),
+        ("demo-1.0-py3-none-any.whl", "cp312-cp312-linux_x86_64", True),
+        ("demo-1.0-py2.py3-none-any.whl", "cp312-cp312-linux_x86_64", True),
+        ("demo-1.0-py3-none-any.whl", "cp312-cp312-macosx_aarch64", True),
+        ("demo-1.0-py2.py3-none-any.whl", "cp312-cp312-macosx_aarch64", True),
+        ("demo-1.0-py2-none-any.whl", "cp312-cp312-win_amd64", False),
+        ("demo-1.0-py312-none-any.whl", "cp312-cp312-win_amd64", True),
+        ("demo-1.0-py313-none-any.whl", "cp312-cp312-win_amd64", False),
+        ("demo-1.0-cp311-cp311-win_amd64.whl", "cp312-cp312-win_amd64", False),
+        ("demo-1.0-cp310-abi3-win_amd64.whl", "cp312-cp312-win_amd64", True),
         (
             "demo-1.0-cp312.cp313-cp312-win_amd64.whl",
             "cp312-cp312-win_amd64",
