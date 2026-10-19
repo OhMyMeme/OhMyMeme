@@ -1,5 +1,7 @@
 import json
+import sys
 import threading
+import traceback
 from concurrent.futures import ThreadPoolExecutor
 
 MAX_FRAME_BYTES = 16 * 1024 * 1024
@@ -219,7 +221,11 @@ class RpcChannel:
         except RpcError as error:
             response = {"jsonrpc": "2.0", "id": message["id"], "error": {
                 "code": error.code, "message": error.message, "data": error.data}}
-        except Exception:
+        except Exception as error:
+            # 回溯只写 stderr 供现场排错；协议响应不回传异常内容。
+            traceback.print_exception(
+                type(error), error, error.__traceback__, file=sys.stderr
+            )
             response = {"jsonrpc": "2.0", "id": message["id"], "error": {
                 "code": -32603, "message": "request failed"}}
         try:

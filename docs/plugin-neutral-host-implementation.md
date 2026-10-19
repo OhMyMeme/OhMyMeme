@@ -158,3 +158,15 @@ R7 的代码清理已实现并按代码清理完成勾选；许可矩阵与 NOTI
 尚未解决：`tgcrypto` 1.2.5 在 PyPI 仅提供 cp37–cp311 的预编译 wheel，没有 cp312，`--only-binary` 下载失败。后续按用户选择走“预编译 wheel”路径：本机已装的 Visual Studio 2022 Build Tools（MSVC 14.44 + Windows SDK）经 `vcvars64.bat` 在 `Temp/opencode` 内从 sdist 构建出 `tgcrypto-1.2.5-cp312-cp312-win_amd64.whl`（未全局安装任何编译器），与 cryptography/Pillow/cffi/pycparser 一起经 `dependency_materializer.materialize` 物化，通过 `payload_digest`，并在 `-I -S` 隔离进程中仅从物化的 `site-packages` 完成 `ige256` 加解密往返。结论：该路径对 win_amd64 可行；linux_x86_64 与 macOS 目标仍需各自平台预编译（PyPI 同样无 cp312 wheel），未做。该 wheel 是本机构建产物，不入库、已清理，不代表发布制品。`gmssl` 3.2.2 的 wheel 只有 `License: BSD`，不含许可正文。各插件的依赖锁文件仍未写入仓库，因下载的第三方二进制不得提交。
 
 不能宣称：真实冻结包、真实安装、浏览器与设备验收均未执行；原生 launcher 未编译；`release_verified` 仍为 false。R8 勾选仅代表静态负向验收和有限联调完成。
+
+### Windows 本机原型验收（W1–W3，2026-10-19）
+
+范围：仅 Windows x64 / CPython 3.12.10 / `cp312-cp312-win_amd64`；产物落在 `%TEMP%\opencode\w-stage`，不入库。运行时用官方 `python-3.12.10-embed-amd64.zip`（sha256 `4acbed6d…a3c3`）经 `build_runtime` 组装，未编译 launcher（源码运行不要求，冻结要求）。数据目录完全隔离到 `%TEMP%\opencode\w-probe`，未读取真实账号数据，未发起任何外部网络请求。
+
+链路：`scripts/plugin_stage_windows.py` 为 10 个插件下载依赖闭包并构建插件 wheel，写依赖锁，打出“锁加 wheel”ZIP（Telegram 的 tgcrypto 用本机 MSVC 从 sdist 构建）；`scripts/plugin_device_probe.py` 经 `ExtensionHost.install_zip` 真实安装（走 prepare_zip、安装期依赖物化、commit），再用 `Supervisor` 启动 sidecar worker。
+
+结果：10/10 插件安装成功、依赖由自带 wheel 物化、`can_use` 为真、worker 启动并初始化、退出后进程与 lease 全部回收。无副作用的 `inspect` 动作在 source.qqnt、source.qq-mobile、source.telegram、source.wechat、transport.lan 上真实调用成功（Telegram/微信仅指向探针沙箱目录）。sync.ftp、sync.s3、sync.r2、sync.webdav 只有 `test`（联网）与 `save-settings` 动作，source.douyin 只有写入型 `import` 任务，均未调用。
+
+联调暴露并修复两处真实缺陷（均为只有真机运行才会发现）：(1) SDK `bootstrap.configure` 覆盖 `sys.path` 丢失 embeddable 的解释器目录，且 `check_module_origins` 误判冻结模块，导致 10 个 worker 全部 `environment_contaminated`；已让解释器目录入 `sys.path` 与允许根、放行 built-in/frozen、仍拒绝其下 `site-packages`/`Scripts`。(2) 安装目录名 `版本-64位指纹` 使 douyin 的 `curl_cffi.libs` DLL 路径达 265 字符超出 Windows 260 限制，加载失败；revision 的指纹截为 16 位十六进制，同一路径降至约 217 字符。
+
+已知局限：Windows 路径预算仍紧，用户名很长或数据目录被移走时原生依赖可能再次超限，需要长路径支持或更短的安装根。非预期异常的回溯此前不落任何位置，已改为写 worker stderr（宿主转发为插件日志），协议响应仍不回传异常内容。以上均非发布批准，`release_verified` 仍为 false；设备验收 W4 需用户在场，尚未执行。

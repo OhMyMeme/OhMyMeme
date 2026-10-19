@@ -29,14 +29,17 @@ def test_worker_frame_round_trip_and_partial_reads():
     assert read_frame(io.BytesIO()) is None
 
 
-@pytest.mark.parametrize("data", [
-    b"Content-Length: -1\r\n\r\n",
-    b"Content-Length: 999999999\r\n\r\n",
-    b"X: 2\r\n\r\n{}",
-    b"Content-Length: 2\r\n\r\n[",
-    b"Content-Length: 2\r\n\r\n{}",
-    b"X" * 300 + b"\n",
-])
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"Content-Length: -1\r\n\r\n",
+        b"Content-Length: 999999999\r\n\r\n",
+        b"X: 2\r\n\r\n{}",
+        b"Content-Length: 2\r\n\r\n[",
+        b"Content-Length: 2\r\n\r\n{}",
+        b"X" * 300 + b"\n",
+    ],
+)
 # 错误帧在边界拒绝，不交给插件。
 def test_worker_invalid_frames(data):
     with pytest.raises(RpcError):
@@ -82,3 +85,20 @@ def test_worker_channel_error_is_generic():
     channel.close()
     assert response["error"]["code"] == -32603
     assert b"operation-secret" not in writer.getvalue()
+
+
+# 非预期异常的回溯只进 stderr 供现场排错，协议帧仍不含异常内容。
+def test_worker_channel_unexpected_error_logs_traceback_to_stderr(capsys):
+    writer = io.BytesIO()
+
+    def fail(_method, _params):
+        raise ImportError("DLL load failed while importing probe_module")
+
+    channel = RpcChannel(io.BytesIO(), writer, on_request=fail)
+    channel._handle({"jsonrpc": "2.0", "id": 1, "method": "action.invoke"})
+    channel.close()
+    captured = capsys.readouterr()
+    assert "ImportError" in captured.err
+    assert "probe_module" in captured.err
+    assert captured.out == ""
+    assert b"probe_module" not in writer.getvalue()
