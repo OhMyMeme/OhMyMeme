@@ -170,3 +170,37 @@ R7 的代码清理已实现并按代码清理完成勾选；许可矩阵与 NOTI
 联调暴露并修复两处真实缺陷（均为只有真机运行才会发现）：(1) SDK `bootstrap.configure` 覆盖 `sys.path` 丢失 embeddable 的解释器目录，且 `check_module_origins` 误判冻结模块，导致 10 个 worker 全部 `environment_contaminated`；已让解释器目录入 `sys.path` 与允许根、放行 built-in/frozen、仍拒绝其下 `site-packages`/`Scripts`。(2) 安装目录名 `版本-64位指纹` 使 douyin 的 `curl_cffi.libs` DLL 路径达 265 字符超出 Windows 260 限制，加载失败；revision 的指纹截为 16 位十六进制，同一路径降至约 217 字符。
 
 已知局限：Windows 路径预算仍紧，用户名很长或数据目录被移走时原生依赖可能再次超限，需要长路径支持或更短的安装根。非预期异常的回溯此前不落任何位置，已改为写 worker stderr（宿主转发为插件日志），协议响应仍不回传异常内容。以上均非发布批准，`release_verified` 仍为 false；设备验收 W4 需用户在场，尚未执行。
+
+### Windows 真实 GUI 首轮验收（G1–G4，2026-10-19）
+
+用户批准后，补齐 `plugin_device_probe.py --gui`，使用完整 `Container` / `OhMyMemeApp`、真实 Bottle、SQLite、系统 WebView2 和 W1 平台 ZIP；没有替换 `window.pywebview.api`，没有用普通浏览器代替桌面窗口。宿主 Python 3.12.14、pywebview 6.2.1，WebView2 155.0.4283.62；插件 sidecar 仍为独立 CPython 3.12.10。数据和证据位于 `C:\Users\abbey\AppData\Local\Temp\opencode\g-1019a`，实际原生 WebView2 Environment 的 `UserDataFolder` 已核对为该目录下的 `webview2`，主窗口和重建的设置窗口都使用它。
+
+结论：**首轮未通过，W4 保持未勾选，`release_verified: false`。** 之前 10/10 无界面 worker 原型通过不能覆盖本次发现的真实 GUI 缺陷。
+
+| 场景 | 结果 | 实际证据与边界 |
+| --- | --- | --- |
+| 完整主窗口、真实 Bridge 打开/关闭/重建设置窗口 | 通过 | CDP 附加应用自身目标，界面和 Bridge 就绪，非 mock |
+| 实际 WebView2 profile 隔离 | 通过 | `gui-session.json` 记录原生环境路径、版本与 browser PID |
+| 从设置页上传小 ZIP | 通过 | sync.ftp、source.qq-mobile、source.qqnt、sync.webdav 真实安装，均显示依赖已就绪 |
+| 上传大 ZIP | 失败 | source.douyin 原始 11,445,118 字节 ZIP 的 `testzip()` 通过，UI 上传却导致服务端 `BadZipFile` / HTML 500；其余五个大包受同一路径阻断，未逐一重复上传 |
+| 插件 iframe 初始化 | 失败 | FTP 静态 HTML/JS 均 200，但输入框禁用、等待初始化；被动消息观察确认 `postMessage` 抛出对象不可克隆错误 |
+| 本地图片导入原生文件框 | 失败 | 点击真实“本地导入”直接提示“导入失败”，没有选择任何文件 |
+| 合成无效依赖锁 | 通过 | UI 收到 JSON `lock_invalid` / HTTP 400，显示中文错误，已安装插件不受影响 |
+| 卸载与重启保留 | 通过（空图库范围） | 通过真实界面确认卸载 WebDAV；重启后其余三个插件仍在，WebDAV 未恢复，自动测速关闭状态保留；图库原本为空，不能据此宣称有图片时的保真已验收 |
+| 全局热键 | 受阻 | 一次 Windows 工具组合键未形成可确认的显隐往返，需要物理按键复核，不能据此直接判产品失效 |
+| CDP 监听范围独立核对 | 受阻 | 回环 HTTP/WebSocket 可连接且启动地址参数为 127.0.0.1；本机原生 TCP 枚举未列出该监听，未将“只监听回环”独立核验标为通过 |
+| 构建脚本原生确认、镜像测速/自定义镜像、剪贴板/原生拖出、无 CDP 原生复核 | 未执行 | 图片导入或共用插件界面受阻，不绕过失败，不放宽断言 |
+
+三个阻断点已定位但本轮未擅自修复产品逻辑：
+
+1. `presentation/desktop/routes/extensions.py:85` 在每次循环重新访问 `request.body.read(...)`。Bottle 0.13 的 `body` 属性每次访问都会 `seek(0)`，超过 1 MiB 的上传反复读取开头而损坏。`BadZipFile` 也未被通用 JSON 错误包装捕获，导致前端二次报 JSON 解析错误。
+2. `frontend/settings-vue/features/plugins/ExtensionSlot.vue:74` 的 init 消息直接带 Vue 响应式插件/设置对象，真实 `postMessage` 无法 structured-clone，iframe 收不到 init。被动观察到的错误为 `Failed to execute 'postMessage' on 'Window': #<Object> could not be cloned.`；未向 Bridge 注入替代对象。
+3. `presentation/desktop/api/pywebview_adapter.py:109–116` 把 `directory=None` 传给 `create_file_dialog`；安装的 pywebview 6.2.1 在 `window.py:541` 调用 `os.path.exists(directory)`，TypeError 被适配器捕获后返回 None，因而没有原生文件框。
+
+安全与证据边界：启动时实际执行了应用的正常版本查询，设置页也有自身连通性检查，不宣称全程离线；未读取真实账号或连接真实同步/设备服务。普通设置保存会调用自启 setter（本轮值 false），目录隔离不阻止这种全局副作用，且未保留注册表前后快照，因此“系统配置零写入”不列为通过。默认镜像列表将 PyPI 显示在首位，与“官方始终最后回退”的文案存在不一致，未在本轮扩展为联网源排序验收。
+
+退出与回收：通过本轮进程的原生关闭请求退出，随后用 `--resume` 重启核对持久化，再关闭。最后宿主退出码 0，宿主/记录的 WebView2 browser 进程均已退出，9537 不再可连接，`gui.lock` 已移除；证据和测试目录保留，未按进程名批量结束任何应用。首轮 PowerShell 包装报告退出码 1，但会话记录已关闭；第二轮单独保留子进程退出码确认是 0。
+
+本轮代码改动仅为验收入口和可选 runtime 注入，相关 `tests/core/test_plugin_device_probe.py` 与 `tests/app/test_container.py` 共 22 项通过，定向 Ruff 通过，两窗口前端重建通过（仅已有体积提示）。未把这些单元结果或源码 GUI 结果作为冻结包/安装器/外部设备验收。
+
+证据索引：`g-1019a/evidence/acceptance-summary.json`、`04-iframe-failed.json` / `.png`、`05-local-import-failed.png`、`05-07-results.json`、`08-restart.json` / `.png`、`large-zip-input.json`。修复三个阻断点后再做定向 GUI 复验，G2/G3 未满足的检查不提前勾选。
