@@ -9,7 +9,7 @@
 - [x] R5：四同步后端专属内容迁移
 - [x] R6：完整 LAN 功能迁移
 - [x] R7：删除全部过渡路径，重建测试/分发归属（按代码清理完成勾选；真实 runtime/wheel/payload 发布证据未重建，release_verified 仍为 false）
-- [ ] R8：终态负向验收
+- [x] R8：终态负向验收（仅静态负向验收与有限联网联调；真实冻结、安装、浏览器、设备验收未授权未执行，release_verified 仍为 false）
 
 ## 基线、授权与完成定义
 
@@ -145,4 +145,16 @@ QQNT、抖音、微信和新增手机版 QQ 均已迁为自有 SDK2 动作、配
 
 公共服务/存储/来源/路由选择集 138 项、后续新增定向单元、框架/插件各自直接单元通过；选择集有重叠，不累加为全量。前端类型与两窗口构建通过（仅编译，不启动浏览器），实际生成的两个 bundle 静态查验无声明派生的插件 ID/包名/旧字段；哈希分别为 `0781db2c5efb089faf9cb6d4fe064e67a15b2553f830867e62bdc2f041a9559a` 与 `0b37f152fe8d8914c3c4a826650dddb759b65a533b5124670414741f492bd61b`。构建仅有原有单文件体积提示，未为此额外拆包。
 
-R7 的代码清理已实现，但当前没有锁定发布 runtime/wheel/payload 的真实材料，也缺旧 `.omo` 原始输入，无法诚实重生成最终 NOTICE/许可证据；保留历史材料/哈希，不冒充新批准。因此 R7 完整发布证据条件与 R8 实物验收仍不勾选。未运行宿主冻结、真实安装/GitHub 下载、浏览器、设备、完整测试门禁或额外审计；根历史通用回归仍有旧接口断言，不为其恢复已删 shim，也不宣称根全量通过。
+R7 的代码清理已实现并按代码清理完成勾选；许可矩阵与 NOTICE 工具链已按用户决定移除，仅保留根 `LICENSE`。当前仍没有锁定的发布 runtime/payload，发布证据未重建，`release_verified` 保持 false。未运行宿主冻结、真实安装/GitHub 下载、浏览器、设备或完整测试门禁；根历史通用回归仍有旧接口断言，不为其恢复已删 shim，也不宣称根全量通过。
+
+## R8 终态负向验收记录（静态 + 联网拉 wheel，2026-10-19）
+
+授权范围：静态负向验收，以及在 `Temp/opencode` 隔离目录联网下载 wheel；不冻结、不真实安装、不开浏览器、不做设备验收。以下结论仅限该范围，不是发布批准。
+
+静态负向验收：对 `src/ohmymeme`、`packages/plugin-sdk/src`、`scripts`、`.github`、`config`、根依赖与工具清单、`src/webui` 扫描全部插件 ID、简称、entry 包名、专属依赖名及 `ADB`/`tdata`/`wxid`/`ABogus` 字面量，无违规。合法保留项为公共剪贴板/原生拖拽中的 QQ/微信 CF_HDROP 兼容说明、`style.css` 的“S3 拖拽”阶段命名、`config/plugin-manifest.json` 发行索引，以及 `LANCZOS`/`LANG` 的子串误报。`tests/architecture/test_plugin_neutral_host.py` 已固化为 4 个测试：原有身份检查、SDK 仅 stdlib、新增宿主清单与脚本无插件专属依赖（由各插件 `pyproject.toml` 派生）、新增更宽路径与短名检查（显式允许清单，每项带理由）。`"lan.push_file"` 测试键名改为中性的 `"remote.push_file"`。
+
+联网联调（`pip download --only-binary`，win_amd64 + cp312，清华镜像）：`sync.s3`/`sync.r2` 的 boto3 闭包 7 个纯 Python wheel、`source.wechat`/`transport.lan` 的 cryptography 闭包、`source.douyin` 的 curl_cffi/gmssl 闭包均已取得，并用真实 wheel 跑通 `dependency_materializer.materialize`，输出通过 `isolated_runtime.payload_digest`。联调暴露并修复两处缺陷：纯 Python wheel 在原生目标标签下被误拒；`.data/scripts` 被一刀切拒绝导致 jmespath 无法物化。修复后 `tests/core` 487 项通过。
+
+尚未解决：`tgcrypto` 1.2.5 在 PyPI 仅提供 cp37–cp311 的预编译 wheel，没有 cp312，`--only-binary` 下载失败；本机无 MSVC/gcc，不能编译 sdist。`source.telegram` 的 cp312 payload 因此无法用现成 wheel 物化，需要插件作者提供预编译 wheel 或 `dependencies.build` 构建脚本，或改用 cp311 目标。`gmssl` 3.2.2 的 wheel 只有 `License: BSD`，不含许可正文。各插件的依赖锁文件仍未写入仓库，因下载的第三方二进制不得提交。
+
+不能宣称：真实冻结包、真实安装、浏览器与设备验收均未执行；原生 launcher 未编译；`release_verified` 仍为 false。R8 勾选仅代表静态负向验收和有限联调完成。
