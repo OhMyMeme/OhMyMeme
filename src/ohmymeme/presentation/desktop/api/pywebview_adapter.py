@@ -108,9 +108,9 @@ class PyWebViewAdapter:
         try:
             return window.create_file_dialog(
                 dialog_kind,
-                None,
+                "",
                 allow_multiple,
-                save_filename,
+                save_filename or "",
                 file_types,
             )
         except (AttributeError, RuntimeError, TypeError):

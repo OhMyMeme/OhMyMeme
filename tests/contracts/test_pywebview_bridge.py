@@ -300,6 +300,35 @@ def test_bridge_window_adapter_targets_roles_not_global_window_order():
     assert (settings.x, settings.y) == (3, 4)
 
 
+@pytest.mark.parametrize("kind", ["open", "save", "folder"])
+def test_default_file_dialog_arguments_are_pywebview_compatible(kind):
+    # 模拟 pywebview 对目录的真实检查，不能把 None 误吞为对话框不可用。
+    import os
+    from types import SimpleNamespace
+
+    from ohmymeme.presentation.desktop.api.pywebview_adapter import PyWebViewAdapter
+
+    calls = []
+
+    class StrictWindow:
+        def create_file_dialog(
+            self, dialog_type, directory, multiple, save_filename, file_types
+        ):
+            # 与安装的 pywebview 一样首先检查目录，再核对默认字符串参数。
+            os.path.exists(directory)
+            assert isinstance(save_filename, str)
+            calls.append((dialog_type, directory, multiple, save_filename, file_types))
+            return ("selected",)
+
+    runtime = SimpleNamespace(
+        windows=[StrictWindow()],
+        FileDialog=SimpleNamespace(OPEN="open", SAVE="save", FOLDER="folder"),
+    )
+    adapter = PyWebViewAdapter(runtime)
+    assert adapter.file_dialog("main", kind) == ("selected",)
+    assert calls == [(kind, "", False, "", ())]
+
+
 def test_bridge_contract_errors_are_structured_and_fail_closed():
     from ohmymeme.core.schemas.bridge import BRIDGE_CONTRACT, BridgeContractError
 
