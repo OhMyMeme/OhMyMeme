@@ -70,10 +70,12 @@ async function receive(event: MessageEvent) {
     if (!ownsFrame()) return
     if (!state.canUse(row.plugin)) throw new Error(state.loading.value ? 'state_refreshing' : 'state_unavailable')
     if (initializing) {
-      ready = true
-      target.postMessage({ type: 'init', sdk: 2, plugin: row.plugin, contribution: row.contribution, settings: settings.value,
+      // JSON 协议快照去掉深层 Vue Proxy，不能只对顶层对象 toRaw。
+      const payload = JSON.parse(JSON.stringify({ type: 'init', sdk: 2, plugin: row.plugin, contribution: row.contribution, settings: settings.value,
         actions: row.plugin.descriptor?.actions.filter(a => row.contribution.actions.includes(a.id)),
-        theme: { colorScheme: getComputedStyle(document.documentElement).colorScheme || 'dark' } }, '*')
+        theme: { colorScheme: getComputedStyle(document.documentElement).colorScheme || 'dark' } }))
+      target.postMessage(payload, '*')
+      ready = true
       return
     }
     if (!ready) throw new Error('frame_not_ready')

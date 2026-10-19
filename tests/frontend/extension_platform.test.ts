@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
+import { defineComponent, h, isProxy } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import ExtensionSlot from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionSlot.vue'
@@ -173,7 +173,7 @@ function slot() {
 function send(source: Window, data: unknown) { window.dispatchEvent(new MessageEvent('message', { source, origin: 'null', data })) }
 // 脱离文档的 jsdom iframe 没有 contentWindow，提供独立窗口身份桩。
 function mockFrame(iframe: HTMLIFrameElement) {
-  const source = { postMessage: vi.fn() } as unknown as Window
+  const source = { postMessage: vi.fn((message: unknown) => { structuredClone(message) }) } as unknown as Window
   Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: source })
   return { source, post: vi.mocked(source.postMessage) }
 }
@@ -242,6 +242,20 @@ describe('通用 v2 扩展状态', () => {
 })
 
 describe('通用贡献 iframe 协议', () => {
+  it('posts a cloneable init snapshot rather than Vue proxies at any depth', async () => {
+    mockApi()
+    const wrapper = slot()
+    const { post } = await opened(wrapper)
+    const payload = post.mock.calls[0]?.[0]
+    expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'init', sdk: 2 }), '*')
+    expect(() => structuredClone(payload)).not.toThrow()
+    expect(isProxy(payload.plugin)).toBe(false)
+    expect(isProxy(payload.contribution)).toBe(false)
+    expect(isProxy(payload.settings)).toBe(false)
+    expect(isProxy(payload.actions[0])).toBe(false)
+    expect(payload.settings).toEqual({ [inputField]: 'sample', [secretField]: { configured: true } })
+  })
+
   it('loads no plugin code initially; explicit click initializes SDK2 and invokes declared unknown actions', async () => {
     const fetcher = mockApi()
     const wrapper = slot()
