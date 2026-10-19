@@ -79,7 +79,7 @@ def test_remote_mutation_when_another_thread_acquires_then_busy_is_observable(tm
     # When: another thread requests a conflicting mutation
     try:
         with pytest.raises(RemoteMutationBusyError):
-            coordinator.acquire("lan.push_file")
+            coordinator.acquire("remote.push_file")
         observed.append(True)
     finally:
         release.set()
