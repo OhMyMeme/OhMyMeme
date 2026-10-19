@@ -4,6 +4,11 @@
 本包提供契约与纯标准库 worker 协议实现，不提供解释器或宿主业务实现，不加载任何具体来源。
 worker、RPC 和 bootstrap 由独立 runtime 实现消费这些契约。
 
+bootstrap 按 runtime.json 构造封闭 `sys.path`：stdlib 路径、解释器目录（可执行文件
+所在目录，embeddable 的 `_socket.pyd`/`_ssl.pyd` 等原生标准库扩展在此）、SDK、
+插件 payload/site-packages。解释器目录属 runtime 内部，同时进入模块来源允许根；
+`built-in`/`frozen` 模块直接放行，但其下名为 `site-packages`/`Scripts` 的路径不放行。
+
 ## 描述符
 
 `normalize_descriptor(document, root=None)` 返回独立 dict；字段 schema 支持

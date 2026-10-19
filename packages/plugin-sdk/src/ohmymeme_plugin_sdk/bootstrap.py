@@ -18,6 +18,11 @@ def contained(root, value):
     return result
 
 
+# 由清单的可执行文件推导同目录原生扩展根；embeddable 的 .pyd 位于此处。
+def interpreter_root(runtime_root, document):
+    return contained(runtime_root, document["executable"]).parent
+
+
 # 由清单建立封闭搜索路径，不调用 site 或执行 pth。
 def configure(runtime_root, payload_root):
     runtime_root = Path(runtime_root).resolve(strict=True)
@@ -36,6 +41,9 @@ def configure(runtime_root, payload_root):
     if not isinstance(stdlib, list) or not stdlib:
         raise ValueError("stdlib paths required")
     paths = [str(contained(runtime_root, value)) for value in stdlib]
+    native = str(executable.parent)
+    if native not in paths:
+        paths.append(native)
     sdk = contained(runtime_root, document["sdk_root"])
     packages = contained(payload_root, "site-packages")
     paths.extend((str(sdk), str(packages)))
@@ -86,7 +94,8 @@ def main(argv=None):
     )
     root = Path(arguments.runtime_root)
     check_module_origins(arguments.payload_root, contained(root, document["sdk_root"]),
-                         [contained(root, value) for value in document["stdlib_paths"]])
+                         [contained(root, value) for value in document["stdlib_paths"]],
+                         interpreter_root(root, document))
     sys.meta_path.insert(0, ImportBoundary(sys.path))
 
     reader, writer = protocol_streams()

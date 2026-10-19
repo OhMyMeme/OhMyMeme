@@ -40,19 +40,36 @@ class WorkerContext(PluginContext):
         )
 
 
+# 解释器同目录允许原生扩展，但不放行其下的 site-packages/Scripts。
+def _native_member(path, root):
+    if not path.is_relative_to(root):
+        return False
+    return not any(
+        part.casefold() in ("site-packages", "scripts")
+        for part in path.relative_to(root).parts
+    )
+
+
 # 在执行任何插件代码之前限制模块来源；不是恶意代码沙箱。
-def check_module_origins(payload_root, sdk_root, stdlib_paths):
+def check_module_origins(payload_root, sdk_root, stdlib_paths, interpreter_dir=None):
     allowed = [Path(payload_root).resolve(), Path(sdk_root).resolve()]
     allowed.extend(Path(path).resolve() for path in stdlib_paths)
+    interpreter = None if interpreter_dir is None else Path(interpreter_dir).resolve()
     for name, module in tuple(sys.modules.items()):
+        spec = getattr(module, "__spec__", None)
+        if getattr(spec, "origin", None) in ("built-in", "frozen"):
+            continue
         origin = getattr(module, "__file__", None)
         if origin is None:
             continue
         path = Path(origin).resolve()
-        if not any(path == root or path.is_relative_to(root) for root in allowed):
-            raise RpcError(
-                "environment_contaminated", f"module outside runtime: {name}"
-            )
+        if any(path == root or path.is_relative_to(root) for root in allowed):
+            continue
+        if interpreter is not None and _native_member(path, interpreter):
+            continue
+        raise RpcError(
+            "environment_contaminated", f"module outside runtime: {name}"
+        )
 
 
 class ImportBoundary(importlib.abc.MetaPathFinder):

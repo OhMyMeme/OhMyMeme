@@ -17,6 +17,9 @@ R8 freeze/install/browser/device 未授权、不执行，launcher 源码未编�
   launcher（目标环境要求时）/匹配 payload 明确失败，不能回退宿主 EXE、venv/site-packages 或邻插件。
 - 新 worker 入口在独立 SDK，不以 `python -m ohmymeme` 或冻结宿主 EXE 解释插件。
   模块边界拒绝宿主命名空间；原生依赖须完整落盘，不能把 wheel ZIP 加 sys.path 冒充安装。
+  sys.path 由 runtime.json 固定为 stdlib、解释器目录、SDK 与当前 payload；embeddable
+  布局的解释器目录（含 `_socket.pyd` 等原生标准库扩展）属 runtime 内部，一同进入模块
+  来源允许根，`built-in`/`frozen` 模块放行，其下 `site-packages`/`Scripts` 不放行。
 - stdio 承载 JSON-RPC 2.0，帧为 `Content-Length: <UTF-8字节数>\r\n\r\n<JSON>`。
   stdout 仅协议，stderr 为日志；单帧上限 16MiB。大文件通过 owner workspace，
   不把图库图片和整库配置塞入巨型 JSON/base64 RPC。

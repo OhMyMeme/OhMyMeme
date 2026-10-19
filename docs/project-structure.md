@@ -116,6 +116,7 @@ OhMyMeme/
 │   ├── plugin_payload_build.py                离线 runtime/payload 锁与原生输入物化
 │   ├── plugin_extension_package.py            描述符 + 完整平台 payload → SDK2 ZIP
 │   ├── plugin_stage_windows.py                Windows 本机组装：runtime、依赖锁与依赖 ZIP
+│   ├── plugin_device_probe.py                 开发期本机探针：隔离目录安装 ZIP 并启动 worker（产物不入库、不是发布证据）
 │   ├── build.py / launcher.py                 宿主 PyInstaller/安装器输入与启动
 │   ├── nuitka/build.py                        standalone 输入；携 runtime 的 onefile/macOS 拒绝
 │   ├── hooks/ / installer/                    GTK hook 与各平台安装器定义

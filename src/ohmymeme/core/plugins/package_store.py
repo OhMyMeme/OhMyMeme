@@ -81,6 +81,11 @@ def _fingerprint(root):
     return digest.hexdigest()
 
 
+# revision 取指纹前 16 位十六进制以缩短安装路径，避免原生依赖超出 Windows 260 字符。
+def _revision(version, root):
+    return version + "-" + _fingerprint(root)[:16]
+
+
 class PreparedPackage:
     # 原始 JSON 与归一化描述符独立保留，临时目录只由本对象清理。
     def __init__(self, temporary, descriptor, raw_descriptor, data_dir):
@@ -96,7 +101,7 @@ class PreparedPackage:
             or len(self.version) > 64
         ):
             raise PackageStoreError("invalid_version")
-        self.revision = self.version + "-" + _fingerprint(self.package_dir)
+        self.revision = _revision(self.version, self.package_dir)
 
     @property
     # 暴露暂存根，不将永久安装路径交给 cleanup。
@@ -107,7 +112,7 @@ class PreparedPackage:
     def refresh(self):
         self.descriptor = load_descriptor(self.package_dir)
         # revision 含 payload 指纹，同一 ZIP 在不同平台物化后 revision 不同属预期。
-        self.revision = self.version + "-" + _fingerprint(self.package_dir)
+        self.revision = _revision(self.version, self.package_dir)
         return self
 
     # 上下文退出后自动回收未提交的解包数据。
@@ -297,8 +302,7 @@ class PackageStore:
         if (
             descriptor != prepared.descriptor
             or not _segment(revision)
-            or revision
-            != descriptor["version"] + "-" + _fingerprint(prepared.package_dir)
+            or revision != _revision(descriptor["version"], prepared.package_dir)
         ):
             raise PackageStoreError("prepared_package_changed")
         self._path("installed.json.lock")
