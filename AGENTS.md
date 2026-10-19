@@ -10,7 +10,7 @@
 
 2026-10-19 补充授权：用户已批准 Windows 源码 GUI 验收方案 G1–G4，允许在临时目录以合成数据运行真实双窗口、Bridge、插件安装与 Windows 原生交互。真实账号、外部设备/服务、系统设置、冻结包与安装器仍不在该授权内；不据此宣称发布验收。`Container(root, worker_runtime_root=...)` 只显式注入独立 sidecar，默认资源定位不变。`scripts/plugin_device_probe.py --gui` 使用完整对象图，隔离 WebView2 profile，默认仅验收进程开启 CDP，保留 `gui-session.json` 现场；重开须 `--resume`，无调试复核用 `--no-cdp`。
 
-同日真实 GUI 首轮未通过：小包 UI 安装、无效锁拒绝、空图库卸载和重启保留通过，但 >1MiB ZIP 上传损坏、iframe init 的 Vue 对象不可克隆、原生文件框 directory=None 三项阻断已定位，尚待授权修复。W4 保持未通过；证据与边界见实施记录末尾。设置保存含自启 setter 等系统副作用，目录隔离不等于 OS 沙箱；不得据此宣称系统配置零写入。
+同日真实 GUI 首轮未通过；随后用户授权修复的 >1MiB ZIP 上传损坏、iframe init 的 Vue 对象不可克隆、原生文件框 directory=None 三项已修复并通过定向 GUI 复验。上传只获取一次 request.body，损坏 ZIP 返回 JSON invalid_package；iframe 初始化按 JSON 协议做纯数据快照，不放宽 source/session 校验和 sandbox；原生文件框使用空字符串默认参数。新发现 FTP 保存按钮的原生 form 提交被 allow-scripts 沙箱阻断，另行记录，不能为此给宿主增加 allow-forms。W4 保持未通过；证据与边界见实施记录末尾。设置保存含自启 setter 等系统副作用，目录隔离不等于 OS 沙箱；不得据此宣称系统配置零写入。
 
 ## 项目概述
 轻量化跨平台表情包管理系统，突破表情包数量限制，支持全局快捷键呼出、搜索复制、FTP/S3/R2 同步、局域网互联。

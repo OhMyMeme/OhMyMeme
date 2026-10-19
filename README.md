@@ -109,6 +109,8 @@ mise run run
 
 Windows 隔离 GUI 验收入口为 `mise exec -- python scripts/plugin_device_probe.py --gui --stage <已组装目录> --work <新的临时目录>`。它使用完整宿主、独立数据目录和显式 sidecar，不预装插件；从界面安装 ZIP 才算界面安装验收。默认生成回环 CDP 端口，实际窗口、WebView2 数据目录与版本记录在 `gui-session.json`。目录已存在时拒绝覆盖；重开本工具创建的目录须加 `--resume`，无调试复核加 `--no-cdp`。GUI 模式保留现场，不自动清理；这不是 OS 沙箱或发布批准。
 
+2026-10-19 定向修复已通过真实 GUI 复验：大包 ZIP 连续上传、插件 iframe 的纯 JSON 初始化、原生文件框选择并导入合成图片。无效 ZIP 返回 HTTP 400 / `invalid_package` 和中文错误，不回传 HTML。FTP 保存设置另受 iframe 原生表单提交限制，仍未解决；完整 W4 未通过，详见 [验收记录](docs/plugin-neutral-host-implementation.md)。
+
 前端类型门禁采用 `tsconfig.json` 的严格配置：主窗口 `app/`、`features/` 的 TS/Vue、`main/shared` TS、设置窗口与 `tests/frontend` TS 纳入根文件；`main/app/main.ts` 与 `main/shared/bridge.ts` 暂不作为根文件，被 import 的 bridge 仍进入依赖检查，`main_window_virtual` 接线测试不再临时排除。类型检查不等于运行时 Bridge 数据验证。
 
 发布产物 smoke 只验证六个目标的离线契约，不构建或安装制品。

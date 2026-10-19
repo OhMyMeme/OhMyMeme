@@ -204,3 +204,30 @@ R7 的代码清理已实现并按代码清理完成勾选；许可矩阵与 NOTI
 本轮代码改动仅为验收入口和可选 runtime 注入，相关 `tests/core/test_plugin_device_probe.py` 与 `tests/app/test_container.py` 共 22 项通过，定向 Ruff 通过，两窗口前端重建通过（仅已有体积提示）。未把这些单元结果或源码 GUI 结果作为冻结包/安装器/外部设备验收。
 
 证据索引：`g-1019a/evidence/acceptance-summary.json`、`04-iframe-failed.json` / `.png`、`05-local-import-failed.png`、`05-07-results.json`、`08-restart.json` / `.png`、`large-zip-input.json`。修复三个阻断点后再做定向 GUI 复验，G2/G3 未满足的检查不提前勾选。
+
+### 三项阻断修复与定向复验（2026-10-19）
+
+用户明确授权修复后，分项复核并提交：
+
+- `b7d787c8`：上传循环只获取一次 Bottle body 流；`BadZipFile` 转换为 HTTP 400 / `invalid_package` JSON，并提供对应中文提示。回归使用真实 `BaseRequest` 和不同内容的多块数据，避免周期性填充掩盖 seek(0) 重读。
+- `758f0046`：init 消息在发送前生成纯 JSON 快照，消除深层 Vue Proxy；成功 postMessage 后才标记 ready。测试桩改用真实 `structuredClone`，不再无条件接收不可克隆对象；窗口来源、会话和动作校验未放宽。
+- `13d7ea5f`：原生对话框的默认 directory/save_filename 使用空字符串，不再把 None 传入 pywebview 字符串参数；保留角色选择与文件过滤。打开、保存、目录三种调用补充回归。
+
+定向检查：上传路由 15 项通过，安装错误与依赖前端 18 项通过，贡献协议前端 20 项通过，桥接契约及图库调用 25 项通过；前端类型检查通过，设置窗口重新构建通过。生产 Python 改动和上传路由回归的 Ruff 通过。`test_pywebview_bridge.py` 未改动的原有代码仍有 3 条 import/行长格式诊断，本轮未做无关重排，不宣称全仓 lint 或全量门禁通过。
+
+真实 GUI 使用同一隔离目录和真实 Bridge/Bottle 复验，证据写入 `g-1019a/evidence/recheck`：
+
+| 原阻断 | 复验结果 |
+| --- | --- |
+| 大包上传 | 六个原先受阻的大包和恢复安装的 WebDAV 共七个 ZIP 均从界面上传，全部 HTTP 200，列表补齐十个已安装插件并显示依赖就绪；未通过后台安装绕过上传路由 |
+| 损坏 ZIP 的响应 | 合成 broken.zip 被 HTTP 400 / invalid_package JSON 拒绝，界面显示中文错误，已安装列表保持十项 |
+| iframe init | FTP 表单真实显示“准备就绪”，字段已启用，主机字段可编辑；iframe 仍为 sandbox=allow-scripts |
+| 本地导入文件框 | 原生 Windows 文件框真实弹出，通过 Windows 控件输入合成 PNG 的完整路径，导入后网格显示一张图；只读 SQLite 核对仅一条记录，缓存文件逐字节等于测试 PNG |
+
+复验另发现独立问题：FTP UI 的“保存设置”为原生 submit 按钮，但 iframe 未声明 allow-forms，浏览器直接拦截表单提交，控制台明确报 `Blocked form submission ... the 'allow-forms' permission is not set.`，状态保持“准备就绪”。这是 init 修复后才可到达的后续流程，不是本轮三项修复未生效。保留失败证据 `04-separate-form-save.json`，未擅自扩大修改范围，更未放宽 sandbox；后续应在插件内改为显式脚本按钮调用。
+
+本轮没有再次执行普通设置保存，也没有读取真实账号或连接同步服务。首次弹出的原生文件框会恢复 Windows 自身的最近目录，故文件框最近目录不属于应用数据目录隔离；只选择了临时目录中的合成图片，不导入最近目录中的其他文件。三个原阻断定向复验通过不代表所有插件动作、设备、热键、拖出、冻结或安装器验收通过；新问题未修，W4 继续保持未通过，release_verified 仍为 false。
+
+退出后会话记录为 closed、宿主退出码 0，本轮宿主及记录的 WebView2 进程均不再存活，gui.lock 已移除；保留测试图片、数据库与证据。
+
+证据：`recheck/summary.json`、`01-uploads.json`、`02-invalid-package.json`、`03-iframe.json` / `03-iframe-ready.png`、`04-separate-form-save.json`、`05-native-import.json` / `.png`。
