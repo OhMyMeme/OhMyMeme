@@ -8,6 +8,8 @@
 
 用户允许必要的通用平台、DB/manifest/协议/存储变更，但每项须有消费方、迁移/恢复说明和测试，不因授权而全面重写。当前保留 DB 身份、manifest v4、远端扁平布局和 LAN v1。仅授权 `Temp/opencode` 隔离假数据原型及最小单元；R8 真实冻结、安装、浏览器与设备验收未授权，不执行。源码原型、native 原语、静态库存与 CI 定义都不是发布批准，当前报告 `release_verified: false`。
 
+2026-10-19 补充授权：用户已批准 Windows 源码 GUI 验收方案 G1–G4，允许在临时目录以合成数据运行真实双窗口、Bridge、插件安装与 Windows 原生交互。真实账号、外部设备/服务、系统设置、冻结包与安装器仍不在该授权内；不据此宣称发布验收。`Container(root, worker_runtime_root=...)` 只显式注入独立 sidecar，默认资源定位不变。`scripts/plugin_device_probe.py --gui` 使用完整对象图，隔离 WebView2 profile，默认仅验收进程开启 CDP，保留 `gui-session.json` 现场；重开须 `--resume`，无调试复核用 `--no-cdp`。
+
 ## 项目概述
 轻量化跨平台表情包管理系统，突破表情包数量限制，支持全局快捷键呼出、搜索复制、FTP/S3/R2 同步、局域网互联。
 
@@ -137,7 +139,7 @@ scripts/
   plugin_extension_package.py # 按 descriptor 与完整平台 payload 组装 SDK2 ZIP
   plugin_inventory.py / plugin_checks.py # 动态枚举、逐插件隔离 QA 与平台 ZIP 聚合
   plugin_stage_windows.py # 开发期本机组装（runtime/依赖锁/依赖 ZIP），产物不入库、不是发布证据
-  plugin_device_probe.py # 开发期本机探针（隔离目录安装 ZIP 并启动 worker），产物不入库、不是发布证据
+  plugin_device_probe.py # 无界面探针与 --gui 完整隔离桌面入口，产物不入库、不是发布证据
   launcher.py     # PyInstaller 入口
   hooks/          # 自定义 PyInstaller hooks（Linux GTK: WebKit2/Soup typelib 收集，内置无对应 hook）
     hook-gi.repository.WebKit2.py

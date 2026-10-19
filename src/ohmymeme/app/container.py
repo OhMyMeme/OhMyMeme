@@ -35,8 +35,9 @@ from .settings import Settings
 class Container:
     """唯一完整应用对象图创建点。"""
 
-    def __init__(self, root=None):
+    def __init__(self, root=None, worker_runtime_root=None):
         root = Path(root) if root is not None else None
+        self._worker_runtime_root = worker_runtime_root
         config_path = root / "config.json" if root else None
         data_dir = root / "data" if root else None
         self.config = Config(config_path, data_dir)
@@ -110,7 +111,11 @@ class Container:
             self._extension_apply_metadata,
             self._extension_describe,
         )
-        runtime = IsolatedRuntime(self.resource_locator.worker_runtime_dir)
+        runtime = IsolatedRuntime(
+            self._worker_runtime_root
+            if self._worker_runtime_root is not None
+            else self.resource_locator.worker_runtime_dir
+        )
 
         def extension_request(plugin_id, generation, method, params):
             # 通道身份和代次由监管器绑定，不由插件参数选择。

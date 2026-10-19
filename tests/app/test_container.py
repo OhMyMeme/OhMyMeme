@@ -189,6 +189,24 @@ def test_container_routes_extensions_through_its_operation_coordinator(tmp_path)
         container.close()
 
 
+# 设备启动器显式注入 sidecar，正式默认布局与共享监管器保持不变。
+def test_container_accepts_explicit_worker_runtime_without_starting_it(tmp_path):
+    default = Container(tmp_path / "default")
+    isolated = Container(
+        tmp_path / "isolated", worker_runtime_root=tmp_path / "runtime"
+    )
+    try:
+        assert default.extensions.runtime.root == (
+            default.resource_locator.worker_runtime_dir.resolve()
+        )
+        assert isolated.extensions.runtime.root == (tmp_path / "runtime").resolve()
+        assert isolated.extensions.executor.runtime is isolated.extensions.runtime
+        assert isolated.extensions.list_plugins() == []
+    finally:
+        default.close()
+        isolated.close()
+
+
 def test_container_shutdown_reports_a_running_generic_service_task(tmp_path):
     container = Container(tmp_path / "app")
     started = threading.Event()

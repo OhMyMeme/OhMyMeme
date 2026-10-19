@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import socket
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -374,3 +375,69 @@ def test_run_reports_assembly_failure_per_plugin(probe, tmp_path):
     assert report["error"] == "runtime_missing"
     assert report["entries"][0]["error"] == "probe_assembly_failed: runtime_missing"
     assert probe.exit_code(report) == 1
+
+
+# GUI 不清空已有目录，只允许显式重开自己创建的验收目录。
+def test_gui_work_preserves_existing_content_and_requires_owned_resume(probe, tmp_path):
+    stage = tmp_path / "stage"
+    work = tmp_path / "gui"
+    assert probe.gui_work(work, stage) == work
+    sample = work / "sample.txt"
+    sample.write_text("keep", "utf-8")
+    with pytest.raises(probe.ProbeError, match="work_exists"):
+        probe.gui_work(work, stage)
+    with pytest.raises(probe.ProbeError, match="gui_session_missing"):
+        probe.gui_work(work, stage, resume=True)
+    probe.write_gui_session(
+        work,
+        {
+            "kind": "isolated-gui-session",
+            "stage": str(stage.resolve()),
+            "work": str(work.resolve()),
+        },
+    )
+    assert probe.gui_work(work, stage, resume=True) == work
+    assert sample.read_text("utf-8") == "keep"
+    with pytest.raises(probe.ProbeError, match="work_conflicts_stage"):
+        probe.gui_work(stage / "nested", stage)
+    with pytest.raises(probe.ProbeError, match="gui_session_missing"):
+        probe.gui_work(tmp_path / "missing", stage, resume=True)
+
+
+# CDP 只能选择有效且空闲的端口，不能静默复用其他应用的监听。
+def test_gui_debug_port_checks_range_and_availability(probe):
+    for value in (-1, 1, 65536, True, "9222"):
+        with pytest.raises(probe.ProbeError, match="cdp_port_invalid"):
+            probe.gui_debug_port(value)
+    assert 1024 <= probe.gui_debug_port(0) <= 65535
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        with pytest.raises(probe.ProbeError, match="cdp_port_busy"):
+            probe.gui_debug_port(listener.getsockname()[1])
+
+
+# GUI 分支不能调用会清空工作目录的旧探针入口。
+def test_gui_cli_uses_full_application_branch_without_clearing_work(
+    probe, tmp_path, monkeypatch
+):
+    calls = []
+
+    def gui(*args):
+        # 这里只记录 GUI 参数，不创建真实窗口。
+        calls.append(args)
+        return 0
+
+    def forbidden(*args):
+        # GUI 模式不得退回简化的无界面对象图。
+        raise AssertionError("headless probe used")
+
+    monkeypatch.setattr(probe, "run_gui", gui)
+    monkeypatch.setattr(probe, "clear_work", forbidden)
+    monkeypatch.setattr(probe, "run", forbidden)
+    work = tmp_path / "work"
+    stage = tmp_path / "stage"
+    assert probe.main(
+        ["--gui", "--stage", str(stage), "--work", str(work), "--resume", "--no-cdp"]
+    ) == 0
+    assert calls == [(str(stage), str(work), 0, True, True)]

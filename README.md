@@ -107,6 +107,8 @@ mise run run
 
 可用任务通过 `mise tasks ls` 查看；既有 `check` 目标包含 lint、类型、测试、前端构建、浏览器与契约 smoke。R7 正在将 SDK/插件自身单元及构建输入独立接线，不能靠根环境的 editable 官方插件证明兼容。按任务授权选择最小检查，不因文档列出命令就自动启动全量、浏览器或产物生命周期；本次文档仅静态复核。
 
+Windows 隔离 GUI 验收入口为 `mise exec -- python scripts/plugin_device_probe.py --gui --stage <已组装目录> --work <新的临时目录>`。它使用完整宿主、独立数据目录和显式 sidecar，不预装插件；从界面安装 ZIP 才算界面安装验收。默认生成回环 CDP 端口，实际窗口、WebView2 数据目录与版本记录在 `gui-session.json`。目录已存在时拒绝覆盖；重开本工具创建的目录须加 `--resume`，无调试复核加 `--no-cdp`。GUI 模式保留现场，不自动清理；这不是 OS 沙箱或发布批准。
+
 前端类型门禁采用 `tsconfig.json` 的严格配置：主窗口 `app/`、`features/` 的 TS/Vue、`main/shared` TS、设置窗口与 `tests/frontend` TS 纳入根文件；`main/app/main.ts` 与 `main/shared/bridge.ts` 暂不作为根文件，被 import 的 bridge 仍进入依赖检查，`main_window_virtual` 接线测试不再临时排除。类型检查不等于运行时 Bridge 数据验证。
 
 发布产物 smoke 只验证六个目标的离线契约，不构建或安装制品。

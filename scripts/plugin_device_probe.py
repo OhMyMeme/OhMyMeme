@@ -1,15 +1,16 @@
-"""开发期本机探针：隔离数据目录安装 W1 平台 ZIP 并启动 SDK2 worker。
-
-产物只落在临时目录，不是发布证据；不联网、不读真实账号数据、不启动 GUI。
-"""
+# 默认无界面探针；--gui 使用完整隔离桌面，均不是发布批准。
 
 import argparse
 import json
+import logging
 import os
 import re
 import shutil
+import socket
 import tempfile
+import threading
 import time
+import uuid
 from pathlib import Path
 
 REPOSITORY = Path(__file__).resolve().parents[1]
@@ -447,18 +448,213 @@ def exit_code(report):
     return 1
 
 
+# GUI 独占本轮目录；重启只允许使用带有本工具身份记录的目录。
+def gui_work(value, stage, resume=False):
+    work = resolve_work(value, stage)
+    stage = Path(stage).resolve()
+    if work.is_relative_to(stage):
+        raise ProbeError("work_conflicts_stage")
+    if any(path.is_symlink() or path.is_junction() for path in (work, *work.parents)):
+        raise ProbeError("work_unsafe_path")
+    if work.exists():
+        if not resume:
+            raise ProbeError("work_exists")
+        try:
+            previous = json.loads((work / "gui-session.json").read_text("utf-8"))
+        except (OSError, ValueError) as error:
+            raise ProbeError("gui_session_missing") from error
+        if (
+            previous.get("kind") != "isolated-gui-session"
+            or previous.get("work") != str(work)
+            or previous.get("stage") != str(stage)
+        ):
+            raise ProbeError("gui_session_mismatch")
+    elif resume:
+        raise ProbeError("gui_session_missing")
+    else:
+        work.mkdir(parents=True)
+    return work
+
+
+# CDP 使用已确认空闲的回环端口，零表示由系统分配。
+def gui_debug_port(value):
+    if type(value) is not int or value != 0 and not 1024 <= value <= 65535:
+        raise ProbeError("cdp_port_invalid")
+    try:
+        with socket.socket() as listener:
+            listener.bind(("127.0.0.1", value))
+            return listener.getsockname()[1]
+    except OSError as error:
+        raise ProbeError("cdp_port_busy") from error
+
+
+# 记录真实原生窗口的浏览器目录与版本，所有 .NET 读取回到窗口线程。
+def gui_window_info(window):
+    from System import Func, String
+
+    native = window.native
+
+    def environment_info():
+        # 读取实际 WebView2 环境，不把期望环境变量当作隔离证据。
+        environment = native.webview.CoreWebView2.Environment
+        return json.dumps(
+            {
+                "user_data_folder": str(environment.UserDataFolder),
+                "webview2_version": str(environment.BrowserVersionString),
+                "browser_pid": int(native.webview.CoreWebView2.BrowserProcessId),
+            }
+        )
+
+    result = json.loads(str(native.Invoke(Func[String](environment_info))))
+    result.update(
+        uid=window.uid,
+        title=window.title,
+        url=window.get_current_url(),
+        renderer=window.gui.renderer,
+    )
+    return result
+
+
+# GUI 新建和重建窗口时追加真实证据，不调用业务接口或替换 Bridge。
+def observe_gui(webview, work, document, stopped, lock):
+    registered = set()
+
+    def capture(window):
+        # 页面加载事件在后台线程执行；失败也保留而不是标为已就绪。
+        try:
+            info = gui_window_info(window)
+            info["profile_isolated"] = Path(info["user_data_folder"]).resolve() == (
+                work / "webview2"
+            ).resolve()
+        except Exception as error:
+            info = {"uid": window.uid, "error": error_text(error)}
+        with lock:
+            document["windows"][window.uid] = info
+            if info.get("profile_isolated") and document["status"] == "starting":
+                document["status"] = "running"
+            write_gui_session(work, document)
+
+    while not stopped.wait(0.2):
+        for window in tuple(webview.windows):
+            if window.uid in registered:
+                continue
+            registered.add(window.uid)
+
+            def loaded(window=window):
+                # 绑定当前窗口实例，设置窗口重建后是新的事件源。
+                capture(window)
+
+            window.events.loaded += loaded
+            if window.events.loaded.is_set():
+                capture(window)
+
+
+# 原子保留本轮启动与窗口证据，失败现场不自动清理。
+def write_gui_session(work, document):
+    temporary = work / "gui-session.json.tmp"
+    temporary.write_text(
+        json.dumps(document, ensure_ascii=False, sort_keys=True, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    os.replace(temporary, work / "gui-session.json")
+
+
+# 在主线程启动完整桌面对象图；只注入数据根和独立 sidecar。
+def run_gui(stage, work, cdp_port=0, resume=False, no_cdp=False):
+    stage = Path(stage).resolve()
+    runtime_root = stage / "runtime"
+    if not (runtime_root / "runtime.json").is_file():
+        raise ProbeError("runtime_missing")
+    port = None if no_cdp else gui_debug_port(cdp_port)
+    work = gui_work(work, stage, resume)
+    try:
+        guard = os.open(work / "gui.lock", os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+    except FileExistsError as error:
+        raise ProbeError("gui_session_busy") from error
+    stopped = threading.Event()
+    lock = threading.RLock()
+    observer = None
+    app = None
+    document = {
+        "schema_version": 1,
+        "kind": "isolated-gui-session",
+        "release_verified": False,
+        "work": str(work),
+        "stage": str(stage),
+        "runtime_root": str(runtime_root),
+        "pid": os.getpid(),
+        "cdp_port": port,
+        "status": "starting",
+        "windows": {},
+    }
+    try:
+        isolate_environment(work)
+        os.environ["WEBVIEW2_USER_DATA_FOLDER"] = str(work / "webview2")
+        os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
+            "--remote-debugging-address=127.0.0.1"
+        )
+        import webview
+
+        from ohmymeme.app.bootstrap import OhMyMemeApp
+        from ohmymeme.app.container import Container
+
+        webview.settings["REMOTE_DEBUGGING_PORT"] = port
+        logging.basicConfig(level=logging.INFO)
+        app = OhMyMemeApp(Container(work, worker_runtime_root=runtime_root))
+        write_gui_session(work, document)
+        observer = threading.Thread(
+            target=observe_gui,
+            args=(webview, work, document, stopped, lock),
+            daemon=True,
+        )
+        observer.start()
+        print(json.dumps(document, ensure_ascii=True), flush=True)
+        app.run()
+        document["status"] = "closed"
+        return 0
+    except BaseException as error:
+        document.update(status="failed", error=error_text(error))
+        raise
+    finally:
+        if app is not None:
+            app.shutdown()
+        stopped.set()
+        if observer is not None:
+            observer.join(timeout=5)
+        with lock:
+            write_gui_session(work, document)
+        os.close(guard)
+        (work / "gui.lock").unlink()
+
+
 # CLI 只接受显式 stage 与安全 work，默认运行后清理 work。
 def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Install staged SDK2 ZIPs and probe workers in isolation"
     )
     parser.add_argument("--stage", default=str(DEFAULT_STAGE))
-    parser.add_argument("--work", default=str(DEFAULT_WORK))
+    parser.add_argument("--work")
     parser.add_argument("--only", default="")
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--gui", action="store_true")
+    parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--cdp-port", type=int, default=0)
+    parser.add_argument("--no-cdp", action="store_true")
     arguments = parser.parse_args(argv)
+    if arguments.gui:
+        work = arguments.work or DEFAULT_STAGE.parent / ("g-" + uuid.uuid4().hex[:8])
+        try:
+            return run_gui(
+                arguments.stage,
+                work,
+                arguments.cdp_port,
+                arguments.resume,
+                arguments.no_cdp,
+            )
+        except ProbeError as error:
+            parser.exit(2, "gui_failed: " + error.reason + "\n")
     try:
-        work = resolve_work(arguments.work, arguments.stage)
+        work = resolve_work(arguments.work or DEFAULT_WORK, arguments.stage)
     except ProbeError as error:
         parser.exit(2, "probe_failed: " + error.reason + "\n")
     clear_work(work)
