@@ -155,6 +155,6 @@ R7 的代码清理已实现并按代码清理完成勾选；许可矩阵与 NOTI
 
 联网联调（`pip download --only-binary`，win_amd64 + cp312，清华镜像）：`sync.s3`/`sync.r2` 的 boto3 闭包 7 个纯 Python wheel、`source.wechat`/`transport.lan` 的 cryptography 闭包、`source.douyin` 的 curl_cffi/gmssl 闭包均已取得，并用真实 wheel 跑通 `dependency_materializer.materialize`，输出通过 `isolated_runtime.payload_digest`。联调暴露并修复两处缺陷：纯 Python wheel 在原生目标标签下被误拒；`.data/scripts` 被一刀切拒绝导致 jmespath 无法物化。修复后 `tests/core` 487 项通过。
 
-尚未解决：`tgcrypto` 1.2.5 在 PyPI 仅提供 cp37–cp311 的预编译 wheel，没有 cp312，`--only-binary` 下载失败；本机无 MSVC/gcc，不能编译 sdist。`source.telegram` 的 cp312 payload 因此无法用现成 wheel 物化，需要插件作者提供预编译 wheel 或 `dependencies.build` 构建脚本，或改用 cp311 目标。`gmssl` 3.2.2 的 wheel 只有 `License: BSD`，不含许可正文。各插件的依赖锁文件仍未写入仓库，因下载的第三方二进制不得提交。
+尚未解决：`tgcrypto` 1.2.5 在 PyPI 仅提供 cp37–cp311 的预编译 wheel，没有 cp312，`--only-binary` 下载失败。后续按用户选择走“预编译 wheel”路径：本机已装的 Visual Studio 2022 Build Tools（MSVC 14.44 + Windows SDK）经 `vcvars64.bat` 在 `Temp/opencode` 内从 sdist 构建出 `tgcrypto-1.2.5-cp312-cp312-win_amd64.whl`（未全局安装任何编译器），与 cryptography/Pillow/cffi/pycparser 一起经 `dependency_materializer.materialize` 物化，通过 `payload_digest`，并在 `-I -S` 隔离进程中仅从物化的 `site-packages` 完成 `ige256` 加解密往返。结论：该路径对 win_amd64 可行；linux_x86_64 与 macOS 目标仍需各自平台预编译（PyPI 同样无 cp312 wheel），未做。该 wheel 是本机构建产物，不入库、已清理，不代表发布制品。`gmssl` 3.2.2 的 wheel 只有 `License: BSD`，不含许可正文。各插件的依赖锁文件仍未写入仓库，因下载的第三方二进制不得提交。
 
 不能宣称：真实冻结包、真实安装、浏览器与设备验收均未执行；原生 launcher 未编译；`release_verified` 仍为 false。R8 勾选仅代表静态负向验收和有限联调完成。

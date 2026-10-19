@@ -4,7 +4,7 @@
 
 当前用户已批准实施严格插件化，执行记录见 [宿主零专属插件内容](docs/plugin-neutral-host-implementation.md)。插件专属 UI、配置、动作、任务、协议、依赖、工具与专属测试归插件；宿主只保留通用能力。不得恢复固定品牌白名单、专属 Wizard/Bridge、兼容算法代理或宿主供应插件专属依赖。按批准阶段复核和提交，未满足完成条件不得勾选。
 
-2026-10-18 实施快照：R0–R6 代码迁移已完成，来源、后端及完整 LAN 均归 SDK2 插件，宿主 SDK1/专属接线已移除。Telegram 生产解密导入与未知对象存储往返经真实隔离 worker 假数据原型通过；前端已构建，源码及两个 bundle 的声明派生边界检查通过。R7 代码/CI/文档清理完成并已勾选（许可矩阵与 NOTICE 工具链已移除，安装期依赖物化 D1–D5 已实现），但缺最终 runtime/wheel/payload，发布证据未重建；R8 仅完成静态负向验收与 `Temp/opencode` 内的有限联网联调（真实 wheel 物化通过，tgcrypto 无 cp312 预编译 wheel 仍未解决），真实冻结、安装、浏览器与设备验收未授权未执行，不能宣称整轮或发布验收完成。历史 [有限解耦记录](docs/plugin-decoupling-implementation.md) 不覆盖现行授权。
+2026-10-18 实施快照：R0–R6 代码迁移已完成，来源、后端及完整 LAN 均归 SDK2 插件，宿主 SDK1/专属接线已移除。Telegram 生产解密导入与未知对象存储往返经真实隔离 worker 假数据原型通过；前端已构建，源码及两个 bundle 的声明派生边界检查通过。R7 代码/CI/文档清理完成并已勾选（许可矩阵与 NOTICE 工具链已移除，安装期依赖物化 D1–D5 已实现），但缺最终 runtime/wheel/payload，发布证据未重建；R8 仅完成静态负向验收与 `Temp/opencode` 内的有限联网联调（真实 wheel 物化通过，tgcrypto 无 cp312 预编译 wheel，已用本机 MSVC Build Tools 在隔离目录构建出 win_amd64 wheel 并验证，linux/macOS 目标仍未做），真实冻结、安装、浏览器与设备验收未授权未执行，不能宣称整轮或发布验收完成。历史 [有限解耦记录](docs/plugin-decoupling-implementation.md) 不覆盖现行授权。
 
 用户允许必要的通用平台、DB/manifest/协议/存储变更，但每项须有消费方、迁移/恢复说明和测试，不因授权而全面重写。当前保留 DB 身份、manifest v4、远端扁平布局和 LAN v1。仅授权 `Temp/opencode` 隔离假数据原型及最小单元；R8 真实冻结、安装、浏览器与设备验收未授权，不执行。源码原型、native 原语、静态库存与 CI 定义都不是发布批准，当前报告 `release_verified: false`。
 
