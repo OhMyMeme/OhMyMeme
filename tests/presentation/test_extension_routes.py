@@ -1,4 +1,6 @@
 import io
+import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -89,6 +91,53 @@ def test_incomplete_upload_never_reaches_package_transaction(routes):
     bottle.request.body = io.BytesIO(b"short")
     assert not callbacks[("POST", "/api/extensions/install")]()["ok"]
     host.install_zip.assert_not_called()
+    assert not list(root.glob("*.zip"))
+
+
+def test_large_upload_keeps_a_single_real_bottle_body_stream(routes):
+    # Bottle 的 body 属性会重置位置，大包必须持续读取同一个流。
+    from bottle import BaseRequest
+
+    callbacks, host, bottle, root = routes
+    payload = b"a" * (1024 * 1024) + b"b" * (1024 * 1024) + bytes(range(256))
+    bottle.request = BaseRequest(
+        {
+            "REQUEST_METHOD": "POST",
+            "CONTENT_TYPE": "application/octet-stream",
+            "CONTENT_LENGTH": str(len(payload)),
+            "wsgi.input": io.BytesIO(payload),
+        }
+    )
+
+    def install(path):
+        # 核对跨越多个 1MiB 块之后仍逐字节保持原始内容。
+        assert Path(path).read_bytes() == payload
+        return {"id": "unknown.large", "version": "1"}
+
+    host.install_zip.side_effect = install
+    try:
+        assert callbacks[("POST", "/api/extensions/install")]() == {
+            "ok": True,
+            "plugin": "unknown.large",
+            "version": "1",
+        }
+    finally:
+        bottle.request.body.close()
+    host.install_zip.assert_called_once()
+    assert not list(root.glob("*.zip"))
+
+
+def test_invalid_zip_returns_json_error_and_cleans_upload(routes):
+    # 损坏 ZIP 不得逃出统一响应，异常细节和临时路径不回传。
+    callbacks, host, bottle, root = routes
+    bottle.request.content_length = 7
+    bottle.request.body = io.BytesIO(b"not zip")
+    host.install_zip.side_effect = zipfile.BadZipFile("private path")
+    assert callbacks[("POST", "/api/extensions/install")]() == {
+        "ok": False,
+        "error": "invalid_package",
+    }
+    assert bottle.response.status == 400
     assert not list(root.glob("*.zip"))
 
 

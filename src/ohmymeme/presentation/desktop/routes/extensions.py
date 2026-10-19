@@ -1,5 +1,6 @@
 import os
 import tempfile
+import zipfile
 from functools import wraps
 
 
@@ -25,6 +26,9 @@ def register_extension_routes(owner, app, bottle):
             except KeyError:
                 bottle.response.status = 404
                 return {"ok": False, "error": "not_found"}
+            except zipfile.BadZipFile:
+                bottle.response.status = 400
+                return {"ok": False, "error": "invalid_package"}
             except (ValueError, RuntimeError, TypeError, OSError) as error:
                 bottle.response.status = 400
                 return {
@@ -81,8 +85,9 @@ def register_extension_routes(owner, app, bottle):
             ) as output:
                 path = output.name
                 remaining = length
+                body = bottle.request.body
                 while remaining:
-                    chunk = bottle.request.body.read(min(1024 * 1024, remaining))
+                    chunk = body.read(min(1024 * 1024, remaining))
                     if not chunk:
                         raise ValueError("incomplete_package")
                     output.write(chunk)
