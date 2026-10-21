@@ -20,7 +20,7 @@
   `TaskKind` 成员与服务装配都不存在，属于发布阻断。
 - 表现层安全基座（回环绑定、Host/Origin/Sec-Fetch-Site、契约化 Bridge、iframe 沙箱）扎实，
   但缺少应用层令牌与文档 CSP；同时 `AGENTS.md` 记载的多线程服务器、贡献者缓存、缩略图原子写
-  三项加固在当前代码中已回退。
+  三项加固在当前代码中缺失。
 - 交付链是最大短板：Python 依赖四份真源、无锁、无哈希；`pip install .` 因依赖未发布的 SDK 必然失败；
   发布流水线的 action 固定、权限、构建输入与许可声明均不一致。
 
@@ -78,7 +78,7 @@ P1 定义为"结构性风险，进入真实使用后会造成明显故障或维�
 | 运行时依赖 | pydantic、Pillow、pywebview、pystray、pyperclip、bottle、keyboard、pynput、cryptography、pypinyin、watchdog、pyinstaller |
 | 前端依赖 | vue 3.5、naive-ui 2.45、virtua 0.53、@lucide/vue 1.55、vite 6、vitest 4、TypeScript 5.9 |
 
-设计文档密度很高（`AGENTS.md` 约 4 万字符、`docs/` 16 份计划/协议文档），
+设计文档密度很高（`AGENTS.md` 约 6.3 万字符、`docs/` 16 份计划/协议文档），
 这既是资产也是风险：约束写在文档里，但缺少 ADR 与自动漂移检查，重构后容易失真。
 
 ## 3. 分层评分
@@ -89,12 +89,13 @@ P1 定义为"结构性风险，进入真实使用后会造成明显故障或维�
 | 持久化与一致性 | 3.5 | 部分符合 | 导入/pull/迁移 journal 达到优秀水准；写事务缺少统一回滚，索引与唯一约束不足 |
 | 应用服务与并发 | 3.5 | 部分符合 | 租约、代次、取消语义扎实；两套资源账本、关闭超时与错误折叠是结构性缺口 |
 | 插件平台 | 4.0 | 符合主流 | 描述符、隔离、供应链完整性领先；运行期状态成本与强制回收不足 |
-| 表现层与本地安全 | 3.0 | 部分符合 | 基础面扎实；缺应用层认证与 CSP，单线程服务器回退，Bridge 反射面未收口 |
+| 表现层与本地安全 | 3.0 | 部分符合 | 基础面扎实；缺应用层认证与 CSP，服务器实际为单线程，Bridge 反射面未收口 |
 | 前端架构 | 3.5 | 部分符合 | 虚拟化与竞态模型高于平均；上帝组件、模块级单例、设置窗口无类型 |
 | 工具链与交付 | 2.5 | 不符合 | 前端锁定合格；Python 无锁、四份真源、安装契约不可用、构建输入未锁 |
 | 文档与演化 | 2.5 | 部分符合 | 计划文档丰富；`AGENTS.md` 已出现与代码相反的三处声明，无 ADR，变更日志非标准形态 |
 
-总分 3.3 / 5。这个分数不代表"设计差"，而是代表"设计意图与当前可运行实现之间有一段明显的中间态"。
+总分 3.3 / 5。该分数是按第 3 节各维度定性判断后的加权印象，不是可复算的算术平均；
+它不代表"设计差"，而是代表"设计意图与当前可运行实现之间有一段明显的中间态"。
 
 ### 3.1 领域与持久化
 
@@ -270,11 +271,13 @@ P1 定义为"结构性风险，进入真实使用后会造成明显故障或维�
   `BackupService` 在 `src/` 内无实例化点（仅 `app/backup.py:208` 定义）；
   其 `start()` 引用 `TaskKind.BACKUP_CREATE/BACKUP_RESTORE`（`app/backup.py:276`），
   而枚举只含 5 个 `SYNC_*`、`UPDATE_*`、`CACHE_RESCAN`（`core/domain/sync.py:15-23`）。
-- 影响：用户点击"立即备份/恢复"没有任何后端响应；即使补上 Bridge，第一次调用也会 `AttributeError`。
-  文档与 README 仍把备份描述为现行能力，属于发布阻断级回归。
+- 影响：设置窗口的 `api()` 在桥方法不存在时直接返回 `null`（`settings-vue/shared/bridge.ts:57-66`），
+  因此用户点击"立即备份/恢复"是静默无响应，没有错误提示也没有日志线索；即使补上 Bridge，
+  第一次调用也会 `AttributeError`。文档与 README 仍把备份描述为现行能力，属于发布阻断级回归。
 - 建议：二选一并写进 ADR——(a) 接线：补 `TaskKind` 成员、`Container` 装配 `BackupService`、
   在 Bridge 方法表/契约中增加三个方法并补回契约测试；(b) 明确下线：移除设置页分组与文档描述，
   保留算法模块但标注未接线。不要保留"UI 在、后端无"的中间态。
+  同时增加一条"前端调用名集合 ⊆ Bridge 方法表"的契约测试，防止下一次删方法再次静默失败。
 - 工作量：S（下线）或 M（接线）。
 
 ### 4.2 P1
@@ -282,11 +285,15 @@ P1 定义为"结构性风险，进入真实使用后会造成明显故障或维�
 #### P1-1 本地 HTTP 没有应用层认证
 
 - 事实：`bottle_app.py:9-21` 只校验 Host/Origin/Sec-Fetch-Site；`window_manager.py:465-470`
-  启动服务时无 token/session；安装、卸载、invoke、上传、`delete_all_*` 均为无鉴权 POST
-  （`routes/extensions.py:72-179`、`routes/upload.py:25-67`、`api/legacy.py:966-1016`）。
-- 影响：前提是同机代码执行（同机其它用户、被投放的恶意程序、脚本）。达成后可以以应用用户权限
-  安装带构建脚本的插件、调用任意插件动作、切换存储目录、清空元数据。不是远程可利用漏洞，
-  但"回环即可信"不满足 ASVS 5.0 3.5.1/3.5.2 对敏感功能"确认请求来自应用自身"的要求。
+  启动服务时无 token/session。HTTP 路由只注册 pages/contributors/extensions/media/upload 五组
+  （`window_manager.py:445-461`），其中安装、卸载、invoke、上传均为无鉴权 POST
+  （`routes/extensions.py:72-179`、`routes/upload.py:25-67`）。
+  `delete_all_*` 与存储切换 `apply_storage_dir` 是 pywebview `js_api` 方法
+  （`api/legacy.py:760,966`、`core/schemas/bridge.py:579,629`），只能由页面脚本触达，不走 HTTP。
+- 影响：前提是同机代码执行（同机其它用户、被投放的恶意程序、脚本）。非浏览器客户端可打 HTTP 路由，
+  以应用用户权限安装带构建脚本的插件、调用插件动作、写入任意上传内容；页面脚本经 Bridge 还可
+  切换存储目录、清空元数据。不是远程可利用漏洞，但"回环即可信"不满足 ASVS 5.0 3.5.1/3.5.2
+  对敏感功能"确认请求来自应用自身"的要求。
 - 建议：进程启动生成一次性随机 token，仅经页面注入交付；所有 `/api/**` 写操作要求
   `X-OhMyMeme-Token` 常量时间比对，缺失即 403。该 header 不在 CORS 安全列表，天然阻断浏览器跨站。
 - 工作量：M。
@@ -300,16 +307,19 @@ P1 定义为"结构性风险，进入真实使用后会造成明显故障或维�
 - 建议：为两个 HTML 响应加 `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; font-src 'self' data:; base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'none'`，并补契约测试。
 - 工作量：M。
 
-#### P1-3 多线程服务器与两项加固已回退，文档未同步
+#### P1-3 多线程服务器与两项加固在当前代码中缺失，文档未同步
 
 - 事实：`window_manager.py:463-470` 的 `bottle.run` 未传 `server`/`server_class`，实际是 wsgiref 单线程；
   `rg server_class|ThreadedWSGIServer` 在 `src/` 无命中。`AGENTS.md:286` 声称使用
-  `_ThreadedWSGIServer`，且历史提交 `ede60f2f` 曾实现、`b3d0062c` 移除。
+  `_ThreadedWSGIServer`；历史记录显示该实现曾在 `ede60f2f` 引入、在 `b3d0062c` 移除
+  （本次用 `git log -S` 核对，不作为代码内证据）。
   `routes/contributors.py:14` 明确注释"不引入 TTL 或额外缓存"，与 `AGENTS.md:287` 的 1h 单飞缓存相反；
   `presentation/desktop/media.py:61` 直接 `write_bytes`，与同段的"临时文件 + os.replace"相反。
 - 影响：慢路由（外网抓取、现场缩略图）阻塞所有静态资源与接口；半截请求可长期占用唯一处理线程。
   三项"已加固"声明不可核查，会误导后续安全审查与回归范围。
 - 建议：恢复线程化 WSGI server 并为请求加读超时；缩略图恢复原子写；贡献者接口补 TTL 单飞或修正文档。
+  注意线程化会放大现有的 `media.py:35-43` 无上限 `_file_cache` 与无锁缩略图生成，两者必须同批修：
+  缓存加 LRU 上限，同一 `(meme_id,size)` 的生成加锁或走"临时文件 + 独占 rename"。
   同时以代码为准修 `AGENTS.md`，并在 PR 模板要求安全改动同步该段。
 - 工作量：S。
 
@@ -319,7 +329,8 @@ P1 定义为"结构性风险，进入真实使用后会造成明显故障或维�
   `create_collection`（440-466）、`set_collection_members`（622-635）、`delete_collection`（687-694）、
   `rename_collection`（696-702）、`record_use`（1199-1219）等均 `execute → commit` 直落；
   `set_collection_members` 先 `DELETE` 再逐条 `INSERT`。调用方 `LibraryService._sync_members`
-  （`app/library.py:411-417`）失败后回滚文件时会调用 `db.update_meme`，其 `commit()` 会提交此前未回滚的删除。
+  （`app/library.py:411-417`）失败后回滚文件时会调用 `db.update_meme`；当本次确实发生过文件移动时，
+  其 `commit()` 会提交此前未回滚的删除。更一般地，同线程后续任意写方法的 `commit()` 都会提交悬挂的 `DELETE`。
 - 影响：成员关系可能丢失。`FolderRebuilder` 下一轮会按磁盘重建，故可自愈；但同一路径也说明事务边界
   没有一处收口，任何新增写方法都会重复这个风险。
 - 建议：为 `MemeDB` 增加统一 `transaction()` 上下文（`BEGIN IMMEDIATE` + 异常回滚 + 提交），
@@ -335,7 +346,9 @@ P1 定义为"结构性风险，进入真实使用后会造成明显故障或维�
   再在 `finally` 关闭 mutation（`app/container.py:261-291`）。
   任务线程 `daemon=False`（`app/operation_coordinator.py:108-113`），超时后只记入 `timed_out`。
 - 影响：用户在存储迁移或扩展元数据提交期间关闭窗口，可能在 writer 仍活动时关闭 DB，
-  并把 `_closed` 置真、泄漏 data-root 声明；超时任务还可能继续访问已关闭连接，进程不退出。
+  并把 `_closed` 置真、泄漏 data-root 声明（`remote_mutation_coordinator.py:177-188` 的 busy 抛出
+  发生在 `_HELD_ROOTS.pop` 之前）。超时任务还可能继续访问已关闭连接；非守护线程存在时进程可能无法退出，
+  该点需运行期验证。
 - 建议：把 mutation 活动租约纳入 `ShutdownReport`；`close()` 遇 busy 时保持 `_closed=False`；
   顺序固定为"停止准入 → 排空 mutation → 排空任务 → 关 worker → 关 DB/config"；
   `timed_out` 与未排空线程/进程一并视为 blocked，二次超时走显式强制退出并记录证据。
@@ -344,13 +357,16 @@ P1 定义为"结构性风险，进入真实使用后会造成明显故障或维�
 #### P1-6 导入/扫描的 manifest 与读路径 N+1
 
 - 事实：`ImageImportService._import_batch_locked` 每批结束 `_build_manifest()`（`core/imports.py:269`），
-  扫描逐文件进入该管线（`app/folder_sync.py:399-403`）；`Container.build_manifest` 每次全库
+  缓存重扫逐文件进入该管线（`app/folder_sync.py:399-403`），而扫描末尾 `_run_pipeline` 还会再发布一次
+  （`folder_sync.py:326-328`）；`Container.build_manifest` 每次全库
   `search(limit=999999)` + 每分组一次全量查询 + 每张图 `locate/stat`（`core/manifest.py:136-174`）。
   首屏每行一次 `is_favorite`（`app/library_queries.py:255`），分组树每层重复 `get_collections()` 与 `count()`
   （`app/library_queries.py:202-218`）。
-- 影响：首次导入 1,000 张约等于 1,000 次全库查询与 1,000 次带 fsync 的 manifest 原子写；
-  规模上升后表现为导入卡死与磁盘写放大，与"突破表情包数量限制"的产品目标冲突。
-- 建议：把 manifest 发布提升到管线层（`FolderSyncService._run_pipeline` 已有 `_manifest_pending`，可直接复用）；
+- 影响：缓存重扫 1,000 个文件等于 N 次全库投影与 N 次带 fsync 的 manifest 原子写（批量导入/上传是每批一次，
+  但每文件仍有 6 次固定 + 2 次/文件的导入 journal 写入，见 `core/imports.py:238-272`）。
+  规模上升后表现为扫描/导入卡顿与磁盘写放大，与"突破表情包数量限制"的产品目标冲突。
+- 建议：把 manifest 发布提升到管线层（`FolderSyncService._run_pipeline` 已有 `_manifest_pending`），
+  并给 `ImageImportService` 增加"延后发布"参数，仅复用 `_manifest_pending` 不足以消除服务内部发布；
   列表查询用 `favorite_ids(ids)` 或 JOIN；分组树/manifest 复用一次取出的全量行，`count` 改为 `GROUP BY` 聚合；
   补 4 个索引。
 - 工作量：M。
@@ -450,8 +466,9 @@ P1 定义为"结构性风险，进入真实使用后会造成明显故障或维�
   `disposed` 等全部在工厂外（`:53-108`），`search()` 在 `disposed` 时复位（`:837-842`）；
   `MainWindow.vue:1188` 的 `searchTimer` 与 `:1053` 的 `startupAnimTimer` 未在 `onUnmounted` 清理；
   `rows` computed 对 `total` 的每一行调用 `rowKey` 并读取每个 `slot(i)`（`:105-128`）。
-- 影响：单窗口单实例下当前不出错，但这是隐式全局 store；卸载后 300ms 内的防抖回调可重新进入搜索。
-  2 万条、6 列时每次补页重建约 3,300 个行对象与 key，虚拟化的数据源本身是 O(total)。
+- 影响：单窗口单实例下当前不出错，但这是隐式全局 store；卸载前已排队的防抖回调仍会执行，
+  并在 `search()` 内复位 `disposed`。2 万条、6 列时每次补页重建约 3,300 个行对象与 key，
+  虚拟化的数据源本身是 O(total)。
 - 建议：`createMemesStore()` 实例化并 `provide/inject`，`dispose()` 后禁止复活，卸载清理所有定时器；
   把行结构与行锚点拆成两个 computed，key 用按代次惰性分配的 token + 首条 id 缓存；
   `MainWindow` 按现有纯函数边界增量抽出 `useGridLayout/useGridMarquee/useGridDragWiring/useMemeActions/useWindowDrag/useStartupFlow`。
@@ -566,7 +583,7 @@ P1 定义为"结构性风险，进入真实使用后会造成明显故障或维�
   与 VS Code/Tauri 的"清单声明 + 能力边界 + 独立进程"同源；差距在运行期状态成本、超时回收与能力协商。
 - 持久化：介于"合格"与"优秀"之间。恢复设计是亮点，事务纪律与查询结构是短板。
 - 安全：基础面合格，纵深不足。回环绑定与契约 Bridge 做得比同类好，但缺应用层认证、CSP 与
-  Bridge 反射面收口；三项文档声明的加固已回退，必须先恢复再谈"安全加固"。
+  Bridge 反射面收口；三项文档声明的加固在当前代码中缺失，必须先恢复再谈"安全加固"。
 - 前端：架构方向正确，工程深度高；组件与状态边界是主要债务。
 - 交付：不符合。Python 依赖无锁、安装契约不可用、构建输入未锁、发布流水线姿态不一致，
   这四点中的任意一项都足以让"可复现发布"不成立。
