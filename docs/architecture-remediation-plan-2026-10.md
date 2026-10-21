@@ -25,9 +25,12 @@
 ### 2.1 包含
 
 - 评估中的 P0-1、P1-1 至 P1-14。
-- 与 P0/P1 同路径的 P2：P2-3/P2-4（索引与唯一约束）、P2-5（远端元数据双路径）、
-  P2-8（错误折叠）、P2-10（sync 服务边界）、P2-11/P2-12（Bridge/IPC 边界）、
-  P2-12/P2-13（插件分帧与版本）、P2-15（delete_all 目录化）、P2-17/P2-18（前端可访问性与类型）。
+- 与 P0/P1 同路径的 P2：P2-1/P2-2（死端口与领域壳）、P2-3/P2-4（索引与唯一约束）、
+  P2-5（远端元数据双路径）、P2-6（busy_timeout）、P2-7（locate 兜底）、P2-8（错误折叠）、
+  P2-9（Windows 名称）、P2-10（sync 服务边界）、P2-11（Bridge 反射）、P2-12/P2-13（分帧与版本）、
+  P2-14（同源 SVG）、P2-15（delete_all 目录化）、P2-16（日志卫生）、P2-17/P2-18（前端可访问性与类型）。
+- P2-4 的唯一约束不在首批直接落地：先加索引并测量重复数据，唯一约束按迁移结果单独决策，
+  该决策记录进 ADR，不能以"评估"二字挂空。
 - 文档落点：`README.md`、`AGENTS.md`、`docs/project-structure.md`、新增 `docs/adr/`。
 
 ### 2.2 不包含
@@ -44,7 +47,9 @@
 - 默认只做静态审查；任何 pytest/vitest/Playwright/构建/应用运行都需要用户明确授权。
   计划中的"验收"分为"静态可证"与"需授权执行"两类，不能把后者写成已完成。
 - 不修改用户当前未提交的 `AGENTS.md`、`core/config.py`、`app/container.py` 与两个测试文件，
-  直到该工作单独提交或用户确认可合并。
+  直到该工作单独提交或用户确认可合并。W0-1 需要改 `config.py`/`container.py`，
+  因此执行前必须先满足以下之一：该工作已单独提交；用户确认可覆盖；或在独立 worktree/分支中实施。
+  未满足前 W0-1 保持 `待实施`，不得以"计划需要"为理由改写用户的未提交内容。
 - 每个阶段独立提交、独立复核；复核由未参与实现的 subagent 执行，主模型负责决策与最终审查。
 
 ## 4. 最佳实践依据
@@ -78,9 +83,34 @@
 | D3 | Python 锁工具 | 引入 `uv`（由 mise 管理），生成并提交 `uv.lock` | `pip-compile --generate-hashes` | 影响 `mise.toml`、CI、`requirements*.txt` |
 | D4 | CSP 强度 | 先做 pywebview 注入兼容性 spike，再上严格 CSP；`style-src 'unsafe-inline'` 保留 | 仅 `frame-ancestors` + 关键指令的宽松 CSP | 影响 W1-2 的实现与验收 |
 | D5 | 本地 HTTP token 的定位 | 作为 CSRF/机会性防护，不宣称能认证同用户进程 | 引入 OS 级 IPC 认证 | 影响安全文案与验收口径 |
+| D6 | token 交付方式 | 页面加载后由 pywebview 注入到运行时变量；不写 HTML/URL/日志 | 首次页面响应注入短时 token | 影响首屏时序与可实现性；由 W1-1 spike 决定 |
+| D7 | 插件错误契约 | 保留 `{ok,error}` 兼容字段，新增 `{code,message}`；前端与新路由同时迁移 | 只保留 `{code,message}` | 影响 `test_extension_routes.py` 与插件 UI |
+| D8 | `library@1` 权限粒度 | 先做方法级内部复核，保留服务名兼容；下一版本再拆 `library.read/write` | 立即拆服务名 | 影响 10 个现有插件的 `uses` |
+| D9 | 关闭二次超时 | 本轮只记录 `timed_out` 并阻止 DB 关闭，不实现 `os._exit` | 实现强制退出 | 影响 W1-4 的范围与证据要求 |
+| D10 | 设置窗口类型策略 | 复用 `generated/bridge.ts` 的 DTO，不新增 settings 专用生成文件 | 新增 settings DTO 生成链 | 影响 `test_pywebview_bridge.py:188` 的"settings DTO 不存在"断言 |
 
 D1 若选择下线，W0-1 改为"移除 UI/文档 + 契约测试断言方法不存在"，后续 W0-3 的 Bridge 契约测试仍保留。
 D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"源码安装需先安装本地 SDK"。
+
+### 5.1 门禁联动清单
+
+以下测试会在对应任务中失效或需要扩展，必须与实现放在同一提交，不能先改代码后补测试：
+
+| 任务 | 受影响门禁 | 处理 |
+| --- | --- | --- |
+| W0-1 | `tests/contracts/test_pywebview_bridge.py` 的 `SETTINGS_METHODS`；`tests/application/test_task_contract.py:38-49`；`tests/app/test_container.py` | 同步方法清单与 `TaskKind` 集合，新增 `container.backups` 装配/关闭断言 |
+| W0-1 | 新建 `tests/application/test_backup_service.py` | 用当前 API 重写备份往返，不解除陈旧文件的整体 skip |
+| W0-2 | `tests/presentation/test_desktop_bottle_security.py`；`tests/presentation/test_route_callbacks.py:161-186` | 新增 server/CSP 断言；把"无缓存"改为 TTL/单飞断言 |
+| W1-1 | `tests/presentation/test_desktop_bottle_security.py` 的合法 POST | 合法请求补 token；新增缺失/错误 token 的 403 |
+| W1-3 | `tests/application/test_pull_metadata_commit.py:265-287`；`tests/test_core.py:1145-1241` | 复用 TEMP TRIGGER 与并发断言，新增 `test_transaction_context.py` |
+| W2-2 | `packages/plugin-sdk/src/ohmymeme_plugin_sdk/plugin.schema.json`；`descriptor` 测试 | 增加可选 `task.timeout_seconds`，同步 SDK README 与校验 |
+| W2-4 | `tests/presentation/test_extension_routes.py`；前端 `error` 读取 | 保留 `{ok,error}` 兼容字段，新增 `code/message`，前后端同批迁移 |
+| W4-2 | `tests/test_startup.py` 对 `MainWindow.vue` 模板字符串与 tsconfig 排除项的断言 | 拆分后同步更新静态契约，不删除断言 |
+| W4-4 | `tests/contracts/test_pywebview_bridge.py:188,405-411` | 复用生成 DTO，不新增 settings DTO 文件；保留 `decodeBridgeResult`/`BridgeDecodeError` 符号 |
+| W4-1 | `tests/frontend/meme_cache.test.ts` 的 `vi.resetModules` 隔离 | 改为每用例新建 store，保留 39 条竞态断言 |
+| W5-1 | `tests/test_plugin_packaging.py:16-36`；`tests/architecture/test_quality_gates.py:35-90`；`scripts/package_smoke.py` | 夹具复制 `pyproject.toml`；同步元数据断言与构建字符串 |
+| W5-3 | `tests/architecture/test_quality_gates.py:128-135` | 三份 workflow 均检查 SHA/权限/并发/超时 |
+| W5-4 | `scripts/package_smoke.py:198-245` | 增加 notices 文件与 `.isl` 锁断言 |
 
 ## 6. 工作流
 
@@ -101,6 +131,7 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
   2. `app/container.py` 在 `operations` 之后装配 `self.backups = BackupService(config, db, build_manifest, remote_mutations, operations)`；
      关闭路径不额外调用 `backups`（任务由 `operations.shutdown()` 统一排空）。
   3. `core/config.py` 的 `DEFAULTS` 增加 `"backup_dir": ""`（当前缺失导致自定义目录重启丢失）。
+     该文件当前有未提交改动，执行前必须先按 §3 的前置条件处理。
   4. 在 `presentation/desktop/api/settings_facade.py` 增加 7 个方法：
      `backup_get_info`、`backup_pick_dir`、`backup_delete(name)`、`backup_create`、
      `backup_pick_zip`、`backup_restore(path)`、`backup_progress`。
@@ -108,13 +139,15 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
      `PyWebViewAdapter.file_dialog("settings", ...)`（参考 `legacy.py:750-758,864-881`）。
   5. `core/schemas/bridge.py` 为 7 个方法登记 `_JSON_OBJECT` 结果与 `_STRING` 参数；
      `tests/contracts/test_pywebview_bridge.py` 的 `SETTINGS_METHODS` 同步增加。
-  6. 错误映射：`BackupService.delete` 的 `FileNotFoundError`、`set_directory` 的 `OSError`、
-     `restore_backup` 的 `BadZipFile` 在 facade 转成 `{ok:false,error:<稳定码>}`，
-     不让 `FacadeBase._call` 的有限捕获漏出。
+  6. 错误映射分两层：facade 只处理同步路径（`delete` 的 `FileNotFoundError`、`set_directory` 的 `OSError`、
+     对话框失败）；后台 `restore_backup` 的 `BadZipFile` 发生在 worker 内，必须由 `BackupService`
+     在进度状态里写 `error_code`（如 `invalid_package`）与脱敏 `error`，facade 的 `backup_progress`
+     原样返回，不能把 worker 异常当成 facade 异常处理。
   7. 恢复被 `tests/test_review_regressions.py` 整体 `skip` 覆盖的备份往返用例，
      但改写为当前 API（`container.backups`），或拆成新的 `tests/application/test_backup_service.py`；
      不要解除整个陈旧文件的 skip。
-- 验收（需授权执行）：`pytest tests/application/test_backup_service.py tests/contracts/test_pywebview_bridge.py`；
+- 验收（需授权执行）：`pytest tests/application/test_backup_service.py tests/contracts/test_pywebview_bridge.py tests/application/test_task_contract.py`；
+  `test_task_contract.py:38-49` 断言 `TaskKind` 的精确集合，新增成员时必须同步；
   静态验收：UI 调用的 7 个方法均存在于 `SettingsBridgeFacade` 与 `SettingsBridgeContract`。
 - 风险：`BackupService.start` 的 `finally database.close()` 只关闭 worker 线程连接（已确认），
   但恢复后 `FolderWatch` 可能在扫描；需在服务内停止/rebind 或复用 `_IMPORT_LOCK` 的现有约束，
@@ -159,7 +192,7 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
 
 ### 阶段 1：安全与正确性（预计 7-10 人日）
 
-#### W1-1 本地 HTTP token（依赖 D5）
+#### W1-1 本地 HTTP token（依赖 D5/D6）
 
 - 改动：启动时 `secrets.token_urlsafe(32)`；`bottle_app.before_request` 对写方法
   （POST/PUT/PATCH/DELETE）要求 `X-OhMyMeme-Token` 常量时间比较；token 仅经 `pywebview`
@@ -167,7 +200,8 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
 - 限制：同用户进程仍可读取页面或注入脚本，因此它是 CSRF/机会性防护，不是进程认证；
   在 ADR 与 README 中如实写明。插件 iframe 不直连 HTTP，不需要 token。
 - 验收：新增 `tests/presentation/test_desktop_token.py`（缺失/错误/正确 token 的 403/200）；
-  现有安全测试全部通过（需授权）。
+  现有 `test_desktop_bottle_security.py` 的 200/403 用例必须同步构造 token，
+  否则会把"合法请求"误判为 403（该文件当前不发送 token，属于 W1-1 的必改测试）。
 - 风险：token 注入时序会导致首屏请求失败；实施时先注入再执行应用入口，或由后端在
   首次页面响应中注入短时 token（后者可被同机进程读取，二选一需在 ADR 记录）。
 
@@ -187,19 +221,21 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
 
 - 设计：
   1. `MemeDB` 增加 `transaction()` 上下文：`RLock`（替换当前非重入 `Lock`）+
-     事务深度 + `BEGIN IMMEDIATE` + 异常 `rollback` + 最外层 `commit`。
+     线程本地事务深度（连接本身是每线程一个）+ `BEGIN IMMEDIATE` + 异常 `rollback` + 最外层 `commit`。
   2. 内部写方法在事务深度 > 0 时不自行 `commit`；深度为 0 时保持现有行为。
      先改 `set_collection_members`、`delete_memes`、`update_meme`、`create_collection`、
      `delete_collection`、`rename_collection`、`reorder_collections`、`record_use`。
-  3. `LibraryService._persist*` 用 `transaction()` 包裹持久化 + manifest 重建；
-     捕获 `sqlite3.Error` 时显式 `rollback`，并返回结构化错误（与 W1-5 合并）。
+  3. `LibraryService._persist*` 用 `transaction()` 包裹持久化；manifest 重建放在事务提交之后，
+     不能把文件写入放进 DB 事务（否则 DB 回滚而文件已发布，形成新的双真源）。
+     如果需要在提交前登记重建意图，写 journal/marker，而不是直接写 manifest。
+  4. 捕获 `sqlite3.Error` 时显式 `rollback`，并返回结构化错误（与 W1-5 合并）。
 - 验收：复用 `tests/application/test_pull_metadata_commit.py:265-287` 的 TEMP TRIGGER 注入
   第二行失败，断言 `not conn.in_transaction` 且成员/标签/顺序回滚；新增
   `tests/application/test_transaction_context.py`（嵌套、并发、异常）。
 - 风险：`RLock` + 延迟 commit 会改变所有写方法语义，必须分批提交；
   第一提交只做基础设施与三个方法，第二提交迁移其余方法。
 
-#### W1-4 关闭契约（依赖 W1-3）
+#### W1-4 关闭契约（依赖 W1-3/D9）
 
 - 改动：
   1. `RemoteMutationCoordinator` 增加只读 `active_lease`/`wait_for_idle(timeout)`；
@@ -224,6 +260,16 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
 - 验收：新增 4 个错误路径用例；静态检查不再有 `return False` 静默分支。
 - 委派建议：副手模型做机械替换；主模型复核错误码契约。
 
+#### W1-6 Bridge 反射面与同源 SVG
+
+- 改动：facade 只挂载窄对象，不把 `_legacy` 及其宿主引用暴露为可遍历属性；对安装、删除全部、
+  执行安装器等高危动作在 callee 内做二次参数/状态校验；增加"非法 `funcName` 到达 facade 必须拒绝"的回归。
+  贡献者 SVG 改为服务端净化（拒绝 `script/foreignObject/事件属性/外部引用`）或
+  `Content-Disposition: attachment` + 严格 CSP。
+- 验收：`tests/presentation/test_contributors.py`（新增）验证净化/附件头；
+  `tests/contracts/test_pywebview_bridge.py` 增加非法属性路径拒绝用例。
+- 风险：pywebview 的反射行为随版本变化；回归必须能描述版本，不把框架内部行为当作稳定契约。
+
 ### 阶段 2：插件生命周期（预计 5-6 人日）
 
 #### W2-1 插件摘要缓存
@@ -238,14 +284,18 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
 
 #### W2-2 插件动作强制回收
 
-- 改动：为 request/task 增加 deadline（描述符可声明，宿主有默认值）；超时后
-  `lease.terminate()` → grace → `lease.kill()`，置 `cancelled/failed`；
+- 改动：为 request/task 增加 deadline。task 动作在 `plugin.schema.json` 的 `task` 对象增加可选
+  `timeout_seconds`（当前该对象 `additionalProperties: false`，不改 schema 会被 descriptor 校验拒绝），
+  同步 `descriptor.py` 校验、SDK README 与插件打包器；request 动作使用宿主默认值。
+  超时后 `lease.terminate()` → grace → `lease.kill()`，置 `cancelled/failed`；
   `change()` 等待超时时先终止整树再重试一次。
+- 兼容：新字段可选，旧插件不受影响；旧宿主读新插件会被 `additionalProperties: false` 拒绝，
+  由 `engines.host_api` 范围阻止混用，不新增协议版本。
 - 验收：`tests/application/test_extension_tasks.py` 增加"不响应取消的 fake worker"用例；
   验证 `plugin_busy` 不会永久存在。
 - 风险：长任务（LAN serve、同步）需要声明更长 deadline 或豁免；默认值需按动作类型区分。
 
-#### W2-3 能力清单与最小权限
+#### W2-3 能力清单与最小权限（依赖 D8）
 
 - 改动：宿主导出 `service@version → methods` 能力表（`extension_services.py:105-122`），
   安装/`status()` 校验 `uses` 子集；未知能力使 `can_use=false` 并给 `capability_unsupported`；
@@ -255,21 +305,23 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
 - 风险：拆分服务名会破坏现有插件；先做"宿主能力覆盖检查 + 方法级内部校验"，
   服务名拆分放在后续版本并保留 `library@1` 兼容。
 
-#### W2-4 日志与错误码
+#### W2-4 日志与错误码（依赖 D7）
 
 - 改动：`worker_notify` 增加 `log` 分支，写宿主 logger（plugin_id/generation/task_id/source）；
   `RpcError.code` 保留并映射到宿主命名空间；`get_task()` 返回 `{code,message}`；
-  `routes/extensions.py` 统一 `{code,message}`。
+  `routes/extensions.py` 在保留 `{ok,error}` 兼容字段的同时新增 `{code,message}`，
+  前端与 `tests/presentation/test_extension_routes.py` 同批迁移，不直接删除旧字段。
 - 验收：`tests/sdk/test_worker_rpc.py` + `tests/application/test_extension_host.py` 增加
-  "log 到达 logger"与"错误码不被类名替换"用例。
+  "log 到达 logger"与"错误码不被类名替换"用例；路由测试同时断言旧字段与新字段。
 - 委派建议：副手模型实现；主模型复核协议文档与路由投影。
 
 #### W2-5 协议与版本细节
 
 - 改动：宿主复用 SDK `encode_frame/read_frame` 或给 `readline` 加 `HEADER_LIMIT+1`；
-  内部错误响应固定文本；插件 `version` 要求 SemVer，`PackageStore.list` 用
-  `packaging.version` 排序；`activate()` 前 `resolve_descriptor` 预检；
-  UI 入口父目录约束移入 SDK 描述符校验。
+  内部错误响应固定文本；插件 `version` 要求 SemVer；`PackageStore.list` 的 revision 是
+  `version-fingerprint`，不能直接 `packaging.version.parse`，需先按最后一个 `-` 取版本前缀
+  （或把记录改为结构化 `{version, revision}`），再按版本排序；`activate()` 前
+  `resolve_descriptor` 预检；UI 入口父目录约束移入 SDK 描述符校验。
 - 验收：`tests/core/test_extension_packages.py` 增加非 SemVer 与根目录 UI 入口用例；
   `tests/core/test_isolated_runtime.py` 增加恶意超长 header 用例。
 
@@ -299,6 +351,10 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
 - 改动：扩展回调改走 `apply_remote_pull_metadata` 的目录唯一归属语义，或抽
   `apply_metadata(projection, *, move_files)`；`apply_remote_metadata` 标注为兼容/只做排序，
   不再追加成员；更新 `Container._extension_apply_metadata` 与 `sync.apply_remote_collections` 的调用。
+- 归属语义：`apply_remote_pull_metadata` 只写 DB，`FolderRebuilder` 下一轮会按磁盘覆盖成员关系。
+  因此扩展回调若声明目录变化，必须同时执行受控文件移动（与 pull 提交同一路径/lease），
+  或明确只允许"不改变归属的排序/元数据"；不能让 DB 声称的归属与磁盘长期不一致。
+  在 ADR 0003 中写清"扩展元数据是否允许移动文件"。
 - 验收：`tests/services/test_extension_sync.py` 增加"扩展元数据不产生多对多"的断言；
   `test_pull_metadata_commit.py` 保持通过。
 
@@ -310,6 +366,17 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
   pull 暂存文件补 `fsync`；`_transcript` 加容量上限。
 - 验收：`tests/core/test_assets.py` 增加 Windows 名称用例；
   `test_route_callbacks.py` 增加目录化删除用例。
+
+#### W3-5 领域/端口与 sync 边界（决策型）
+
+- P2-1/P2-2：删除 `core/ports/sqlite.py` 的反向依赖，或把 DTO 上移为纯数据类；
+  `core/domain` 的未使用值对象二选一——让 Repository 返回领域对象，或删除空壳并写明
+  "领域模型以 DB 行 + TypedDict 为真源"。选择写入 ADR，不能继续保留"文档 DDD、实现事务脚本"的中间态。
+- P2-10：`services/sync/service.py` 的 push/pull/delete/cleanup 编排上移到 `app/sync/`，
+  `services/sync` 只留差异规划、文件名/目录校验与 backend 适配；删除或隔离 `_pull_worker`，
+  并加一条 `services` 不得导入 `app` 的架构测试（与现有 `test_package_boundaries.py` 同风格）。
+- 验收：架构测试新增方向断言；`tests/services/test_extension_sync.py` 与 `test_sync.py` 全部通过。
+- 风险：这是阶段 3 中唯一"结构性搬移"，建议在性能修复之后再单独提交，不与 W3-1/W3-2 混合。
 
 ### 阶段 4：前端（预计 8-10 人日）
 
@@ -328,7 +395,8 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
 - 约束：每个 composable 接收显式 ref/回调，不新增模块级单例；`gridInteraction` 纯函数保持不动；
   拆分为纯搬移，不改行为。
 - 验收：`main_window_virtual.test.ts` 与新增组件测试全部通过；`MainWindow.vue` 目标 < 1,200 行
-  （不是硬性门禁，但作为复核指标）。
+  （不是硬性门禁，但作为复核指标）。`tests/test_startup.py` 里对模板字符串与 tsconfig 排除项的
+  静态断言必须同批更新，不能为了通过测试而删除断言。
 
 #### W4-3 行模型与选择集
 
@@ -336,11 +404,14 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
   `selectAll` 改走后端只返回 id 的投影或分页累积；选择集用"基准 Set + 增量/排除集"表达。
 - 验收：1 万条 fixture 下补页不重建全部行对象；新增 `rows` 计数用例。
 
-#### W4-4 设置窗口类型与 Bridge 共用
+#### W4-4 设置窗口类型与 Bridge 共用（依赖 D10）
 
 - 改动：抽 `frontend/shared/bridge-core.ts`（方法表 + decode + 重载），主/设置窗口共用；
-  `settings-vue/shared/bridge.ts` 用生成 DTO 声明返回类型；`types.ts` 改为 re-export generated；
-  `tsconfig` 把 `main.ts`/`bridge.ts` 纳入根文件，`frontend/shared/**/*.ts` 显式 include。
+  `settings-vue/shared/bridge.ts` 用生成 DTO 声明返回类型（复用 `generated/bridge.ts`，
+  不新增 settings 专用生成文件，避免触碰 `test_pywebview_bridge.py:188` 的"settings DTO 不存在"断言）；
+  `types.ts` 改为 re-export generated；`tsconfig` 把 `main.ts`/`bridge.ts` 纳入根文件，
+  `frontend/shared/**/*.ts` 显式 include。保留 `decodeBridgeResult`/`BridgeDecodeError` 符号，
+  因为 `test_pywebview_bridge.py:405-411` 直接读取源码。
 - 验收：`vue-tsc --noEmit` 通过（需授权）；新增"设置窗口方法名 ⊆ 契约"的静态测试（与 W0-3 合并）。
 
 #### W4-5 可访问性
@@ -356,11 +427,17 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
 #### W5-1 元数据与锁（依赖 D2/D3）
 
 - 改动：`pyproject.toml` 增加 `[build-system]` 与 `[project]`（name/version dynamic/requires-python/
-  dependencies/optional-dependencies/urls/license）；`setup.py` 退化为 `setup()` 或删除；
+  dependencies/optional-dependencies/urls/license）；`setup.py` 保留为三行 `setup()` 兼容垫片，
+  不直接删除（`tests/test_plugin_packaging.py:16-36` 会把 `setup.py` 复制到临时目录并用
+  `setuptools.build_meta` 生成元数据，删除会导致该测试失去输入）；该测试的夹具必须同时复制
+  `pyproject.toml`，否则 `[project]` 元数据不会进入构建。
   `requirements*.txt` 变为导出产物或删除；`environment.yml` 改为 `pip install -e .[dev]`；
   `uv.lock` 入库，删除空壳；`mise.toml` 增加 `uv` 工具与 `sync` 任务；
-  `ohmymeme-plugin-sdk` 用 `[tool.uv.sources]` 本地路径；CI 增加
-  `python -m build --wheel` + `pip install --no-deps dist/*.whl` 冒烟。
+  `ohmymeme-plugin-sdk` 用 `[tool.uv.sources]` 本地路径。
+- 安装冒烟：先构建 SDK wheel（`python -m build packages/plugin-sdk`），再
+  `pip install --find-links dist ohmymeme-plugin-sdk`，最后 `pip install .`；
+  仅用 `pip install --no-deps` 只能证明 wheel 可解包，不能证明依赖可解析，不能作为唯一证据。
+  若 D2 选择不发布 SDK，README 必须给出同样的两步源码安装路径，并在 CI 验证。
 - 触达断言：`tests/architecture/test_quality_gates.py:35-90` 会检查 pyproject 子串、
   requirements-dev pin 与 environment.yml 文案，必须同步更新；不要在 basedpyright `exclude` 前
   插入第二个 `exclude = [`。
@@ -461,10 +538,10 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
       │
 阶段 1（可与阶段 0 的 W0-2 并行）
   W1-1 token ─ W1-2 CSP
-  W1-3 事务 ─ W1-4 关闭 ─ W1-5 错误
+  W1-3 事务 ─ W1-4 关闭 ─ W1-5 错误 ─ W1-6 Bridge/SVG
       │
 阶段 2（独立轨道，5-6d）      阶段 3（依赖 W1-3，6-8d）
-  W2-1..W2-5                    W3-1..W3-4
+  W2-1..W2-5                    W3-1..W3-5
       │                            │
 阶段 4（独立轨道，8-10d） ────────┘
   W4-1..W4-5
@@ -499,17 +576,17 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
 | P1-12 | W5-2 |
 | P1-13 | W5-3、W5-4 |
 | P1-14 | W4-1、W4-2、W4-3 |
-| P2-1/P2-2 | 阶段 3 收尾（删除死端口/领域壳，或写入 ADR 说明保留理由） |
-| P2-3/P2-4 | W3-2 |
+| P2-1/P2-2 | W3-5 |
+| P2-3/P2-4 | W3-2（唯一约束的最终取舍写入 ADR） |
 | P2-5 | W3-3 |
 | P2-6 | W0-2（busy_timeout 统一） |
 | P2-7 | W3-4 |
 | P2-8 | W1-5 |
 | P2-9 | W3-4 |
-| P2-10 | 阶段 3 之后单独立项（sync 服务拆分） |
-| P2-11 | W1-2 之后的 Bridge 收口（与 W4-4 共用契约） |
+| P2-10 | W3-5 |
+| P2-11 | W1-6（与 W4-4 共用契约） |
 | P2-12/P2-13 | W2-5 |
-| P2-14 | W1-2 之后（SVG 净化或 attachment） |
+| P2-14 | W1-6 |
 | P2-15 | W3-4 |
 | P2-16 | W1-5 |
 | P2-17 | W4-5 |
