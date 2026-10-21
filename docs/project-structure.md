@@ -132,6 +132,7 @@ OhMyMeme/
 ├── .github/workflows/                          宿主/SDK/逐插件隔离 CI 与显式平台负载输入
 ├── docs/                                      架构/协议与明确标为历史的旧计划
 │   ├── architecture-review-2026-10.md        架构与依赖静态评估（非发布批准）
+│   ├── architecture-remediation-plan-2026-10.md 架构整改计划与验收矩阵（非发布批准）
 │   └── plugin-dependency-install-plan.md      安装期依赖物化 D0–D6 与实施偏离记录
 ├── LICENSE                                   项目自身 GPL-3.0 许可
 ├── mise.toml / mise.lock                       共享开发工具链与任务
