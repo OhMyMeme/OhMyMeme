@@ -49,16 +49,11 @@ class Container:
             raise
 
     def _initialize_components(self):
-        configured_cache = self.config.get("cache_dir", "")
-        cache_root = (
-            Path(configured_cache).expanduser().resolve()
-            if configured_cache
-            else self.config.data_dir / "cache"
-        )
+        cache_root = self.config.cache_dir
         self.recovery = StorageRecovery(self.config.data_dir, cache_root)
         self.recovery.recover_before_database(cache_root)
         self.db = MemeDB(self.config.db_path)
-        self.assets = AssetPaths(self.config.data_dir, self.config.cache_dir)
+        self.assets = AssetPaths(self.config.data_dir, cache_root)
         self._manifest_lock = threading.RLock()
         ImageImportService(self.db, self.assets, self.build_manifest).recover()
         self.pull_commit = PullCommitService(

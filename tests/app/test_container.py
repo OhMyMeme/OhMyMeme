@@ -1,3 +1,4 @@
+import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -5,6 +6,26 @@ from pathlib import Path
 import pytest
 
 from ohmymeme.app.container import Container  # noqa: E402
+
+
+def test_starts_with_unavailable_configured_cache_dir(tmp_path):
+    # 配置的存储盘缺席时容器仍可构建，激活目录退回默认缓存目录
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    configured = str(blocker / "memes")
+    root = tmp_path / "app"
+    root.mkdir()
+    (root / "config.json").write_text(
+        json.dumps({"cache_dir": configured}), encoding="utf-8"
+    )
+
+    container = Container(root)
+    try:
+        assert container.config.get("cache_dir") == configured
+        assert container.assets.cache_dir == root / "data" / "cache"
+        assert container.db.search() == []
+    finally:
+        container.close()
 
 
 def test_base_library_without_installed_plugins_or_worker_start(tmp_path, monkeypatch):

@@ -1,6 +1,7 @@
 """宿主公共配置；扩展私有设置由独立存储管理。"""
 
 import json
+import logging
 import os
 import platform
 import threading
@@ -10,6 +11,7 @@ from pathlib import Path
 from .. import __version__
 
 APP_NAME = "OhMyMeme"
+logger = logging.getLogger(__name__)
 
 # 当前配置文件版本（与软件版本同步，用于数据迁移）
 _CONFIG_VERSION = __version__
@@ -140,6 +142,8 @@ class Config:
         self._data = dict(self.DEFAULTS)
         self._dirty = False
         self._changes = set()
+        self._cache_dir = None
+        self._cache_dir_source = None
         self._load()
 
     # --- 公开属性访问 ---
@@ -262,12 +266,27 @@ class Config:
     @property
     def cache_dir(self) -> Path:
         custom = self.get("cache_dir")
+        if self._cache_dir is None or custom != self._cache_dir_source:
+            self._cache_dir = self._resolve_cache_dir(custom)
+            self._cache_dir_source = custom
+        return self._cache_dir
+
+    def _resolve_cache_dir(self, custom) -> Path:
+        # 配置目录不可用时回退默认目录，保证存储盘缺席也能启动
+        fallback = self.data_dir / "cache"
         if custom:
-            d = Path(custom).expanduser().resolve()
-        else:
-            d = self.data_dir / "cache"
-        d.mkdir(parents=True, exist_ok=True)
-        return d
+            try:
+                configured = Path(custom).expanduser().resolve()
+                configured.mkdir(parents=True, exist_ok=True)
+                return configured
+            except (OSError, ValueError) as error:
+                logger.warning(
+                    "自定义表情包目录不可用，本次使用默认目录 %s: %s",
+                    fallback,
+                    error,
+                )
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
 
     @property
     def thumbnail_dir(self) -> Path:

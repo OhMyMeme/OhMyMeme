@@ -170,6 +170,37 @@ class TestConfig(unittest.TestCase):
         self.assertEqual(cfg.cache_dir, (self.tmp_dir / "my_memes").resolve())
         self.assertTrue((self.tmp_dir / "my_memes").exists())
 
+    def test_cache_dir_unavailable_falls_back_to_default(self):
+        # 存储盘缺席或路径不可创建时回退默认目录，保留用户配置原值
+        blocker = self.tmp_dir / "blocker"
+        blocker.write_text("x", encoding="utf-8")
+        data_dir = self.tmp_dir / "data"
+        unavailable = str(blocker / "memes")
+        cfg = Config(self.config_path, data_dir)
+        cfg.set("cache_dir", unavailable)
+
+        with self.assertLogs("ohmymeme.core.config", level="WARNING"):
+            resolved = cfg.cache_dir
+
+        self.assertEqual(resolved, data_dir / "cache")
+        self.assertTrue(resolved.is_dir())
+        self.assertEqual(cfg.get("cache_dir"), unavailable)
+
+    def test_cache_dir_after_fallback_switch(self):
+        # 回退结果不缓存为唯一答案，改为可用目录后立即生效
+        blocker = self.tmp_dir / "blocker"
+        blocker.write_text("x", encoding="utf-8")
+        data_dir = self.tmp_dir / "data"
+        cfg = Config(self.config_path, data_dir)
+        cfg.set("cache_dir", str(blocker / "memes"))
+        self.assertEqual(cfg.cache_dir, data_dir / "cache")
+
+        available = self.tmp_dir / "memes"
+        cfg.set("cache_dir", str(available))
+
+        self.assertEqual(cfg.cache_dir, available.resolve())
+        self.assertTrue(available.is_dir())
+
     def test_archived_ciphertext_can_be_decoded_without_root_field_mapping(self):
         ciphertext = encrypt_data("legacy-secret")
         self.assertEqual(decrypt_data(ciphertext), "legacy-secret")
