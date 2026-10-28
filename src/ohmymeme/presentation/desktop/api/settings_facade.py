@@ -125,3 +125,24 @@ class SettingsBridgeFacade(FacadeBase):
 
     def check_sync_status(self) -> dict:
         return self._call("check_sync_status", (), {"ok": False})
+
+    def backup_get_info(self) -> dict:
+        return self._call("backup_get_info", (), {"ok": False})
+
+    def backup_pick_dir(self) -> dict:
+        return self._call("backup_pick_dir", (), {"ok": False})
+
+    def backup_delete(self, name) -> dict:
+        return self._call("backup_delete", (name,), {"ok": False})
+
+    def backup_create(self) -> dict:
+        return self._call("backup_create", (), {"ok": False})
+
+    def backup_pick_zip(self) -> dict:
+        return self._call("backup_pick_zip", (), {"ok": False})
+
+    def backup_restore(self, path) -> dict:
+        return self._call("backup_restore", (path,), {"ok": False})
+
+    def backup_progress(self) -> dict:
+        return self._call("backup_progress", (), {"ok": False})

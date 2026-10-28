@@ -21,6 +21,8 @@ class TaskKind(StrEnum):
     UPDATE_CHECK = "update.check"
     UPDATE_DOWNLOAD = "update.download"
     CACHE_RESCAN = "cache.rescan"
+    BACKUP_CREATE = "backup.create"
+    BACKUP_RESTORE = "backup.restore"
 
 
 class TaskState(StrEnum):

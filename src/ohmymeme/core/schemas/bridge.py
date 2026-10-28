@@ -481,6 +481,15 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
     }
     main_strings = {"sync_test"}
     settings_strings = {"get_current_version", "sync_test"}
+    settings_objects = {
+        "backup_get_info",
+        "backup_delete",
+        "backup_pick_dir",
+        "backup_create",
+        "backup_pick_zip",
+        "backup_restore",
+        "backup_progress",
+    }
     specs: dict[str, MethodSpec] = {}
     integer = TypeAdapter(int)
     string = TypeAdapter(str)
@@ -583,6 +592,8 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "sync_push": (boolean_or_none,) if settings_surface else (),
         "sync_pull": (boolean_or_none,) if settings_surface else (),
         "get_remote_orphans": (boolean,),
+        "backup_delete": (string,),
+        "backup_restore": (string,),
     }
     for name in main_lists:
         specs[name] = _spec(_JSON_LIST, [], *argument_map.get(name, empty))
@@ -640,6 +651,11 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "check_sync_status",
     }:
         specs[name] = _spec(_JSON_OBJECT, {"ok": False}, *argument_map.get(name, empty))
+    if settings_surface:
+        for name in settings_objects:
+            specs[name] = _spec(
+                _JSON_OBJECT, {"ok": False}, *argument_map.get(name, empty)
+            )
     for name in {
         "save_settings",
         "close_settings",

@@ -56,6 +56,8 @@ _MUTEX_GROUPS: Final = MappingProxyType(
         TaskKind.UPDATE_CHECK: "update",
         TaskKind.UPDATE_DOWNLOAD: "update",
         TaskKind.CACHE_RESCAN: "library",
+        TaskKind.BACKUP_CREATE: "library",
+        TaskKind.BACKUP_RESTORE: "library",
     }
 )
 

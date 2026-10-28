@@ -322,3 +322,15 @@ def test_presentation_uses_the_supplied_container_without_global_factories(
     finally:
         first.close()
         second.close()
+
+
+def test_backup_service_shares_operation_coordinator_and_survives_close(tmp_path):
+    # 备份任务由统一协调器排空，关闭后不留独立线程。
+    container = Container(tmp_path / "backup-app")
+    try:
+        assert container.backups._operations is container.operations
+        assert container.backups.directory == container.config.data_dir / "backups"
+        assert container.backups.get_info()["ok"] is True
+    finally:
+        report = container.close()
+        assert report.shutdown_blocked is False

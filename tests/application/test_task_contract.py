@@ -45,6 +45,8 @@ def test_task_kinds_cover_public_host_workflows_only():
         "update.check",
         "update.download",
         "cache.rescan",
+        "backup.create",
+        "backup.restore",
     }
     assert legacy == {kind.value for kind in TaskKind}
 

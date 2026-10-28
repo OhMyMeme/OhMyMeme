@@ -8,6 +8,7 @@ import pytest
 from ohmymeme.core.schemas.bridge import (
     BRIDGE_CONTRACT,
     MAIN_BRIDGE_CONTRACT,
+    SETTINGS_BRIDGE_CONTRACT,
     BridgeContractError,
 )
 from ohmymeme.presentation.desktop.window_manager import JsApi, SettingsApi
@@ -133,7 +134,30 @@ SETTINGS_METHODS = (
     "delete_all_cloud",
     "get_remote_orphans",
     "check_sync_status",
+    "backup_get_info",
+    "backup_pick_dir",
+    "backup_delete",
+    "backup_create",
+    "backup_pick_zip",
+    "backup_restore",
+    "backup_progress",
 ) + PLUGIN_METHODS
+
+
+def test_backup_methods_stay_on_settings_surface():
+    # 备份只属于设置窗口，主窗口不应通过契约拿到这些方法。
+    backup = {
+        "backup_get_info",
+        "backup_pick_dir",
+        "backup_delete",
+        "backup_create",
+        "backup_pick_zip",
+        "backup_restore",
+        "backup_progress",
+    }
+    assert backup <= set(SETTINGS_METHODS)
+    assert backup <= set(SETTINGS_BRIDGE_CONTRACT.methods)
+    assert not {name for name in MAIN_BRIDGE_CONTRACT.methods if name.startswith("backup_")}
 
 
 def test_bridge_baseline_freezes_public_method_names_and_defaults():

@@ -22,6 +22,7 @@ from ohmymeme.integrations.platform.tray import TrayManager
 from ohmymeme.services.lifecycle import LifecycleResources, LifecycleService
 from ohmymeme.services.sync.service import SyncService
 
+from .backup import BackupService
 from .extension_host import ExtensionHost
 from .folder_moves import FolderMover
 from .folder_sync import FolderSyncService
@@ -97,6 +98,13 @@ class Container:
         self._last_shutdown = None
         self._close_lock = threading.Lock()
         self.operations = OperationCoordinator(self._retry_shutdown)
+        self.backups = BackupService(
+            self.config,
+            self.db,
+            self.build_manifest,
+            self.remote_mutations,
+            self.operations,
+        )
         self.extensions = ExtensionHost(
             self.config, self.operations, self.create_import_sink
         )

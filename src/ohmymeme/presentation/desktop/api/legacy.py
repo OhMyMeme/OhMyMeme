@@ -1052,3 +1052,53 @@ class _LegacySettingsApi:
             }
         except Exception as e:
             return {"ok": False, "error": str(e)}
+
+    def backup_get_info(self) -> dict:
+        # 备份目录与列表只读，不触发备份任务
+        return self._webui._container.backups.get_info()
+
+    def backup_pick_dir(self) -> dict:
+        # 目录选择取消与失败分开返回，前端只在失败时提示
+        result = _webview_adapter(self._webui).file_dialog("settings", "folder")
+        if result is None:
+            return {"ok": False, "error": "dialog failed"}
+        if not result:
+            return {"ok": False, "cancelled": True}
+        path = result[0] if isinstance(result, (tuple, list)) else result
+        try:
+            return self._webui._container.backups.set_directory(path)
+        except (OSError, ValueError) as error:
+            return {"ok": False, "error": str(error)}
+
+    def backup_delete(self, name) -> dict:
+        # 宿主服务复核文件名与所在目录，前端只传 basename
+        try:
+            return self._webui._container.backups.delete(name)
+        except FileNotFoundError:
+            return {"ok": False, "error": "备份文件不存在"}
+        except OSError as error:
+            return {"ok": False, "error": str(error)}
+
+    def backup_create(self) -> dict:
+        # 只登记后台任务，进度由 backup_progress 轮询
+        return self._webui._container.backups.start()
+
+    def backup_pick_zip(self) -> dict:
+        # 路径来自原生对话框；归档内容仍由宿主按 ZIP 成员校验
+        result = _webview_adapter(self._webui).file_dialog(
+            "settings", "open", file_types=("备份文件 (*.zip)",)
+        )
+        if result is None:
+            return {"ok": False, "error": "dialog failed"}
+        if not result:
+            return {"ok": False, "cancelled": True}
+        path = result[0] if isinstance(result, (tuple, list)) else result
+        return {"ok": True, "path": path}
+
+    def backup_restore(self, path) -> dict:
+        # 空库校验与失败原因由宿主服务在任务状态中给出
+        return self._webui._container.backups.start(path)
+
+    def backup_progress(self) -> dict:
+        # 只返回状态快照，不修改后台进度
+        return self._webui._container.backups.get_progress()

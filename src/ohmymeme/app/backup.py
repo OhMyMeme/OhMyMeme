@@ -1,6 +1,7 @@
 """宿主本地备份与恢复；不依赖桌面、插件或远端同步。"""
 
 import json
+import logging
 import os
 import shutil
 import tempfile
@@ -21,6 +22,7 @@ from ohmymeme.core.domain import TaskKind
 from ohmymeme.core.imports import _IMPORT_LOCK
 
 BACKUP_PREFIX = "OhMyMeme-backup-"
+logger = logging.getLogger(__name__)
 
 
 def validate_backup_dir(path, cache_dir):
@@ -316,15 +318,31 @@ class BackupService:
                     with self._lock:
                         self._state.update(status="done", progress=100, result=result)
             except Exception as error:
-                with self._lock:
-                    self._state.update(
-                        status=(
-                            "cancelled"
-                            if isinstance(error, InterruptedError)
-                            else "error"
-                        ),
-                        error=str(error),
+                # worker 只暴露稳定错误码与通用文案，原始异常与路径留在日志。
+                if isinstance(error, InterruptedError):
+                    status, code, message = "cancelled", "cancelled", "操作已取消"
+                elif isinstance(error, zipfile.BadZipFile):
+                    status, code, message = (
+                        "error",
+                        "invalid_package",
+                        "备份包无效或已损坏",
                     )
+                elif isinstance(error, OSError):
+                    status, code, message = (
+                        "error",
+                        "io_error",
+                        "备份文件读写失败",
+                    )
+                else:
+                    status, code, message = (
+                        "error",
+                        "operation_failed",
+                        "备份或恢复失败",
+                    )
+                if status == "error":
+                    logger.warning("备份任务失败: %s", kind.value, exc_info=True)
+                with self._lock:
+                    self._state.update(status=status, error_code=code, error=message)
             finally:
                 self._database.close()
 
@@ -337,4 +355,14 @@ class BackupService:
             with self._lock:
                 self._state.update(status="idle", error=str(error))
             return {"ok": False, "error": "其他导入或备份正在进行中"}
+        except Exception:
+            # 启动失败不能把状态留在 running，否则前端会一直轮询。
+            logger.exception("无法启动备份任务: %s", kind.value)
+            with self._lock:
+                self._state.update(
+                    status="error",
+                    error_code="operation_failed",
+                    error="无法启动备份任务",
+                )
+            return {"ok": False, "error": "无法启动备份任务"}
         return {"ok": True, "started": True}
