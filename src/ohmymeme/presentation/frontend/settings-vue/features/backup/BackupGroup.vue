@@ -89,7 +89,10 @@ async function startBackupCreate() {
 // 从备份 ZIP 恢复（仅空库，后端落库前复核）
 async function startBackupRestore() {
   const selected = await api('backup_pick_zip')
-  if (!selected || !selected.ok) return
+  if (!selected || !selected.ok) {
+    if (selected && !selected.cancelled) showToast(selected.error || '选择备份文件失败')
+    return
+  }
   if (!await showConfirm('恢复备份', '确定从此 ZIP 恢复？仅支持空库，恢复后保留标签、收藏和分组。')) return
   const r = await api('backup_restore', selected.path)
   if (!r || !r.ok) { showToast((r && r.error) || '无法开始恢复'); return }
