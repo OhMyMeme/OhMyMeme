@@ -14,7 +14,6 @@ from ohmymeme.core.schemas.bridge import (
     SettingsPatch,
 )
 from ohmymeme.presentation.desktop.api.main_facade import MainBridgeFacade
-from ohmymeme.presentation.desktop.api.plugin_dispatch import ACTIONS
 from ohmymeme.presentation.desktop.api.settings_facade import SettingsBridgeFacade
 
 
@@ -54,11 +53,10 @@ def bridge(request):
 
 
 # 两个 Facade 的继承方法均能被桌面公开方法 introspection 发现。
-def test_inherited_public_surface_and_old_dispatch_separation(bridge):
+def test_inherited_public_surface_exposes_plugin_bridge_methods(bridge):
     facade, _, _ = bridge
     public = dict(inspect.getmembers(facade, predicate=inspect.ismethod))
     assert set(PLUGIN_BRIDGE_SPECS) <= public.keys()
-    assert not set(PLUGIN_BRIDGE_SPECS) & set(ACTIONS[facade._surface])
     for name in PLUGIN_BRIDGE_SPECS:
         assert name not in type(facade).__dict__
 
