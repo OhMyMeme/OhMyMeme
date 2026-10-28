@@ -79,6 +79,18 @@ def test_start_is_idempotent_and_mutex_groups_reject_conflicting_work():
     assert coordinator.wait(TaskKind.SYNC_PUSH, timeout=1).state is TaskState.CANCELLED
 
 
+def test_context_failure_marks_task_failed():
+    from ohmymeme.app.operation_coordinator import OperationCoordinator
+
+    coordinator = OperationCoordinator()
+    coordinator.start(TaskKind.CACHE_RESCAN, lambda context: context.fail("boom"))
+    coordinator.wait(TaskKind.CACHE_RESCAN, 5)
+    snapshot = coordinator.query(TaskKind.CACHE_RESCAN)
+    assert snapshot is not None
+    assert snapshot.state is TaskState.FAILED
+    assert snapshot.error == "boom"
+
+
 def test_start_rejects_unknown_task_names_deterministically():
     from ohmymeme.app.operation_coordinator import (
         OperationCoordinator,

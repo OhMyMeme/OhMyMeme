@@ -340,6 +340,8 @@ class BackupService:
                         "备份或恢复失败",
                     )
                 if status == "error":
+                    # worker 自行吞掉异常，需显式声明失败，避免任务被标为完成。
+                    context.fail(code)
                     logger.warning("备份任务失败: %s", kind.value, exc_info=True)
                 with self._lock:
                     self._state.update(status=status, error_code=code, error=message)

@@ -216,6 +216,12 @@ class OperationCoordinator:
         with self._lock:
             apply_progress(record, progress)
 
+    def mark_failed(self, record: OperationRecord, error: str) -> None:
+        with self._lock:
+            if record.state is TaskState.RUNNING:
+                record.state = TaskState.FAILED
+                record.error = error
+
     def acquire_lease(self, record: OperationRecord, resource: ResourceKind) -> None:
         with self._lock:
             match resource:

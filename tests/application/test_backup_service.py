@@ -4,7 +4,7 @@ from PIL import Image
 
 from ohmymeme.app.container import Container
 from ohmymeme.core.config import Config
-from ohmymeme.core.domain import TaskKind
+from ohmymeme.core.domain import TaskKind, TaskState
 from ohmymeme.core.imports import ImportBytes
 
 
@@ -96,5 +96,9 @@ def test_backup_restore_reports_invalid_package_without_leaking_path(tmp_path):
         assert state["status"] == "error", state
         assert state["error_code"] == "invalid_package"
         assert str(broken) not in state["error"]
+        snapshot = app.operations.query(TaskKind.BACKUP_RESTORE)
+        assert snapshot is not None
+        assert snapshot.state is TaskState.FAILED
+        assert snapshot.error == "invalid_package"
     finally:
         app.close()

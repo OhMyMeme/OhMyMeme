@@ -47,6 +47,8 @@ class OperationCoordinatorPort(Protocol):
 
     def update_progress(self, record: OperationRecord, progress: float) -> None: ...
 
+    def mark_failed(self, record: OperationRecord, error: str) -> None: ...
+
     def acquire_lease(
         self, record: OperationRecord, resource: ResourceKind
     ) -> None: ...
@@ -102,6 +104,9 @@ class OperationContext:
 
     def update_progress(self, progress: float) -> None:
         self._coordinator.update_progress(self._record, progress)
+
+    def fail(self, error: str) -> None:
+        self._coordinator.mark_failed(self._record, error)
 
     @contextmanager
     def lease(self, resource: ResourceKind) -> Generator[None, None, None]:
