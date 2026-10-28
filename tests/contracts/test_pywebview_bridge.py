@@ -1,5 +1,6 @@
 import inspect
 import json
+import re
 import subprocess
 from pathlib import Path
 
@@ -433,3 +434,46 @@ def test_settings_decoder_source_is_owned_and_declares_fail_closed_decoder():
     source = decoder.read_text(encoding="utf-8")
     assert "decodeBridgeResult" in source
     assert "BridgeDecodeError" in source
+
+
+def test_frontend_bridge_calls_are_declared_and_backed_by_contract():
+    # 前端静态调用必须落在窗口方法元组内，防止调用不存在的 Bridge 方法静默失败。
+    repo_root = Path(__file__).resolve().parents[2]
+    frontend = repo_root / "src" / "ohmymeme" / "presentation" / "frontend"
+    literal_call = re.compile(r"""api\(\s*(['"])([A-Za-z_][A-Za-z0-9_]*)\1\s*[,)]""")
+    any_call = re.compile(r"api\(")
+    windows = (("main", MAIN_METHODS), ("settings-vue", SETTINGS_METHODS))
+    dynamic_allowlist = {
+        # 动态方法名必须在此登记后才可新增。
+        "main/shared/bridge.ts",
+        "settings-vue/shared/bridge.ts",
+        "main/features/sync/SyncOverlay.vue",
+        "settings-vue/features/danger/DangerGroup.vue",
+        "settings-vue/features/network/NetworkGroup.vue",
+    }
+
+    unknown = []
+    dynamic = set()
+    for window, methods in windows:
+        for path in sorted((frontend / window).rglob("*")):
+            if path.suffix not in {".vue", ".ts", ".js"}:
+                continue
+            relative = path.relative_to(frontend).as_posix()
+            if "generated" in Path(relative).parts:
+                continue
+            source = path.read_text(encoding="utf-8")
+            literal_starts = set()
+            for match in literal_call.finditer(source):
+                literal_starts.add(match.start())
+                if match.group(2) not in methods:
+                    line = source.count("\n", 0, match.start()) + 1
+                    unknown.append(f"{relative}:{line} {match.group(2)}")
+            for match in any_call.finditer(source):
+                if match.start() not in literal_starts:
+                    dynamic.add(relative)
+
+    assert not unknown, "\n".join(unknown)
+    assert dynamic == dynamic_allowlist, (dynamic, dynamic_allowlist)
+    # 方法必须在契约中登记才能通过 _call 的输入校验。
+    assert set(MAIN_METHODS) <= set(MAIN_BRIDGE_CONTRACT.methods)
+    assert set(SETTINGS_METHODS) <= set(SETTINGS_BRIDGE_CONTRACT.methods)

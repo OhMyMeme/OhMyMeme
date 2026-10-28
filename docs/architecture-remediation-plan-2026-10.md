@@ -2,7 +2,7 @@
 
 输入：[架构与依赖评估](architecture-review-2026-10.md)（2026-10-21，分支 `architecture-optimization`）。
 本计划只定义整改的顺序、改动面、验收与风险，不声称任何条目已经完成。
-状态标记：`待决策`、`待实施`、`待复核`、`已完成`。当前全部为 `待实施`。
+状态标记：`待决策`、`待实施`、`待复核`、`已完成`。完成情况见 §14 实施记录。
 
 ## 1. 目标
 
@@ -625,3 +625,22 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
 | P2 映射缺项/重复、决策门不足 | §2.1、§11、D6-D10、W1-6、W3-5 |
 
 复核结论：初稿"需修订"，修订后未再发现阻断性问题；实施阶段仍需逐提交复核，不能以本记录替代。
+
+## 14. 实施记录
+
+### 2026-10-28 W0-1 备份恢复接线
+
+- 状态：已完成（静态与定向测试）；未做 GUI/WebView2 实测。
+- 提交：`1ef77cc7`。
+- 落地：`TaskKind.BACKUP_CREATE/BACKUP_RESTORE`（`library` 互斥组）、`Container.backups`、`Config.DEFAULTS.backup_dir`、7 个 `backup_*` Settings Bridge，契约只注册到 settings surface；worker 失败回传 `error_code`（`invalid_package`/`io_error`/`operation_failed`/`cancelled`）与通用文案，原始异常写日志；启动异常不再把状态留在 `running`。
+- 测试：`tests/application/test_backup_service.py`（Container 往返保留标签/收藏/分组、非空库拒绝、备份目录重启回读、非法包错误码）、`tests/app/test_container.py`（装配与关闭）、`tests/contracts/test_pywebview_bridge.py`（settings 专属注册）、`tests/application/test_task_contract.py`（TaskKind 集合）。定向执行 41 passed。
+- 已知未收口：
+  - worker 内异常仍由 `BackupService` 吞掉，`OperationCoordinator` 记录为 COMPLETED；备份 UI 走 `backup_progress` 不受影响，其他消费者需按进度状态判断。修复需协调器提供失败标记 API，另行评估。
+  - `backup_pick_zip` 的原生对话框失败在 `BackupGroup.vue` 不提示（与 `backup_pick_dir` 不一致），属 UI 文案问题，未纳入本任务。
+  - 未做 GUI/真实 WebView2 验收，`release_verified` 不变。
+
+### W0-3 前端调用契约测试
+
+- 状态：已完成（静态扫描测试通过）。
+- 落地：`tests/contracts/test_pywebview_bridge.py` 的 `test_frontend_bridge_calls_are_declared_and_backed_by_contract`：两个窗口的字面量 `api('...')` 必须落在 `MAIN_METHODS`/`SETTINGS_METHODS`；动态调用文件集合固定为 5 个允许项；两套方法元组必须是各自契约的子集。
+- 边界：动态方法名（`api(method)`、`api('delete_all_' + x)`）只能靠允许清单约束，不做运行时解析；新增动态调用必须显式登记。
