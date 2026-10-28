@@ -634,10 +634,11 @@ D2 若选择立即发布，W5-1 增加发布流水线；否则 `README` 明确"�
 - 提交：`1ef77cc7`。
 - 落地：`TaskKind.BACKUP_CREATE/BACKUP_RESTORE`（`library` 互斥组）、`Container.backups`、`Config.DEFAULTS.backup_dir`、7 个 `backup_*` Settings Bridge，契约只注册到 settings surface；worker 失败回传 `error_code`（`invalid_package`/`io_error`/`operation_failed`/`cancelled`）与通用文案，原始异常写日志；启动异常不再把状态留在 `running`。
 - 测试：`tests/application/test_backup_service.py`（Container 往返保留标签/收藏/分组、非空库拒绝、备份目录重启回读、非法包错误码）、`tests/app/test_container.py`（装配与关闭）、`tests/contracts/test_pywebview_bridge.py`（settings 专属注册）、`tests/application/test_task_contract.py`（TaskKind 集合）。定向执行 41 passed。
-- 已知未收口：
-  - worker 内异常仍由 `BackupService` 吞掉，`OperationCoordinator` 记录为 COMPLETED；备份 UI 走 `backup_progress` 不受影响，其他消费者需按进度状态判断。修复需协调器提供失败标记 API，另行评估。
-  - `backup_pick_zip` 的原生对话框失败在 `BackupGroup.vue` 不提示（与 `backup_pick_dir` 不一致），属 UI 文案问题，未纳入本任务。
-  - 未做 GUI/真实 WebView2 验收，`release_verified` 不变。
+- 复核后续修复（2026-10-28）：
+  - `7f04e820`：`OperationContext.fail()` 让 worker 显式标记 FAILED，备份错误不再被 `OperationCoordinator` 记为 COMPLETED。
+  - `49976c08`：`backup_pick_zip` 对话框失败在设置页给出提示，取消仍静默。
+  - `2fa32389`：清理 `test_plugin_sdk2_bridge.py` 对已删除 `plugin_dispatch` 的引用，`tests/contracts` 恢复 72 passed。
+- 仍未收口：未做 GUI/真实 WebView2 验收，`release_verified` 不变。
 
 ### W0-3 前端调用契约测试
 
