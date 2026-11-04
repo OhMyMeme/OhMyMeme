@@ -61,6 +61,11 @@ description = 'Check repository layout and single-source rules'
 tools = { python = '3.12' }
 run = 'uv run --locked python scripts/repo_lint.py'
 
+[tasks.migrate]
+description = 'Migrate legacy local data (dry-run unless --apply is passed)'
+tools = { python = '3.12' }
+run = 'uv run --locked python tools/migrate_legacy.py'
+
 [tasks.generate-schemas]
 description = 'Generate deterministic bridge JSON Schema and TypeScript DTOs'
 tools = { python = '3.12', node = '22', npm = '10.9.8' }

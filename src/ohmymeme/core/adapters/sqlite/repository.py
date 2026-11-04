@@ -8,6 +8,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+from .connection import configure, connect, transaction
 from .schema import (
     FINAL_COLUMNS,
     INDEXES,
@@ -83,7 +84,7 @@ class SqliteMemeRepository:
     def __init__(
         self,
         database_path: Path,
-        connection_factory: Callable[..., sqlite3.Connection] = sqlite3.connect,
+        connection_factory: Callable[..., sqlite3.Connection] = connect,
     ) -> None:
         self._database_path = database_path
         self._connection_factory = connection_factory
@@ -97,7 +98,7 @@ class SqliteMemeRepository:
         self._assert_supported_version(connection)
         for attempt in range(_MIGRATION_ATTEMPTS):
             try:
-                self._configure(connection)
+                configure(connection)
                 self._upgrade(connection)
                 self._opened = True
                 return
@@ -113,12 +114,10 @@ class SqliteMemeRepository:
     def connection(self) -> sqlite3.Connection:
         connection = getattr(self._local, "connection", None)
         if connection is None:
-            connection = self._connection_factory(
-                str(self._database_path), timeout=5.0, check_same_thread=False
-            )
+            connection = self._connection_factory(str(self._database_path))
             connection.row_factory = sqlite3.Row
             if self._opened:
-                self._configure(connection)
+                configure(connection)
             self._local.connection = connection
         return connection
 
@@ -153,23 +152,16 @@ class SqliteMemeRepository:
         row = self.connection().execute(statement, parameters).fetchone()
         return int(row[0]) if row is not None else 0
 
-    @staticmethod
-    def _configure(connection: sqlite3.Connection) -> None:
-        connection.execute("PRAGMA busy_timeout=250")
-        connection.execute("PRAGMA journal_mode=WAL")
-        connection.execute("PRAGMA foreign_keys=ON")
-
     def _upgrade(self, connection: sqlite3.Connection) -> None:
-        connection.execute("BEGIN IMMEDIATE")
-        for statement in SCHEMA:
-            connection.execute(statement)
-        for table, column, definition in MIGRATIONS:
-            self._add_column(connection, table, column, definition)
-        for statement in INDEXES:
-            connection.execute(statement)
-        self._verify_schema(connection)
-        self._stamp_schema(connection)
-        connection.commit()
+        with transaction(connection):
+            for statement in SCHEMA:
+                connection.execute(statement)
+            for table, column, definition in MIGRATIONS:
+                self._add_column(connection, table, column, definition)
+            for statement in INDEXES:
+                connection.execute(statement)
+            self._verify_schema(connection)
+            self._stamp_schema(connection)
 
     @staticmethod
     def _assert_supported_version(connection: sqlite3.Connection) -> None:

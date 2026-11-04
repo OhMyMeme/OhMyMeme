@@ -97,7 +97,7 @@ class MemeDB:
         self._db_path = db_path
         self._local = threading.local()
         self._lock = threading.Lock()
-        self._adapter = SqliteMemeRepository(self._db_path, sqlite3.connect)
+        self._adapter = SqliteMemeRepository(self._db_path)
         self._init_db()
 
     def _get_conn(self) -> sqlite3.Connection:
@@ -275,10 +275,16 @@ class MemeDB:
             return
         with self._lock:
             conn = self._get_conn()
-            placeholders = ",".join("?" for _ in meme_ids)
-            conn.execute(f"DELETE FROM memes WHERE id IN ({placeholders})", meme_ids)
-            self._prune_orphan_tags(conn)
-            conn.commit()
+            try:
+                placeholders = ",".join("?" for _ in meme_ids)
+                conn.execute(
+                    f"DELETE FROM memes WHERE id IN ({placeholders})", meme_ids
+                )
+                self._prune_orphan_tags(conn)
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
 
     def delete_meme(self, meme_id: int):
         self.delete_memes([meme_id])
@@ -623,16 +629,21 @@ class MemeDB:
         """批量设置分组内成员（清空后按序写入，保留 sort_order）"""
         with self._lock:
             conn = self._get_conn()
-            conn.execute(
-                "DELETE FROM meme_collections WHERE collection_id=?", (collection_id,)
-            )
-            for i, mid in enumerate(meme_ids or []):
+            try:
                 conn.execute(
-                    "INSERT OR IGNORE INTO meme_collections "
-                    "(meme_id, collection_id, sort_order) VALUES (?, ?, ?)",
-                    (mid, collection_id, i),
+                    "DELETE FROM meme_collections WHERE collection_id=?",
+                    (collection_id,),
                 )
-            conn.commit()
+                for i, mid in enumerate(meme_ids or []):
+                    conn.execute(
+                        "INSERT OR IGNORE INTO meme_collections "
+                        "(meme_id, collection_id, sort_order) VALUES (?, ?, ?)",
+                        (mid, collection_id, i),
+                    )
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
 
     def get_collections(self) -> List[Tuple[int, str, int, int]]:
         conn = self._get_conn()
@@ -676,22 +687,31 @@ class MemeDB:
         """删除所有表情包及相关数据"""
         with self._lock:
             conn = self._get_conn()
-            conn.execute("DELETE FROM favorites")
-            conn.execute("DELETE FROM meme_collections")
-            conn.execute("DELETE FROM meme_tags")
-            conn.execute("DELETE FROM memes")
-            conn.execute("DELETE FROM collections")
-            conn.execute("DELETE FROM tags")
-            conn.commit()
+            try:
+                conn.execute("DELETE FROM favorites")
+                conn.execute("DELETE FROM meme_collections")
+                conn.execute("DELETE FROM meme_tags")
+                conn.execute("DELETE FROM memes")
+                conn.execute("DELETE FROM collections")
+                conn.execute("DELETE FROM tags")
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
 
     def delete_collection(self, collection_id: int):
         with self._lock:
             conn = self._get_conn()
-            conn.execute(
-                "DELETE FROM meme_collections WHERE collection_id=?", (collection_id,)
-            )
-            conn.execute("DELETE FROM collections WHERE id=?", (collection_id,))
-            conn.commit()
+            try:
+                conn.execute(
+                    "DELETE FROM meme_collections WHERE collection_id=?",
+                    (collection_id,),
+                )
+                conn.execute("DELETE FROM collections WHERE id=?", (collection_id,))
+                conn.commit()
+            except Exception:
+                conn.rollback()
+                raise
 
     def rename_collection(self, collection_id: int, new_name: str):
         with self._lock:
