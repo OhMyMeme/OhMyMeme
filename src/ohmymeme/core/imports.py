@@ -23,7 +23,12 @@ from PIL import Image
 
 from .adapters.filesystem.atomic_repository import AtomicFileRepository
 from .assets import AssetPaths, is_safe_dir, is_safe_filename
-from .config import _IMPORT_MAX_BYTES, _IMPORT_MAX_PX
+from .domain import (
+    check_dimensions,
+    extension_for_magic,
+    is_stego_gif,
+    validate_admission,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -85,24 +90,6 @@ class _ValidatedImage:
     file_hash: str
     original_name: str
     from_stego: int
-
-
-_MAGIC_EXTENSIONS = (
-    (b"\x89PNG\r\n\x1a\n", ".png"),
-    (b"\xff\xd8\xff", ".jpg"),
-    (b"GIF87a", ".gif"),
-    (b"GIF89a", ".gif"),
-    (b"BM", ".bmp"),
-)
-
-
-def _magic_extension(data: bytes) -> str:
-    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-        return ".webp"
-    for magic, extension in _MAGIC_EXTENSIONS:
-        if data.startswith(magic):
-            return extension
-    return ""
 
 
 def _decode_stego(data: bytes) -> bytes | None:
@@ -336,7 +323,7 @@ class ImageImportService:
         validated = self._validate_data(data, original_name)
         if validated is None:
             return None
-        if validated.extension != ".gif" or b"STG3" not in data:
+        if validated.extension != ".gif" or not is_stego_gif(data):
             return validated
         try:
             restored = self._stego_decoder(data)
@@ -358,17 +345,19 @@ class ImageImportService:
         )
 
     def _validate_data(self, data: bytes, original_name: str) -> _ValidatedImage | None:
-        extension = _magic_extension(data)
-        if not extension or len(data) > _IMPORT_MAX_BYTES:
+        admitted, _reason = validate_admission(data)
+        if not admitted:
+            return None
+        extension = extension_for_magic(data)
+        if extension is None:
             return None
         try:
             with Image.open(io.BytesIO(data)) as image:
-                image.verify()
-            with Image.open(io.BytesIO(data)) as image:
                 width, height = image.size
-        except (OSError, SyntaxError, Image.DecompressionBombError):
-            return None
-        if width <= 0 or height <= 0 or max(width, height) > _IMPORT_MAX_PX:
+                if not check_dimensions(width, height)[0]:
+                    return None
+                image.load()
+        except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
             return None
         return _ValidatedImage(
             data,

@@ -91,6 +91,7 @@ src/              # 源码根与固定运行时静态资产
       extension_sessions.py # ServiceOwner/ServiceSession、共享 worker 租约和独立连接
       extension_transfer.py # 受控配置分享投影，不输出完整 Config
     core/         # 纯领域值/规则、Config、Crypto、SQLite、资产、导入和 Manifest
+      domain/     # 纯领域模型；import_policy.py 为图片魔数/字节/像素准入门禁的唯一来源
       ports/      # 领域端口（含 fs_watch.py：FsWatcherPort 抽象）
       plugins/    # SDK2 package_store/settings_store/isolated_runtime/github_source
         dependency_materializer.py # 依赖锁/平台标签/归档校验、wheel 获取与原子换入

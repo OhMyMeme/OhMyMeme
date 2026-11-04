@@ -41,8 +41,11 @@ from pathlib import Path
 
 from PIL import Image
 
+from .domain.import_policy import MAX_IMAGE_BYTES, check_dimensions
+
 MAGIC = b"STG3"  # 隐写数据标识（v3：多格式支持，无元数据）
 GIF_TRAILER = 0x3B  # GIF 文件结束字节
+_LZMA_MEMLIMIT = 256 * 1024 * 1024  # 解压字典上限，覆盖 preset=9 的 64 MiB 字典
 
 MODE_FULL = 0  # 整图嵌入（LZMA 压缩原图文件字节，任意格式）
 MODE_DELTA_LZMA = 1  # RGB 残差，LZMA
@@ -68,7 +71,21 @@ def _render_gif(gif_bytes: bytes, mode: str) -> Image.Image:
     im = Image.open(io.BytesIO(gif_bytes))
     if getattr(im, "n_frames", 1) != 1:
         raise ValueError("暂不支持多帧（动画）GIF")
+    if not check_dimensions(*im.size)[0]:
+        raise ValueError("GIF 尺寸超出上限")
     return im.convert(mode)
+
+
+def _decompress(payload: bytes, raw_len: int) -> bytes:
+    """按声明长度限量解压；超限或长度不符都视为坏载荷，不产生超大内存占用。"""
+    if raw_len <= 0 or raw_len > MAX_IMAGE_BYTES:
+        raise ValueError("隐写数据长度超出上限")
+    # 多解 1 字节用于识别“实际输出比声明更长”的截断攻击
+    decompressor = lzma.LZMADecompressor(memlimit=_LZMA_MEMLIMIT)
+    raw = decompressor.decompress(payload, max_length=raw_len + 1)
+    if len(raw) != raw_len:
+        raise ValueError("隐写数据损坏（长度校验失败）")
+    return raw
 
 
 def _has_alpha(im: Image.Image) -> bool:
@@ -306,9 +323,7 @@ def decode_bytes(data: bytes) -> tuple[bytes, str]:
 
     if mode == MODE_FULL:
         (raw_len,) = struct.unpack(">I", blob[1:5])
-        raw = lzma.decompress(blob[5:])
-        if len(raw) != raw_len:
-            raise ValueError("隐写数据损坏（长度校验失败）")
+        raw = _decompress(blob[5:], raw_len)
         ext_len = raw[0]
         ext = raw[1 : 1 + ext_len].decode("utf-8")
         orig_bytes = raw[1 + ext_len :]
@@ -316,10 +331,10 @@ def decode_bytes(data: bytes) -> tuple[bytes, str]:
 
     elif mode in (MODE_DELTA_LZMA, MODE_RGBA_LZMA, MODE_L_LZMA):
         (raw_len,) = struct.unpack(">I", blob[1:5])
-        raw = lzma.decompress(blob[5:])
-        if len(raw) != raw_len:
-            raise ValueError("隐写数据损坏（长度校验失败）")
+        raw = _decompress(blob[5:], raw_len)
         w, h = struct.unpack(">II", raw[:8])
+        if not check_dimensions(w, h)[0]:
+            raise ValueError("隐写数据尺寸超出上限")
         body = raw[8:]
         if mode == MODE_RGBA_LZMA:
             n = w * h * 3
@@ -329,7 +344,11 @@ def decode_bytes(data: bytes) -> tuple[bytes, str]:
 
     elif mode in (MODE_DELTA_WEBP, MODE_RGBA_WEBP, MODE_L_WEBP):
         w, h = struct.unpack(">II", blob[1:9])
+        if not check_dimensions(w, h)[0]:
+            raise ValueError("隐写数据尺寸超出上限")
         stored = Image.open(io.BytesIO(blob[9:]))
+        if stored.size != (w, h):
+            raise ValueError("隐写数据损坏（尺寸不匹配）")
         if mode == MODE_DELTA_WEBP:
             s = stored.convert("RGB").tobytes()
             delta = bytes((b - 128) & 0xFF for b in s)

@@ -122,6 +122,21 @@ def test_import_bytes_rejects_excessive_dimensions_without_orphans(tmp_path):
     assert not list(cache_dir.iterdir())
 
 
+def test_import_bytes_rejects_oversize_webp_dimensions(tmp_path):
+    # Given: a real WebP whose longest edge exceeds the import contract
+    buffer = io.BytesIO()
+    Image.new("RGB", (3000, 10), (0, 0, 0)).save(buffer, "WEBP")
+    service, cache_dir = _service(tmp_path)
+
+    # When: its bytes cross the byte receiver
+    result = service.import_bytes(ImportBytes(buffer.getvalue(), "wide.webp"))
+
+    # Then: the shared dimension policy rejects it before any write
+    assert result.imported_ids == ()
+    assert result.rejected == 1
+    assert not list(cache_dir.iterdir())
+
+
 def test_import_path_uses_magic_not_malicious_filename(tmp_path):
     # Given: a valid image disguised by a traversal-like display name
     source = tmp_path / "source.bin"

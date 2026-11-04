@@ -16,10 +16,6 @@ logger = logging.getLogger(__name__)
 # 当前配置文件版本（与软件版本同步，用于数据迁移）
 _CONFIG_VERSION = __version__
 
-# ~~~ 导入限制 ~~~（超过限制的图片拒绝入库）
-_IMPORT_MAX_PX = 2560  # 最长边像素上限（超过 2K）
-_IMPORT_MAX_BYTES = 20 * 1024 * 1024  # 文件大小上限（20 MiB）
-
 _REMOVED_KEYS = {"auto_paste_meme", "window_width", "window_height"}
 _CONFIG_LOCKS = {}
 _CONFIG_LOCKS_GUARD = threading.Lock()

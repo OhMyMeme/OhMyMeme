@@ -181,7 +181,9 @@ def _file_sha256(path):
 def _try_decode_stego(data):
     """实验性：在内存中解码 GIF 隐写；非隐写或失败返回 None。"""
     try:
-        if b"STG3" not in data:
+        from ohmymeme.core.domain import is_stego_gif
+
+        if not is_stego_gif(data):
             return None
         from ohmymeme.core.gif_stego import decode_bytes
     except Exception as e:

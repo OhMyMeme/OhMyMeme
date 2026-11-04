@@ -10,7 +10,7 @@ from pathlib import Path
 from PIL import Image, UnidentifiedImageError
 
 from ohmymeme.core.assets import is_safe_dir, is_safe_filename
-from ohmymeme.core.config import _IMPORT_MAX_BYTES, _IMPORT_MAX_PX
+from ohmymeme.core.domain import MAX_IMAGE_BYTES, check_dimensions
 from ohmymeme.core.recovery import StorageRecovery
 
 _JOURNAL_NAME = ".ohmymeme-pull-recovery.json"
@@ -264,7 +264,7 @@ class PullCommitService:
         if stage.stat().st_size == 0:
             stage.unlink(missing_ok=True)
             raise PullCommitError(f"empty_staged_asset:{meme.filename}")
-        if stage.stat().st_size > _IMPORT_MAX_BYTES:
+        if stage.stat().st_size > MAX_IMAGE_BYTES:
             stage.unlink(missing_ok=True)
             raise PullCommitError("invalid_staged_asset")
         digest = self._hash(stage)
@@ -273,13 +273,17 @@ class PullCommitService:
             raise PullCommitError("invalid_staged_asset")
         try:
             with Image.open(stage) as image:
-                image.verify()
-            with Image.open(stage) as image:
                 width, height = image.size
-        except (OSError, SyntaxError, UnidentifiedImageError) as error:
+                image.verify()
+        except (
+            OSError,
+            SyntaxError,
+            UnidentifiedImageError,
+            Image.DecompressionBombError,
+        ) as error:
             stage.unlink(missing_ok=True)
             raise PullCommitError("invalid_staged_asset") from error
-        if max(width, height) > _IMPORT_MAX_PX:
+        if not check_dimensions(width, height)[0]:
             stage.unlink(missing_ok=True)
             raise PullCommitError("invalid_staged_asset")
 

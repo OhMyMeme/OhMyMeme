@@ -11,6 +11,11 @@ from urllib.parse import urljoin, urlsplit
 
 from PIL import Image
 
+from ..domain.import_policy import (
+    MAX_EDGE_PX,
+    check_dimensions,
+    extension_for_magic,
+)
 from .fetch_policy import (
     FetchRejected,
     FetchTarget,
@@ -150,31 +155,19 @@ def select_address(resolver, target: FetchTarget) -> ResolvedAddress:
     return selected
 
 
-def validate_image_bytes(data: bytes, max_pixels: int = 2560) -> str:
+def validate_image_bytes(data: bytes, max_pixels: int = MAX_EDGE_PX) -> str:
     """校验图片魔数、Pillow 解码和最长边限制，返回规范扩展名。"""
-    signatures = (
-        (b"\x89PNG\r\n\x1a\n", ".png"),
-        (b"\xff\xd8\xff", ".jpg"),
-        (b"GIF87a", ".gif"),
-        (b"GIF89a", ".gif"),
-        (b"BM", ".bmp"),
-    )
-    extension = ""
-    for signature, candidate in signatures:
-        if data.startswith(signature):
-            extension = candidate
-            break
-    if data.startswith(b"RIFF") and data[8:12] == b"WEBP":
-        extension = ".webp"
-    if not extension:
+    extension = extension_for_magic(data)
+    if extension is None:
         raise FetchRejected("image magic rejected")
     try:
         with Image.open(BytesIO(data)) as image:
-            image.verify()
-        with Image.open(BytesIO(data)) as image:
             width, height = image.size
-    except (OSError, SyntaxError, ValueError) as error:
+            if max(width, height) > max_pixels:
+                raise FetchRejected("image dimensions rejected")
+            if not check_dimensions(width, height)[0]:
+                raise FetchRejected("image dimensions rejected")
+            image.verify()
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError) as error:
         raise FetchRejected("image decode rejected") from error
-    if width <= 0 or height <= 0 or max(width, height) > max_pixels:
-        raise FetchRejected("image dimensions rejected")
     return extension
