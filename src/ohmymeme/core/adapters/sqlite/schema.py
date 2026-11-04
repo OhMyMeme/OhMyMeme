@@ -16,6 +16,7 @@ TABLES = frozenset(
         "meme_collections",
         "favorites",
         "recent_uses",
+        "schema_meta",
     }
 )
 FINAL_COLUMNS = {
@@ -44,6 +45,7 @@ FINAL_COLUMNS = {
     "meme_collections": frozenset({"meme_id", "collection_id", "sort_order"}),
     "favorites": frozenset({"meme_id", "added_at"}),
     "recent_uses": frozenset({"meme_id", "used_at"}),
+    "schema_meta": frozenset({"key", "value"}),
 }
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS memes (
@@ -86,6 +88,10 @@ SCHEMA = (
         meme_id INTEGER NOT NULL REFERENCES memes(id) ON DELETE CASCADE,
         used_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
         PRIMARY KEY (meme_id)
+    )""",
+    """CREATE TABLE IF NOT EXISTS schema_meta (
+        key TEXT PRIMARY KEY,
+        value TEXT NOT NULL
     )""",
 )
 MIGRATIONS = (

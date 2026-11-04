@@ -4,6 +4,9 @@ import threading
 import pytest
 
 from ohmymeme.core.adapters.sqlite.repository import (
+    APPLICATION_ID,
+    SCHEMA_FINGERPRINT,
+    SCHEMA_VERSION,
     SqliteMemeRepository,
     UnknownDatabaseSchema,
 )
@@ -26,7 +29,9 @@ def _legacy_database(path):
     connection.close()
 
 
-def test_historical_database_when_opened_twice_then_final_schema_and_data_are_preserved(tmp_path):
+def test_historical_database_when_opened_twice_then_final_schema_and_data_are_preserved(
+    tmp_path,
+):
     # Given: the oldest supported memes table format
     database_path = tmp_path / "memes.db"
     _legacy_database(database_path)
@@ -50,7 +55,9 @@ def test_historical_database_when_opened_twice_then_final_schema_and_data_are_pr
     second.close()
 
 
-def test_unknown_schema_when_opened_then_adapter_fails_without_resetting_user_data(tmp_path):
+def test_unknown_schema_when_opened_then_adapter_fails_without_resetting_user_data(
+    tmp_path,
+):
     # Given: an unrecognised persisted table beside a valid SQLite file
     database_path = tmp_path / "unknown.db"
     connection = sqlite3.connect(database_path)
@@ -102,7 +109,10 @@ def test_concurrent_open_when_upgrading_one_legacy_file_then_every_reader_observ
             errors.append(error)
 
     # When: both connections perform startup migration concurrently
-    threads = (threading.Thread(target=open_database), threading.Thread(target=open_database))
+    threads = (
+        threading.Thread(target=open_database),
+        threading.Thread(target=open_database),
+    )
     for thread in threads:
         thread.start()
     for thread in threads:
@@ -113,3 +123,43 @@ def test_concurrent_open_when_upgrading_one_legacy_file_then_every_reader_observ
     database = MemeDB(database_path)
     assert database.get_by_filename("legacy.png")["filename"] == "legacy.png"
     database.close()
+
+
+def test_new_database_carries_identity_version_and_schema_fingerprint(tmp_path):
+    # Given: a fresh database opened by the current code
+    database_path = tmp_path / "memes.db"
+    database = MemeDB(database_path)
+    database.close()
+
+    # Then: identity, version and fingerprint are persisted for the migration tool
+    connection = sqlite3.connect(database_path)
+    try:
+        assert (
+            int(connection.execute("PRAGMA user_version").fetchone()[0])
+            == SCHEMA_VERSION
+        )
+        assert (
+            int(connection.execute("PRAGMA application_id").fetchone()[0])
+            == APPLICATION_ID
+        )
+        row = connection.execute(
+            "SELECT value FROM schema_meta WHERE key='fingerprint'"
+        ).fetchone()
+        assert row is not None and row[0] == SCHEMA_FINGERPRINT
+    finally:
+        connection.close()
+
+
+def test_newer_database_is_rejected_instead_of_downgraded(tmp_path):
+    # Given: a database stamped by a newer application version
+    database_path = tmp_path / "memes.db"
+    MemoryDatabase = MemeDB(database_path)
+    MemoryDatabase.close()
+    connection = sqlite3.connect(database_path)
+    connection.execute(f"PRAGMA user_version={SCHEMA_VERSION + 1}")
+    connection.commit()
+    connection.close()
+
+    # When/Then: the current code refuses to open it rather than writing an older schema
+    with pytest.raises(UnknownDatabaseSchema):
+        MemeDB(database_path)

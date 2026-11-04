@@ -1,5 +1,6 @@
 """保持历史 OhMyMeme SQLite 格式的类型化查询适配器。"""
 
+import hashlib
 import sqlite3
 import threading
 import time
@@ -18,6 +19,13 @@ from .schema import (
 
 _MIGRATION_ATTEMPTS = 5
 _MIGRATION_RETRY_SECONDS = 0.05
+
+# 库身份与 schema 指纹：迁移工具和运行期用它判断新旧，0 一律视为旧库
+APPLICATION_ID = 0x4F4D4D31
+SCHEMA_VERSION = 1
+SCHEMA_FINGERPRINT = hashlib.sha256(
+    ("\n".join(SCHEMA) + "\n" + "\n".join(INDEXES)).encode("utf-8")
+).hexdigest()
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +94,7 @@ class SqliteMemeRepository:
         self._database_path.parent.mkdir(parents=True, exist_ok=True)
         connection = self.connection()
         self._assert_known_tables(connection)
+        self._assert_supported_version(connection)
         for attempt in range(_MIGRATION_ATTEMPTS):
             try:
                 self._configure(connection)
@@ -159,7 +168,28 @@ class SqliteMemeRepository:
         for statement in INDEXES:
             connection.execute(statement)
         self._verify_schema(connection)
+        self._stamp_schema(connection)
         connection.commit()
+
+    @staticmethod
+    def _assert_supported_version(connection: sqlite3.Connection) -> None:
+        # 新代码只认自己或更旧的版本；更新的库必须交给迁移工具或更新版本客户端
+        version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+        if version > SCHEMA_VERSION:
+            raise UnknownDatabaseSchema(
+                f"database schema version {version} is newer than {SCHEMA_VERSION}"
+            )
+
+    @staticmethod
+    def _stamp_schema(connection: sqlite3.Connection) -> None:
+        # 版本号只做快速路径，指纹才是迁移与恢复的主判据
+        connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
+        connection.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
+        connection.execute(
+            "INSERT INTO schema_meta(key, value) VALUES('fingerprint', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (SCHEMA_FINGERPRINT,),
+        )
 
     @staticmethod
     def _is_locked(error: sqlite3.OperationalError) -> bool:

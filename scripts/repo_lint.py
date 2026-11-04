@@ -58,7 +58,16 @@ FORBIDDEN_ROOT = {
     "setup.py",
 }
 
-IGNORED_DIRS = {".git", ".venv", "node_modules", "dist", "build", "__pycache__", ".pytest_cache", ".ruff_cache"}
+IGNORED_DIRS = {
+    ".git",
+    ".venv",
+    "node_modules",
+    "dist",
+    "build",
+    "__pycache__",
+    ".pytest_cache",
+    ".ruff_cache",
+}
 
 
 def tracked_files() -> list[str]:
