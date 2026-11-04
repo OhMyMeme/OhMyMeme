@@ -31,8 +31,15 @@ def register_media_routes(owner, app, bottle):
 
     @app.route("/api/original/<meme_id>/<filename>")
     def serve_original(meme_id, filename):
-        # 文件目录仍由已装配的媒体能力从数据库取，不从请求取
-        path = owner._find_meme_file(filename)
+        # 先按 id 复核文件名，再按该 id 的目录定位，同名文件不跨分组串用
+        try:
+            identity = int(meme_id)
+        except (TypeError, ValueError):
+            identity = None
+        if identity is None or owner._meme_filename(identity) != filename:
+            bottle.response.status = 404
+            return ""
+        path = owner._find_meme_file(filename, identity)
         if path:
             ctype = original_mime_type(os.path.splitext(filename)[1].lower())
             return bottle.static_file(

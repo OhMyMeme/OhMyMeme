@@ -66,6 +66,27 @@ def test_run_installer_requires_verified_asset_hash(tmp_path, monkeypatch):
     assert started == [str(installer)]
 
 
+def test_update_download_uses_a_limit_above_the_generic_fetch_default(tmp_path, monkeypatch):
+    # 安装包超过通用 20MiB 抓取上限，更新下载必须显式传入专用边界。
+    class Policy:
+        def __init__(self):
+            self.max_bytes = None
+
+        def download_to(self, url, destination, **kwargs):
+            self.max_bytes = kwargs["max_bytes"]
+            destination.write_bytes(b"release")
+
+    policy = Policy()
+    monkeypatch.setattr(updater, "_FETCH_POLICY", policy)
+
+    updater._try_download(
+        "https://public.example/release.bin", str(tmp_path / "release.bin"), None
+    )
+
+    assert policy.max_bytes == updater._MAX_UPDATE_BYTES
+    assert policy.max_bytes > 20 * 1024 * 1024
+
+
 def test_start_download_rejects_unsigned_url():
     assert updater.start_download("https://public.example/release.exe") is False
 

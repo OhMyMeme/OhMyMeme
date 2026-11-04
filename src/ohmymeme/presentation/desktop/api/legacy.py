@@ -9,6 +9,7 @@ from ohmymeme.app.remote_mutation_coordinator import (
     RemoteMutationConflictError,
 )
 from ohmymeme.core.adapters.fetch_policy import FetchError, validate_image_bytes
+from ohmymeme.core.assets import resolve_in
 from ohmymeme.integrations.platform.clipboard import (
     convert_image_mode_1,
     convert_image_mode_2,
@@ -18,7 +19,7 @@ from ohmymeme.integrations.platform.clipboard import (
 from ohmymeme.services import updates as updater
 from ohmymeme.services.sync import service as sync_module
 
-from ..media import find_meme_file
+from ..media import find_meme_file, forget_meme_file
 from .shared import (
     _FETCH_POLICY,
     _LOG_BUFFER,
@@ -75,7 +76,7 @@ class _LegacyJsApi:
         filename = self._catalog.get_meme_filename(meme_id)
         if not filename:
             return ""
-        return self._find_meme_file(filename)
+        return self._find_meme_file(filename, meme_id)
 
     def get_meme_paths(self, meme_ids: list) -> dict:
         """批量返回表情本地文件路径"""
@@ -85,7 +86,7 @@ class _LegacyJsApi:
                 meme_id = int(mid)
                 filename = self._catalog.get_meme_filename(meme_id)
                 if filename:
-                    p = self._find_meme_file(filename)
+                    p = self._find_meme_file(filename, meme_id)
                     if p:
                         out[meme_id] = p
             except Exception:
@@ -97,7 +98,7 @@ class _LegacyJsApi:
         filename = self._catalog.get_meme_filename(meme_id)
         if not filename:
             return False
-        p = self._find_meme_file(filename)
+        p = self._find_meme_file(filename, meme_id)
         if not p:
             return False
         try:
@@ -117,7 +118,7 @@ class _LegacyJsApi:
         filename = self._catalog.get_meme_filename(meme_id)
         if not filename:
             return {"ok": False, "status": "copy_failed"}
-        path = self._find_meme_file(filename)
+        path = self._find_meme_file(filename, meme_id)
         if not path:
             return {"ok": False, "status": "copy_failed"}
         resize_mode = int(self._cfg.get("copy_resize_mode", 1) or 0)
@@ -155,20 +156,20 @@ class _LegacyJsApi:
 
         if not filename:
             return False
-        file_path = self._find_meme_file(filename)
+        file_path = self._find_meme_file(filename, meme_id)
         if file_path:
             try:
                 os.remove(file_path)
-            except Exception:
-                pass
+            except OSError as error:
+                logger.warning(f"删除表情文件失败: {error}")
+                return False
         thumb_dir = self._cfg.thumbnail_dir
         for f in thumb_dir.glob(f"{meme_id}_*.png"):
             try:
                 f.unlink()
             except Exception:
                 pass
-        if hasattr(self._webui, "_file_cache"):
-            self._webui._file_cache.pop(filename, None)
+        forget_meme_file(self._webui, filename, meme_id)
         return True
 
     def delete_meme(self, meme_id: int) -> bool:
@@ -615,9 +616,9 @@ class _LegacyJsApi:
         # 隐藏主窗口。
         self._webui.hide()
 
-    def _find_meme_file(self, filename: str) -> str:
-        # 使用宿主媒体路径解析器。
-        return find_meme_file(self._webui, filename)
+    def _find_meme_file(self, filename: str, meme_id: int | None = None) -> str:
+        # 使用宿主媒体路径解析器，按 id 优先取目录
+        return find_meme_file(self._webui, filename, meme_id)
 
 
 class _LegacySettingsApi:
@@ -982,20 +983,27 @@ class _LegacySettingsApi:
     def _delete_all_local(self, lease=None) -> dict:
         """执行不含协调器 admission 的本地清空"""
         try:
-            if lease is None:
-                self._library.delete_all_metadata()
-            else:
-                self._library.delete_all_metadata(lease)
             cache = self._cfg.cache_dir
-            if cache.exists():
-                for f in cache.iterdir():
-                    if f.is_file():
-                        f.unlink()
+            for rel_path, filename in self._library.get_all_meme_files():
+                if rel_path == "thumbnails" or rel_path.startswith("thumbnails/"):
+                    continue
+                path = resolve_in(cache, filename, rel_path)
+                if path is None:
+                    return {
+                        "ok": False,
+                        "error": f"非法本地路径: {rel_path}/{filename}",
+                    }
+                if path.is_file():
+                    path.unlink()
             thumbs = self._cfg.thumbnail_dir
             if thumbs.exists():
                 for f in thumbs.iterdir():
                     if f.is_file():
                         f.unlink()
+            if lease is None:
+                self._library.delete_all_metadata()
+            else:
+                self._library.delete_all_metadata(lease)
             if lease is None:
                 self._library.rebuild_manifest()
             else:

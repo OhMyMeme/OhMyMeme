@@ -1,4 +1,7 @@
 import inspect
+import os
+from pathlib import Path
+from types import SimpleNamespace
 
 from ohmymeme.presentation.desktop import window_manager
 from ohmymeme.presentation.desktop.window_manager import JsApi, SettingsApi, WebUI
@@ -71,6 +74,10 @@ class LibraryDouble:
 
     def delete_all_metadata(self):
         self.calls.append(("delete_all_metadata",))
+
+    def get_all_meme_files(self):
+        self.calls.append(("get_all_meme_files",))
+        return (("", "meme.png"),)
 
     def rebuild_manifest(self):
         self.calls.append(("rebuild_manifest",))
@@ -275,7 +282,11 @@ def test_settings_bridge_when_delete_all_runs_then_library_service_owns_metadata
 
     # Then: the legacy result shape remains while metadata/projection delegate
     assert result == {"ok": True}
-    assert library.calls == [("delete_all_metadata",), ("rebuild_manifest",)]
+    assert library.calls == [
+        ("get_all_meme_files",),
+        ("delete_all_metadata",),
+        ("rebuild_manifest",),
+    ]
     assert not webui._cfg.cache_dir.joinpath("meme.png").exists()
 
 
@@ -288,3 +299,120 @@ def test_settings_bridge_when_source_is_read_then_all_four_reported_bypasses_fai
 
     # Then: tests reject any recurrence, including callback-form projection use
     assert not any(marker in source for marker in forbidden)
+
+
+def _real_bridge(config, database):
+    # 真实数据库与临时缓存，容器只提供按 id 读取目录所需的 db。
+    webui = WebUiDouble(config.data_dir.parent)
+    webui._cfg = config
+    webui._container = SimpleNamespace(db=database)
+    library = LibraryService(config, MemeDbLibraryPort(database), lambda: None)
+    webui._library = library
+    return JsApi(webui, library, None), SettingsApi(webui, None), webui
+
+
+def test_bridge_when_original_file_removal_fails_then_metadata_delete_is_skipped(
+    tmp_path, monkeypatch
+):
+    # Given: an imported meme whose original file cannot be removed
+    config = Config(tmp_path / "config.json", tmp_path / "data")
+    database = MemeDB(config.db_path)
+    target = config.cache_dir / "one.png"
+    target.write_bytes(b"image")
+    meme_id = database.add_meme("one.png", original_name="one")
+    api, _, _ = _real_bridge(config, database)
+
+    def deny(_path):
+        raise PermissionError("file locked")
+
+    monkeypatch.setattr(os, "remove", deny)
+
+    # When: the public delete entrypoint runs
+    deleted = api.delete_meme(meme_id)
+
+    # Then: the failure is reported and the metadata row is preserved
+    assert deleted is False
+    assert database.get_by_id(meme_id) is not None
+    assert target.is_file()
+
+
+def test_settings_bridge_when_delete_all_runs_then_nested_files_go_before_metadata(
+    tmp_path,
+):
+    # Given: memes in the cache root and in a group directory
+    config = Config(tmp_path / "config.json", tmp_path / "data")
+    database = MemeDB(config.db_path)
+    cache = config.cache_dir
+    (cache / "group").mkdir()
+    (cache / "group" / "one.png").write_bytes(b"image")
+    (cache / "two.png").write_bytes(b"image")
+    first = database.add_meme("one.png", original_name="one", rel_path="group")
+    second = database.add_meme("two.png", original_name="two")
+    _, settings_api, _ = _real_bridge(config, database)
+
+    # When: the public local-library cleanup entrypoint runs
+    result = settings_api.delete_all_local()
+
+    # Then: recursive files and metadata are all gone
+    assert result == {"ok": True}
+    assert database.get_by_id(first) is None
+    assert database.get_by_id(second) is None
+    assert not list(cache.rglob("*.png"))
+
+
+def test_settings_bridge_when_delete_all_cannot_remove_a_file_then_metadata_survives(
+    tmp_path, monkeypatch
+):
+    # Given: a nested meme whose file removal fails
+    config = Config(tmp_path / "config.json", tmp_path / "data")
+    database = MemeDB(config.db_path)
+    cache = config.cache_dir
+    (cache / "group").mkdir()
+    target = cache / "group" / "one.png"
+    target.write_bytes(b"image")
+    meme_id = database.add_meme("one.png", original_name="one", rel_path="group")
+    _, settings_api, _ = _real_bridge(config, database)
+    original_unlink = Path.unlink
+
+    def deny(path, *args, **kwargs):
+        if path.name == "one.png":
+            raise PermissionError("file locked")
+        return original_unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", deny)
+
+    # When: the public local-library cleanup entrypoint runs
+    result = settings_api.delete_all_local()
+
+    # Then: cleanup reports failure without dropping metadata
+    assert result["ok"] is False
+    assert database.get_by_id(meme_id) is not None
+    assert target.is_file()
+
+
+def test_bridge_when_two_groups_share_a_filename_then_id_resolution_keeps_the_other(
+    tmp_path,
+):
+    # Given: two groups holding the same basename
+    config = Config(tmp_path / "config.json", tmp_path / "data")
+    database = MemeDB(config.db_path)
+    cache = config.cache_dir
+    (cache / "left").mkdir()
+    (cache / "right").mkdir()
+    (cache / "left" / "same.png").write_bytes(b"left")
+    (cache / "right" / "same.png").write_bytes(b"right")
+    left = database.add_meme("same.png", original_name="left", rel_path="left")
+    right = database.add_meme("same.png", original_name="right", rel_path="right")
+    api, _, _ = _real_bridge(config, database)
+
+    # When: paths are resolved and only the right meme is deleted
+    assert Path(api.get_meme_path(left)).parent.name == "left"
+    assert Path(api.get_meme_path(right)).parent.name == "right"
+    assert api.delete_meme(right) is True
+
+    # Then: the other group's file and metadata stay untouched
+    assert (cache / "left" / "same.png").is_file()
+    assert not (cache / "right" / "same.png").exists()
+    assert database.get_by_id(left) is not None
+    assert database.get_by_id(right) is None
+

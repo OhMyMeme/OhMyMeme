@@ -430,8 +430,12 @@ class WebUI:
     def _get_thumbnail_path(self, meme_id: int, filename: str, size: int = 150) -> str:
         return thumbnail_path(self, meme_id, filename, size)
 
-    def _find_meme_file(self, filename: str) -> str:
-        return find_meme_file(self, filename)
+    def _find_meme_file(self, filename: str, meme_id: int | None = None) -> str:
+        return find_meme_file(self, filename, meme_id)
+
+    def _meme_filename(self, meme_id: int) -> str:
+        # 路由按 id 复核文件名，避免同名文件跨分组串用
+        return self._library.get_meme_filename(meme_id)
 
     def _do_import(self, file_paths, names=None):
         return import_paths(self, file_paths, names)

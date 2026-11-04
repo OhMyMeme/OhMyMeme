@@ -135,6 +135,21 @@ def test_worker_progress_is_monotonic_and_worker_error_is_a_stable_terminal_snap
     assert len(failures) == 1
 
 
+def test_shutdown_report_blocks_when_a_task_timed_out_without_held_leases():
+    # 超时任务本身即构成阻断，即使没有数据库或配置 lease。
+    from ohmymeme.app.operation_shutdown import shutdown_report
+    from ohmymeme.app.operations import ResourceInventory
+    from ohmymeme.core.domain import TaskId
+
+    timed_out = (TaskId("00000000-0000-0000-0000-000000000001"),)
+    report = shutdown_report((), timed_out, (), ResourceInventory((), (), (), (), 0, 0))
+
+    assert report.timed_out == timed_out
+    assert report.inventory.database_leases == 0
+    assert report.inventory.config_leases == 0
+    assert report.shutdown_blocked is True
+
+
 def test_shutdown_reports_noncooperative_threads_and_forcibly_reaps_children():
     from ohmymeme.app.operation_coordinator import OperationCoordinator
 

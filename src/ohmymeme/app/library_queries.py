@@ -133,6 +133,13 @@ class LibraryQueries:
             for row in self._persistence.search("", (), (), False, False, 0, 999999)
         )
 
+    def get_all_meme_files(self) -> tuple[tuple[str, str], ...]:
+        # 清空本地前需要完整 (目录, 文件名) 对才能递归删除
+        return tuple(
+            (row.rel_path or "", row.filename)
+            for row in self._persistence.search("", (), (), False, False, 0, 999999)
+        )
+
     def get_collections(self) -> list[BridgeCollection]:
         system: list[BridgeCollection] = [
             {"id": -2, "name": "收藏夹", "count": self._favorite_count()},

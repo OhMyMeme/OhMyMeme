@@ -116,6 +116,6 @@ def shutdown_report(
         tuple(record.task_id for record in records if record.state is TaskState.FAILED),
         timed_out,
         forced,
-        inventory.database_leases + inventory.config_leases > 0,
+        bool(timed_out) or inventory.database_leases + inventory.config_leases > 0,
         inventory,
     )

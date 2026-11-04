@@ -47,6 +47,7 @@ def env(tmp_path):
         _resources_dir=tmp_path / "resources",
         _get_thumbnail_path=Mock(return_value=""),
         _find_meme_file=Mock(return_value=""),
+        _meme_filename=Mock(return_value="x.webp"),
         _decode_stego=Mock(),
         _container=SimpleNamespace(create_import_service=Mock(return_value=importer)),
     )
@@ -114,9 +115,12 @@ def test_media_callbacks_use_owner_capabilities_and_preserve_missing_response(en
     assert thumb("7", "x.webp") == ""
     assert env.bottle.response.status == 404
     env.owner._get_thumbnail_path.assert_called_once_with(7, "x.webp")
+    assert original("7", "x.webp") == ""
+    assert env.bottle.response.status == 404
+    env.owner._find_meme_file.assert_called_once_with("x.webp", 7)
     assert original("ignored", "x.webp") == ""
     assert env.bottle.response.status == 404
-    env.owner._find_meme_file.assert_called_once_with("x.webp")
+    env.owner._find_meme_file.assert_called_once_with("x.webp", 7)
 
     path = str(env.owner._html_dir / "7_150.png")
     env.owner._get_thumbnail_path.return_value = path
@@ -135,6 +139,7 @@ def test_media_callbacks_use_owner_capabilities_and_preserve_missing_response(en
 def test_original_callback_preserves_mime_mapping(env, filename, mimetype):
     # 请求文件名决定原有 MIME 映射，实际文件路径由 owner 决定
     media.register_media_routes(env.owner, env.app, env.bottle)
+    env.owner._meme_filename.return_value = filename
     env.owner._find_meme_file.return_value = str(env.owner._html_dir / "actual.bin")
 
     callback = env.app.routes[("/api/original/<meme_id>/<filename>", "GET")]
@@ -143,6 +148,20 @@ def test_original_callback_preserves_mime_mapping(env, filename, mimetype):
     env.bottle.static_file.assert_called_once_with(
         "actual.bin", root=str(env.owner._html_dir), mimetype=mimetype
     )
+
+
+def test_original_callback_rejects_a_filename_that_belongs_to_another_meme(env):
+    # id 与 URL 文件名不一致时按 404 拒绝，不返回同名字典外的文件
+    media.register_media_routes(env.owner, env.app, env.bottle)
+    env.owner._meme_filename.return_value = "b.png"
+    env.owner._find_meme_file.return_value = str(env.owner._html_dir / "a.png")
+
+    callback = env.app.routes[("/api/original/<meme_id>/<filename>", "GET")]
+
+    assert callback("8", "a.png") == ""
+    assert env.bottle.response.status == 404
+    env.owner._find_meme_file.assert_not_called()
+    env.bottle.static_file.assert_not_called()
 
 
 def test_resource_callback_keeps_basename_root_and_abort(env):

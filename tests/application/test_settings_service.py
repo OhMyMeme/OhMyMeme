@@ -20,6 +20,31 @@ def test_settings_when_saved_then_known_values_persist_and_unknown_input_is_igno
     assert "unknown_setting" not in config.to_dict()
 
 
+def test_settings_when_auto_start_fails_then_config_rolls_back_and_save_reports_failure(
+    tmp_path,
+):
+    # Given: a persisted configuration and a platform autostart setter that fails
+    config = Config(tmp_path / "config.json", tmp_path / "data")
+    config.set("hotkey", "Ctrl+Alt+N")
+    config.save()
+
+    def fail_auto_start(_enabled):
+        raise OSError("registry denied")
+
+    settings = Settings(config, lambda: False, fail_auto_start)
+
+    # When: users save a new hotkey together with autostart
+    result = settings.save_settings({"hotkey": "Ctrl+Shift+S", "auto_start": True})
+
+    # Then: the change is rolled back in memory and on disk and the call reports failure
+    assert result is None
+    assert config.get("hotkey") == "Ctrl+Alt+N"
+    assert config.get("auto_start") is False
+    reloaded = Config(tmp_path / "config.json", tmp_path / "data")
+    assert reloaded.get("hotkey") == "Ctrl+Alt+N"
+    assert reloaded.get("auto_start") is False
+
+
 def test_settings_when_reset_then_custom_cache_root_survives_and_platform_autostart_disables(
     tmp_path,
 ):

@@ -260,6 +260,7 @@ class FetchPolicy:
         expected_magic: bytes | tuple[bytes, ...] | None = None,
         progress: Callable[[int, int], None] | None = None,
         expected_sha256: str | None = None,
+        max_bytes: int = MAX_FETCH_BYTES,
     ) -> Path:
         data = self.fetch_bytes(
             url,
@@ -267,6 +268,7 @@ class FetchPolicy:
             trusted_hosts=trusted_hosts,
             expected_magic=expected_magic,
             expected_sha256=expected_sha256,
+            max_bytes=max_bytes,
         )
         temporary = destination.with_name(destination.name + ".fetching")
         try:

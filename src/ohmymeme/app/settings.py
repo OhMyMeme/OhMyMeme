@@ -1,7 +1,11 @@
 """设置应用用例。"""
 
+import logging
+
 from ohmymeme.core.plugins.dependency_index import normalize_indexes
 from ohmymeme.core.plugins.dependency_materializer import DependencyError
+
+logger = logging.getLogger(__name__)
 
 
 class Settings:
@@ -24,10 +28,18 @@ class Settings:
                 normalize_indexes(settings["dependency_indexes"])
             except DependencyError as error:
                 raise ValueError("dependency_indexes_invalid") from error
-        if "auto_start" in settings:
-            self._set_auto_start(settings["auto_start"])
+        previous = self._config.to_dict()
         self._config.update_from_dict(settings)
         self._config.save()
+        if "auto_start" in settings:
+            try:
+                self._set_auto_start(settings["auto_start"])
+            except Exception as error:
+                # 自启副作用失败时回滚已持久化配置，避免界面与系统状态不一致
+                logger.warning("设置开机自启失败，已回滚配置: %s", error)
+                self._config.update_from_dict(previous)
+                self._config.save()
+                return None
         return settings.get("hotkey")
 
     def reset_settings(self):

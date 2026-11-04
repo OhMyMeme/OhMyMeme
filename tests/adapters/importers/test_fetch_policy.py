@@ -380,6 +380,29 @@ def test_policy_ignores_proxy_environment_during_connector(monkeypatch):
     assert os.environ["HTTP_PROXY"] == "http://127.0.0.1:9"
 
 
+def test_download_to_accepts_a_wider_limit_and_still_rejects_oversize(tmp_path):
+    # 更新包超过默认 20MiB 边界；显式上限放宽后成功，超限仍抛 FetchLimitError。
+    body = b"x" * (21 * 1024 * 1024)
+    resolver = FakeResolver([["93.184.216.34"], ["93.184.216.34"]])
+    connector = FakeConnector([FakeResponse(200, body, {}), FakeResponse(200, body, {})])
+    policy = FetchPolicy(resolver=resolver, connector=connector)
+
+    destination = policy.download_to(
+        "https://public.example/release.bin",
+        tmp_path / "release.bin",
+        max_bytes=64 * 1024 * 1024,
+    )
+    assert destination.read_bytes() == body
+
+    with pytest.raises(FetchLimitError):
+        policy.download_to(
+            "https://public.example/release.bin",
+            tmp_path / "oversize.bin",
+            max_bytes=1024,
+        )
+    assert not (tmp_path / "oversize.bin").exists()
+
+
 def test_policy_rejects_oversize_and_bad_image_without_partial_result():
     resolver = FakeResolver([["93.184.216.34"], ["93.184.216.34"]])
     connector = FakeConnector(

@@ -24,6 +24,9 @@ _DOWNLOAD_EXPECTED_HASH = None
 _GITHUB_LATEST = "https://api.github.com/repos/OhMyMeme/OhMyMeme/releases/latest"
 _GITHUB_LIST = "https://api.github.com/repos/OhMyMeme/OhMyMeme/releases?per_page=5"
 
+# 安装包远大于通用抓取上限，更新下载使用独立边界且仍保留超限拒绝
+_MAX_UPDATE_BYTES = 512 * 1024 * 1024
+
 # GitHub 镜像（按顺序逐个尝试）
 _GH_MIRRORS = [
     "https://github.dpik.top/",
@@ -399,6 +402,7 @@ def _try_download(url: str, dest: str, reporthook, expected_sha256=None) -> str:
         headers={"User-Agent": "OhMyMeme"},
         progress=progress,
         expected_sha256=expected_sha256,
+        max_bytes=_MAX_UPDATE_BYTES,
     )
     return dest
 
