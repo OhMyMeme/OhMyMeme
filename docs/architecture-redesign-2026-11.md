@@ -1420,7 +1420,8 @@ scripts/                       # 只服务宿主
 | W-1 行为修复 | 基本完成 | `e557db7a`、`6f4e521c` | 关闭阻断、更新上限、按 id 定位、删除/清空语义、自启回滚、线程化 HTTP、缩略图原子写、贡献者缓存、单实例、构建超时；**未做**前端 `trapTabFocus` 接线与 worker 回收状态机（归 W6） |
 | W1 零引用删除 | 部分完成 | `37d32135` | 删除 `api/{memes,settings,sync}.py`、`app/catalog.py`、`MemeQueryPort`、`is_wsl`、`message_result`、恒等 frozen 分支；`core/domain` 死模型与 `_write_recovery_marker` 未动（牵连测试，归 W3） |
 | W2a 库身份 | 完成 | `9c8f16b0` | `application_id`/`user_version`/`schema_meta` 指纹；拒绝更新版本 |
-| W2b+ | 未开始 | — | UoW/单写者/读 deadline/迁移工具、W3–W8 全部待做 |
+| W2b 事务与迁移 | 完成（最小切片） | `695348d1` | `connection.py`（`BEGIN IMMEDIATE`、`busy_timeout=5000`、读截止）、4 个高风险写方法补回滚、`tools/migrate_legacy.py`（dry-run/apply/restore-backup） |
+| W2c+ / W3–W8 | 未开始 | — | 完整 UoW 与 `WriteGate`、其余写方法回滚、应用用例拆分、同步/插件/前端/收口 |
 
 当前验证口径：`repo_lint` 通过；`ruff check src/` 通过；架构测试 25 条全绿；
 按目录运行的测试只保留 `docs/baseline.json` 记录的既有失败（`plugin_payload_build` 缺 pip、pull 元数据 2 条、
