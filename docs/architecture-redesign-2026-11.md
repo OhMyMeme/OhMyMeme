@@ -1426,3 +1426,6 @@ scripts/                       # 只服务宿主
 按目录运行的测试只保留 `docs/baseline.json` 记录的既有失败（`plugin_payload_build` 缺 pip、pull 元数据 2 条、
 legacy 日志 1 条、config 迁移 2 条），另有 2 条并发用例偶发（全量同进程运行时可能挂起，需 W2 的写门收口）。
 
+复核修复（提交 `69fe5cc9`）：三平台构建改为 `uv run --no-sync --locked --group build`；移除指向已删除模块的
+import-linter ignore；自启失败改为向上抛错并在设置页提示，不再静默显示“已保存”。
+
