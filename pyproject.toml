@@ -79,9 +79,6 @@ name = "core 内部分层"
 type = "layers"
 containers = ["ohmymeme.core"]
 layers = ["adapters", "ports", "domain"]
-ignore_imports = [
-  "ohmymeme.core.ports.sqlite -> ohmymeme.core.adapters.sqlite.repository",
-]
 
 [tool.basedpyright]
 typeCheckingMode = "all"

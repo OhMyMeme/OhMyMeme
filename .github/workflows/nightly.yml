@@ -24,13 +24,13 @@ jobs:
           npm ci
           npm run build
       - name: Build with PyInstaller
-        run: python scripts/build.py --build-only --nightly
+        run: uv run --no-sync --locked --group build python scripts/build.py --build-only --nightly
       - name: Install InnoSetup
         run: |
           choco install innosetup --no-progress
           echo "ISCC_DIR=C:\Program Files (x86)\Inno Setup 6\ISCC.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Build installer
-        run: python scripts/build.py --installer-only --nightly
+        run: uv run --no-sync --locked --group build python scripts/build.py --installer-only --nightly
       - name: Package contract smoke
         run: python -m scripts.package_smoke --contract-only --channel nightly --target windows-x64
       - name: Upload artifact
@@ -68,7 +68,7 @@ jobs:
           npm ci
           npm run build
       - name: Build Linux nightly
-        run: python scripts/build.py --linux --nightly --arch ${{ matrix.arch }}
+        run: uv run --no-sync --locked --group build python scripts/build.py --linux --nightly --arch ${{ matrix.arch }}
       - name: Package contract smoke
         run: python -m scripts.package_smoke --contract-only --channel nightly
       - name: Upload artifacts
@@ -105,7 +105,7 @@ jobs:
           npm ci
           npm run build
       - name: Build macOS nightly (.app + .dmg)
-        run: python scripts/build.py --macos --nightly --arch ${{ matrix.arch }}
+        run: uv run --no-sync --locked --group build python scripts/build.py --macos --nightly --arch ${{ matrix.arch }}
       - name: Package contract smoke
         run: python -m scripts.package_smoke --contract-only --channel nightly --target macos-${{ matrix.arch }}
       - name: Upload artifact

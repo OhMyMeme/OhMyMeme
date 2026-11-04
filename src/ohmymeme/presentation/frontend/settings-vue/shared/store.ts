@@ -76,7 +76,11 @@ export async function save(): Promise<void> {
     dependency_indexes: Array.isArray(s.dependency_indexes) ? s.dependency_indexes : null,
     dependency_probe: s.dependency_probe !== false,
   }
-  await api('save_settings', patch)
+  const saved = await api('save_settings', patch)
+  if (saved === false) {
+    showToast('保存失败：开机自启未生效')
+    return
+  }
   notifyExtensionsChanged()
   showToast('设置已保存')
   dirty.value = false

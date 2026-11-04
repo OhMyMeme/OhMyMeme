@@ -578,9 +578,13 @@ class _LegacyJsApi:
 
     def save_settings(self, settings: dict):
         # 保存后通知快捷键更新。
-        hotkey = self._settings.save_settings(settings)
+        try:
+            hotkey = self._settings.save_settings(settings)
+        except ValueError:
+            return False
         if hotkey:
             self._webui._on_hotkey_change(hotkey)
+        return True
 
     def reset_settings(self) -> dict:
         # 重置后重新注册快捷键。
@@ -659,10 +663,13 @@ class _LegacySettingsApi:
 
     def save_settings(self, settings: dict):
         # 保存配置并通知快捷键更新。
-        hotkey = self._settings.save_settings(settings)
+        try:
+            hotkey = self._settings.save_settings(settings)
+        except ValueError:
+            return False
         if hotkey:
             self._webui._on_hotkey_change(hotkey)
-        return
+        return True
 
     def reset_settings(self) -> dict:
         # 重置配置并重新注册快捷键。

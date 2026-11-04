@@ -35,11 +35,11 @@ class Settings:
             try:
                 self._set_auto_start(settings["auto_start"])
             except Exception as error:
-                # 自启副作用失败时回滚已持久化配置，避免界面与系统状态不一致
+                # 自启副作用失败时回滚已持久化配置，并把失败交给上层提示用户
                 logger.warning("设置开机自启失败，已回滚配置: %s", error)
                 self._config.update_from_dict(previous)
                 self._config.save()
-                return None
+                raise ValueError("auto_start_failed") from error
         return settings.get("hotkey")
 
     def reset_settings(self):

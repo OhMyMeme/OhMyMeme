@@ -133,7 +133,7 @@ OhMyMeme/
 │   └── architecture-redesign-2026-11.md      破坏性重构方案：目标分层/阶段/门禁/迁移
 ├── LICENSE                                   项目自身 GPL-3.0 许可
 ├── mise.toml / mise.lock                       共享开发工具链与任务
-├── pyproject.toml / setup.py / requirements* / environment.yml
+├── pyproject.toml / uv.lock
 ├── package.json / package-lock.json / tsconfig.json
 ├── vite.config.ts / vite.settings.config.ts    主/设置窗口独立构建
 └── .venv/ / node_modules/ / .pytest_cache/ 等    [local] 不作为插件交付输入

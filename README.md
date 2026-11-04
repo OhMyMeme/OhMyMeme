@@ -223,7 +223,7 @@ tests/                      单元、集成、协议与发布契约测试
 ```bash
 conda create -n ohmymeme python=3.12
 conda activate ohmymeme
-pip install -r requirements.txt
+uv sync --locked
 python -m ohmymeme
 ```
 

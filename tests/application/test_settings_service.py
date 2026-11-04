@@ -1,3 +1,5 @@
+import pytest
+
 from ohmymeme.app.settings import Settings
 from ohmymeme.core.config import Config
 
@@ -34,10 +36,10 @@ def test_settings_when_auto_start_fails_then_config_rolls_back_and_save_reports_
     settings = Settings(config, lambda: False, fail_auto_start)
 
     # When: users save a new hotkey together with autostart
-    result = settings.save_settings({"hotkey": "Ctrl+Shift+S", "auto_start": True})
+    with pytest.raises(ValueError):
+        settings.save_settings({"hotkey": "Ctrl+Shift+S", "auto_start": True})
 
     # Then: the change is rolled back in memory and on disk and the call reports failure
-    assert result is None
     assert config.get("hotkey") == "Ctrl+Alt+N"
     assert config.get("auto_start") is False
     reloaded = Config(tmp_path / "config.json", tmp_path / "data")

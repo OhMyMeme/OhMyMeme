@@ -55,7 +55,7 @@ SERVICES_BASELINE = frozenset(
     }
 )
 
-PORTS_BASELINE = frozenset()
+PORTS_BASELINE: frozenset[tuple[str, str]] = frozenset()
 
 
 def _python_files(root: Path) -> list[Path]:
