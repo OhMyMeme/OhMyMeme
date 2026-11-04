@@ -3,6 +3,7 @@
 import re
 import sqlite3
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
@@ -102,6 +103,18 @@ class MemeDB:
 
     def _get_conn(self) -> sqlite3.Connection:
         return self._adapter.connection()
+
+    @contextmanager
+    def _write_transaction(self):
+        """当前线程连接的写事务：正常提交，异常回滚后重抛"""
+        conn = self._get_conn()
+        try:
+            yield conn
+        except BaseException:
+            conn.rollback()
+            raise
+        else:
+            conn.commit()
 
     def _migrate(self, conn: sqlite3.Connection):
         """对给定连接补齐 schema 与迁移列（候选备份库与恢复后的活动库共用）"""
@@ -312,12 +325,10 @@ class MemeDB:
         if not sets:
             return
         sets.append("updated_at=datetime('now','localtime')")
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             conn.execute(
                 f"UPDATE memes SET {', '.join(sets)} WHERE id=?", (*vals, meme_id)
             )
-            conn.commit()
 
     # --- 标签 ---
 
@@ -346,10 +357,8 @@ class MemeDB:
         self._prune_orphan_tags(conn)
 
     def set_meme_tags(self, meme_id: int, tags: List[str]):
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             self._set_tags(conn, meme_id, tags)
-            conn.commit()
 
     def get_meme_tags(self, meme_id: int) -> List[str]:
         conn = self._get_conn()
@@ -412,8 +421,7 @@ class MemeDB:
     # --- 收藏 ---
 
     def toggle_favorite(self, meme_id: int) -> bool:
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             row = conn.execute(
                 "SELECT 1 FROM favorites WHERE meme_id=?", (meme_id,)
             ).fetchone()
@@ -425,7 +433,6 @@ class MemeDB:
                     "INSERT OR IGNORE INTO favorites (meme_id) VALUES (?)", (meme_id,)
                 )
                 fav = True
-            conn.commit()
             return fav
 
     def is_favorite(self, meme_id: int) -> bool:
@@ -443,8 +450,7 @@ class MemeDB:
         self, name: str, parent_id: int = None, derived: int = 0
     ) -> int:
         """创建分组；同名(parent_id)已存在则直接返回其 id（不产生重复空分组）"""
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             if parent_id is not None:
                 row = conn.execute(
                     "SELECT id FROM collections WHERE name=? AND parent_id=?",
@@ -468,18 +474,16 @@ class MemeDB:
                     "INSERT INTO collections (name, derived) VALUES (?, ?)",
                     (name, 1 if derived else 0),
                 )
-            conn.commit()
-            return conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+            created = conn.execute("SELECT last_insert_rowid()").fetchone()[0]
+        return created
 
     def mark_collection_derived(self, collection_id: int, derived: int = 1):
         """标记/取消目录派生分组（派生分组豁免空分组删除）"""
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             conn.execute(
                 "UPDATE collections SET derived=? WHERE id=?",
                 (1 if derived else 0, collection_id),
             )
-            conn.commit()
 
     def derived_collection_ids(self) -> Set[int]:
         """返回全部目录派生分组 id"""
@@ -489,14 +493,12 @@ class MemeDB:
         }
 
     def add_to_collection(self, meme_id: int, collection_id: int):
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             conn.execute(
                 "INSERT OR IGNORE INTO meme_collections "
                 "(meme_id, collection_id) VALUES (?, ?)",
                 (meme_id, collection_id),
             )
-            conn.commit()
 
     def add_memes_to_collection(self, meme_ids: List[int], collection_id: int) -> int:
         """批量加入分组（追加语义，单事务），返回实际新增的关联数（重复加入不计）"""
@@ -617,13 +619,11 @@ class MemeDB:
         return row is not None
 
     def remove_from_collection(self, meme_id: int, collection_id: int):
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             conn.execute(
                 "DELETE FROM meme_collections WHERE meme_id=? AND collection_id=?",
                 (meme_id, collection_id),
             )
-            conn.commit()
 
     def set_collection_members(self, collection_id: int, meme_ids: List[int]):
         """批量设置分组内成员（清空后按序写入，保留 sort_order）"""
@@ -714,12 +714,10 @@ class MemeDB:
                 raise
 
     def rename_collection(self, collection_id: int, new_name: str):
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             conn.execute(
                 "UPDATE collections SET name=? WHERE id=?", (new_name, collection_id)
             )
-            conn.commit()
 
     # --- 搜索 ---
 
@@ -856,8 +854,7 @@ class MemeDB:
 
     def update_rel_path_prefix(self, old_prefix: str, new_prefix: str):
         """目录改名后把 rel_path 等于/以 old_prefix 为前缀的行改写为新前缀"""
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             rows = conn.execute("SELECT id, rel_path FROM memes").fetchall()
             marker = old_prefix + "/"
             updates = []
@@ -869,7 +866,6 @@ class MemeDB:
                     updates.append((new_prefix + current[len(old_prefix) :], meme_id))
             if updates:
                 conn.executemany("UPDATE memes SET rel_path=? WHERE id=?", updates)
-                conn.commit()
 
     def get_all_phash(self) -> List[dict]:
         """返回所有可见 meme 的感知哈希快照，供全库相似度比对（排除隐写载体）"""
@@ -890,12 +886,10 @@ class MemeDB:
             ph_hex = "0"  # 已计算但无感知内容：占位，避免反复回填
         else:
             ph_hex = None
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             conn.execute(
                 "UPDATE memes SET perceptual_hash=? WHERE id=?", (ph_hex, meme_id)
             )
-            conn.commit()
 
     def reorder_memes(self, meme_ids: List[int]):
         # 部分 id 置换：保留有效 id 在原全序中的槽位，按请求顺序回填并整域规范编号
@@ -930,11 +924,9 @@ class MemeDB:
                 raise
 
     def reorder_collections(self, collection_ids: List[int]):
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             for i, cid in enumerate(collection_ids):
                 conn.execute("UPDATE collections SET sort_order=? WHERE id=?", (i, cid))
-            conn.commit()
 
     def reorder_collection_members(self, collection_id: int, meme_ids: List[int]):
         # 分组直接成员的部分 id 置换：槽位回填后整域规范编号，不影响其他分组
@@ -1217,26 +1209,20 @@ class MemeDB:
                 conn.execute("RELEASE SAVEPOINT pull_metadata_check")
 
     def record_use(self, meme_id: int):
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO recent_uses (meme_id, used_at) "
                 "VALUES (?, datetime('now','localtime'))",
                 (meme_id,),
             )
-            conn.commit()
 
     def remove_from_recent(self, meme_id: int):
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             conn.execute("DELETE FROM recent_uses WHERE meme_id=?", (meme_id,))
-            conn.commit()
 
     def clear_recent(self):
-        with self._lock:
-            conn = self._get_conn()
+        with self._lock, self._write_transaction() as conn:
             conn.execute("DELETE FROM recent_uses")
-            conn.commit()
 
     def get_recent(self, limit: int = 50, offset: int = 0) -> List[dict]:
         """按最近使用时间分页查询表情（used_at 相同时以 meme_id 稳定排序）"""
