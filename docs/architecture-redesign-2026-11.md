@@ -1424,7 +1424,8 @@ scripts/                       # 只服务宿主
 | W2c 写事务 | 完成 | `dfde50a8` | 14 个写方法收进 `_write_transaction`，补回滚测试 |
 | W8 收口（部分） | 部分完成 | `1a3860da`、`754afed2` | 宿主三工作流固定 checkout/mise SHA、顶层只读权限、`workflow_run` 防护；插件工作流固定 SHA；`repo_lint` 增加构建产物/单文件目录/空包检查 |
 | W3a 导入准入 | 完成 | `2ffb27e3` | `core/domain/import_policy.py` 统一魔数/字节/像素上限；`gif_stego` 解压加 `max_length`+`memlimit`；WebP/图片先查尺寸再解码 |
-| W3b–W7 / W8 剩余 | 未开始 | — | 应用用例拆分、同步分层、构建链合并、插件 SDK 3.0、Bridge/前端；`upload-artifact` SHA、CODEOWNERS/Dependabot、文档全量重写 |
+| W3b 路径与排序 | 完成 | `879ca5af` | `core/domain/{paths,collation}.py`；`assets` 重导出保持调用方不变；新增 `is_portable_filename`/`is_safe_relative_dir`（尚无生产消费者）；`locate_in` 仍暂留 domain，待 W3c 移入 file adapter |
+| W3c–W7 / W8 剩余 | 未开始 | — | 应用用例拆分、同步分层、构建链合并、插件 SDK 3.0、Bridge/前端；`upload-artifact` SHA、CODEOWNERS/Dependabot、文档全量重写 |
 
 当前验证口径：`repo_lint` 通过；`ruff check src/` 通过；架构测试 25 条全绿；
 按目录运行的测试只保留 `docs/baseline.json` 记录的既有失败（`plugin_payload_build` 缺 pip、pull 元数据 2 条、
