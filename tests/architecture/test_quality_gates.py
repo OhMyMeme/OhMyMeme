@@ -70,7 +70,8 @@ def test_python_tasks_do_not_reenter_mise() -> None:
     mise_config = _source("mise.toml")
 
     assert "task.run_auto_install = false" in mise_config
-    assert "run = 'python -m pytest'" in mise_config
+    # 断言只关心是否用 python -m pytest，不绑定具体测试路径参数
+    assert "run = 'python -m pytest" in mise_config
     assert "run = 'python -m scripts.package_smoke'" in mise_config
 
 

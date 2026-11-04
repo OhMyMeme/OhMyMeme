@@ -260,7 +260,8 @@ def test_host_has_no_plugin_identity_in_wider_paths():
     )
     failures = []
     for path in _wider_scan_paths():
-        text = path.read_text(encoding="utf-8")
+        # URL 里的路径段（如 python.org/ftp/）不是插件身份，扫描前剔除
+        text = re.sub(r"https?://\S+", "", path.read_text(encoding="utf-8"))
         relative = path.relative_to(ROOT).as_posix()
         for token in sorted(full_tokens):
             if token in text and (relative, token) not in _ALLOWED_PLUGIN_IDENTITY:

@@ -151,6 +151,7 @@ tests/
   test_updater.py   # unittest 风格: 非阻塞版本检查缓存机制 (mock check_latest)
   test_startup.py # pytest 风格: 全生命周期集成测试
   sdk/           # 合成插件的公共 action/service/stdio 契约与生命周期单元
+  architecture/  # 分层导入方向、包边界、插件中立与质量门禁契约（越界基线只减不增）
   # 各来源/后端/LAN 的专属测试与 fixture 归 plugins/<id>/tests
   application/test_import_service.py # 导入事务、并发哈希去重、补偿与恢复
   application/test_pull_metadata_commit.py # 真实 DB 的 pull 元数据事务与恢复期望

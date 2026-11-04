@@ -127,10 +127,12 @@ OhMyMeme/
 │   │                                          依赖锁/镜像回退/暂存物化/受限构建单元
 │   ├── app/test_extension_dependencies.py     安装期物化、镜像设置与构建确认接线
 │   ├── application/ / recovery/                图库、目录、存储、备份、pull 恢复
+│   ├── architecture/                          导入方向/包边界/插件中立/质量门禁契约（含越界基线）
 │   └── frontend/                              虚拟网格、手势、主题与扩展容器桩
 │       └── extension_dependencies.test.ts     依赖状态、镜像与失败文案
 ├── .github/workflows/                          宿主/SDK/逐插件隔离 CI 与显式平台负载输入
 ├── docs/                                      架构/协议与明确标为历史的旧计划
+│   ├── architecture-redesign-2026-11.md      破坏性重构方案：目标分层/阶段/门禁/迁移（规划，未实施）
 │   ├── architecture-review-2026-10.md        架构与依赖静态评估（非发布批准）
 │   ├── architecture-remediation-plan-2026-10.md 架构整改计划与验收矩阵（非发布批准）
 │   └── plugin-dependency-install-plan.md      安装期依赖物化 D0–D6 与实施偏离记录
