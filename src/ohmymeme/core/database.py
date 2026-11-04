@@ -1,6 +1,5 @@
 """SQLite元数据管理 - 零依赖"""
 
-import re
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -9,6 +8,7 @@ from typing import List, Optional, Set, Tuple
 
 from .adapters.sqlite.repository import SqliteMemeQuery, SqliteMemeRepository
 from .config import get_config
+from .domain.collation import natural_key
 
 _lazy_pinyin = None
 
@@ -64,29 +64,24 @@ _RESTORE_REQUIRED_COLUMNS = {
 }
 
 
+def _pinyin_parts(text):
+    # 惰性解析 pypinyin，缺失时按原串返回，保持与历史排序一致的降级
+    global _lazy_pinyin
+    if _lazy_pinyin is None:
+        try:
+            from pypinyin import lazy_pinyin as _lp
+
+            _lazy_pinyin = _lp
+        except Exception:
+            _lazy_pinyin = False
+    if _lazy_pinyin:
+        return _lazy_pinyin(text)
+    return [text]
+
+
 # 名称自然排序键：数字段按整数（1,2,10），其余段按拼音（pypinyin 缺失时退回原串小写）
 def _name_sort_key(name):
-    global _lazy_pinyin
-    key = []
-    for part in re.split(r"(\d+)", str(name)):
-        if not part:
-            continue
-        if part.isdigit():
-            key.append((0, int(part)))
-            continue
-        if _lazy_pinyin is None:
-            try:
-                from pypinyin import lazy_pinyin as _lp
-
-                _lazy_pinyin = _lp
-            except Exception:
-                _lazy_pinyin = False
-        if _lazy_pinyin:
-            text = "".join(_lazy_pinyin(part)).lower()
-        else:
-            text = part.lower()
-        key.append((1, text))
-    return key
+    return natural_key(name, _pinyin_parts)
 
 
 class MemeDB:
