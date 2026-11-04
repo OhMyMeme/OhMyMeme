@@ -2,7 +2,7 @@
 
 轻量化跨平台表情包管理系统 — 突破表情包上限，快捷键呼出、搜索即复制。
 
-当前实施以已批准的 [宿主零专属内容记录](docs/plugin-neutral-host-implementation.md) 为准；[此前有限解耦记录](docs/plugin-decoupling-implementation.md) 仅作历史背景。专属算法、界面、配置、动作、依赖、工具与测试归各插件，宿主保留图库与通用扩展能力。
+当前实施以已批准的 [宿主零专属内容记录](docs/plugin-neutral-host-implementation.md) 为准；此前有限解耦记录已删除，追溯用 git 历史。专属算法、界面、配置、动作、依赖、工具与测试归各插件，宿主保留图库与通用扩展能力。
 
 **2026-10-18 实施状态**：R0–R6 代码迁移已完成，宿主专属链与 SDK1 平台已移除，十个业务插件各自持有实现、配置、界面、依赖与测试。真实隔离假数据原型验证了 Telegram 解密入库及未知对象存储往返；前端类型、构建与源码/bundle 边界检查通过。R7 代码/CI/文档清理已实现，但最终许可/发布证据缺输入；R8 真实冻结、安装、浏览器及设备验收未授权，整轮验收尚未完成。
 
@@ -206,7 +206,7 @@ tests/                      单元、集成、协议与发布契约测试
 
 依赖方向从入口层流向 `core` 和服务层，平台集成与 UI 通过应用层调用核心能力。静态资源不作为 Python 模块导入。源码布局由 `mise.toml` 设置 `PYTHONPATH=src`，实际导入形式是 `ohmymeme.core...`，不是 `src.ohmymeme...`。源码启动命令固定为 `python -m ohmymeme`。
 
-完整的目录、子目录、文件职责和推荐阅读顺序见 [`docs/project-structure.md`](docs/project-structure.md)。2026-10-21 的静态架构评估与整改计划分别见 [架构与依赖评估](docs/architecture-review-2026-10.md) 与 [整改计划](docs/architecture-remediation-plan-2026-10.md)；两者均不是发布批准。2026-11-04 的破坏性重构方案见 [架构重构方案](docs/architecture-redesign-2026-11.md)（仅规划，未实施，不含发布批准）。
+完整的目录、子目录、文件职责和推荐阅读顺序见 [`docs/project-structure.md`](docs/project-structure.md)。历史架构评估与整改计划已删除，追溯用 git 历史。2026-11-04 的破坏性重构方案见 [架构重构方案](docs/architecture-redesign-2026-11.md)（仅规划，未实施，不含发布批准）。
 
 主窗口启动时播放 `src/resources/OhMyMeme.mp4` 启动动画（全屏遮罩，视频结束或 6s 兜底后淡出），仅启动时播放一次，快捷键/托盘呼出不重播。设置页「显示启动动画」开关（配置 `show_startup_animation`，默认开）可关闭动画：关闭时不播放视频，降级为 300ms 延时后加载后续内容；开启时动画播放期间即并行加载（无 300ms 延时，动画天然覆盖桥接稳定时间）。
 
