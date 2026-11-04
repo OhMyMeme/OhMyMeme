@@ -109,7 +109,11 @@ from .api.shared import (
 from .api.shared import (
     install_log_buffer as install_log_buffer,
 )
-from .bottle_app import create_bottle_app, install_security_hooks
+from .bottle_app import (
+    ThreadingWSGIServer,
+    create_bottle_app,
+    install_security_hooks,
+)
 from .media import find_meme_file, thumbnail_path
 from .routes.extensions import register_extension_routes
 from .routes.pages import STATIC_MIME_TYPES
@@ -471,6 +475,7 @@ class WebUI:
             host="127.0.0.1",
             port=self._port,
             quiet=True,
+            server_class=ThreadingWSGIServer,
         )
 
     # --- 缓存扫描 ---

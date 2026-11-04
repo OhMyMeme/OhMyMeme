@@ -1,4 +1,5 @@
 from io import BytesIO
+from wsgiref.simple_server import WSGIServer
 from wsgiref.util import setup_testing_defaults
 
 import bottle
@@ -78,3 +79,32 @@ def test_security_hooks_reject_host_origin_and_cross_site_requests():
     assert bad_host["status"].startswith("403")
     assert bad_origin["status"].startswith("403")
     assert cross_site["status"].startswith("403")
+
+
+def test_setup_bottle_uses_threaded_wsgi_server(monkeypatch):
+    from ohmymeme.presentation.desktop import window_manager
+
+    # Given: a WebUI without a real webview window
+    captured = {}
+    monkeypatch.setattr(
+        window_manager, "create_bottle_app", lambda owner, bottle: "wsgi-app"
+    )
+    monkeypatch.setattr(
+        window_manager.bottle,
+        "run",
+        lambda app, **kwargs: captured.update(app=app, kwargs=kwargs),
+    )
+    ui = window_manager.WebUI.__new__(window_manager.WebUI)
+    ui._port = 17853
+
+    # When: the local server is started
+    ui._setup_bottle()
+
+    # Then: Bottle receives the threading server class and never blocks
+    assert captured["app"] == "wsgi-app"
+    assert captured["kwargs"]["host"] == "127.0.0.1"
+    assert captured["kwargs"]["port"] == 17853
+    server_class = captured["kwargs"]["server_class"]
+    assert server_class is window_manager.ThreadingWSGIServer
+    assert server_class.daemon_threads is True
+    assert issubclass(server_class, WSGIServer)

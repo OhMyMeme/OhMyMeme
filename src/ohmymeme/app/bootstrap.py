@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 from ohmymeme import __app_name__, __version__
+from ohmymeme.integrations.platform.single_instance import acquire_single_instance
 from ohmymeme.integrations.platform.system import (
     _startup_folder_path,
     is_auto_start_enabled,
@@ -52,8 +53,31 @@ def _ensure_vue_frontend():
                 check=False,
                 timeout=600,
             )
-    except OSError:
+    except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
         logger.warning("Vue 自动编译失败")
+
+
+def _notify_already_running():
+    # Windows 用原生提示框，其余平台只写日志
+    if os.name == "nt":
+        try:
+            import ctypes
+
+            ctypes.windll.user32.MessageBoxW(
+                None, "OhMyMeme 已在运行", __app_name__, 0x40
+            )
+            return
+        except Exception:
+            pass
+    logger.warning("OhMyMeme 已在运行")
+
+
+def _exit_if_another_instance():
+    # 已有实例时提示并安静退出，不创建第二个桌面对象图
+    if acquire_single_instance():
+        return
+    _notify_already_running()
+    sys.exit(0)
 
 
 class OhMyMemeApp:
@@ -189,6 +213,7 @@ def main():
     console.setLevel(logging.DEBUG if args.debug else logging.INFO)
     console.setFormatter(logging.Formatter("[%(levelname)s] %(name)s: %(message)s"))
     root.addHandler(console)
+    _exit_if_another_instance()
     if args.startup_debug:
         logger.info("Startup folder: %s", _startup_folder_path())
         logger.info("is_auto_start_enabled() == %s", is_auto_start_enabled())

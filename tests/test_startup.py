@@ -5,7 +5,9 @@ import re
 import subprocess
 import sys
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+
+import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["OHMYMEME_TEST"] = "1"
@@ -454,11 +456,121 @@ def test_bootstrap_preserves_unknown_arguments(monkeypatch):
             return None
 
     monkeypatch.setattr("ohmymeme.app.bootstrap.compose_app", lambda args: FakeApp())
+    monkeypatch.setattr("ohmymeme.app.bootstrap.acquire_single_instance", lambda: True)
     monkeypatch.setattr(sys, "argv", ["ohmymeme", "--unknown-benign-flag"])
 
     bootstrap.main()
 
     assert len(created) == 1
+
+
+def test_bootstrap_exits_when_another_instance_is_running(monkeypatch):
+    # 已有实例时不创建桌面对象图，直接以 0 退出
+    from ohmymeme.app import bootstrap
+
+    composed = []
+    monkeypatch.setattr(bootstrap, "acquire_single_instance", lambda: False)
+    monkeypatch.setattr(bootstrap, "_notify_already_running", lambda: None)
+    monkeypatch.setattr(bootstrap, "compose_app", lambda args: composed.append(args))
+    monkeypatch.setattr(sys, "argv", ["ohmymeme"])
+
+    with pytest.raises(SystemExit) as raised:
+        bootstrap.main()
+
+    assert raised.value.code == 0
+    assert composed == []
+
+
+def test_bootstrap_acquires_single_instance_before_composing(monkeypatch):
+    # 互斥检查先于容器装配执行
+    from ohmymeme.app import bootstrap
+
+    calls = []
+
+    class FakeApp:
+        def run(self):
+            calls.append("run")
+
+    monkeypatch.setattr(
+        bootstrap, "acquire_single_instance", lambda: calls.append("acquire") or True
+    )
+    monkeypatch.setattr(bootstrap, "compose_app", lambda args: FakeApp())
+    monkeypatch.setattr(sys, "argv", ["ohmymeme"])
+
+    bootstrap.main()
+
+    assert calls == ["acquire", "run"]
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        subprocess.TimeoutExpired(cmd="npx", timeout=600),
+        subprocess.CalledProcessError(returncode=1, cmd="npx"),
+    ],
+)
+def test_vue_autobuild_failure_only_warns(monkeypatch, error):
+    # 构建超时或非零退出只告警，不阻断启动
+    from ohmymeme.app import bootstrap
+
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    monkeypatch.setattr(Path, "exists", lambda self: self.name == "package.json")
+    monkeypatch.setattr(bootstrap.subprocess, "run", Mock(side_effect=error))
+
+    assert bootstrap._ensure_vue_frontend() is None
+
+
+def test_single_instance_guard_is_reexported_and_failure_is_open(monkeypatch):
+    # system 保留旧导入路径；机制自身异常时不阻塞启动
+    from ohmymeme.integrations.platform import single_instance
+    from ohmymeme.integrations.platform.system import acquire_single_instance
+
+    assert acquire_single_instance is single_instance.acquire_single_instance
+
+    def unavailable(name):
+        raise RuntimeError("mechanism unavailable")
+
+    monkeypatch.setattr(single_instance, "_acquire", unavailable)
+
+    assert single_instance.acquire_single_instance() is True
+
+
+def test_single_instance_lock_blocks_a_second_process():
+    import uuid
+
+    name = "OhMyMeme_Test_" + uuid.uuid4().hex
+    env = os.environ.copy()
+    env["PYTHONPATH"] = str(ROOT / "src")
+    owner_code = (
+        "from ohmymeme.integrations.platform.system import acquire_single_instance;"
+        "import sys; print(acquire_single_instance(sys.argv[1]), flush=True);"
+        "sys.stdin.readline()"
+    )
+    second_code = (
+        "from ohmymeme.integrations.platform.system import acquire_single_instance;"
+        "import sys; print(acquire_single_instance(sys.argv[1]))"
+    )
+    owner = subprocess.Popen(
+        [sys.executable, "-u", "-c", owner_code, name],
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        env=env,
+        text=True,
+    )
+    try:
+        assert owner.stdout.readline().strip() == "True"
+        second = subprocess.run(
+            [sys.executable, "-c", second_code, name],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert second.stdout.strip() == "False", second.stderr
+    finally:
+        owner.stdin.write("stop\n")
+        owner.stdin.flush()
+        owner.wait(timeout=10)
 
 
 def test_windows_auto_start_rewrites_legacy_source_command(monkeypatch):

@@ -6,6 +6,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .single_instance import acquire_single_instance as acquire_single_instance
+
 APP_NAME = "OhMyMeme"
 
 

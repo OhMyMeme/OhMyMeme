@@ -1,11 +1,14 @@
 import base64
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from ohmymeme.presentation.desktop import media as desktop_media
 from ohmymeme.presentation.desktop.routes import contributors, media, pages, upload
 
 
@@ -177,32 +180,160 @@ def test_resource_callback_keeps_basename_root_and_abort(env):
     assert raised.value.args == (404, "Not Found")
 
 
-def test_contributors_callback_preserves_fetch_policy_decode_and_no_cache(
-    env, monkeypatch
-):
-    # 两次请求都抓取；失败不返回缓存，也不访问真实网络
-    fetch = Mock(
-        side_effect=[
-            ("<svg>" + contributors.WHITE_BACKGROUND + "</svg>").encode(),
-            OSError("offline"),
-        ]
-    )
+@pytest.fixture
+def contributor_cache():
+    # 模块级缓存跨用例共享，进入与退出都清空以保持隔离
+    contributors.reset_contributor_cache()
+    yield
+    contributors.reset_contributor_cache()
+
+
+def _register_contributors(env, monkeypatch, fetch):
+    # 注入假抓取并返回已注册的回调，不访问网络
     monkeypatch.setattr(
         contributors, "_FETCH_POLICY", SimpleNamespace(fetch_bytes=fetch)
     )
     contributors.register_contributor_routes(env.owner, env.app, env.bottle)
-    callback = env.app.routes[("/api/contributors", "GET")]
+    return env.app.routes[("/api/contributors", "GET")]
+
+
+def test_contributors_callback_caches_decoded_svg_and_strips_white_background(
+    env, monkeypatch, contributor_cache
+):
+    # 首次抓取并解码，第二次命中 1h 缓存不再抓取
+    fetch = Mock(
+        return_value=("<svg>" + contributors.WHITE_BACKGROUND + "</svg>").encode()
+    )
+    callback = _register_contributors(env, monkeypatch, fetch)
 
     assert callback() == "<svg></svg>"
     assert env.bottle.response.content_type == "image/svg+xml; charset=utf-8"
-    assert callback() == ""
-    assert env.bottle.response.status == 502
-    assert fetch.call_count == 2
+    assert callback() == "<svg></svg>"
+    assert fetch.call_count == 1
     fetch.assert_called_with(
-        "https://contributor.starsfire.top/TNTXZ/OhMyMeme",
+        contributors.CONTRIBUTORS_URL,
         headers={"User-Agent": "OhMyMeme"},
         max_bytes=1024 * 1024,
     )
+
+
+def test_contributors_cache_serves_stale_svg_during_failure_backoff(
+    env, monkeypatch, contributor_cache
+):
+    # 过期后刷新失败仍返回旧内容，退避期内不再抓取
+    fetch = Mock(side_effect=[b"<svg>ok</svg>", OSError("offline")])
+    callback = _register_contributors(env, monkeypatch, fetch)
+
+    assert callback() == "<svg>ok</svg>"
+    contributors._cache_at -= contributors.CACHE_TTL + 1
+    assert callback() == "<svg>ok</svg>"
+    assert fetch.call_count == 2
+    assert callback() == "<svg>ok</svg>"
+    assert fetch.call_count == 2
+
+
+def test_contributors_cache_returns_502_and_backs_off_after_failure(
+    env, monkeypatch, contributor_cache
+):
+    # 无旧缓存时失败返回空 502，退避期结束后允许重试
+    fetch = Mock(side_effect=OSError("offline"))
+    callback = _register_contributors(env, monkeypatch, fetch)
+
+    assert callback() == ""
+    assert env.bottle.response.status == 502
+    assert callback() == ""
+    assert fetch.call_count == 1
+
+    contributors._backoff_until = contributors.time.monotonic() - 1
+    fetch.side_effect = [b"<svg/>"]
+    assert callback() == "<svg/>"
+    assert fetch.call_count == 2
+
+
+def test_contributors_cache_refreshes_once_for_concurrent_requests(
+    env, monkeypatch, contributor_cache
+):
+    # 单飞：第二个并发请求等待首个刷新完成，不重复抓取
+    started = threading.Event()
+    release = threading.Event()
+    calls = []
+
+    def fetch(*args, **kwargs):
+        calls.append(1)
+        started.set()
+        release.wait(5)
+        return b"<svg/>"
+
+    callback = _register_contributors(env, monkeypatch, fetch)
+    results = []
+    first = threading.Thread(target=lambda: results.append(callback()))
+    first.start()
+    assert started.wait(5)
+    second = threading.Thread(target=lambda: results.append(callback()))
+    second.start()
+    release.set()
+    first.join(5)
+    second.join(5)
+
+    assert results == ["<svg/>", "<svg/>"]
+    assert len(calls) == 1
+
+
+def test_thumbnail_path_writes_atomically_without_residue(tmp_path, monkeypatch):
+    # 缩略图最终落盘且不留下临时文件
+    image_module = pytest.importorskip("PIL.Image")
+    source = tmp_path / "source.png"
+    image_module.new("RGB", (400, 300), "red").save(source)
+    thumbs = tmp_path / "thumbs"
+    webui = SimpleNamespace(_cfg=SimpleNamespace(thumbnail_dir=thumbs))
+    monkeypatch.setattr(desktop_media, "find_meme_file", lambda *args: str(source))
+
+    result = desktop_media.thumbnail_path(webui, 1, "x.png", 50)
+
+    assert result == str(thumbs / "1_50.png")
+    with image_module.open(result) as image:
+        assert max(image.size) <= 50
+    assert [entry.name for entry in thumbs.iterdir()] == ["1_50.png"]
+
+
+def test_thumbnail_path_concurrent_calls_leave_a_readable_file(tmp_path, monkeypatch):
+    # 并发生成同一缩略图后文件完整可读
+    image_module = pytest.importorskip("PIL.Image")
+    source = tmp_path / "source.png"
+    image_module.new("RGB", (400, 300), "blue").save(source)
+    thumbs = tmp_path / "thumbs"
+    webui = SimpleNamespace(_cfg=SimpleNamespace(thumbnail_dir=thumbs))
+    monkeypatch.setattr(desktop_media, "find_meme_file", lambda *args: str(source))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(
+            pool.map(
+                lambda _: desktop_media.thumbnail_path(webui, 2, "y.png", 40), range(4)
+            )
+        )
+
+    assert set(results) == {str(thumbs / "2_40.png")}
+    assert [entry.name for entry in thumbs.iterdir()] == ["2_40.png"]
+    with image_module.open(results[0]) as image:
+        image.load()
+
+
+def test_thumbnail_path_removes_temp_file_when_replace_fails(tmp_path, monkeypatch):
+    # 替换失败返回空并清理本次临时文件
+    image_module = pytest.importorskip("PIL.Image")
+    source = tmp_path / "source.png"
+    image_module.new("RGB", (20, 20), "green").save(source)
+    thumbs = tmp_path / "thumbs"
+    webui = SimpleNamespace(_cfg=SimpleNamespace(thumbnail_dir=thumbs))
+    monkeypatch.setattr(desktop_media, "find_meme_file", lambda *args: str(source))
+
+    def fail_replace(src, dst):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(desktop_media.os, "replace", fail_replace)
+
+    assert desktop_media.thumbnail_path(webui, 3, "z.png", 40) == ""
+    assert list(thumbs.iterdir()) == []
 
 
 @pytest.mark.parametrize("wrapped", [False, True])

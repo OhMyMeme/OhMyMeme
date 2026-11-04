@@ -1,6 +1,15 @@
 """Bottle 应用创建入口。"""
 
+from socketserver import ThreadingMixIn
+from wsgiref.simple_server import WSGIServer
+
 from .security import host_allowed
+
+
+class ThreadingWSGIServer(ThreadingMixIn, WSGIServer):
+    """每个请求独立线程处理，避免慢请求阻塞静态资源。"""
+
+    daemon_threads = True
 
 
 def install_security_hooks(app, bottle, port: int):
