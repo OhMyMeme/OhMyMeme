@@ -1,4 +1,4 @@
-name: Plugins
+﻿name: Plugins
 
 # 插件侧门禁与打包：宿主 check/build/nightly 只保留宿主流程。
 on:
@@ -78,11 +78,11 @@ jobs:
     if: ${{ github.repository == 'OhMyMeme/OhMyMeme' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           ref: dev
           fetch-depth: 0
-      - uses: jdx/mise-action@v4
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
       - name: Install the plugin SDK
         run: mise exec -- python -m pip install packages/plugin-sdk
       - name: Package declared SDK2 payloads (offline staging prerequisite)
@@ -95,3 +95,4 @@ jobs:
           name: nightly-plugins
           path: dist/plugins/*.zip
           if-no-files-found: error
+
