@@ -1407,3 +1407,22 @@ scripts/                       # 只服务宿主
 ---
 
 （决策统一见 §15；本节不再重复。）
+
+---
+
+## 24. 实施进度（2026-11-04）
+
+| 阶段 | 状态 | 提交 | 说明 |
+|---|---|---|---|
+| W-C 仓库收敛 | 完成 | `680b89cc` | 删除 14 份历史文档、根构建入口与空壳；`CHANGELOG.md` 重写；跟踪文件 494 → 475 |
+| W-B 边界分离 | 完成 | `3d44d5cc` | 插件工具/索引/CI 迁入 `plugins/`；宿主三工作流无插件任务；token fixture 解耦 |
+| W0 工程基线 | 完成 | `a1b29b7e` | `[project]` + uv workspace/lock；删除 requirements/setup/environment/Makefile；import-linter 配置（报告模式）；`repo_lint`、`tests/conftest.py`、`docs/baseline.json` |
+| W-1 行为修复 | 基本完成 | `e557db7a`、`6f4e521c` | 关闭阻断、更新上限、按 id 定位、删除/清空语义、自启回滚、线程化 HTTP、缩略图原子写、贡献者缓存、单实例、构建超时；**未做**前端 `trapTabFocus` 接线与 worker 回收状态机（归 W6） |
+| W1 零引用删除 | 部分完成 | `37d32135` | 删除 `api/{memes,settings,sync}.py`、`app/catalog.py`、`MemeQueryPort`、`is_wsl`、`message_result`、恒等 frozen 分支；`core/domain` 死模型与 `_write_recovery_marker` 未动（牵连测试，归 W3） |
+| W2a 库身份 | 完成 | `9c8f16b0` | `application_id`/`user_version`/`schema_meta` 指纹；拒绝更新版本 |
+| W2b+ | 未开始 | — | UoW/单写者/读 deadline/迁移工具、W3–W8 全部待做 |
+
+当前验证口径：`repo_lint` 通过；`ruff check src/` 通过；架构测试 25 条全绿；
+按目录运行的测试只保留 `docs/baseline.json` 记录的既有失败（`plugin_payload_build` 缺 pip、pull 元数据 2 条、
+legacy 日志 1 条、config 迁移 2 条），另有 2 条并发用例偶发（全量同进程运行时可能挂起，需 W2 的写门收口）。
+
