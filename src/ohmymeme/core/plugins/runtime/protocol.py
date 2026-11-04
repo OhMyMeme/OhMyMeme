@@ -120,13 +120,3 @@ def message_kind(message):
     if "id" in message and ("result" in message or "error" in message):
         return "response"
     return "invalid"
-
-
-# 从响应中取出结果，错误响应抛 ProtocolError
-def message_result(message):
-    error = message.get("error")
-    if isinstance(error, dict):
-        raise ProtocolError(
-            "%s: %s" % (error.get("code", "error"), error.get("message", ""))
-        )
-    return message.get("result")

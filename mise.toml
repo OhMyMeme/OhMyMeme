@@ -1,4 +1,4 @@
-﻿min_version = '2026.8.0'
+min_version = '2026.8.0'
 
 [tools]
 python = '3.12'

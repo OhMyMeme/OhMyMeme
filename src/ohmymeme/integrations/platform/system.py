@@ -11,17 +11,6 @@ from .single_instance import acquire_single_instance as acquire_single_instance
 APP_NAME = "OhMyMeme"
 
 
-def is_wsl() -> bool:
-    """检测是否运行在 WSL 环境"""
-    if platform.system() != "Linux":
-        return False
-    try:
-        with open("/proc/version", "r", encoding="utf-8") as f:
-            return "microsoft" in f.read().lower()
-    except Exception:
-        return False
-
-
 def is_integrated_gpu() -> bool:
     """DXGI 检测主 GPU 是否为核显（专用显存 < 1GB 视为核显）"""
     if platform.system() != "Windows":
@@ -109,10 +98,7 @@ def set_auto_start(enabled: bool) -> bool:
 
 
 def _get_executable_path() -> str:
-    """获取当前可执行文件路径（兼容PyInstaller打包）"""
-    if getattr(sys, "frozen", False):
-        return sys.executable
-    # 开发模式：使用python运行
+    """获取当前可执行文件路径（源码与冻结模式一致）"""
     return sys.executable
 
 

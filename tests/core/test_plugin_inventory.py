@@ -255,7 +255,7 @@ def test_workflows_separate_jobs_and_require_real_payload_staging():
         assert "plugin_checks" not in text
         assert "PLUGIN_PAYLOAD_STAGING" not in text
     mise = tomllib.loads((ROOT / "mise.toml").read_text("utf-8"))
-    assert mise["tasks"]["test-python"]["run"] == "python -m pytest tests/"
+    assert mise["tasks"]["test-python"]["run"] == "uv run --locked python -m pytest tests/"
     assert not any(name.startswith("plugins-") for name in mise["tasks"])
     assert "plugin_packaging.py" not in (ROOT / "mise.toml").read_text("utf-8")
     plugin_mise = tomllib.loads((ROOT / "plugins/mise.toml").read_text("utf-8"))
@@ -266,6 +266,4 @@ def test_workflows_separate_jobs_and_require_real_payload_staging():
     }
     for row in plugin_mise["tasks"].values():
         assert row["run"].startswith("python plugins/tools/build.py ")
-    assert "requirements-test-plugins" not in (
-        ROOT / "requirements-dev.txt"
-    ).read_text("utf-8")
+    assert "requirements-test-plugins" not in (ROOT / "pyproject.toml").read_text("utf-8")

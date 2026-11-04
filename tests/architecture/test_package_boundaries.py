@@ -55,14 +55,7 @@ SERVICES_BASELINE = frozenset(
     }
 )
 
-PORTS_BASELINE = frozenset(
-    {
-        (
-            "src/ohmymeme/core/ports/sqlite.py",
-            "ohmymeme.core.adapters.sqlite.repository",
-        ),
-    }
-)
+PORTS_BASELINE = frozenset()
 
 
 def _python_files(root: Path) -> list[Path]:
