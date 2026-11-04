@@ -72,9 +72,13 @@ def _requirement_name(requirement):
 
 
 def _host_requirement_names():
-    # 读取宿主安装清单，作为插件依赖是否泄漏进宿主的对照集合。
+    # 读取宿主依赖清单（pyproject 的唯一真源），作为插件依赖是否泄漏进宿主的对照集合。
     names = set()
-    for line in (ROOT / "requirements.txt").read_text(encoding="utf-8").splitlines():
+    data = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    requirements = list(data.get("project", {}).get("dependencies", []))
+    for group in data.get("dependency-groups", {}).values():
+        requirements.extend(item for item in group if isinstance(item, str))
+    for line in requirements:
         name = _requirement_name(line.strip())
         if name:
             names.add(name)
@@ -130,7 +134,7 @@ def _source_tokens():
     for path in projects:
         dependencies.update(_declared_dependency_names(path))
     host = _host_requirement_names()
-    host.update(name.replace("-", "_") for name in host)
+    host.update({name.replace("-", "_") for name in host})
     dependencies -= host
     dependencies -= {"ohmymeme-plugin-sdk", "ohmymeme_plugin_sdk"}
     return {
@@ -161,12 +165,9 @@ def _host_dependency_manifest_paths():
     paths = [
         ROOT / name
         for name in (
-            "requirements.txt",
-            "requirements-dev.txt",
-            "environment.yml",
             "pyproject.toml",
             "mise.toml",
-            "Makefile",
+            "uv.lock",
         )
     ]
     for base, suffixes in (

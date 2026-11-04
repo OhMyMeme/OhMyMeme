@@ -17,7 +17,7 @@ def test_root_metadata_carries_only_owned_pep639_license_file(tmp_path):
     # 宿主元数据只声明根许可证，不冒充插件或第三方许可证据。
     project = tmp_path / "host"
     project.mkdir()
-    for name in ("LICENSE", "README.md", "setup.py"):
+    for name in ("LICENSE", "README.md", "pyproject.toml"):
         shutil.copy2(ROOT / name, project / name)
     shutil.copytree(ROOT / "src/ohmymeme", project / "src/ohmymeme")
     metadata_root = project / "metadata"

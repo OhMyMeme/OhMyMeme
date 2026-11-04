@@ -1,4 +1,4 @@
-# Python
+﻿# Python
 __pycache__/
 *.py[cod]
 *.egg-info/
@@ -35,7 +35,6 @@ scripts/check_contract.py
 *.rpm
 *.dmg
 nuitka-crash-report.xml
-uv.lock
 node_modules/
 src/webui/dist/
 
@@ -56,3 +55,4 @@ mise.*.local.lock
 # OMO 本地工作状态
 .omo/
 Temp/
+

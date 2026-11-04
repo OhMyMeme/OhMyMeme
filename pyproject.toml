@@ -1,3 +1,88 @@
+[project]
+name = "ohmymeme"
+description = "轻量化跨平台表情包管理系统"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+authors = [{ name = "OhMyMeme Team" }]
+dynamic = ["version"]
+dependencies = [
+  "ohmymeme-plugin-sdk>=2,<3",
+  "pydantic==2.11.7",
+  "Pillow>=10.0.0",
+  "pywebview>=6.0.0",
+  "pystray>=0.19.0",
+  "pyperclip>=1.8.2",
+  "bottle>=0.13.0",
+  "keyboard>=0.13.5",
+  "pynput>=1.7.6",
+  "cryptography>=41.0.0",
+  "pypinyin>=0.50.0",
+  "watchdog>=4.0,<7",
+]
+
+[dependency-groups]
+dev = [
+  "basedpyright==1.39.10",
+  "black==26.5.1",
+  "pytest==9.1.1",
+  "ruff==0.16.3",
+  "packaging==26.3",
+  "import-linter>=2.0",
+  "setuptools>=68",
+]
+build = ["pyinstaller>=6.0.0"]
+
+[project.gui-scripts]
+ohmymeme = "ohmymeme.app.bootstrap:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.dynamic]
+version = { attr = "ohmymeme.__version__" }
+
+[tool.setuptools.packages.find]
+where = ["src"]
+include = ["ohmymeme", "ohmymeme.*"]
+
+[tool.uv.workspace]
+members = ["packages/plugin-sdk"]
+
+[tool.uv.sources]
+ohmymeme-plugin-sdk = { workspace = true }
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+
+[tool.importlinter]
+root_packages = ["ohmymeme"]
+exclude_type_checking_imports = true
+
+[[tool.importlinter.contracts]]
+name = "顶层依赖方向"
+type = "layers"
+layers = [
+  "ohmymeme.presentation",
+  "ohmymeme.app | ohmymeme.services",
+  "ohmymeme.integrations | ohmymeme.core",
+]
+ignore_imports = [
+  "ohmymeme.app.container -> ohmymeme.presentation.desktop.window_manager",
+]
+
+[[tool.importlinter.contracts]]
+name = "core 内部分层"
+type = "layers"
+containers = ["ohmymeme.core"]
+layers = ["adapters", "ports", "domain"]
+ignore_imports = [
+  "ohmymeme.core.ports.sqlite -> ohmymeme.core.adapters.sqlite.repository",
+]
+
 [tool.basedpyright]
 typeCheckingMode = "all"
 pythonVersion = "3.12"
@@ -46,3 +131,5 @@ select = ["F", "E", "W", "I"]
 
 [tool.ruff]
 target-version = "py312"
+src = ["src"]
+

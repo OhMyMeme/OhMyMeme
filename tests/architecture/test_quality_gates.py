@@ -25,6 +25,8 @@ def test_mise_exposes_each_quality_gate() -> None:
             "test-frontend",
             "build-frontend",
             "test-contracts",
+            "arch-check",
+            "repo-lint",
             "e2e",
         )
         if f"[tasks.{task_name}]" not in mise_config
@@ -70,25 +72,25 @@ def test_python_tasks_do_not_reenter_mise() -> None:
     mise_config = _source("mise.toml")
 
     assert "task.run_auto_install = false" in mise_config
-    # 断言只关心是否用 python -m pytest，不绑定具体测试路径参数
-    assert "run = 'python -m pytest" in mise_config
-    assert "run = 'python -m scripts.package_smoke'" in mise_config
+    # 断言只关心是否经 uv 运行 python，不绑定具体测试路径参数
+    assert "uv run --locked python -m pytest" in mise_config
+    assert "uv run --locked python -m scripts.package_smoke" in mise_config
 
 
 def test_python_quality_dependencies_are_pinned() -> None:
     """Given setup, when it runs, then quality tools are reproducible."""
-    requirements_path = ROOT / "requirements-dev.txt"
+    pyproject = _source("pyproject.toml")
 
-    assert requirements_path.is_file()
-    requirements = requirements_path.read_text(encoding="utf-8")
     for dependency in (
         "basedpyright==1.39.10",
         "black==26.5.1",
         "pytest==9.1.1",
         "ruff==0.16.3",
     ):
-        assert dependency in requirements
-    assert "requirements-dev.txt" in _source("environment.yml")
+        assert dependency in pyproject
+    assert (ROOT / "uv.lock").is_file()
+    assert "[tool.uv.workspace]" in pyproject
+    assert 'members = ["packages/plugin-sdk"]' in pyproject
 
 
 def test_frontend_gate_has_typed_test_dependencies_and_commands() -> None:

@@ -1,4 +1,4 @@
-min_version = '2026.8.0'
+﻿min_version = '2026.8.0'
 
 [tools]
 python = '3.12'
@@ -17,58 +17,67 @@ task.run_auto_install = false
 description = 'Install host Python and Node dependencies (no plugin editables)'
 tools = { python = '3.12', node = '22', npm = '10.9.8' }
 run = [
-  'python -m pip install --upgrade pip',
-  'python -m pip install -r requirements-dev.txt',
+  'uv sync --locked',
   'npm ci',
 ]
 
 [tasks.run]
 description = 'Run OhMyMeme from source'
 tools = { python = '3.12' }
-run = 'python -m ohmymeme'
+run = 'uv run --locked python -m ohmymeme'
 
 [tasks.test]
 description = 'Run the Python test suite'
 tools = { python = '3.12' }
-run = 'python -m pytest tests/ -v'
+run = 'uv run --locked python -m pytest tests/ -v'
 
 [tasks.test-python]
 description = 'Run host Python unit tests (plugin suites run separately)'
 tools = { python = '3.12' }
-run = 'python -m pytest tests/'
+run = 'uv run --locked python -m pytest tests/'
 
 [tasks.test-sdk]
 description = 'Run the public SDK unit suite separately from host and plugin suites'
 tools = { python = '3.12' }
-run = 'python -m pytest packages/plugin-sdk/tests/ -q'
+run = 'uv run --locked python -m pytest packages/plugin-sdk/tests/ -q'
 
 [tasks.typecheck-python]
 description = 'Type check the strict Python migration scope'
 tools = { python = '3.12' }
-run = 'basedpyright'
+run = 'uv run --locked basedpyright'
 
 [tasks.test-contracts]
 description = 'Run architecture and compatibility contract tests'
 tools = { python = '3.12' }
-run = 'python -m pytest tests/contracts tests/architecture -q'
+run = 'uv run --locked python -m pytest tests/contracts tests/architecture -q'
+
+[tasks.arch-check]
+description = 'Check Python import boundaries (report-only until W2)'
+tools = { python = '3.12' }
+run = 'uv run --locked lint-imports'
+
+[tasks.repo-lint]
+description = 'Check repository layout and single-source rules'
+tools = { python = '3.12' }
+run = 'uv run --locked python scripts/repo_lint.py'
 
 [tasks.generate-schemas]
 description = 'Generate deterministic bridge JSON Schema and TypeScript DTOs'
 tools = { python = '3.12', node = '22', npm = '10.9.8' }
-run = 'python scripts/generate_bridge_schemas.py'
+run = 'uv run --locked python scripts/generate_bridge_schemas.py'
 
 [tasks.lint]
 description = 'Check Python lint and formatting'
 tools = { python = '3.12' }
 run = [
-  'ruff check src/',
-  'black --check src/',
+  'uv run --locked ruff check src/',
+  'uv run --locked black --check src/',
 ]
 
 [tasks.format]
 description = 'Format Python sources'
 tools = { python = '3.12' }
-run = 'black src/'
+run = 'uv run --locked black src/'
 
 [tasks.frontend]
 description = 'Build the Vue frontend'
@@ -102,6 +111,7 @@ run = [
 [tasks.check]
 description = 'Run all quality gates'
 run = [
+  'mise run repo-lint',
   'mise run lint',
   'mise run typecheck-python',
   'mise run test-python',
@@ -117,10 +127,10 @@ run = [
 [tasks.build]
 description = 'Build the application package'
 tools = { python = '3.12' }
-run = 'python scripts/build.py'
+run = 'uv run --locked --group build python scripts/build.py'
 
 [tasks.package-smoke]
 description = 'Validate package contracts without building artifacts'
 tools = { python = '3.12' }
-run = 'python -m scripts.package_smoke'
+run = 'uv run --locked python -m scripts.package_smoke'
 
