@@ -1,4 +1,4 @@
-"""仓库布局与单一入口检查（W-C/W0 门禁）。"""
+"""仓库布局与单一入口检查（W-C/W0/W8 门禁）。"""
 
 import subprocess
 import sys
@@ -69,6 +69,71 @@ IGNORED_DIRS = {
     ".ruff_cache",
 }
 
+# 生成物不入库：构建输出目录（含 src/webui/dist）、包元数据目录与字节码
+ARTIFACT_DIR_NAMES = {"dist", "build", "__pycache__", ".pytest_cache"}
+ARTIFACT_DIR_SUFFIX = ".egg-info"
+ARTIFACT_FILE_SUFFIXES = (".pyc", ".pyo")
+
+# 目录密度规则只覆盖宿主自有树；plugins/ 与 packages/ 是独立分发单元，
+# 其内部布局由各包 pyproject 与描述符决定，宿主门禁不越界。
+HOST_SCOPE = (
+    "src/",
+    "scripts/",
+    "tests/",
+    "tools/",
+    "docs/",
+    "schemas/",
+    "resource/",
+    ".github/",
+)
+
+# 结构性单文件目录：目录本身是契约（资源、schema、安装器、钩子），合并会打断引用
+SINGLE_FILE_DIRS_ALLOWED = {
+    "schemas/bridge",
+    "resource",
+    "tests/fixtures",
+    "scripts/hooks",
+    "scripts/installer",
+    "docs/adr",
+    "plugins/tools/payload",
+}
+
+# 基线：W2 分层迁移完成前仍只有一个文件的目录，只减不增；
+# 迁移时并入上级目录并从本集合删除，不允许新增条目。
+SINGLE_FILE_DIRS_BASELINE = {
+    "scripts/nuitka",
+    "src/ohmymeme/presentation/frontend/main/features/imports",
+    "src/ohmymeme/presentation/frontend/main/features/sync",
+    "src/ohmymeme/presentation/frontend/main/features/tags",
+    "src/ohmymeme/presentation/frontend/main/features/updates",
+    "src/ohmymeme/presentation/frontend/main/shared/generated",
+    "src/ohmymeme/presentation/frontend/settings-vue/features/about",
+    "src/ohmymeme/presentation/frontend/settings-vue/features/backup",
+    "src/ohmymeme/presentation/frontend/settings-vue/features/base",
+    "src/ohmymeme/presentation/frontend/settings-vue/features/danger",
+    "src/ohmymeme/presentation/frontend/settings-vue/features/import",
+    "src/ohmymeme/presentation/frontend/settings-vue/features/logs",
+    "src/ohmymeme/presentation/frontend/settings-vue/features/network",
+    "tests/adapters/filesystem",
+    "tests/adapters/importers",
+    "tests/bootstrap",
+    "tests/recovery",
+    "tests/services",
+    "tools",
+}
+
+
+# 只有 __init__.py 的目录：命名空间容器，内容都在子包中
+INIT_ONLY_DIRS_ALLOWED = {
+    "src/ohmymeme/integrations",
+    "src/ohmymeme/presentation",
+}
+
+
+def _host_files(files: list[str]) -> list[str]:
+    """筛出宿主自有树中的跟踪文件。"""
+    return [path for path in files if path.startswith(HOST_SCOPE)]
+
 
 def tracked_files() -> list[str]:
     output = subprocess.run(
@@ -119,9 +184,82 @@ def check_empty_dirs() -> list[str]:
     return problems
 
 
+def check_build_artifacts(files: list[str]) -> list[str]:
+    """拦截被 git 跟踪的构建产物、包元数据与字节码。"""
+    problems = []
+    for path in files:
+        parts = path.split("/")
+        artifact_dir = next(
+            (
+                "/".join(parts[: index + 1])
+                for index, part in enumerate(parts[:-1])
+                if part in ARTIFACT_DIR_NAMES or part.endswith(ARTIFACT_DIR_SUFFIX)
+            ),
+            None,
+        )
+        if artifact_dir:
+            problems.append(f"跟踪的构建产物: {path}（位于 {artifact_dir}/）")
+        elif path.endswith(ARTIFACT_FILE_SUFFIXES):
+            problems.append(f"跟踪的构建产物: {path}")
+    return problems
+
+
+def _dir_files(files: list[str]) -> dict[str, list[str]]:
+    """按目录聚合跟踪文件。"""
+    by_dir: dict[str, list[str]] = {}
+    for path in files:
+        parent = str(Path(path).parent).replace("\\", "/")
+        by_dir.setdefault(parent, []).append(path)
+    return by_dir
+
+
+def check_single_file_dirs(files: list[str]) -> list[str]:
+    """拒绝只含一个文件且没有子目录的宿主目录（白名单与基线除外）。"""
+    host_files = _host_files(files)
+    problems = []
+    for directory, entries in sorted(_dir_files(host_files).items()):
+        if directory == "." or len(entries) != 1:
+            continue
+        prefix = f"{directory}/"
+        if any(
+            path.startswith(prefix) and "/" in path[len(prefix) :]
+            for path in host_files
+        ):
+            continue
+        if directory in SINGLE_FILE_DIRS_ALLOWED or any(
+            directory.startswith(f"{allowed}/") for allowed in SINGLE_FILE_DIRS_ALLOWED
+        ):
+            continue
+        if directory in SINGLE_FILE_DIRS_BASELINE:
+            continue
+        problems.append(f"单文件目录: {directory}（仅 {entries[0].split('/')[-1]}）")
+    return problems
+
+
+def check_init_only_dirs(files: list[str]) -> list[str]:
+    """拒绝自身文件只有 __init__.py 的宿主目录（命名空间白名单除外）。"""
+    problems = []
+    for directory, entries in sorted(_dir_files(_host_files(files)).items()):
+        if directory == ".":
+            continue
+        if any(Path(path).name != "__init__.py" for path in entries):
+            continue
+        if directory in INIT_ONLY_DIRS_ALLOWED:
+            continue
+        problems.append(f"只有 __init__.py 的目录: {directory}")
+    return problems
+
+
 def main() -> int:
     files = tracked_files()
-    problems = check_root(files) + check_docs(files) + check_empty_dirs()
+    problems = (
+        check_root(files)
+        + check_docs(files)
+        + check_empty_dirs()
+        + check_build_artifacts(files)
+        + check_single_file_dirs(files)
+        + check_init_only_dirs(files)
+    )
     if problems:
         print("repo_lint 失败：")
         for problem in problems:

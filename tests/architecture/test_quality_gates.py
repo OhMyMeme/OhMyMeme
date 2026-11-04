@@ -128,6 +128,24 @@ def test_check_runs_package_smoke_and_browser_tests() -> None:
     assert "mise run e2e" in mise_config
 
 
+def test_build_workflows_pin_actions_and_limit_permissions() -> None:
+    """Given build CI, when Actions runs it, then images are pinned and tokens are read-only."""
+    for name in ("build.yml", "nightly.yml"):
+        workflow = _source(f".github/workflows/{name}")
+
+        for action in ("actions/checkout", "jdx/mise-action"):
+            assert re.search(rf"uses: {re.escape(action)}@[0-9a-f]{{40}}", workflow)
+        assert re.search(r"^permissions:\n  contents: read$", workflow, re.MULTILINE)
+
+    build = _source(".github/workflows/build.yml")
+    assert "github.event.workflow_run.event == 'push'" in build
+    assert (
+        "github.event.workflow_run.head_repository.full_name == github.repository"
+        in build
+    )
+    assert "contents: write" in _source(".github/workflows/nightly.yml")
+
+
 def test_ci_uses_immutable_quality_gate_actions() -> None:
     """Given the CI gate, when Actions runs it, then actions are commit pinned."""
     workflow = _source(".github/workflows/check.yml")

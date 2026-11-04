@@ -205,7 +205,8 @@ ZIP/工厂探针与 editable 不证明新交付。第三方许可矩阵与 NOTIC
 3. 专属来源、后端、LAN：对应 `plugins/<id>/README.md`、schema、src/UI、tools 与 tests；
    微信工具从 `plugins/source.wechat/tools` 和资源读取，不回旧宿主 helper 路径。
 4. UI：宿主布局/网格看 main 与 settings 壳；插件复杂流程看本包 iframe，而非恢复专属 Vue Wizard。
-5. 构建：plugin_payload_build → runtime_bundle → plugin_extension_package → 宿主 build 与 workflow。
+5. 构建：`plugins/tools/plugin_payload_build.py` → `packages/plugin-sdk/src/ohmymeme_plugin_sdk/runtime_bundle.py`
+   → `plugins/tools/plugin_extension_package.py` → 宿主 `scripts/build.py` 与 workflow。
 
 原平台/分发/运行时/UI 计划保留历史目标，实际接口以 SDK 和当前源码为准；不改旧计划
 checkbox 冒充进度，不以本次静态文档修改宣布 R5/R6/R7/R8 完成。

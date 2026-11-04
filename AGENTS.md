@@ -53,7 +53,7 @@ WebView 窗口 (pywebview) → Bottle HTTP 服务器 (localhost)
 - **不做无关重构** — 严格插件化授权内完成必要调用方与迁移，授权外保持现有架构、设计模式和代码组织
 - **尽量不创建新文件** — 优先修改现有文件
 - **增改同步** — 增加新功能或创建新文件后，同步修改 `README.md` 和 `AGENTS.md` 中对应描述
-- **关联文件同步** — 修改后检查是否需要同步更新 `.gitignore`、`Makefile`、`pyproject.toml`、`requirements.txt`、`environment.yml` 等关联文件
+- **关联文件同步** — 修改后检查是否需要同步更新 `.gitignore`、`pyproject.toml`、`uv.lock`、`mise.toml`、`package.json` 等关联文件
 - 使用中文回答用户的问题
 
 ## 代码规范
@@ -67,7 +67,7 @@ WebView 窗口 (pywebview) → Bottle HTTP 服务器 (localhost)
 ## 格式 & Lint
 - `black src/` (line-length 88,  black 26.5.1)
 - `ruff check src/` (select F, E, W, I)
-- 宿主公共依赖变更同步 `requirements.txt` / `environment.yml`；插件专属依赖归本包 pyproject、离线锁及 payload 输入，不回填宿主；开发质量依赖归相应开发清单
+- 宿主公共依赖变更只改 `pyproject.toml` 并重锁 `uv.lock`（`requirements*.txt`/`environment.yml`/`setup.py` 已删除，且由 `scripts/repo_lint.py` 禁止重新引入）；插件专属依赖归本包 pyproject、离线锁及 payload 输入，不回填宿主；开发质量依赖归相应开发清单
 - **PR 贡献必须确保 `mise run lint && mise run typecheck-python && mise run test-python && mise run typecheck-frontend && mise run test-frontend && mise run test-contracts && mise run build-frontend && mise run e2e && mise run package-smoke` 全部通过**，CI 会检查这些门禁
 - 上述为质量门目标，不是自动运行授权；按当前任务执行最小检查。文档验收仅静态复核，不自动执行脚本、全量测试、浏览器或制品生命周期；R7 的插件独立 CI/构建接线仍由对应工作收口。
 
