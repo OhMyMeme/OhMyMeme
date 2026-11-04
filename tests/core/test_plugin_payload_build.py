@@ -14,7 +14,7 @@ import pytest
 # 加载独立构建工具，不启动命令或导入插件。
 @pytest.fixture
 def builder():
-    path = Path(__file__).resolve().parents[2] / "scripts/plugin_payload_build.py"
+    path = Path(__file__).resolve().parents[2] / "plugins/tools/plugin_payload_build.py"
     spec = importlib.util.spec_from_file_location("payload_builder_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

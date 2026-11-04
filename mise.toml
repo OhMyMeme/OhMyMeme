@@ -124,18 +124,3 @@ description = 'Validate package contracts without building artifacts'
 tools = { python = '3.12' }
 run = 'python -m scripts.package_smoke'
 
-[tasks.plugins-pack]
-description = 'Package SDK2 payloads; requires --staging-root <DIR>, optional --target <TAG>'
-tools = { python = '3.12' }
-run = 'python scripts/plugin_checks.py pack'
-
-[tasks.plugins-inventory]
-description = 'Read dynamic plugin metadata as a JSON include matrix (no imports/install)'
-tools = { python = '3.12' }
-run = 'python scripts/plugin_inventory.py'
-
-[tasks.plugins-test]
-description = 'Plan one isolated plugin QA run: --plugin <ID>; add --execute to install/run'
-tools = { python = '3.12', node = '22' }
-run = 'python scripts/plugin_checks.py qa'
-

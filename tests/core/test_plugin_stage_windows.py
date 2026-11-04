@@ -15,7 +15,7 @@ from ohmymeme.core.plugins.package_store import PackageStore
 # 加载本机组装脚本，不执行 CLI、pip 或编译器。
 @pytest.fixture
 def stager():
-    path = Path(__file__).resolve().parents[2] / "scripts/plugin_stage_windows.py"
+    path = Path(__file__).resolve().parents[2] / "plugins/tools/plugin_stage_windows.py"
     spec = importlib.util.spec_from_file_location("plugin_stage_windows_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

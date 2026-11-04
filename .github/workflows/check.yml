@@ -10,41 +10,6 @@ permissions:
   contents: read
 
 jobs:
-  plugin-inventory:
-    runs-on: ubuntu-latest
-    outputs:
-      matrix: ${{ steps.inventory.outputs.matrix }}
-      has_plugins: ${{ steps.inventory.outputs.has_plugins }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
-      - id: inventory
-        name: Read plugin metadata without factory imports
-        shell: bash
-        run: |
-          matrix="$(mise exec -- python scripts/plugin_inventory.py)"
-          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
-          if [ "$matrix" = '{"include":[]}' ]; then
-            echo 'has_plugins=false' >> "$GITHUB_OUTPUT"
-          else
-            echo 'has_plugins=true' >> "$GITHUB_OUTPUT"
-          fi
-
-  plugin-unit:
-    needs: plugin-inventory
-    if: needs.plugin-inventory.outputs.has_plugins == 'true'
-    runs-on: ubuntu-latest
-    strategy:
-      fail-fast: false
-      matrix: ${{ fromJSON(needs.plugin-inventory.outputs.matrix) }}
-    steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
-      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
-      - name: Install and test only this plugin in its own derived venv
-        env:
-          PLUGIN_ID: ${{ matrix.id }}
-        run: mise exec -- python scripts/plugin_checks.py qa --plugin "$PLUGIN_ID" --execute
-
   check:
     runs-on: ubuntu-latest
     steps:

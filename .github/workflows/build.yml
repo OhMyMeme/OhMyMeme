@@ -118,22 +118,3 @@ jobs:
         with:
           name: OhMyMeme-macOS-${{ matrix.arch }}
           path: dist/OhMyMeme-v*-${{ matrix.arch }}.dmg
-
-  package-plugins:
-    if: ${{ github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success' }}
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
-      - uses: jdx/mise-action@v4
-      - name: Package declared SDK2 payloads (offline staging prerequisite)
-        env:
-          PLUGIN_PAYLOAD_STAGING: ${{ vars.PLUGIN_PAYLOAD_STAGING }}
-        run: mise exec -- python scripts/plugin_checks.py pack --staging-root "$PLUGIN_PAYLOAD_STAGING" --out dist/plugins
-      - name: Upload unverified SDK2 payload packages
-        uses: actions/upload-artifact@v4
-        with:
-          name: OhMyMeme-Extensions-Unverified
-          path: dist/plugins/*.zip
-          if-no-files-found: error

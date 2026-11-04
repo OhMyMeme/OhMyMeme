@@ -10,8 +10,8 @@ import pytest
 # 加载本机探针脚本，不装配真实宿主或 sidecar。
 @pytest.fixture
 def probe():
-    path = Path(__file__).resolve().parents[2] / "scripts/plugin_device_probe.py"
-    spec = importlib.util.spec_from_file_location("plugin_device_probe_test", path)
+    path = Path(__file__).resolve().parents[2] / "plugins/tools/probe.py"
+    spec = importlib.util.spec_from_file_location("probe_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -438,6 +438,15 @@ def test_gui_cli_uses_full_application_branch_without_clearing_work(
     work = tmp_path / "work"
     stage = tmp_path / "stage"
     assert probe.main(
-        ["--gui", "--stage", str(stage), "--work", str(work), "--resume", "--no-cdp"]
+        [
+            "device",
+            "--gui",
+            "--stage",
+            str(stage),
+            "--work",
+            str(work),
+            "--resume",
+            "--no-cdp",
+        ]
     ) == 0
     assert calls == [(str(stage), str(work), 0, True, True)]

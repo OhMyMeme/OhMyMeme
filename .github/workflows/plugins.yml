@@ -1,0 +1,97 @@
+name: Plugins
+
+# 插件侧门禁与打包：宿主 check/build/nightly 只保留宿主流程。
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+    branches: ["**"]
+  schedule:
+    - cron: "0 20 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  plugin-inventory:
+    if: ${{ github.event_name != 'schedule' }}
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.inventory.outputs.matrix }}
+      has_plugins: ${{ steps.inventory.outputs.has_plugins }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
+      - id: inventory
+        name: Read plugin metadata without factory imports
+        shell: bash
+        run: |
+          matrix="$(mise exec -- python plugins/tools/build.py inventory)"
+          echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
+          if [ "$matrix" = '{"include":[]}' ]; then
+            echo 'has_plugins=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'has_plugins=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  plugin-unit:
+    needs: plugin-inventory
+    if: needs.plugin-inventory.outputs.has_plugins == 'true'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.plugin-inventory.outputs.matrix) }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
+      - name: Install the SDK and this plugin's declared dependencies
+        env:
+          PLUGIN_PATH: ${{ matrix.path }}
+        shell: bash
+        run: mise exec -- python -m pip install packages/plugin-sdk "${PLUGIN_PATH}[qa]"
+      - name: Install and test only this plugin in its own derived venv
+        env:
+          PLUGIN_ID: ${{ matrix.id }}
+        run: mise exec -- python plugins/tools/build.py checks qa --plugin "$PLUGIN_ID" --execute
+
+  package-plugins:
+    if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+      - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
+      - name: Install the plugin SDK
+        run: mise exec -- python -m pip install packages/plugin-sdk
+      - name: Package declared SDK2 payloads (offline staging prerequisite)
+        env:
+          PLUGIN_PAYLOAD_STAGING: ${{ vars.PLUGIN_PAYLOAD_STAGING }}
+        run: mise exec -- python plugins/tools/build.py checks pack --staging-root "$PLUGIN_PAYLOAD_STAGING" --out dist/plugins
+      - name: Upload unverified SDK2 payload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: OhMyMeme-Extensions-Unverified
+          path: dist/plugins/*.zip
+          if-no-files-found: error
+
+  nightly-plugins:
+    if: ${{ github.repository == 'OhMyMeme/OhMyMeme' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: dev
+          fetch-depth: 0
+      - uses: jdx/mise-action@v4
+      - name: Install the plugin SDK
+        run: mise exec -- python -m pip install packages/plugin-sdk
+      - name: Package declared SDK2 payloads (offline staging prerequisite)
+        env:
+          PLUGIN_PAYLOAD_STAGING: ${{ vars.PLUGIN_PAYLOAD_STAGING }}
+        run: mise exec -- python plugins/tools/build.py checks pack --staging-root "$PLUGIN_PAYLOAD_STAGING" --out dist/plugins
+      - name: Upload unverified SDK2 payload packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-plugins
+          path: dist/plugins/*.zip
+          if-no-files-found: error

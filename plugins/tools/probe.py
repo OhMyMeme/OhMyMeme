@@ -1,4 +1,4 @@
-# 默认无界面探针；--gui 使用完整隔离桌面，均不是发布批准。
+# 本机探针：run 为显式临时原型，device 默认无界面，--gui 使用完整桌面，均不是发布批准。
 
 import argparse
 import json
@@ -13,7 +13,7 @@ import time
 import uuid
 from pathlib import Path
 
-REPOSITORY = Path(__file__).resolve().parents[1]
+REPOSITORY = Path(__file__).resolve().parents[2]
 DEFAULT_STAGE = Path(os.environ.get("TEMP", str(Path.home()))) / "opencode" / "w-stage"
 DEFAULT_WORK = Path(os.environ.get("TEMP", str(Path.home()))) / "opencode" / "w-probe"
 READONLY_TOKENS = ("check", "env", "environment", "status", "inspect", "get_progress")
@@ -523,9 +523,10 @@ def observe_gui(webview, work, document, stopped, lock):
         # 页面加载事件在后台线程执行；失败也保留而不是标为已就绪。
         try:
             info = gui_window_info(window)
-            info["profile_isolated"] = Path(info["user_data_folder"]).resolve() == (
-                work / "webview2"
-            ).resolve()
+            info["profile_isolated"] = (
+                Path(info["user_data_folder"]).resolve()
+                == (work / "webview2").resolve()
+            )
         except Exception as error:
             info = {"uid": window.uid, "error": error_text(error)}
         with lock:
@@ -627,20 +628,201 @@ def run_gui(stage, work, cdp_port=0, resume=False, no_cdp=False):
         (work / "gui.lock").unlink()
 
 
-# CLI 只接受显式 stage 与安全 work，默认运行后清理 work。
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Install staged SDK2 ZIPs and probe workers in isolation"
+# 仅执行显式临时原型输入，不查询用户图库或真实账号目录。
+def run_probe(runtime_root, package_root, action, work_root, arguments=None):
+    from ohmymeme_plugin_sdk import load_descriptor
+
+    from ohmymeme.core.plugins.isolated_runtime import IsolatedRuntime, Supervisor
+
+    work_root = Path(work_root)
+    work_root.mkdir(parents=True, exist_ok=True)
+    descriptor = load_descriptor(package_root)
+    runtime = IsolatedRuntime(runtime_root)
+    plan = runtime.resolve_descriptor(descriptor, package_root)
+    supervisor = Supervisor(runtime)
+    try:
+        with tempfile.TemporaryDirectory(
+            prefix="extension-probe-", dir=work_root
+        ) as workspace:
+            handle = supervisor.start(
+                descriptor["id"], package_root, descriptor, "local-probe"
+            )
+            lease = handle.process_lease()
+            try:
+                result = handle.call(
+                    "action.invoke",
+                    {
+                        "action": action,
+                        "task_id": "local-probe",
+                        "arguments": arguments or {},
+                        "workspace": workspace,
+                        "settings": {},
+                        "secrets": {},
+                    },
+                    timeout=60,
+                )
+            finally:
+                lease.release()
+            return {
+                "kind": "local-isolated-prototype",
+                "release_verified": False,
+                "runtime_root": str(Path(runtime_root).resolve()),
+                "package_root": str(Path(package_root).resolve()),
+                "payload_root": str(plan.payloadroot),
+                "payload_digest": plan.digest,
+                "result": result,
+            }
+    finally:
+        supervisor.shutdown()
+
+
+# 只检查本次探针上报的子进程，PID 不用于终止任意系统进程。
+def _process_running(pid):
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(0x00100000, False, pid)
+        if not handle:
+            if ctypes.get_last_error() == 87:
+                return False
+            raise OSError(ctypes.get_last_error(), "cannot inspect probe process")
+        try:
+            return kernel.WaitForSingleObject(handle, 5000) == 258
+        finally:
+            kernel.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+
+
+# 仅显式 opt-in 的本机原型；没有冻结、安装或设备验收副作用。
+def run_lifecycle_probe(runtime_root, package_root, work_root):
+    from ohmymeme_plugin_sdk import load_descriptor
+
+    from ohmymeme.core.plugins.isolated_runtime import IsolatedRuntime, Supervisor
+    from ohmymeme.core.plugins.runtime.channel import RpcError
+
+    descriptor = load_descriptor(package_root)
+    results = {}
+    work_root = Path(work_root)
+    work_root.mkdir(parents=True, exist_ok=True)
+    for action in ("wait", "blocked"):
+        observed, ready = {}, threading.Event()
+        outcomes = []
+
+        def notify(plugin_id, generation, method, params):
+            # 观察公共进度帧，不从插件外读取进程状态。
+            if method == "progress":
+                observed.update(params.get("value", {}))
+                ready.set()
+
+        supervisor = Supervisor(IsolatedRuntime(runtime_root), on_notification=notify)
+        thread = None
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix="lifecycle-", dir=work_root
+            ) as workspace:
+                handle = supervisor.start(
+                    descriptor["id"], package_root, descriptor, "lifecycle"
+                )
+                lease = handle.process_lease()
+
+                def call():
+                    # 主线程仍能请求取消或杀死整树，动作线程记录真实响应。
+                    try:
+                        handle.call(
+                            "action.invoke",
+                            {
+                                "action": action,
+                                "task_id": "lifecycle-task",
+                                "arguments": {},
+                                "workspace": workspace,
+                                "settings": {},
+                                "secrets": {},
+                            },
+                            timeout=30,
+                        )
+                        outcomes.append("unexpected_success")
+                    except RpcError as error:
+                        outcomes.append(str(error.code))
+                    except (OSError, RuntimeError) as error:
+                        outcomes.append(type(error).__name__)
+
+                thread = threading.Thread(target=call)
+                thread.start()
+                if not ready.wait(15):
+                    raise RuntimeError("probe did not reach active state")
+                if action == "wait":
+                    handle.call("task.cancel", {"task_id": "lifecycle-task"}, timeout=5)
+                    thread.join(10)
+                    if thread.is_alive() or outcomes != ["task_cancelled"]:
+                        raise RuntimeError(
+                            "cooperative cancellation failed: " + repr(outcomes)
+                        )
+                    lease.release()
+                else:
+                    lease.kill()
+                    lease.wait(timeout=10)
+                    thread.join(10)
+                    if thread.is_alive() or _process_running(observed["child_pid"]):
+                        raise RuntimeError("worker process tree did not exit")
+                if lease.poll() is None or _process_running(observed["worker_pid"]):
+                    raise RuntimeError("worker resource lease not drained")
+                results[action] = {
+                    "ok": True,
+                    "observed": observed,
+                    "outcomes": outcomes,
+                }
+        finally:
+            supervisor.shutdown()
+            if thread is not None:
+                thread.join(10)
+    return {
+        "kind": "source-isolated-lifecycle-prototype",
+        "release_verified": False,
+        "checks": results,
+    }
+
+
+# run 子命令不隐式下载、安装、构建或寻找开发环境依赖。
+def _run_prototype(parser, arguments):
+    values = json.loads(arguments.arguments)
+    if not isinstance(values, dict):
+        parser.error("arguments must be an object")
+    if arguments.lifecycle:
+        report = run_lifecycle_probe(
+            arguments.runtime_root, arguments.package_root, arguments.work_root
+        )
+    else:
+        if not arguments.action:
+            parser.error("action is required unless --lifecycle is selected")
+        report = run_probe(
+            arguments.runtime_root,
+            arguments.package_root,
+            arguments.action,
+            arguments.work_root,
+            values,
+        )
+    output = Path(arguments.report)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(
+        json.dumps(report, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    parser.add_argument("--stage", default=str(DEFAULT_STAGE))
-    parser.add_argument("--work")
-    parser.add_argument("--only", default="")
-    parser.add_argument("--keep", action="store_true")
-    parser.add_argument("--gui", action="store_true")
-    parser.add_argument("--resume", action="store_true")
-    parser.add_argument("--cdp-port", type=int, default=0)
-    parser.add_argument("--no-cdp", action="store_true")
-    arguments = parser.parse_args(argv)
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+# device 子命令只接受显式 stage 与安全 work，默认运行后清理 work。
+def _run_device(parser, arguments):
     if arguments.gui:
         work = arguments.work or DEFAULT_STAGE.parent / ("g-" + uuid.uuid4().hex[:8])
         try:
@@ -681,6 +863,39 @@ def main(argv=None):
     if not arguments.keep:
         shutil.rmtree(work, ignore_errors=True)
     return code
+
+
+# 两个子命令保留原两个探针的 CLI 能力，失败一律非零。
+def main(argv=None):
+    parser = argparse.ArgumentParser(
+        description="Local SDK2 probes (never release approval)"
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    prototype = commands.add_parser(
+        "run", help="run one action or lifecycle against an explicit package"
+    )
+    prototype.add_argument("--runtime-root", required=True)
+    prototype.add_argument("--package-root", required=True)
+    prototype.add_argument("--action")
+    prototype.add_argument("--lifecycle", action="store_true")
+    prototype.add_argument("--work-root", required=True)
+    prototype.add_argument("--report", required=True)
+    prototype.add_argument("--arguments", default="{}")
+    device = commands.add_parser(
+        "device", help="install staged SDK2 ZIPs and probe workers in isolation"
+    )
+    device.add_argument("--stage", default=str(DEFAULT_STAGE))
+    device.add_argument("--work")
+    device.add_argument("--only", default="")
+    device.add_argument("--keep", action="store_true")
+    device.add_argument("--gui", action="store_true")
+    device.add_argument("--resume", action="store_true")
+    device.add_argument("--cdp-port", type=int, default=0)
+    device.add_argument("--no-cdp", action="store_true")
+    arguments = parser.parse_args(argv)
+    if arguments.command == "run":
+        return _run_prototype(parser, arguments)
+    return _run_device(parser, arguments)
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@
 
 用户允许必要的通用平台、DB/manifest/协议/存储变更，但每项须有消费方、迁移/恢复说明和测试，不因授权而全面重写。当前保留 DB 身份、manifest v4、远端扁平布局和 LAN v1。仅授权 `Temp/opencode` 隔离假数据原型及最小单元；R8 真实冻结、安装、浏览器与设备验收未授权，不执行。源码原型、native 原语、静态库存与 CI 定义都不是发布批准，当前报告 `release_verified: false`。
 
-2026-10-19 补充授权：用户已批准 Windows 源码 GUI 验收方案 G1–G4，允许在临时目录以合成数据运行真实双窗口、Bridge、插件安装与 Windows 原生交互。真实账号、外部设备/服务、系统设置、冻结包与安装器仍不在该授权内；不据此宣称发布验收。`Container(root, worker_runtime_root=...)` 只显式注入独立 sidecar，默认资源定位不变。`scripts/plugin_device_probe.py --gui` 使用完整对象图，隔离 WebView2 profile，默认仅验收进程开启 CDP，保留 `gui-session.json` 现场；重开须 `--resume`，无调试复核用 `--no-cdp`。
+2026-10-19 补充授权：用户已批准 Windows 源码 GUI 验收方案 G1–G4，允许在临时目录以合成数据运行真实双窗口、Bridge、插件安装与 Windows 原生交互。真实账号、外部设备/服务、系统设置、冻结包与安装器仍不在该授权内；不据此宣称发布验收。`Container(root, worker_runtime_root=...)` 只显式注入独立 sidecar，默认资源定位不变。`plugins/tools/probe.py device --gui` 使用完整对象图，隔离 WebView2 profile，默认仅验收进程开启 CDP，保留 `gui-session.json` 现场；重开须 `--resume`，无调试复核用 `--no-cdp`。
 
 同日真实 GUI 首轮未通过；随后用户授权修复的 >1MiB ZIP 上传损坏、iframe init 的 Vue 对象不可克隆、原生文件框 directory=None 三项已修复并通过定向 GUI 复验。上传只获取一次 request.body，损坏 ZIP 返回 JSON invalid_package；iframe 初始化按 JSON 协议做纯数据快照，不放宽 source/session 校验和 sandbox；原生文件框使用空字符串默认参数。新发现 FTP 保存按钮的原生 form 提交被 allow-scripts 沙箱阻断，另行记录，不能为此给宿主增加 allow-forms。W4 保持未通过；证据与边界见实施记录末尾。设置保存含自启 setter 等系统副作用，目录隔离不等于 OS 沙箱；不得据此宣称系统配置零写入。
 
@@ -47,8 +47,8 @@ WebView 窗口 (pywebview) → Bottle HTTP 服务器 (localhost)
 ## 核心原则
 
 - SDK2 公共契约归 `packages/plugin-sdk`，`app/extension_host.py`、`extension_services.py` 与 `core/plugins/{package_store,settings_store,isolated_runtime}.py` 只实现通用扩展边界；不得新增具体来源分支。独立运行时/payload 缺失必须 fail-closed，不能借宿主 Python/依赖；本机原型不是发布制品证据。
-- SDK2 离线构建输入由 `scripts/plugin_payload_build.py` 校验/物化，`packages/plugin-sdk/src/ohmymeme_plugin_sdk/runtime_bundle.py` 负责宿主打包前的通用库存检查；`--worker-runtime` 不代表发布批准。Nuitka 携 runtime 的 onefile/macOS app 未支持，必须明确拒绝而非漏装原生文件。
-- SDK2 平台 ZIP 使用 `scripts/plugin_extension_package.py` 从描述符及完整 payload 组装，不能把旧 SDK1 canonical 打包器或源码工厂导入当作依赖交付证明。Telegram 专属测试/夹具归 `plugins/source.telegram/tests`。
+- SDK2 离线构建输入由 `plugins/tools/plugin_payload_build.py` 校验/物化，`packages/plugin-sdk/src/ohmymeme_plugin_sdk/runtime_bundle.py` 负责宿主打包前的通用库存检查；`--worker-runtime` 不代表发布批准。Nuitka 携 runtime 的 onefile/macOS app 未支持，必须明确拒绝而非漏装原生文件。
+- SDK2 平台 ZIP 使用 `plugins/tools/plugin_extension_package.py` 从描述符及完整 payload 组装，不能把旧 SDK1 canonical 打包器或源码工厂导入当作依赖交付证明。Telegram 专属测试/夹具归 `plugins/source.telegram/tests`。
 - 来源算法、iframe、字段迁移、辅助工具与专属测试归 `plugins/source.*`；手机版 QQ 使用 `source.qq-mobile`。微信 C++/CMake 归 `plugins/source.wechat/tools`，偏移归该包资源；不能恢复宿主 helper/昵称/ADB 专用 callback 或为原 ADB 下载功能凭空增加阻断性摘要要求。
 - **不做无关重构** — 严格插件化授权内完成必要调用方与迁移，授权外保持现有架构、设计模式和代码组织
 - **尽量不创建新文件** — 优先修改现有文件
@@ -133,15 +133,17 @@ plugins/          # 各包自有 plugin.json、schema、UI、依赖/工具与 te
   sync.r2/        # R2 同步插件
   sync.webdav/    # WebDAV 同步插件
   transport.lan/  # 完整 LAN 协议/发现/审批/命令/UI 插件，不只是 socket 代理
-config/
-  plugin-manifest.json # 官方发行项目索引，不打进宿主、不是 runtime 白名单
+  index.json      # 官方发行项目索引，不打进宿主、不是 runtime 白名单
+  mise.toml       # 插件侧 mise 任务（plugins-pack/plugins-inventory/plugins-test）
+  tools/          # 插件侧唯一工具入口 build.py 与迁移后的插件构建/探针模块
+    build.py      # 子命令 runtime/payload/package/inventory/checks/probe
+    plugin_payload_build.py # 显式离线锁 + wheelhouse/runtime artifact 物化
+    plugin_extension_package.py # 按 descriptor 与完整平台 payload 组装 SDK2 ZIP
+    plugin_inventory.py / plugin_checks.py # 动态枚举、逐插件隔离 QA 与平台 ZIP 聚合
+    plugin_stage_windows.py # 开发期本机组装（runtime/依赖锁/依赖 ZIP），产物不入库、不是发布证据
+    probe.py      # run/device 子命令：无界面探针与 --gui 完整隔离桌面入口，产物不入库、不是发布证据
 scripts/
   build.py        # PyInstaller + InnoSetup 构建脚本 (i18n zh/en)
-  plugin_payload_build.py # 显式离线锁 + wheelhouse/runtime artifact 物化
-  plugin_extension_package.py # 按 descriptor 与完整平台 payload 组装 SDK2 ZIP
-  plugin_inventory.py / plugin_checks.py # 动态枚举、逐插件隔离 QA 与平台 ZIP 聚合
-  plugin_stage_windows.py # 开发期本机组装（runtime/依赖锁/依赖 ZIP），产物不入库、不是发布证据
-  plugin_device_probe.py # 无界面探针与 --gui 完整隔离桌面入口，产物不入库、不是发布证据
   launcher.py     # PyInstaller 入口
   hooks/          # 自定义 PyInstaller hooks（Linux GTK: WebKit2/Soup typelib 收集，内置无对应 hook）
     hook-gi.repository.WebKit2.py
@@ -187,10 +189,10 @@ tests/
 
 ## 插件实现与交付边界
 
-- `config/plugin-manifest.json` 为官方发行项目索引，不作为 SDK2 运行时品牌白名单，也不编进宿主。执行身份、动作、服务和 UI 来自活动安装版本的描述符，不扫描宿主环境 entry point。
+- `plugins/index.json` 为官方发行项目索引，不作为 SDK2 运行时品牌白名单，也不编进宿主。执行身份、动作、服务和 UI 来自活动安装版本的描述符，不扫描宿主环境 entry point。
 - 算法、字段/校验、工具/资源、iframe 和专属回归均在各插件。详细实现与依赖见各包 README： [QQNT](plugins/source.qqnt/README.md)、[手机版 QQ](plugins/source.qq-mobile/README.md)、[Telegram](plugins/source.telegram/README.md)、[抖音](plugins/source.douyin/README.md)、[微信](plugins/source.wechat/README.md)、[FTP](plugins/sync.ftp/README.md)、[S3](plugins/sync.s3/README.md)、[R2](plugins/sync.r2/README.md)、[WebDAV](plugins/sync.webdav/README.md)、[LAN](plugins/transport.lan/README.md)。不得在根指南维护第二份专属算法或来源参数矩阵。
 - 基础图库不依赖安装任何业务插件。独立 sidecar CPython 保持 stdlib/动态扩展布局，`-I -S -u -B` 启动；只加载 sidecar stdlib/SDK 与当前包已物化 payload。缺 runtime、匹配 payload，或目标环境要求但缺原生 launcher 时必须 fail-closed，不能借宿主冻结 EXE、venv/site-packages、PATH 工具或其他插件依赖补齐。
-- `scripts/plugin_payload_build.py` 用显式锁、离线 wheelhouse 和 runtime artifact 构建完整库存；SDK 的 `runtime_bundle.py` 在宿主构建前校验库存，`scripts/plugin_extension_package.py` 生成包含 descriptor/schema/UI 和完整平台 payload 的 SDK2 ZIP。单纯源码目录、工厂 import、旧 editable/SDK1 canonical ZIP 都不是依赖交付证明；运行期不 pip；仅安装阶段可按带哈希锁、仅 wheel、不执行 setup.py 的规则物化依赖（见 [架构重构方案](docs/architecture-redesign-2026-11.md) 的安装期依赖章节），自定义构建脚本须原生确认。安装期物化已实现（D1–D5）：`core/plugins/dependency_materializer.py` 负责锁/标签/归档校验与原子换入，`dependency_index.py` 负责镜像探测与逐源回退（官方 PyPI 最后回退），`dependency_install.py` 在暂存阶段物化并重算指纹，`dependency_build.py` 以受限脚本构建且须原生确认。运行期仍不 pip、不联网；缺 wheel 且无可用来源仍 fail-closed；报告仍为 `release_verified: false`，真实联网下载与真实编译验收未执行。
+- `plugins/tools/plugin_payload_build.py` 用显式锁、离线 wheelhouse 和 runtime artifact 构建完整库存；SDK 的 `runtime_bundle.py` 在宿主构建前校验库存，`plugins/tools/plugin_extension_package.py` 生成包含 descriptor/schema/UI 和完整平台 payload 的 SDK2 ZIP。单纯源码目录、工厂 import、旧 editable/SDK1 canonical ZIP 都不是依赖交付证明；运行期不 pip；仅安装阶段可按带哈希锁、仅 wheel、不执行 setup.py 的规则物化依赖（见 [架构重构方案](docs/architecture-redesign-2026-11.md) 的安装期依赖章节），自定义构建脚本须原生确认。安装期物化已实现（D1–D5）：`core/plugins/dependency_materializer.py` 负责锁/标签/归档校验与原子换入，`dependency_index.py` 负责镜像探测与逐源回退（官方 PyPI 最后回退），`dependency_install.py` 在暂存阶段物化并重算指纹，`dependency_build.py` 以受限脚本构建且须原生确认。运行期仍不 pip、不联网；缺 wheel 且无可用来源仍 fail-closed；报告仍为 `release_verified: false`，真实联网下载与真实编译验收未执行。
 - `--worker-runtime` 是宿主构建的可选显式输入；缺省不包含可执行扩展环境，但基础图库可用。Nuitka 携 runtime 的 onefile/macOS app 未实现，必须明确拒绝。原生 launcher 当前只有源码及假数据证据、未编译；不保证任意平台 native payload 已实际运行，库存/ZIP 报告不是发布批准。
 - 官方包不随应用启动种子或自动安装。SDK2 管理消费完整平台 ZIP；GitHub 入口只接受应用发行仓库的匹配 Release ZIP，第三方仍用本地 ZIP。缺制品明确 `payload_build_required`，不下载源码替代或运行时 pip；安装期仅按前述带哈希锁、仅 wheel 规则物化（D1–D5 已实现；缺 wheel 且无可用来源仍 fail-closed）；匹配 ABI 读取 sidecar 而非宿主 Python。安装来源独立记录，不代表发布/许可批准。卸载不删图库，启用意图与本进程有效状态分离。
 - `plugin.json` 的 `runtime.dependencies` 只声明安装期物化输入：`lock`（必需，锁格式 `{schema_version: 1, wheels: [{distribution, version, filename, sha256, tag}]}`）、可选 `wheels` 包内目录与可选 `build` 受限构建声明。宿主设置 `dependency_indexes`/`dependency_probe` 提供自定义镜像与安装时自动测速，只读列表与显式测速走 `/api/extensions/dependency-indexes` 及其 `/probe`，本地 ZIP 以 `install?allow_build=1` 显式请求构建。稳定错误码为 `lock_invalid`、`wheel_missing`、`hash_mismatch`、`tag_mismatch`、`wheel_unsafe`、`network_failed`、`build_required`、`cancelled`、`target_exists`。构建脚本以用户权限运行、无沙箱，只接受通过校验的 wheel；GitHub 安装路由暂未接 `allow_build`；安装为同步调用，取消尚无前端入口。
@@ -453,7 +455,7 @@ mise exec -- python scripts/build.py  # 文档示例：不携 sidecar 时只提�
 mise exec -- python scripts/build.py --worker-runtime "PATH_TO_LOCKED_RUNTIME"
 ```
 - `mise run package-smoke -- --contract-only` 只校验 Windows x64、AppImage、deb、rpm、macOS arm64/x86_64 的构建/安装/启动/升级/回滚/卸载定义，不执行产物生命周期。
-- 离线入口：`plugin_payload_build.py runtime --lock --artifact --sdk-root [--launcher-input] --out` 与 `payload --lock --wheelhouse --out [--payload-root]`；均需显式真实输入，不自动补系统库存。`plugin_extension_package.py --plugin-root --payload-root --target --out` 校验并组装平台 ZIP。参数值及有效锁由构建输入提供，不伪造可复制的发布摘要；这些是开发接口说明，不授权本任务运行构建。
+- 离线入口：`plugins/tools/build.py runtime --lock --artifact --sdk-root [--launcher-input] --out` 与 `payload --lock --wheelhouse --out [--payload-root]`；均需显式真实输入，不自动补系统库存。`package --plugin-root --payload-root --target --out` 校验并组装平台 ZIP。参数值及有效锁由构建输入提供，不伪造可复制的发布摘要；这些是开发接口说明，不授权本任务运行构建。
 - `runtime_bundle.validate_runtime_bundle` 只做静态库存/锁/目标核对。独立解释器、stdlib、SDK 和原生扩展保留原布局；原生 launcher 仅有源码未编译，所有本轮库存/ZIP 报告保持 `release_verified: false`。Nuitka 携 runtime 只考虑已实现的 standalone 输入，onefile/macOS app 明确 fail-closed。
 - **构建自动编译 Vue 前端**: `build.py` 的 `ensure_vue_frontend()` 在打包前检查 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`（被 gitignore，CI 全新检出缺失），缺失时自动 `npm ci`（有 lockfile，否则 `npm install`）→ 分别 `npx vite build` 与 `npx vite build --config vite.settings.config.ts`，失败则中止构建；构建机需 node/npm（GitHub Actions runner 预装），dist 已存在时直接跳过
 - **Linux 打包（GTK）**: `--linux` 时 `build.py` 自动传 `--additional-hooks-dir scripts/hooks`（收集 WebKit2/Soup typelib）并 `--collect-all gi`，把 PyGObject/GTK 打进产物，脱离系统 python3-gi 运行；构建机需装 `python3-gi gir1.2-webkit2-4.1 libgirepository1.0-dev libgirepository-2.0-dev gobject-introspection` 并 `pip install PyGObject`（对应 `build.yml`/`nightly.yml` build-linux job）；**PyGObject ≥3.52 硬依赖 girepository-2.0**（Ubuntu 24.04 对应 `libgirepository-2.0-dev`），只装 1.0-dev 会在 meson 元数据阶段报 `Dependency 'girepository-2.0' is required but not found`；deb `Depends: python3-gi, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0`
@@ -464,7 +466,8 @@ mise exec -- python scripts/build.py --worker-runtime "PATH_TO_LOCKED_RUNTIME"
 
 ## CI (GitHub Actions)
 - 宿主门禁不安装官方插件 editable；专属单元/fixture/QA extra 归包内，CI 动态枚举并为每包创建独立派生环境。ZIP 输入来自完整物化 payload，缺 staging 明确失败，不复用旧固定清单或工厂探针充当交付。`plugins-test` 默认只计划，显式 `--execute` 才安装并运行。
-- **check.yml**: Ubuntu，统一运行 lint、类型、单元/契约/浏览器测试、前端构建和发布契约 smoke，push 和 PR 到任意分支均触发
+- **check.yml**: Ubuntu，统一运行 lint、类型、单元/契约/浏览器测试、前端构建和发布契约 smoke，push 和 PR 到任意分支均触发；不含插件任务
+- **plugins.yml**: 插件侧独立工作流（inventory 矩阵 → 逐插件隔离 QA、`package-plugins` 与 `nightly-plugins` 打包），自行 checkout、装 Python/SDK 与插件依赖，走 `plugins/tools/build.py`
 - **build.yml**: Windows + Linux + macOS 三平台，仅在 `check` 通过 main 分支后自动触发，也支持 `workflow_dispatch` 手动触发
   - `build-windows`: InnoSetup 安装包 `dist/OhMyMeme-*-setup.exe`
   - `build-linux`: AppImage/deb/rpm（`--linux`）

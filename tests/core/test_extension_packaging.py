@@ -16,7 +16,7 @@ from ohmymeme.core.plugins.package_store import PackageStore
 # 加载独立打包工具，不运行 CLI 或任何插件。
 @pytest.fixture
 def packer():
-    path = Path(__file__).resolve().parents[2] / "scripts/plugin_extension_package.py"
+    path = Path(__file__).resolve().parents[2] / "plugins/tools/plugin_extension_package.py"
     spec = importlib.util.spec_from_file_location("extension_packer_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

@@ -308,8 +308,7 @@ def test_isolated_supervisor_reaps_failed_initialize(tmp_path, monkeypatch):
 def test_isolated_materialize_explicit_local_inventory(tmp_path):
     script = (
         Path(__file__).resolve().parents[2]
-        / "scripts"
-        / "plugin_runtime_materialize.py"
+        / "plugins/tools/plugin_runtime_materialize.py"
     )
     spec = importlib.util.spec_from_file_location("materializer_fixture", script)
     module = importlib.util.module_from_spec(spec)
@@ -332,8 +331,7 @@ def test_isolated_materialize_explicit_local_inventory(tmp_path):
 def test_isolated_materialize_base_runtime_without_site(tmp_path):
     script = (
         Path(__file__).resolve().parents[2]
-        / "scripts"
-        / "plugin_runtime_materialize.py"
+        / "plugins/tools/plugin_runtime_materialize.py"
     )
     spec = importlib.util.spec_from_file_location(
         "runtime_materializer_fixture", script

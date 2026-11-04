@@ -32,7 +32,7 @@ from ohmymeme.core.plugins.dependency_materializer import (  # noqa: E402
 )
 
 # 开发期本机组装工具：产物只落在 stage，不是发布证据。
-REPOSITORY = SCRIPT_DIR.parent
+REPOSITORY = SCRIPT_DIR.parents[1]
 DEFAULT_STAGE = Path(os.environ.get("TEMP", str(Path.home()))) / "opencode" / "w-stage"
 DEFAULT_INDEX = "https://pypi.tuna.tsinghua.edu.cn/simple"
 WINDOWS_TAG = "cp312-cp312-win_amd64"

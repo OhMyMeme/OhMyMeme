@@ -17,7 +17,7 @@ def modules():
     result = []
     for name in ("plugin_inventory", "plugin_checks"):
         spec = importlib.util.spec_from_file_location(
-            name, ROOT / "scripts" / (name + ".py")
+            name, ROOT / "plugins" / "tools" / (name + ".py")
         )
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
@@ -240,21 +240,32 @@ def test_pack_plan_consumes_declared_payloads_not_source_factory(
 
 
 def test_workflows_separate_jobs_and_require_real_payload_staging():
-    # 单元只检查实际接线文本；YAML 语法另用已有解析器静态检查。
-    check = (ROOT / ".github/workflows/check.yml").read_text("utf-8")
-    assert "matrix: ${{ fromJSON(" in check
-    assert "needs: plugin-inventory" in check
-    assert 'qa --plugin "$PLUGIN_ID" --execute' in check
-    for name in ("build.yml", "nightly.yml"):
+    # 单元只检查实际接线文本；插件门禁与宿主流程分属不同工作流。
+    plugins = (ROOT / ".github/workflows/plugins.yml").read_text("utf-8")
+    assert "matrix: ${{ fromJSON(" in plugins
+    assert "needs: plugin-inventory" in plugins
+    assert 'checks qa --plugin "$PLUGIN_ID" --execute' in plugins
+    assert "--staging-root" in plugins
+    assert "PLUGIN_PAYLOAD_STAGING" in plugins
+    assert "if-no-files-found: error" in plugins
+    for name in ("build.yml", "check.yml", "nightly.yml"):
         text = (ROOT / ".github/workflows" / name).read_text("utf-8")
         assert "jobs:" in text
-        assert "plugin_packaging.py" not in text
-        assert "--staging-root" in text
-        assert "PLUGIN_PAYLOAD_STAGING" in text
-        assert "if-no-files-found: error" in text
+        assert "plugins/" not in text
+        assert "plugin_checks" not in text
+        assert "PLUGIN_PAYLOAD_STAGING" not in text
     mise = tomllib.loads((ROOT / "mise.toml").read_text("utf-8"))
     assert mise["tasks"]["test-python"]["run"] == "python -m pytest tests/"
+    assert not any(name.startswith("plugins-") for name in mise["tasks"])
     assert "plugin_packaging.py" not in (ROOT / "mise.toml").read_text("utf-8")
+    plugin_mise = tomllib.loads((ROOT / "plugins/mise.toml").read_text("utf-8"))
+    assert set(plugin_mise["tasks"]) == {
+        "plugins-pack",
+        "plugins-inventory",
+        "plugins-test",
+    }
+    for row in plugin_mise["tasks"].values():
+        assert row["run"].startswith("python plugins/tools/build.py ")
     assert "requirements-test-plugins" not in (
         ROOT / "requirements-dev.txt"
     ).read_text("utf-8")

@@ -4,7 +4,8 @@ import sys
 import tomllib
 from pathlib import Path
 
-REPOSITORY = Path(__file__).resolve().parents[1]
+REPOSITORY = Path(__file__).resolve().parents[2]
+TOOLING_ROOT = Path(__file__).resolve().parent
 SDK_SOURCE = REPOSITORY / "packages/plugin-sdk/src"
 if str(SDK_SOURCE) not in sys.path:
     sys.path.insert(0, str(SDK_SOURCE))
@@ -59,6 +60,9 @@ def inventory(repository=REPOSITORY):
     identities = set()
     for plugin in sorted(plugins.iterdir()):
         if plugin.name.startswith(".") or not plugin.is_dir():
+            continue
+        # 工具目录与插件包同为 plugins 子目录，但不是插件声明。
+        if plugin.resolve() == TOOLING_ROOT:
             continue
         local_path(plugins, plugin)
         for name in ("plugin.json", "pyproject.toml"):

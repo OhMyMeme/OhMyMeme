@@ -5,9 +5,13 @@ import sys
 import tomllib
 from pathlib import Path
 
+import pytest
+
 from ohmymeme.core.config import Config
 
 ROOT = Path(__file__).resolve().parents[2]
+PLUGINS = ROOT / "plugins"
+TOKENS_FIXTURE = ROOT / "tests/fixtures/plugin_tokens.json"
 
 _ALLOWED_PLUGIN_IDENTITY = {
     (
@@ -42,42 +46,18 @@ _ALLOWED_PLUGIN_IDENTITY = {
         "src/ohmymeme/core/plugins/isolated_runtime.py",
         "lan",
     ): "LANG 仅以 LAN 开头，单词边界不会命中。",
-    ("config/plugin-manifest.json", "source.qqnt"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "source.qq-mobile"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "source.telegram"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "source.douyin"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "source.wechat"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "sync.ftp"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "sync.s3"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "sync.r2"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "sync.webdav"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "transport.lan"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "qqnt"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "qq-mobile"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "telegram"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "douyin"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "wechat"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "ftp"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "s3"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "r2"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "webdav"): "发行索引，非宿主白名单。",
-    ("config/plugin-manifest.json", "lan"): "发行索引，非宿主白名单。",
 }
 
 
+# 宿主测试不依赖 plugins 目录，边界 token 由 fixture 固定并可反查。
+def _tokens():
+    document = json.loads(TOKENS_FIXTURE.read_text(encoding="utf-8"))
+    return document
+
+
 def plugin_tokens():
-    # 从真实插件声明派生边界，不在测试维护另一份官方品牌/字段表。
-    tokens = set()
-    for path in (ROOT / "plugins").glob("*/plugin.json"):
-        descriptor = json.loads(path.read_text(encoding="utf-8"))
-        tokens.add(descriptor["id"])
-        tokens.add(descriptor["runtime"]["entry_point"]["value"].split(":")[0])
-        for migration in descriptor.get("migrations", []):
-            if migration["from"] == "legacy-flat-config-v1":
-                tokens.update(rule["source"] for rule in migration["rules"])
-            elif migration["from"] == "legacy-service-selection-v1":
-                tokens.add(migration["source"])
-    return tokens - set(Config.DEFAULTS)
+    # 具体插件身份不得出现在运行宿主、脚本或 CI 中。
+    return set(_tokens()["full_tokens"])
 
 
 def _requirement_name(requirement):
@@ -114,26 +94,66 @@ def _declared_dependency_names(path):
 
 
 def plugin_dependency_tokens():
-    # 从插件声明推导不应出现在宿主清单中的专属第三方依赖。
-    tokens = set()
-    for path in (ROOT / "plugins").glob("*/pyproject.toml"):
-        tokens.update(_declared_dependency_names(path))
-    host = _host_requirement_names()
-    host.update(name.replace("-", "_") for name in host)
-    tokens -= host
-    tokens -= {"ohmymeme-plugin-sdk", "ohmymeme_plugin_sdk"}
-    return tokens
+    # 插件专属第三方依赖不得出现在宿主清单中，集合由 fixture 固定。
+    return set(_tokens()["dependency_tokens"])
 
 
 def plugin_short_tokens():
-    # 从插件 id 末段派生短名，qq-mobile 同时覆盖下划线写法。
-    tokens = set()
-    for path in (ROOT / "plugins").glob("*/plugin.json"):
+    # 插件 id 末段的短名（含下划线写法）由 fixture 固定。
+    return set(_tokens()["short_tokens"])
+
+
+def _source_tokens():
+    # 从真实插件声明派生同一组 token；插件源不在检出内时返回 None。
+    descriptors = sorted(PLUGINS.glob("*/plugin.json"))
+    projects = sorted(PLUGINS.glob("*/pyproject.toml"))
+    if not descriptors and not projects:
+        return None
+    identities = set()
+    full = set()
+    short = set()
+    for path in descriptors:
         descriptor = json.loads(path.read_text(encoding="utf-8"))
-        short = descriptor["id"].split(".")[-1]
-        tokens.add(short.lower())
-        tokens.add(short.lower().replace("-", "_"))
-    return tokens
+        identity = descriptor["id"]
+        identities.add(identity)
+        full.add(identity)
+        full.add(descriptor["runtime"]["entry_point"]["value"].split(":")[0])
+        for migration in descriptor.get("migrations", []):
+            if migration["from"] == "legacy-flat-config-v1":
+                full.update(rule["source"] for rule in migration["rules"])
+            elif migration["from"] == "legacy-service-selection-v1":
+                full.add(migration["source"])
+        name = identity.split(".")[-1]
+        short.add(name.lower())
+        short.add(name.lower().replace("-", "_"))
+    dependencies = set()
+    for path in projects:
+        dependencies.update(_declared_dependency_names(path))
+    host = _host_requirement_names()
+    host.update(name.replace("-", "_") for name in host)
+    dependencies -= host
+    dependencies -= {"ohmymeme-plugin-sdk", "ohmymeme_plugin_sdk"}
+    return {
+        "ids": identities,
+        "full_tokens": full - set(Config.DEFAULTS),
+        "short_tokens": short,
+        "dependency_tokens": dependencies,
+    }
+
+
+def test_declared_token_fixture_matches_index():
+    # fixture 由插件索引派生；索引或插件源缺失时跳过反查。
+    fixture = _tokens()
+    index_path = PLUGINS / "index.json"
+    if not index_path.is_file():
+        pytest.skip("plugin index not present in this checkout")
+    index = json.loads(index_path.read_text(encoding="utf-8"))
+    assert set(fixture["ids"]) == {row["id"] for row in index.get("plugins", [])}
+    declared = _source_tokens()
+    if declared is None:
+        pytest.skip("plugin sources not present in this checkout")
+    for key in ("ids", "full_tokens", "short_tokens", "dependency_tokens"):
+        assert set(fixture[key]) == declared[key], key
 
 
 def _host_dependency_manifest_paths():
@@ -194,9 +214,6 @@ def _wider_scan_paths():
             if relative.startswith("src/webui/dist/") or "node_modules" in path.parts:
                 continue
             paths.append(path)
-    manifest = ROOT / "config/plugin-manifest.json"
-    if manifest.is_file():
-        paths.append(manifest)
     return paths
 
 

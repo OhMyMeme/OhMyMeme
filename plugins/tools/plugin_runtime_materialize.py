@@ -159,7 +159,7 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Local prototype only (release_verified=false)",
         epilog=("Locked offline builds: mise exec -- python "
-                "scripts/plugin_payload_build.py --help"),
+                "plugins/tools/build.py runtime --help"),
     )
     commands = parser.add_subparsers(dest="command", required=True)
     runtime = commands.add_parser("runtime")

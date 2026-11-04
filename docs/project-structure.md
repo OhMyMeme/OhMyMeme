@@ -45,7 +45,9 @@ OhMyMeme/
 │   ├── sync.r2/                               R2 独立 object-store，不跨包借 S3 实现
 │   ├── sync.webdav/                           WebDAV object-store、设置/UI/tests
 │   └── transport.lan/                         完整 socket/协议/审批/命令/UI/tests
-├── config/plugin-manifest.json                官方发行项目索引；非 runtime 白名单、不随宿主打包
+├── plugins/index.json                         官方发行项目索引；非 runtime 白名单、不随宿主打包
+├── plugins/tools/                             插件侧唯一工具入口与构建/探针模块（build.py 分派）
+├── plugins/mise.toml                          插件侧 mise 任务（plugins-pack/inventory/test）
 ├── src/
 │   ├── ohmymeme/                              唯一宿主 Python 业务包
 │   │   ├── __main__.py / app/bootstrap.py      宿主启动/参数/前端产物检查
@@ -113,10 +115,6 @@ OhMyMeme/
 │   │   └── dist/                              [generated] 两个 Vite IIFE JS
 │   └── resources/                             启动视频、宿主品牌图标
 ├── scripts/
-│   ├── plugin_payload_build.py                离线 runtime/payload 锁与原生输入物化
-│   ├── plugin_extension_package.py            描述符 + 完整平台 payload → SDK2 ZIP
-│   ├── plugin_stage_windows.py                Windows 本机组装：runtime、依赖锁与依赖 ZIP
-│   ├── plugin_device_probe.py                 开发期本机探针：隔离目录安装 ZIP 并启动 worker（产物不入库、不是发布证据）
 │   ├── build.py / launcher.py                 宿主 PyInstaller/安装器输入与启动
 │   ├── nuitka/build.py                        standalone 输入；携 runtime 的 onefile/macOS 拒绝
 │   ├── hooks/ / installer/                    GTK hook 与各平台安装器定义
@@ -130,7 +128,7 @@ OhMyMeme/
 │   ├── architecture/                          导入方向/包边界/插件中立/质量门禁契约（含越界基线）
 │   └── frontend/                              虚拟网格、手势、主题与扩展容器桩
 │       └── extension_dependencies.test.ts     依赖状态、镜像与失败文案
-├── .github/workflows/                          宿主/SDK/逐插件隔离 CI 与显式平台负载输入
+├── .github/workflows/                          宿主 check/build/nightly 与插件侧 plugins.yml 分离 CI
 ├── docs/                                      架构/协议与明确标为历史的旧计划
 │   └── architecture-redesign-2026-11.md      破坏性重构方案：目标分层/阶段/门禁/迁移
 ├── LICENSE                                   项目自身 GPL-3.0 许可
@@ -195,7 +193,7 @@ payload 及 descriptor/schema/UI。`--worker-runtime` 为宿主构建可选输�
 图库可用；Nuitka 携 runtime 的 onefile/macOS app 明确拒绝。原生 launcher 未编译，
 当前报告 `release_verified: false`，声明平台槽位不证明任何平台真实 native 可用。
 
-官方 `config/plugin-manifest.json` 为发行索引，不构成 SDK2 runtime 白名单。旧 canonical
+官方 `plugins/index.json` 为发行索引，不构成 SDK2 runtime 白名单。旧 canonical
 ZIP/工厂探针与 editable 不证明新交付。第三方许可矩阵与 NOTICE 打包已移除，只保留根
 `LICENSE`；缺失 payload/runtime 仍 fail-closed。
 

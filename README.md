@@ -54,7 +54,7 @@
 
 当前 SDK 入口组为 `ohmymeme.plugins.v2`，`plugin.json` 是每个安装包的权威描述符。
 零参数 `create_plugin()` 返回独立实例，通过 `register(registrar)` 注册精确声明的
-request/task 动作和 object-store 服务工厂。官方发行索引 `config/plugin-manifest.json`
+request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/index.json`
 只用于官方发行项目索引，不作为运行时固定数量/品牌白名单，也不编进宿主。
 
 | 插件 | 自有实现、配置、UI、工具与回归说明 |
@@ -107,7 +107,7 @@ mise run run
 
 可用任务通过 `mise tasks ls` 查看；既有 `check` 目标包含 lint、类型、测试、前端构建、浏览器与契约 smoke。R7 正在将 SDK/插件自身单元及构建输入独立接线，不能靠根环境的 editable 官方插件证明兼容。按任务授权选择最小检查，不因文档列出命令就自动启动全量、浏览器或产物生命周期；本次文档仅静态复核。
 
-Windows 隔离 GUI 验收入口为 `mise exec -- python scripts/plugin_device_probe.py --gui --stage <已组装目录> --work <新的临时目录>`。它使用完整宿主、独立数据目录和显式 sidecar，不预装插件；从界面安装 ZIP 才算界面安装验收。默认生成回环 CDP 端口，实际窗口、WebView2 数据目录与版本记录在 `gui-session.json`。目录已存在时拒绝覆盖；重开本工具创建的目录须加 `--resume`，无调试复核加 `--no-cdp`。GUI 模式保留现场，不自动清理；这不是 OS 沙箱或发布批准。
+Windows 隔离 GUI 验收入口为 `mise exec -- python plugins/tools/build.py probe device --gui --stage <已组装目录> --work <新的临时目录>`。它使用完整宿主、独立数据目录和显式 sidecar，不预装插件；从界面安装 ZIP 才算界面安装验收。默认生成回环 CDP 端口，实际窗口、WebView2 数据目录与版本记录在 `gui-session.json`。目录已存在时拒绝覆盖；重开本工具创建的目录须加 `--resume`，无调试复核加 `--no-cdp`。GUI 模式保留现场，不自动清理；这不是 OS 沙箱或发布批准。
 
 2026-10-19 定向修复已通过真实 GUI 复验：大包 ZIP 连续上传、插件 iframe 的纯 JSON 初始化、原生文件框选择并导入合成图片。无效 ZIP 返回 HTTP 400 / `invalid_package` 和中文错误，不回传 HTML。FTP 保存设置另受 iframe 原生表单提交限制，仍未解决；完整 W4 未通过，详见 [验收记录](docs/plugin-neutral-host-implementation.md)。
 
@@ -198,9 +198,8 @@ src/
   webui/                    主窗口与设置窗口的源码静态资源
   resources/                启动视频、图标等运行时资源
 packages/plugin-sdk/        独立 stdlib SDK2、worker、object-store、runtime 库存校验
-plugins/                    每包 descriptor/schema/UI/算法/工具/依赖/tests
-config/                     官方发行索引（非 runtime 白名单）
-scripts/                    开发、启动器与构建脚本
+plugins/                    每包 descriptor/schema/UI/算法/工具/依赖/tests，含 index.json 发行索引与 tools/ 插件侧构建入口
+scripts/                    宿主开发、启动器与构建脚本
 tests/                      单元、集成、协议与发布契约测试
 ```
 
@@ -368,7 +367,7 @@ mise exec -- python scripts/build.py --linux --installer-only --package appimage
 
 ### sidecar 与插件离线输入
 
-`scripts/plugin_payload_build.py` 只消费显式离线输入：
+`plugins/tools/build.py payload` 只消费显式离线输入：
 
 | 子命令 | 必需输入 | 产物与限制 |
 | --- | --- | --- |
@@ -379,7 +378,7 @@ SDK 的 `runtime_bundle.validate_runtime_bundle` 静态验证锁、目标和完�
 宿主构建可额外传 `--worker-runtime "PATH_TO_LOCKED_RUNTIME"`；没有该输入时基础图库
 仍可用，但插件不可运行。原生 launcher 源码未编译，不能据 mock 或库存声明 frozen launcher 已可用。
 
-`scripts/plugin_extension_package.py --plugin-root --payload-root --target --out`
+`plugins/tools/build.py package --plugin-root --payload-root --target --out`
 按描述符、schema/UI 资源及完整 payload 组装 SDK2 平台 ZIP；不得用旧 SDK1 canonical
 打包器或源码 factory import 替代。运行期不安装 Python 依赖；所有当前报告
 `release_verified: false`，库存检查和 ZIP 生成不是许可证/发布批准。
