@@ -1,4 +1,4 @@
-﻿name: Plugins
+name: Plugins
 
 # 插件侧门禁与打包：宿主 check/build/nightly 只保留宿主流程。
 on:
