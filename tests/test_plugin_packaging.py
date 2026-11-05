@@ -40,21 +40,22 @@ def test_root_metadata_carries_only_owned_pep639_license_file(tmp_path):
 def test_build_timeout_is_captured_and_rejected(monkeypatch, module_name):
     # 构建超时保留原有退出码和有界执行约定。
     module = __import__(module_name, fromlist=["_"])
+    buildlib = __import__("scripts.buildlib", fromlist=["_"])
     captured = []
 
     def timeout_stub(command, **kwargs):
         captured.append({"command": command, "timeout": kwargs.get("timeout")})
         raise subprocess.TimeoutExpired(command, kwargs["timeout"])
 
-    monkeypatch.setattr(module.subprocess, "run", timeout_stub)
-    monkeypatch.setattr(module, "BUILD_TIMEOUT", 0.2)
+    monkeypatch.setattr(buildlib.subprocess, "run", timeout_stub)
+    monkeypatch.setattr(buildlib, "BUILD_TIMEOUT", 0.2)
     with pytest.raises(SystemExit) as error:
         module._run_bounded(["hung-build"])
     assert error.value.code == 124
     assert captured == [{"command": ["hung-build"], "timeout": 0.2}]
 
     monkeypatch.undo()
-    monkeypatch.setattr(module, "BUILD_TIMEOUT", 0.2)
+    monkeypatch.setattr(buildlib, "BUILD_TIMEOUT", 0.2)
     with pytest.raises(SystemExit) as error:
         module._run_bounded([sys.executable, "-c", "import time; time.sleep(30)"])
     assert error.value.code == 124
@@ -74,6 +75,7 @@ def test_compiler_timeout_reclaims_owned_outputs_and_preserves_existing(
 ):
     # 超时只回收本次构建输出，保留既有用户文件。
     module = __import__(module_name, fromlist=["_"])
+    buildlib = __import__("scripts.buildlib", fromlist=["_"])
     build_root, dist_root = tmp_path / "build", tmp_path / "dist"
     build_root.mkdir()
     dist_root.mkdir()
@@ -83,8 +85,9 @@ def test_compiler_timeout_reclaims_owned_outputs_and_preserves_existing(
     child = tmp_path / "hung-compiler.py"
     _write_hung_child(child, "import sys\nfor value in sys.argv[1:]:\n    output = Path(value)\n    output.mkdir(parents=True, exist_ok=True)\n    (output / 'partial.marker').write_text('partial', encoding='utf-8')\n")
     for name, value in {"PROJECT_ROOT": tmp_path, "BUILD_DIR": dist_root, "PACKAGE_DIR": tmp_path,
-                        "SRC_DIR": tmp_path / "src", "PYTHON": sys.executable, "BUILD_TIMEOUT": 0.2}.items():
+                        "SRC_DIR": tmp_path / "src", "PYTHON": sys.executable}.items():
         monkeypatch.setattr(module, name, value)
+    monkeypatch.setattr(buildlib, "BUILD_TIMEOUT", 0.2)
     monkeypatch.setattr(module, check_name, lambda: None)
     monkeypatch.setattr(module, "clean", lambda: None)
     monkeypatch.setattr(module, "get_version", lambda: "0.1.0")

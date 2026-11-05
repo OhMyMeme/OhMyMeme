@@ -116,7 +116,7 @@ OhMyMeme/
 │   │   └── dist/                              [generated] 两个 Vite IIFE JS
 │   └── resources/                             启动视频、宿主品牌图标
 ├── scripts/
-│   ├── build.py / launcher.py                 宿主 PyInstaller/安装器输入与启动
+│   ├── build.py / buildlib.py / launcher.py   宿主 PyInstaller/安装器输入、共用 helper 与启动
 │   ├── nuitka/build.py                        standalone 输入；携 runtime 的 onefile/macOS 拒绝
 │   ├── hooks/ / installer/                    GTK hook 与各平台安装器定义
 ├── tests/                                     [test] 宿主通用应用/恢复/前端/契约与 SDK 桩

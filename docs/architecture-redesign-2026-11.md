@@ -1430,7 +1430,8 @@ scripts/                       # 只服务宿主
 | W4a 同步迁层 | 完成 | `2ecfb674` | `services/sync` → `application/sync`；引用与门禁基线同步；算法未改，`_sync_state` 待 W4b |
 | W8 依赖治理 | 部分完成 | `4f7c4ce9` | 新增 `.github/dependabot.yml`（uv/npm/actions 周更分组）；`upload-artifact` SHA 仍未固定 |
 | W7a 焦点陷阱 | 完成 | `572b5062` | ConfirmDialog/InputDialog/TagEditor/CollectionBuilder 接入 `trapTabFocus`；新增 jsdom 用例 |
-| W3c–W7 / W8 剩余 | 未开始 | — | 同步分层（W4b）、构建链合并（W5）、插件运行期能力（W6b–e）、Bridge/前端（W7b）；`upload-artifact` SHA、CODEOWNERS、文档全量重写 |
+| W5a 构建 helper | 完成 | 本轮 | `scripts/buildlib.py` 收敛两套构建脚本的逐字重复 helper；入口仍走 `scripts/build.py` / `scripts/nuitka/build.py` |
+| W3c–W7 / W8 剩余 | 未开始 | — | 同步分层（W4b）、插件运行期能力（W6b–e）、Bridge/前端（W7b）；`upload-artifact` SHA、CODEOWNERS、文档全量重写 |
 
 当前验证口径：`repo_lint` 通过；`ruff check src/` 通过；架构测试 25 条全绿；
 按目录运行的测试只保留 `docs/baseline.json` 记录的既有失败（`plugin_payload_build` 缺 pip、pull 元数据 2 条、
