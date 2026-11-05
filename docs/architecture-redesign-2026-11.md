@@ -1427,7 +1427,9 @@ scripts/                       # 只服务宿主
 | W3b 路径与排序 | 完成 | `879ca5af` | `core/domain/{paths,collation}.py`；`assets` 重导出保持调用方不变；新增 `is_portable_filename`/`is_safe_relative_dir`（尚无生产消费者）；`locate_in` 仍暂留 domain，待 W3c 移入 file adapter |
 | W3c manifest v5 | 完成 | `2e15e7ee` | 运行期读 v5/v4、写 v5；v2/v3 拒绝；import/pull journal v1 分支删除；迁移工具把旧 manifest 转 v5 并拒绝未完成 v1 journal；`app/{library_queries,settings}.py` 迁入 `application/` |
 | W6a 描述符能力 | 部分完成 | `bdfd5abc` | schema 增加 `actions[].timeout_seconds/interaction`、`permissions`、`triggers`、`services[].mode`；宿主按声明使用请求超时；**未做**权限强制、事件总线、扩展点注册表、SDK 3.0 全量 |
-| W3c–W7 / W8 剩余 | 未开始 | — | 同步分层（W4）、构建链合并（W5）、插件运行期能力（W6b–e）、Bridge/前端（W7）；`upload-artifact` SHA、CODEOWNERS/Dependabot、文档全量重写 |
+| W4a 同步迁层 | 完成 | `2ecfb674` | `services/sync` → `application/sync`；引用与门禁基线同步；算法未改，`_sync_state` 待 W4b |
+| W8 依赖治理 | 部分完成 | 本轮 | 新增 `.github/dependabot.yml`（uv/npm/actions 周更分组）；`upload-artifact` SHA 仍未固定 |
+| W3c–W7 / W8 剩余 | 未开始 | — | 同步分层（W4b）、构建链合并（W5）、插件运行期能力（W6b–e）、Bridge/前端（W7）；`upload-artifact` SHA、CODEOWNERS、文档全量重写 |
 
 当前验证口径：`repo_lint` 通过；`ruff check src/` 通过；架构测试 25 条全绿；
 按目录运行的测试只保留 `docs/baseline.json` 记录的既有失败（`plugin_payload_build` 缺 pip、pull 元数据 2 条、

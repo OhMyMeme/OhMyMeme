@@ -88,12 +88,13 @@ OhMyMeme/
 │   │   │       ├── isolated_runtime.py        显式 sidecar/payload 库存与 Supervisor
 │   │   │       └── runtime/                    纯 channel/protocol/process_tree，不含业务 worker
 │   │   ├── integrations/platform/             通用托盘/热键/剪贴板/拖拽/系统/监控
+│   │   ├── application/
+│   │   │   ├── library_queries.py             图库读用例与 Bridge 投影
+│   │   │   ├── settings.py                    设置用例与自启回滚
+│   │   │   └── sync/                          ObjectStoreBackend、diff/hash/传输/进度/pull 提交
 │   │   ├── services/
-│   │   │   ├── sync/backends.py               ObjectStoreBackend、staging、结果过滤
-│   │   │   ├── sync/service.py                diff/hash/传输/进度/清理/pull 提交
-│   │   │   ├── sync/planning.py               远端 manifest 应用计划
 │   │   │   ├── updates.py / lifecycle.py       更新与通用生命周期装配
-│   │   │   ├── ports.py                       通用停止/保存/原生能力端口
+│   │   │   └── ports.py                       通用停止/保存/原生能力端口
 │   │   └── presentation/
 │   │       ├── desktop/window_manager.py       窗口与路由装配，不恢复来源逻辑
 │   │       ├── desktop/bottle_app.py           本地 HTTP 请求/响应安全钩子
