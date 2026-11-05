@@ -98,8 +98,8 @@ export function restoreFocus() {
   if (el && el.isConnected) el.focus()
 }
 
-export function trapTabFocus(box: HTMLElement, e: KeyboardEvent) {
-  if (e.key !== 'Tab') return
+export function trapTabFocus(box: HTMLElement | null, e: KeyboardEvent) {
+  if (e.key !== 'Tab' || !box) return
   const items = box.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
   if (!items.length) return
   const first = items[0]

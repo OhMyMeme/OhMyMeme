@@ -1,12 +1,14 @@
 <script setup lang="ts">
 import { ref, nextTick } from 'vue'
 import { NModal, NInput, NButton } from 'naive-ui'
+import { trapTabFocus } from '../../shared/bridge'
 
 const visible = ref(false)
 const title = ref('')
 const value = ref('')
 const placeholder = ref('')
 const inputRef = ref<InstanceType<typeof NInput> | null>(null)
+const boxEl = ref<HTMLElement | null>(null)
 
 let resolveFn: ((v: string | null) => void) | null = null
 
@@ -61,10 +63,12 @@ defineExpose({ open })
     @after-enter="onAfterEnter"
   >
     <div
+      ref="boxEl"
       class="input-dialog-box"
       role="dialog"
       aria-modal="true"
       aria-labelledby="input-dialog-title"
+      @keydown="trapTabFocus(boxEl, $event)"
       @keydown.enter.prevent="confirm"
       @keydown.esc.stop="close(null)"
     >

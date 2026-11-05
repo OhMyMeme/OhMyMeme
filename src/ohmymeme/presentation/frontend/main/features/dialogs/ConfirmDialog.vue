@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, nextTick } from 'vue'
 import { NModal, NButton } from 'naive-ui'
+import { trapTabFocus } from '../../shared/bridge'
 
 const visible = ref(false)
 const title = ref('')
@@ -59,6 +60,7 @@ defineExpose({ open })
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
       aria-describedby="confirm-dialog-message"
+      @keydown="trapTabFocus(boxEl, $event)"
       @keydown.esc.stop="close(false)"
     >
       <div id="confirm-dialog-title" class="confirm-dialog-title">{{ title }}</div>

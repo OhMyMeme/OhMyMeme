@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, computed, nextTick } from 'vue'
 import { NModal, NInput, NButton, NTag } from 'naive-ui'
-import { api } from '../../shared/bridge'
+import { api, trapTabFocus } from '../../shared/bridge'
 
 const emit = defineEmits<{
   confirm: [tags: string[] | null, memeId: number]
@@ -14,6 +14,7 @@ const selected = ref<string[]>([])
 const query = ref('')
 const loading = ref(false)
 const inputRef = ref<InstanceType<typeof NInput> | null>(null)
+const boxEl = ref<HTMLElement | null>(null)
 
 let resolveFn: ((tags: string[] | null) => void) | null = null
 
@@ -95,10 +96,12 @@ defineExpose({ open })
     @after-enter="onAfterEnter"
   >
     <div
+      ref="boxEl"
       class="tag-editor-box"
       role="dialog"
       aria-modal="true"
       aria-labelledby="tag-editor-title"
+      @keydown="trapTabFocus(boxEl, $event)"
       @keydown.esc.stop="close(null)"
     >
       <div id="tag-editor-title" class="tag-editor-title">编辑标签</div>

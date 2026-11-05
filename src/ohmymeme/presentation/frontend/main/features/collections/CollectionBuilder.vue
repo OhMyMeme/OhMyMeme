@@ -4,9 +4,11 @@ import { NAutoComplete, NButton, NInput, NModal, NSpin } from 'naive-ui'
 import type { AutoCompleteOption, AutoCompleteProps } from 'naive-ui'
 import { Check } from '@lucide/vue'
 import { useCollectionBuilder } from './useCollectionBuilder'
+import { trapTabFocus } from '../../shared/bridge'
 import type { CollectionOption } from './useCollectionBuilder'
 
 const cb = useCollectionBuilder()
+const cbBox = ref<HTMLElement | null>(null)
 
 // 创建项值前缀，避免与已有分组同名时选项 key 冲突
 const CREATE_VALUE_PREFIX = '\u0000create:'
@@ -65,6 +67,7 @@ function onNameSelect(value: unknown) {
 
 // 关闭分组编辑器且不把 Esc 传给窗口快捷键。
 function onBoxKeydown(e: KeyboardEvent) {
+  trapTabFocus(cbBox.value, e)
   if (e.key === 'Escape') { e.stopPropagation(); cb.close() }
 }
 
@@ -82,7 +85,7 @@ function onShowChange(show: boolean) {
     transform-origin="center"
     @update:show="onShowChange"
   >
-    <div id="cb-box" role="dialog" aria-modal="true" aria-labelledby="cb-title" @keydown="onBoxKeydown">
+    <div ref="cbBox" id="cb-box" role="dialog" aria-modal="true" aria-labelledby="cb-title" @keydown="onBoxKeydown">
       <div class="cb-header">
         <h2 id="cb-title">添加分组</h2>
         <NAutoComplete
