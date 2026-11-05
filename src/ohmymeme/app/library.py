@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Callable, Sequence
 
 from ohmymeme.app.folder_moves import FolderMover, is_valid_group_name
-from ohmymeme.app.library_queries import (
+from ohmymeme.application.library_queries import (
     LibraryPreferencesPort,
     LibraryQueries,
     NewCollectionResult,

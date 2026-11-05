@@ -81,6 +81,53 @@ def test_dry_run_reports_the_plan_without_touching_the_database(tmp_path, capsys
     assert not list(data_dir.glob("migration-backup-*"))
 
 
+def test_apply_converts_a_legacy_manifest_to_v5(tmp_path):
+    # Given: a v3 local manifest beside the legacy database
+    data_dir = _legacy_data_dir(tmp_path)
+    (data_dir / "meme-index.json").write_text(
+        json.dumps(
+            {
+                "version": 3,
+                "memes": [
+                    {
+                        "filename": "legacy.png",
+                        "name": "legacy",
+                        "sha256": "a" * 64,
+                        "file_size": 1,
+                        "mtime": "1",
+                        "sort_order": 0,
+                    }
+                ],
+                "collections": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    # When: the migration runs
+    assert main(["--data-dir", str(data_dir), "--apply"]) == 0
+
+    # Then: the manifest is written as v5 with an explicit root directory
+    manifest = json.loads((data_dir / "meme-index.json").read_text(encoding="utf-8"))
+    assert manifest["version"] == 5
+    assert manifest["memes"][0]["dir"] == ""
+    assert manifest["memes"][0]["sort_order"] == 0
+
+
+def test_apply_refuses_legacy_journal_v1(tmp_path, capsys):
+    # Given: an unfinished v1 import journal
+    data_dir = _legacy_data_dir(tmp_path)
+    (data_dir / ".import-recovery.json").write_text(
+        json.dumps({"version": 1, "phase": "rollback"}), encoding="utf-8"
+    )
+
+    # When/Then: the tool refuses instead of silently dropping recovery state
+    assert main(["--data-dir", str(data_dir), "--apply"]) == 2
+    assert "journal v1" in capsys.readouterr().err
+    assert _user_version(data_dir / "memes.db") == 0
+    assert not list(data_dir.glob("migration-backup-*"))
+
+
 def test_restore_backup_overwrites_changed_rows_and_keeps_extra_files(tmp_path):
     # Given: an applied migration and a row changed afterwards
     data_dir = _legacy_data_dir(tmp_path)

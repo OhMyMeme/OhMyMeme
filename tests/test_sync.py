@@ -118,7 +118,7 @@ class _FakeBackend:
                 return False
             if self.manifest_content is None:
                 content = json.dumps(
-                    {"version": 3, "memes": list(self.remote_memes.values())}
+                    {"version": 4, "memes": list(self.remote_memes.values())}
                 )
             else:
                 content = self.manifest_content
@@ -307,7 +307,7 @@ class TestSyncPush(unittest.TestCase):
             for meme in memes
         ]
         manifest = {
-            "version": 3,
+            "version": 4,
             "memes": [
                 {
                     "filename": m["filename"],
@@ -495,7 +495,7 @@ class TestSyncPush(unittest.TestCase):
         """push 上传的远端 manifest 顺序与本地清单顺序一致"""
         # 本地清单顺序 b,a（拖拽排序结果）
         manifest = {
-            "version": 3,
+            "version": 4,
             "memes": [
                 {
                     "filename": "b.png",
@@ -1052,8 +1052,8 @@ class TestSyncPush(unittest.TestCase):
 
     # ─── manifest v4 目录字段与 pull 落盘 ───
 
-    def test_push_manifest_declares_directory_and_version_4(self):
-        """push 写出的远端 manifest 为 v4 并带出每条目的目录"""
+    def test_push_manifest_declares_directory_and_version_5(self):
+        """push 写出的远端 manifest 为 v5 并带出每条目的目录"""
         self.fake_db.rows = [
             {
                 "id": 1,
@@ -1068,7 +1068,7 @@ class TestSyncPush(unittest.TestCase):
         sync.push()
 
         payload = self.fake_backend.manifest_payload
-        self.assertEqual(payload["version"], 4)
+        self.assertEqual(payload["version"], 5)
         self.assertEqual(
             [(m["filename"], m["dir"]) for m in payload["memes"]],
             [("test.png", "group/sub")],
@@ -1161,7 +1161,7 @@ class TestSyncPush(unittest.TestCase):
         }
         self.fake_backend.manifest_content = json.dumps(
             {
-                "version": 3,
+                "version": 4,
                 "memes": [
                     {
                         "filename": "remote.png",

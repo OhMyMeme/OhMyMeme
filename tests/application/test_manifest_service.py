@@ -6,7 +6,7 @@ from ohmymeme.services.sync.service import _publish_heartbeat
 
 def _manifest() -> bytes:
     return b'''{
-      "version": 3,
+      "version": 4,
       "memes": [
         {"filename": "first.png", "name": "first", "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "file_size": 1, "mtime": "1", "sort_order": 0},
         {"filename": "second.png", "name": "second", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "file_size": 1, "mtime": "2", "sort_order": 1}
@@ -21,12 +21,12 @@ def _manifest() -> bytes:
     }'''
 
 
-def test_parse_normalizes_v2_and_preserves_three_level_collection_order():
+def test_parse_preserves_three_level_collection_order():
     service = ManifestService()
 
     projection = service.parse_json(_manifest())
     legacy = service.parse_json(
-        b'{"version":2,"memes":[],"collections":[{"name":"Legacy","filenames":[]}]}'
+        b'{"version":4,"memes":[],"collections":[{"name":"Legacy","filenames":[]}]}'
     )
 
     assert projection.to_data()["collections"][0]["children"][0]["children"][0][
@@ -37,7 +37,7 @@ def test_parse_normalizes_v2_and_preserves_three_level_collection_order():
         "second.png",
     ]
     assert legacy.to_data() == {
-        "version": 4,
+        "version": 5,
         "memes": [],
         "collections": [{"name": "Legacy", "filenames": []}],
     }
@@ -46,14 +46,14 @@ def test_parse_normalizes_v2_and_preserves_three_level_collection_order():
 @pytest.mark.parametrize(
     ("raw", "code"),
     [
-        (b'{"version":3,"version":3,"memes":[],"collections":[]}', "duplicate_key"),
-        (b'{"version":3,"memes":[null],"collections":[]}', "entry_not_object"),
-        (b'{"version":3,"memes":[{"filename":"../bad.png","sort_order":0}],"collections":[]}', "unsafe_filename"),
-        (b'{"version":3,"memes":[{"filename":"a.png","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sort_order":0},{"filename":"a.png","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","sort_order":1}],"collections":[]}', "duplicate_filename"),
-        (b'{"version":3,"memes":[],"collections":[{"name":"Foo","filenames":[]},{"name":"foo","filenames":[]}]}', "collection_case_conflict"),
-        (b'{"version":5,"memes":[],"collections":[]}', "unsupported_version"),
-        (b'{"version":3,"memes":[],"collections":[{"name":"bad\\u0000","filenames":[]}]}', "control_character"),
-        (b'{"version":3,"memes":[],"collections":[{"name":"\\ud800","filenames":[]}]}', "unpaired_surrogate"),
+        (b'{"version":5,"version":5,"memes":[],"collections":[]}', "duplicate_key"),
+        (b'{"version":4,"memes":[null],"collections":[]}', "entry_not_object"),
+        (b'{"version":4,"memes":[{"filename":"../bad.png","sort_order":0}],"collections":[]}', "unsafe_filename"),
+        (b'{"version":4,"memes":[{"filename":"a.png","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sort_order":0},{"filename":"a.png","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","sort_order":1}],"collections":[]}', "duplicate_filename"),
+        (b'{"version":4,"memes":[],"collections":[{"name":"Foo","filenames":[]},{"name":"foo","filenames":[]}]}', "collection_case_conflict"),
+        (b'{"version":6,"memes":[],"collections":[]}', "unsupported_version"),
+        (b'{"version":4,"memes":[],"collections":[{"name":"bad\\u0000","filenames":[]}]}', "control_character"),
+        (b'{"version":4,"memes":[],"collections":[{"name":"\\ud800","filenames":[]}]}', "unpaired_surrogate"),
     ],
 )
 def test_parse_rejects_unsafe_or_ambiguous_input_without_projection(raw, code):
@@ -79,11 +79,11 @@ def test_parse_ignores_unknown_fields_but_keeps_whitelisted_public_shape():
     service = ManifestService()
 
     projection = service.parse_json(
-        b'{"version":3,"ignored":true,"memes":[{"filename":"a.png","name":"a","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","file_size":0,"mtime":"","sort_order":0,"extra":1}],"collections":[{"name":"A","filenames":["a.png"],"extra":1}]}'
+        b'{"version":4,"ignored":true,"memes":[{"filename":"a.png","name":"a","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","file_size":0,"mtime":"","sort_order":0,"extra":1}],"collections":[{"name":"A","filenames":["a.png"],"extra":1}]}'
     )
 
     assert projection.to_data() == {
-        "version": 4,
+        "version": 5,
         "memes": [
             {
                 "filename": "a.png",
@@ -102,7 +102,7 @@ def test_parse_ignores_unknown_fields_but_keeps_whitelisted_public_shape():
 def test_parse_rejects_noncanonical_remote_sha256(sha256):
     # Given: a remote v3 entry with a non-canonical digest
     manifest = {
-        "version": 3,
+        "version": 4,
         "memes": [
             {
                 "filename": "asset.png",
@@ -135,14 +135,14 @@ def test_parse_requires_unique_sibling_sort_and_filename_identity(entries, code)
     service = ManifestService()
 
     with pytest.raises(ManifestValidationError) as raised:
-        service.parse_data({"version": 3, "memes": entries, "collections": []})
+        service.parse_data({"version": 4, "memes": entries, "collections": []})
 
     assert raised.value.code == code
 
 
 def test_failed_heartbeat_contains_only_confirmed_uploaded_entries(tmp_path):
     local = {
-        "version": 3,
+        "version": 4,
         "memes": [
                 {"filename": "confirmed.png", "name": "confirmed", "sha256": "a" * 64, "file_size": 0, "mtime": "", "sort_order": 0},
                 {"filename": "pending.png", "name": "pending", "sha256": "b" * 64, "file_size": 0, "mtime": "", "sort_order": 1},

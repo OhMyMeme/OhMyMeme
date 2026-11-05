@@ -57,14 +57,14 @@ class ManifestProjection:
 
     def to_data(self):
         return {
-            "version": 4,
+            "version": 5,
             "memes": [meme.to_data() for meme in self.memes],
             "collections": [collection.to_data() for collection in self.collections],
         }
 
 
 class ManifestService:
-    """Parse manifest input into an immutable v4 projection."""
+    """Parse manifest input into an immutable v5 projection."""
 
     def parse_json(self, raw, strict_hash=False):
         if isinstance(raw, bytes):
@@ -89,7 +89,7 @@ class ManifestService:
         if not isinstance(data, dict):
             raise ManifestValidationError("manifest_not_object")
         version = data.get("version", 2)
-        if type(version) is not int or version not in (2, 3, 4):
+        if type(version) is not int or version not in (4, 5):
             raise ManifestValidationError("unsupported_version")
         memes = _optional_list(data, "memes")
         collections = _optional_list(data, "collections")
@@ -97,18 +97,16 @@ class ManifestService:
         filename_identities = set()
         sort_orders = set()
         parsed_memes = []
-        for index, entry in enumerate(memes):
+        for entry in memes:
             if not isinstance(entry, dict):
                 raise ManifestValidationError("entry_not_object")
             if "sort_order" not in entry:
-                if version == 2:
-                    sort_order = index
-                else:
-                    raise ManifestValidationError("missing_sort_order")
-            else:
-                sort_order = entry["sort_order"]
+                raise ManifestValidationError("missing_sort_order")
+            sort_order = entry["sort_order"]
             if type(sort_order) is not int:
                 raise ManifestValidationError("invalid_sort_order")
+            if version == 5 and "dir" not in entry:
+                raise ManifestValidationError("missing_dir")
             if sort_order in sort_orders:
                 raise ManifestValidationError("duplicate_sort_order")
             sort_orders.add(sort_order)

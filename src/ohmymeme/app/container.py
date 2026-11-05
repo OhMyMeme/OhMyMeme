@@ -7,6 +7,7 @@ import shutil
 import threading
 from pathlib import Path
 
+from ohmymeme.application.settings import Settings
 from ohmymeme.core.adapters.sqlite.library import MemeDbLibraryPort
 from ohmymeme.core.assets import AssetPaths, ResourceLocator, is_safe_filename
 from ohmymeme.core.config import Config
@@ -30,7 +31,6 @@ from .library import LibraryService
 from .operation_coordinator import OperationCoordinator
 from .pull_commit_service import PullCommitService
 from .remote_mutation_coordinator import RemoteMutationCoordinator
-from .settings import Settings
 
 
 class Container:

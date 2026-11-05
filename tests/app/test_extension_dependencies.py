@@ -16,7 +16,7 @@ import pytest
 from ohmymeme.app import extension_host
 from ohmymeme.app.extension_host import ExtensionHost
 from ohmymeme.app.operation_coordinator import OperationCoordinator
-from ohmymeme.app.settings import Settings
+from ohmymeme.application.settings import Settings
 from ohmymeme.core.config import Config
 from ohmymeme.core.plugins import dependency_index
 from ohmymeme.core.plugins.dependency_index import normalize_indexes

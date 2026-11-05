@@ -419,52 +419,7 @@ class ImageImportService:
             return True
         if isinstance(record, dict) and record.get("version") == 2:
             return self._recover_journal(record)
-        if not isinstance(record, dict) or record.get("version") != 1:
-            raise RuntimeError("invalid_import_recovery_marker")
-        if record.get("data_dir") != str(self._assets.data_dir.resolve()):
-            raise RuntimeError("invalid_import_recovery_marker")
-        if record.get("cache_dir") != str(self._cache_dir.resolve()):
-            raise RuntimeError("invalid_import_recovery_marker")
-        phase = record.get("phase")
-        if phase == "forward":
-            self._build_manifest()
-            marker.unlink()
-            return True
-        if phase != "rollback":
-            raise RuntimeError("invalid_import_recovery_marker")
-        meme_ids = record.get("meme_ids")
-        filenames = record.get("filenames")
-        snapshot = record.get("manifest_snapshot")
-        if (
-            not isinstance(meme_ids, list)
-            or not isinstance(filenames, list)
-            or snapshot is not None
-            and not isinstance(snapshot, str)
-            or any(type(meme_id) is not int or meme_id < 1 for meme_id in meme_ids)
-            or any(
-                not isinstance(filename, str) or not is_safe_filename(filename)
-                for filename in filenames
-            )
-        ):
-            raise RuntimeError("invalid_import_recovery_marker")
-        try:
-            manifest_snapshot = (
-                None if snapshot is None else base64.b64decode(snapshot, validate=True)
-            )
-        except (ValueError, binascii.Error) as error:
-            raise RuntimeError("invalid_import_recovery_marker") from error
-        for meme_id in reversed(meme_ids):
-            self._db.delete_meme(meme_id)
-        for filename in reversed(filenames):
-            path = self._assets.resolve(filename) or (self._cache_dir / filename)
-            if path.is_symlink() or not path.resolve().is_relative_to(
-                self._cache_dir.resolve()
-            ):
-                raise RuntimeError("invalid_import_recovery_marker")
-            path.unlink(missing_ok=True)
-        self._restore_manifest_or_raise(manifest_snapshot)
-        marker.unlink()
-        return True
+        raise RuntimeError("invalid_import_recovery_marker")
 
     def _recover_journal(self, record: dict) -> bool:
         manifest_snapshot = self._validate_journal(record)

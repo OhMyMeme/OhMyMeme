@@ -1,6 +1,6 @@
 import pytest
 
-from ohmymeme.app.settings import Settings
+from ohmymeme.application.settings import Settings
 from ohmymeme.core.config import Config
 
 

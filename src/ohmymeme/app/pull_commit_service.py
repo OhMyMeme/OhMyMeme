@@ -128,8 +128,6 @@ class PullCommitService:
                 self._clear_journal()
                 return True
             if phase == "metadata_committing":
-                if record["version"] == 1:
-                    raise PullCommitError("legacy_metadata_commit_unknown")
                 if self._metadata_committed(record):
                     self._rebuild_manifest()
                 else:
@@ -293,7 +291,7 @@ class PullCommitService:
             record = json.loads(self.journal_path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as error:
             raise PullCommitError("invalid_journal") from error
-        if not isinstance(record, dict) or record.get("version") not in (1, 2):
+        if not isinstance(record, dict) or record.get("version") != 2:
             raise PullCommitError("invalid_journal")
         if record.get("cache_root") != str(self._assets.cache_dir.resolve()):
             raise PullCommitError("invalid_journal")

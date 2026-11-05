@@ -172,7 +172,7 @@ def build(db=None, assets=None):
     collections = _build_collection_tree(
         db, empty_ids=empty_ids, derived_ids=derived_ids
     )
-    data = {"version": 4, "memes": memes, "collections": collections}
+    data = {"version": 5, "memes": memes, "collections": collections}
     try:
         _write(data, assets=assets)
         for collection_id in empty_ids:
@@ -190,9 +190,9 @@ def load(assets=None):
     """加载索引文件，不存在时返回空结构。"""
     path = _index_path() if assets is None else assets.manifest_path
     if not path.exists():
-        return {"version": 4, "memes": [], "collections": []}
+        return {"version": 5, "memes": [], "collections": []}
     try:
         return ManifestService().parse_json(path.read_bytes()).to_data()
     except (ManifestValidationError, OSError) as error:
         logger.warning("manifest load failed: %s", error)
-        return {"version": 4, "memes": [], "collections": []}
+        return {"version": 5, "memes": [], "collections": []}

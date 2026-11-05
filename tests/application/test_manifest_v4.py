@@ -23,30 +23,32 @@ def _data(version, dir_path=None, extra=None):
     return {"version": version, "memes": [entry], "collections": []}
 
 
-def test_v4_round_trip_keeps_declared_directory():
+def test_v5_round_trip_keeps_declared_directory():
     # Given: a v4 manifest declaring a nested directory
-    projection = ManifestService().parse_data(_data(4, "group/sub"))
+    projection = ManifestService().parse_data(_data(5, "group/sub"))
 
     # When: the projection is serialized and parsed again
     data = projection.to_data()
     reparsed = ManifestService().parse_data(data).to_data()
 
     # Then: the directory survives both directions and the version is 4
-    assert data["version"] == 4
+    assert data["version"] == 5
     assert data["memes"][0]["dir"] == "group/sub"
     assert reparsed == data
 
 
-def test_v2_and_v3_without_dir_are_read_as_root():
-    for version in (2, 3):
-        projection = ManifestService().parse_data(_data(version))
+def test_v4_without_dir_reads_as_root_and_v3_is_rejected():
+    projection = ManifestService().parse_data(_data(4))
 
-        assert projection.to_data()["version"] == 4
-        assert projection.to_data()["memes"][0]["dir"] == ""
+    assert projection.to_data()["version"] == 5
+    assert projection.to_data()["memes"][0]["dir"] == ""
+    with pytest.raises(ManifestValidationError) as raised:
+        ManifestService().parse_data(_data(3))
+    assert raised.value.code == "unsupported_version"
 
 
 def test_explicit_empty_directory_is_root_and_round_trips():
-    projection = ManifestService().parse_data(_data(4, ""))
+    projection = ManifestService().parse_data(_data(5, ""))
 
     assert projection.to_data()["memes"][0]["dir"] == ""
 
@@ -71,7 +73,7 @@ def test_explicit_empty_directory_is_root_and_round_trips():
 def test_parse_rejects_unsafe_directory(dir_path):
     # Given/When: a manifest declaring an unsafe relative directory
     with pytest.raises(ManifestValidationError) as raised:
-        ManifestService().parse_data(_data(4, dir_path))
+        ManifestService().parse_data(_data(5, dir_path))
 
     # Then: parsing fails closed with a dedicated code
     assert raised.value.code == "unsafe_dir"
@@ -79,14 +81,14 @@ def test_parse_rejects_unsafe_directory(dir_path):
 
 def test_parse_tolerates_unknown_fields_around_dir():
     # Given: extra top-level and per-meme fields beside a valid directory
-    data = _data(4, "group", {"extra": 1})
+    data = _data(5, "group", {"extra": 1})
     data["unknown"] = {"nested": True}
 
     projection = ManifestService().parse_data(data)
 
     # Then: parsing succeeds and the public shape stays whitelisted
     assert projection.to_data() == {
-        "version": 4,
+        "version": 5,
         "memes": [
             {
                 "filename": "a.png",
@@ -102,7 +104,7 @@ def test_parse_tolerates_unknown_fields_around_dir():
     }
 
 
-@pytest.mark.parametrize("raw", [_data(2), _data(3, ""), _data(4, "group/sub")])
+@pytest.mark.parametrize("raw", [_data(4), _data(5, ""), _data(5, "group/sub")])
 def test_both_manifest_implementations_agree(raw):
     # app 兼容入口与 core 使用同一个解析类型
     assert ManifestService is CoreManifestService
@@ -117,7 +119,7 @@ def test_both_manifest_implementations_reject_unsafe_directory():
     for service in (ManifestService(), CoreManifestService()):
         # 两个导入入口均以同一校验异常拒绝非法目录
         with pytest.raises(ValueError) as raised:
-            service.parse_data(_data(4, "../up"))
+            service.parse_data(_data(5, "../up"))
 
         assert raised.value.code == "unsafe_dir"
 
@@ -190,7 +192,7 @@ def test_atomic_write_failure_preserves_previous_manifest(tmp_path, monkeypatch,
     from ohmymeme.core.assets import AssetPaths
 
     assets = AssetPaths(tmp_path, tmp_path / "cache")
-    manifest._write(_data(4, "old"), assets=assets)
+    manifest._write(_data(5, "old"), assets=assets)
     previous = assets.manifest_path.read_bytes()
     foreign_tmp = assets.manifest_path.with_name(assets.manifest_path.name + ".other.tmp")
     foreign_tmp.write_bytes(b"other writer")
@@ -214,7 +216,7 @@ def test_atomic_write_failure_preserves_previous_manifest(tmp_path, monkeypatch,
         monkeypatch.setattr(manifest.os, failure, fail)
 
     with pytest.raises(OSError, match="write failed"):
-        manifest._write(_data(4, "new"), assets=assets)
+        manifest._write(_data(5, "new"), assets=assets)
 
     assert assets.manifest_path.read_bytes() == previous
     assert list(tmp_path.glob("*.tmp")) == [foreign_tmp]
@@ -272,7 +274,7 @@ def test_concurrent_atomic_writes_use_distinct_temporary_files(tmp_path, monkeyp
     monkeypatch.setattr(manifest.json, "dump", overlapping_dump)
     with ThreadPoolExecutor(max_workers=2) as executor:
         jobs = [
-            executor.submit(manifest._write, _data(4, name), assets=assets)
+            executor.submit(manifest._write, _data(5, name), assets=assets)
             for name in ("first", "second")
         ]
         for job in jobs:

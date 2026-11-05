@@ -1,6 +1,8 @@
 """旧版本地数据迁移工具：默认 dry-run，--apply 写前强制备份。"""
 
 import argparse
+import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -71,15 +73,77 @@ def _print_state(label: str, state: dict) -> None:
     print(f"  行数: {counts or '(无)'}")
 
 
+def _journal_versions(data_dir: Path) -> dict[str, int]:
+    """读取两本 journal 的版本号，缺失或损坏时返回 -1。"""
+    versions: dict[str, int] = {}
+    for name in (".import-recovery.json", ".ohmymeme-pull-recovery.json"):
+        path = data_dir / name
+        if not path.is_file():
+            continue
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+            version = record.get("version", -1) if isinstance(record, dict) else -1
+        except (OSError, json.JSONDecodeError):
+            version = -1
+        versions[name] = int(version) if isinstance(version, int) else -1
+    return versions
+
+
+def _convert_manifest(data_dir: Path) -> str | None:
+    """把本地旧 manifest 规范化为 v5；不存在则返回 None。"""
+    path = data_dir / "meme-index.json"
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_text(encoding="utf-8"))
+    version = data.get("version")
+    if version == 5:
+        return "manifest 已是 v5"
+    if version not in (2, 3, 4):
+        raise ValueError(f"unsupported_manifest_version:{version}")
+    memes = []
+    for index, entry in enumerate(data.get("memes", [])):
+        if not isinstance(entry, dict):
+            raise ValueError("invalid_manifest_entry")
+        memes.append(
+            {
+                "filename": entry["filename"],
+                "name": entry.get("name", entry["filename"].rsplit(".", 1)[0]),
+                "sha256": entry.get("sha256", ""),
+                "file_size": entry.get("file_size", 0),
+                "mtime": entry.get("mtime", ""),
+                "sort_order": entry.get("sort_order", index),
+                "dir": entry.get("dir", ""),
+            }
+        )
+    normalized = {
+        "version": 5,
+        "memes": memes,
+        "collections": data.get("collections", []),
+    }
+    from ohmymeme.core.manifest_format import ManifestService  # noqa: PLC0415
+
+    ManifestService().parse_data(normalized)
+    temp = path.with_name(path.name + ".migrate.tmp")
+    temp.write_text(
+        json.dumps(normalized, ensure_ascii=False, indent=2) + "\n", encoding="utf-8"
+    )
+    os.replace(temp, path)
+    return f"manifest v{version} → v5"
+
+
 def _dry_run(data_dir: Path, database_path: Path) -> int:
     """只报告当前状态、行数与计划备份位置，不写磁盘。"""
     state = _database_state(database_path)
     print(f"[dry-run] 数据目录: {data_dir}")
     _print_state("当前数据库", state)
     print(f"  备份目标（未创建）: {_backup_target(data_dir)}")
+    journals = _journal_versions(data_dir)
+    for name, version in journals.items():
+        print(f"  journal {name}: version={version}")
     print(
         "  将执行: 备份整个数据目录 → 按当前 schema 升级数据库 "
-        f"(user_version {state['user_version']} → {SCHEMA_VERSION})"
+        f"(user_version {state['user_version']} → {SCHEMA_VERSION}) "
+        "→ 本地 manifest 转 v5"
     )
     print("  未写入任何文件；确认后加 --apply。")
     return 0
@@ -87,6 +151,15 @@ def _dry_run(data_dir: Path, database_path: Path) -> int:
 
 def _apply(data_dir: Path, database_path: Path) -> int:
     """先整目录备份，再打开仓储触发升级与指纹写入。"""
+    journals = _journal_versions(data_dir)
+    legacy = [name for name, version in journals.items() if version == 1]
+    if legacy:
+        print(
+            "检测到 journal v1，运行期已不再读取：" + ", ".join(sorted(legacy)),
+            file=sys.stderr,
+        )
+        print("请先用旧版本完成或清理对应任务，再运行本工具。", file=sys.stderr)
+        return 2
     before = _database_state(database_path)
     backup = _backup_target(data_dir)
     shutil.copytree(
@@ -107,6 +180,9 @@ def _apply(data_dir: Path, database_path: Path) -> int:
         raise
     after = _database_state(database_path)
     _print_state("迁移后数据库", after)
+    manifest_result = _convert_manifest(data_dir)
+    if manifest_result:
+        print(f"  {manifest_result}")
     if (
         after["user_version"] != SCHEMA_VERSION
         or after["application_id"] != APPLICATION_ID

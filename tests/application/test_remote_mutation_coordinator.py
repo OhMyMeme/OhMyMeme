@@ -361,7 +361,7 @@ def test_common_metadata_callback_reuses_one_outer_lease(tmp_path):
     container = Container(tmp_path / "app")
     try:
         container._extension_apply_metadata(
-            {"version": 3, "memes": [], "collections": []}
+            {"version": 4, "memes": [], "collections": []}
         )
 
         commits = [

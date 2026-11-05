@@ -529,32 +529,6 @@ def test_external_cache_keeps_manifest_marker_and_cleanup_in_data_dir(
     assert assets.recovery_marker_path.exists()
 
 
-def test_container_recovers_import_rollback_marker_before_exposing_catalog(tmp_path):
-    # Given: a real import whose unfinished rollback is durably marked
-    from ohmymeme.app.container import Container
-
-    root = tmp_path / "app"
-    container = Container(root)
-    service = ImageImportService(
-        container.db, container.assets, container.build_manifest
-    )
-    result = service.import_bytes(ImportBytes(_png_bytes(), "rollback.png"))
-    meme_id = result.imported_ids[0]
-    row = container.db.get_by_id(meme_id)
-    asset = container.assets.cache_dir / row["filename"]
-    service._write_recovery_marker([meme_id], [asset], b'{"before":true}', ["fault"])
-    container.close()
-
-    # When: the canonical Container startup path consumes the rollback marker
-    recovered = Container(root)
-    try:
-        # Then: file, DB row, manifest and marker return to their pre-import state
-        assert recovered.db.get_by_id(meme_id) is None
-        assert not asset.exists()
-        assert recovered.assets.manifest_path.read_bytes() == b'{"before":true}'
-        assert not recovered.assets.recovery_marker_path.exists()
-    finally:
-        recovered.close()
 
 
 def test_container_consumes_legacy_import_marker_by_rebuilding_manifest(tmp_path):
@@ -656,47 +630,6 @@ def test_invalid_journal_snapshot_fails_before_rollback_mutates_state(tmp_path):
     assert rebuilt == []
 
 
-def test_container_completes_import_forward_marker_before_exposing_catalog(tmp_path):
-    # Given: real committed file/DB state and a durable forward manifest marker
-    from ohmymeme.app.container import Container
-    import json
-
-    root = tmp_path / "app"
-    container = Container(root)
-    service = ImageImportService(
-        container.db, container.assets, container.build_manifest
-    )
-    result = service.import_bytes(ImportBytes(_png_bytes(), "forward.png"))
-    meme_id = result.imported_ids[0]
-    row = container.db.get_by_id(meme_id)
-    container.assets.manifest_path.write_text("stale", encoding="utf-8")
-    container.assets.recovery_marker_path.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "phase": "forward",
-                "data_dir": str(container.assets.data_dir.resolve()),
-                "cache_dir": str(container.assets.cache_dir.resolve()),
-                "meme_ids": [meme_id],
-                "filenames": [row["filename"]],
-                "manifest_snapshot": None,
-                "failures": ["manifest"],
-            }
-        ),
-        encoding="utf-8",
-    )
-    container.close()
-
-    # When: the canonical Container startup path consumes the forward marker
-    recovered = Container(root)
-    try:
-        # Then: committed DB/file state is retained and the manifest is rebuilt
-        assert recovered.db.get_by_id(meme_id) is not None
-        assert (recovered.assets.cache_dir / row["filename"]).exists()
-        assert row["filename"].encode("utf-8") in recovered.assets.manifest_path.read_bytes()
-        assert not recovered.assets.recovery_marker_path.exists()
-    finally:
-        recovered.close()
 
 
 def test_bounded_upload_body_rejects_missing_and_lying_content_length():

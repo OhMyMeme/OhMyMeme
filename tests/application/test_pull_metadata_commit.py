@@ -291,7 +291,7 @@ def test_missing_dir_keeps_root_default_and_clears_old_membership(env):
     # 直接旧格式输入缺 dir 时保持根目录默认，不猜测旧 DB 所在目录
     data = _png("red")
     meme_id, _ = _existing(env, data)
-    remote = {"version": 3, "memes": [_meme("a.png", data, "")], "collections": []}
+    remote = {"version": 4, "memes": [_meme("a.png", data, "")], "collections": []}
     del remote["memes"][0]["dir"]
 
     env.db.apply_remote_pull_metadata(remote)
@@ -369,71 +369,7 @@ def test_recovery_expectation_checks_hash_directory_order_and_membership(env, ch
     assert not conn.in_transaction
 
 
-def test_legacy_ambiguous_commit_keeps_journal_and_backups(env):
-    # 旧版不含期望信息的模糊阶段不能伪装成精确 receipt 或删除现场
-    target = env.assets.resolve("a.png")
-    target.write_bytes(b"new")
-    backup = env.assets.cache_dir / ".a.png.pull-old.bak"
-    backup.write_bytes(b"old")
-    service = _service(env, lambda _projection: None)
-    record = {
-        "version": 1,
-        "cache_root": str(env.assets.cache_dir.resolve()),
-        "phase": "metadata_committing",
-        "entries": [
-            {
-                "filename": "a.png",
-                "stage": ".pull-stage-old.tmp",
-                "backup": backup.name,
-                "state": "replaced",
-                "had_original": True,
-            }
-        ],
-    }
-    service.journal_path.write_text(json.dumps(record), encoding="utf-8")
 
-    with pytest.raises(PullCommitError, match="legacy_metadata_commit_unknown"):
-        service.recover()
-
-    assert target.read_bytes() == b"new"
-    assert backup.read_bytes() == b"old"
-    assert service.journal_path.exists()
-    assert not Container._pull_metadata_committed(env, record)
-
-
-@pytest.mark.parametrize("phase", ["files_replaced", "db_committed"])
-def test_legacy_known_phases_still_roll_back_or_forward(env, phase):
-    # 旧版已明确提交阶段不需要伪造期望，也仍可按原契约恢复
-    data = _png("blue")
-    _existing(env, data, directory="")
-    target = env.assets.resolve("a.png")
-    target.write_bytes(b"replacement")
-    backup = env.assets.cache_dir / ".a.png.pull-old.bak"
-    backup.write_bytes(data)
-    service = _service(env, lambda _projection: None)
-    record = {
-        "version": 1,
-        "cache_root": str(env.assets.cache_dir.resolve()),
-        "phase": phase,
-        "entries": [
-            {
-                "filename": "a.png",
-                "stage": ".pull-stage-old.tmp",
-                "backup": backup.name,
-                "state": "replaced",
-                "had_original": True,
-            }
-        ],
-    }
-    service.journal_path.write_text(json.dumps(record), encoding="utf-8")
-
-    assert service.recover()
-
-    assert target.read_bytes() == (
-        data if phase == "files_replaced" else b"replacement"
-    )
-    assert not backup.exists()
-    assert not service.journal_path.exists()
 
 
 def test_directory_move_crash_during_replace_restores_source_and_existing_target(

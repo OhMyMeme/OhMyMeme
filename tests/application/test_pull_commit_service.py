@@ -24,7 +24,7 @@ def _projection(data):
     digest = hashlib.sha256(data).hexdigest()
     raw = json.dumps(
         {
-            "version": 3,
+            "version": 4,
             "memes": [
                 {
                     "filename": "asset.png",
@@ -117,7 +117,7 @@ def test_mismatched_remote_hash_has_no_file_or_metadata_mutation(tmp_path):
     service = PullCommitService(assets, metadata.append, writes.append, lambda: None)
     projection = ManifestService().parse_data(
         {
-            "version": 3,
+            "version": 4,
             "memes": [
                 {
                     "filename": "asset.png",
@@ -305,9 +305,24 @@ def test_recover_restores_directory_entry_recorded_in_journal(tmp_path):
     service.journal_path.write_text(
         json.dumps(
             {
-                "version": 1,
+                "version": 2,
                 "cache_root": str(assets.cache_dir.resolve()),
                 "phase": "files_replaced",
+                "metadata": {
+                    "version": 5,
+                    "memes": [
+                        {
+                            "filename": "asset.png",
+                            "name": "asset",
+                            "sha256": "a" * 64,
+                            "file_size": 1,
+                            "mtime": "1",
+                            "sort_order": 0,
+                            "dir": "group",
+                        }
+                    ],
+                    "collections": [],
+                },
                 "entries": [
                     {
                         "filename": "asset.png",
@@ -332,42 +347,6 @@ def test_recover_restores_directory_entry_recorded_in_journal(tmp_path):
     assert not service.journal_path.exists()
 
 
-def test_recover_handles_legacy_journal_without_dir_at_cache_root(tmp_path):
-    # Given: a legacy journal entry with no dir field
-    assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
-    assets.cache_dir.mkdir(parents=True)
-    target = assets.cache_dir / "asset.png"
-    target.write_bytes(b"new")
-    backup = assets.cache_dir / ".asset.png.pull-abc.bak"
-    backup.write_bytes(b"old")
-    service = PullCommitService(assets, lambda _p: None, lambda _p: None, lambda: None)
-    service.journal_path.parent.mkdir(parents=True)
-    service.journal_path.write_text(
-        json.dumps(
-            {
-                "version": 1,
-                "cache_root": str(assets.cache_dir.resolve()),
-                "phase": "files_replaced",
-                "entries": [
-                    {
-                        "filename": "asset.png",
-                        "stage": ".pull-stage-1.tmp",
-                        "backup": ".asset.png.pull-abc.bak",
-                        "state": "replaced",
-                        "had_original": True,
-                    }
-                ],
-            }
-        ),
-        encoding="utf-8",
-    )
-
-    # When: recovery runs
-    assert service.recover() is True
-
-    # Then: the root target is restored
-    assert target.read_bytes() == b"old"
-    assert not service.journal_path.exists()
 
 
 def test_remote_dir_map_takes_deepest_group_and_keeps_declared_dir():
