@@ -12,7 +12,7 @@ from ohmymeme.app.remote_mutation_coordinator import (
 )
 from ohmymeme.app.remote_mutation_errors import RemoteMutationWorkerError
 from ohmymeme.core.imports import ImportBytes
-from ohmymeme.services.sync import service as sync_service
+from ohmymeme.application.sync import service as sync_service
 
 
 def test_remote_mutation_when_committed_then_generation_and_barrier_are_recorded(
@@ -269,7 +269,7 @@ def test_public_legacy_sync_push_records_a_temporary_lease_without_changing_abi(
     tmp_path, monkeypatch
 ):
     # Given: a legacy module call and a spy that retains its temporary coordinator
-    import ohmymeme.services.sync.service as sync
+    import ohmymeme.application.sync.service as sync
 
     class Config:
         data_dir = tmp_path
@@ -303,7 +303,7 @@ def test_public_legacy_sync_push_records_a_temporary_lease_without_changing_abi(
 
 def test_public_legacy_sync_mutation_exports_all_acquire_leases(tmp_path, monkeypatch):
     # Given: legacy mutation exports whose implementation work is isolated
-    import ohmymeme.services.sync.service as sync
+    import ohmymeme.application.sync.service as sync
 
     class Config:
         data_dir = tmp_path

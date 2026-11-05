@@ -3,7 +3,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from ohmymeme.services.sync import service
+from ohmymeme.application.sync import service
 
 
 @pytest.mark.parametrize("failure", ["missing", "connect", "close"])

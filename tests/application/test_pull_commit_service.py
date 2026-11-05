@@ -350,7 +350,7 @@ def test_recover_restores_directory_entry_recorded_in_journal(tmp_path):
 
 
 def test_remote_dir_map_takes_deepest_group_and_keeps_declared_dir():
-    from ohmymeme.services.sync.planning import _remote_dir_map
+    from ohmymeme.application.sync.planning import _remote_dir_map
 
     # Given: the same filename inside several groups and a v4 declared directory
     duplicate = {

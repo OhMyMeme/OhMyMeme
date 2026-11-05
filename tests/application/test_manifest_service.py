@@ -1,7 +1,7 @@
 import pytest
 
 from ohmymeme.app.manifest_service import ManifestService, ManifestValidationError
-from ohmymeme.services.sync.service import _publish_heartbeat
+from ohmymeme.application.sync.service import _publish_heartbeat
 
 
 def _manifest() -> bytes:

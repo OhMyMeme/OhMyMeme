@@ -29,8 +29,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from ohmymeme.core.config import Config
 from ohmymeme.core.manifest import INDEX_FILENAME
 from ohmymeme.app.remote_mutation_coordinator import RemoteMutationCoordinator
-from ohmymeme.services.sync import service as sync
-from ohmymeme.services.sync.service import (
+from ohmymeme.application.sync import service as sync
+from ohmymeme.application.sync.service import (
     SyncError,
     cleanup_remote_orphans,
     get_sync_progress,
@@ -269,7 +269,7 @@ class TestSyncPush(unittest.TestCase):
             patch("ohmymeme.core.config._get_data_dir", return_value=self.data_dir)
         )
         for target in (
-            "ohmymeme.services.sync.service.get_config",
+            "ohmymeme.application.sync.service.get_config",
             "ohmymeme.core.manifest.get_config",
         ):
             self._start_patch(patch(target, return_value=self.cfg))
@@ -278,13 +278,13 @@ class TestSyncPush(unittest.TestCase):
             patch("ohmymeme.core.manifest.get_db", return_value=self.fake_db)
         )
         self._start_patch(
-            patch("ohmymeme.services.sync.service.get_db", return_value=self.fake_db)
+            patch("ohmymeme.application.sync.service.get_db", return_value=self.fake_db)
         )
 
         self.fake_backend = _FakeBackend()
         self._start_patch(
             patch(
-                "ohmymeme.services.sync.service._get_backend",
+                "ohmymeme.application.sync.service._get_backend",
                 return_value=self.fake_backend,
             )
         )
@@ -647,11 +647,11 @@ class TestSyncPush(unittest.TestCase):
         original_manifest = (self.data_dir / INDEX_FILENAME).read_bytes()
 
         with patch(
-            "ohmymeme.services.sync.service._apply_remote_collections"
+            "ohmymeme.application.sync.service._apply_remote_collections"
         ) as collections, patch(
-            "ohmymeme.services.sync.service._apply_remote_order"
+            "ohmymeme.application.sync.service._apply_remote_order"
         ) as order, patch(
-            "ohmymeme.services.sync.service.build_manifest"
+            "ohmymeme.application.sync.service.build_manifest"
         ) as rebuild:
             with self.assertRaises(SyncError):
                 sync.pull()
@@ -711,7 +711,7 @@ class TestSyncPush(unittest.TestCase):
         self.fake_backend.remote_files = {"new.png"}
 
         with patch(
-            "ohmymeme.services.sync.service._apply_remote_metadata",
+            "ohmymeme.application.sync.service._apply_remote_metadata",
             side_effect=RuntimeError("db failure"),
         ):
             with self.assertRaisesRegex(RuntimeError, "db failure"):
@@ -895,7 +895,7 @@ class TestSyncPush(unittest.TestCase):
         (self.data_dir / ".remote-index-abc.json").write_text("x")
         (self.data_dir / ".remote-merged-def.json").write_text("x")
         (self.data_dir / "meme-index.json.tmp").write_text("x")
-        from ohmymeme.services.sync.service import cleanup_stale_temp_files
+        from ohmymeme.application.sync.service import cleanup_stale_temp_files
 
         count = cleanup_stale_temp_files()
         self.assertEqual(count, 3)
@@ -908,7 +908,7 @@ class TestSyncPush(unittest.TestCase):
         """启动清理不删除用户缓存根内未登记的临时文件"""
         cache = self.data_dir / "cache"
         (cache / "abc.png.tmp").write_text("x")
-        from ohmymeme.services.sync.service import cleanup_stale_temp_files
+        from ohmymeme.application.sync.service import cleanup_stale_temp_files
 
         count = cleanup_stale_temp_files()
         self.assertEqual(count, 0)
@@ -917,7 +917,7 @@ class TestSyncPush(unittest.TestCase):
     def test_download_index_leaves_no_temp(self):
         """download_index 使用唯一临时文件且结束后清理，无残留"""
         self.fake_backend.remote_memes = {"a.png": _entry("a.png", "x")}
-        from ohmymeme.services.sync.service import download_index
+        from ohmymeme.application.sync.service import download_index
 
         data = download_index()
         self.assertIsNotNone(data)
@@ -940,7 +940,7 @@ class TestSyncPush(unittest.TestCase):
 
     def test_concurrent_push_rejected(self):
         """运行锁被占用时第二次 push 抛"同步正在进行中" """
-        from ohmymeme.services.sync.service import _sync_run_lock
+        from ohmymeme.application.sync.service import _sync_run_lock
 
         self.assertTrue(_sync_run_lock.acquire(blocking=False))
         try:
@@ -952,7 +952,7 @@ class TestSyncPush(unittest.TestCase):
 
     def test_concurrent_pull_rejected(self):
         """运行锁被占用时 pull 抛"同步正在进行中" """
-        from ohmymeme.services.sync.service import _sync_run_lock
+        from ohmymeme.application.sync.service import _sync_run_lock
 
         self.assertTrue(_sync_run_lock.acquire(blocking=False))
         try:
@@ -979,10 +979,10 @@ class TestSyncPush(unittest.TestCase):
 
     def test_push_get_backend_failure_releases_lock(self):
         """_get_backend 抛异常后运行锁被释放，后续 push 可正常执行"""
-        from ohmymeme.services.sync.service import _sync_run_lock
+        from ohmymeme.application.sync.service import _sync_run_lock
 
         with patch(
-            "ohmymeme.services.sync.service._get_backend",
+            "ohmymeme.application.sync.service._get_backend",
             side_effect=SyncError("No sync type configured"),
         ):
             with self.assertRaises(SyncError):
@@ -1246,7 +1246,7 @@ class TestSafeRemoteDir(unittest.TestCase):
 
 def test_apply_remote_collections_assigns_duplicate_filename_to_deepest_group():
     """同一文件名出现在多个远端分组时，只加入层级最深的分组"""
-    from ohmymeme.services.sync.planning import _apply_remote_collections
+    from ohmymeme.application.sync.planning import _apply_remote_collections
 
     class _Db:
         def __init__(self):

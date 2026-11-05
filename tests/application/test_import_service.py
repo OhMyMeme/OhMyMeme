@@ -456,7 +456,7 @@ def test_manifest_restore_failure_writes_recovery_marker(tmp_path, monkeypatch):
 
 def test_public_import_method_signatures_remain_frozen():
     # Given: the established bridge and service methods
-    from ohmymeme.services.sync.service import _pull_worker
+    from ohmymeme.application.sync.service import _pull_worker
     from ohmymeme.presentation.desktop.window_manager import JsApi
 
     # When: inspecting their public callable contracts

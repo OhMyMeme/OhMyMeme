@@ -8,6 +8,7 @@ import threading
 from pathlib import Path
 
 from ohmymeme.application.settings import Settings
+from ohmymeme.application.sync.service import SyncService
 from ohmymeme.core.adapters.sqlite.library import MemeDbLibraryPort
 from ohmymeme.core.assets import AssetPaths, ResourceLocator, is_safe_filename
 from ohmymeme.core.config import Config
@@ -21,7 +22,6 @@ from ohmymeme.integrations.platform.hotkey import GlobalHotkey
 from ohmymeme.integrations.platform.system import is_auto_start_enabled, set_auto_start
 from ohmymeme.integrations.platform.tray import TrayManager
 from ohmymeme.services.lifecycle import LifecycleResources, LifecycleService
-from ohmymeme.services.sync.service import SyncService
 
 from .backup import BackupService
 from .extension_host import ExtensionHost

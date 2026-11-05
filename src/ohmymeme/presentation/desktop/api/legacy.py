@@ -8,6 +8,7 @@ from ohmymeme.app.remote_mutation_coordinator import (
     RemoteMutationBusyError,
     RemoteMutationConflictError,
 )
+from ohmymeme.application.sync import service as sync_module
 from ohmymeme.core.adapters.fetch_policy import FetchError, validate_image_bytes
 from ohmymeme.core.assets import resolve_in
 from ohmymeme.integrations.platform.clipboard import (
@@ -17,7 +18,6 @@ from ohmymeme.integrations.platform.clipboard import (
     copy_image_to_clipboard,
 )
 from ohmymeme.services import updates as updater
-from ohmymeme.services.sync import service as sync_module
 
 from ..media import find_meme_file, forget_meme_file
 from .shared import (

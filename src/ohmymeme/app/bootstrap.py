@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 from ohmymeme import __app_name__, __version__
+from ohmymeme.application.sync import cleanup_stale_temp_files
 from ohmymeme.integrations.platform.single_instance import acquire_single_instance
 from ohmymeme.integrations.platform.system import (
     _startup_folder_path,
@@ -18,7 +19,6 @@ from ohmymeme.integrations.platform.system import (
     set_auto_start,
 )
 from ohmymeme.services.lifecycle import LifecycleResources, LifecycleService
-from ohmymeme.services.sync import cleanup_stale_temp_files
 
 from .container import Container
 from .ports import DesktopFactoryPort, LifecycleOwnerPort

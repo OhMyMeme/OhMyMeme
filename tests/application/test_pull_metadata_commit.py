@@ -16,7 +16,7 @@ from ohmymeme.core.config import Config
 from ohmymeme.core.database import MemeDB
 from ohmymeme.core.manifest import _write, build
 from ohmymeme.core.manifest_format import ManifestService
-from ohmymeme.services.sync import service as sync
+from ohmymeme.application.sync import service as sync
 
 
 class _Crash(BaseException):

@@ -13,8 +13,8 @@ from ohmymeme.app.pull_commit_service import PullCommitError
 from ohmymeme.app.remote_mutation_coordinator import RemoteMutationCoordinator
 from ohmymeme.app.remote_mutation_errors import RemoteMutationBusyError
 from ohmymeme.core.domain import TaskKind, TaskState
-from ohmymeme.services.sync import planning, service
-from ohmymeme.services.sync.backends import (
+from ohmymeme.application.sync import planning, service
+from ohmymeme.application.sync.backends import (
     ObjectStoreBackend,
     SyncError,
     connection,

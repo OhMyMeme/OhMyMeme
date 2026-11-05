@@ -22,38 +22,7 @@ APP_OUTER_BASELINE = frozenset(
     }
 )
 
-SERVICES_BASELINE = frozenset(
-    {
-        (
-            "src/ohmymeme/services/sync/__init__.py",
-            "ohmymeme.app.remote_mutation_errors",
-        ),
-        (
-            "src/ohmymeme/services/sync/planning.py",
-            "ohmymeme.app.manifest_service",
-        ),
-        (
-            "src/ohmymeme/services/sync/service.py",
-            "ohmymeme.app.manifest_service",
-        ),
-        (
-            "src/ohmymeme/services/sync/service.py",
-            "ohmymeme.app.operations",
-        ),
-        (
-            "src/ohmymeme/services/sync/service.py",
-            "ohmymeme.app.pull_commit_service",
-        ),
-        (
-            "src/ohmymeme/services/sync/service.py",
-            "ohmymeme.app.remote_mutation_coordinator",
-        ),
-        (
-            "src/ohmymeme/services/sync/service.py",
-            "ohmymeme.app.remote_mutation_errors",
-        ),
-    }
-)
+SERVICES_BASELINE: frozenset[tuple[str, str]] = frozenset()
 
 PORTS_BASELINE: frozenset[tuple[str, str]] = frozenset()
 
@@ -217,7 +186,7 @@ def test_sync_does_not_depend_on_business_implementations() -> None:
     """通用服务不得直接导入任何业务插件实现。"""
     offenders = [
         (_relative(path), module)
-        for path in _files_in("services/sync")
+        for path in _files_in("application/sync")
         for module in _imported_modules(path)
         if module.startswith("ohmymeme_plugin_")
         and module != "ohmymeme_plugin_sdk"
