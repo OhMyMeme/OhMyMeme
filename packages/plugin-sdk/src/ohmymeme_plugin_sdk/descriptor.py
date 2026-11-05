@@ -173,6 +173,12 @@ def normalize_descriptor(document, root=None):
         raise ValidationError("descriptor: unsafe version")
     for key in ("services", "contributes", "resources", "migrations"):
         result.setdefault(key, [])
+    # 可选能力字段在解析结果中补齐声明默认值；raw_document 仍保留原样。
+    for action in result["actions"]:
+        action.setdefault("timeout_seconds", 30)
+        action.setdefault("interaction", "none")
+    for service in result["services"]:
+        service.setdefault("mode", "on_demand")
     result.setdefault(
         "settings", deepcopy(structure["properties"]["settings"]["default"])
     )

@@ -27,6 +27,8 @@ from ohmymeme.core.plugins.settings_store import PluginSettingsStore
 from .extension_services import HostServices
 from .extension_transfer import ConfigurationTransfer
 
+DEFAULT_ACTION_TIMEOUT = 30
+
 
 # 解析封闭根目录内的相对路径，拒绝越界与跨盘形式。
 def _contained(root, value):
@@ -186,8 +188,10 @@ class ExtensionHost:
         return spec, root, descriptor, action
 
     # 请求型动作仍使用同一协调器作用域，避免回调游离于资源清单。
-    def invoke(self, plugin_id, action_id, arguments, timeout=30):
-        ref = self._start(plugin_id, action_id, arguments, "request")
+    def invoke(self, plugin_id, action_id, arguments, timeout=None):
+        if timeout is None:
+            timeout = self._action_timeout(plugin_id, action_id)
+        ref = self._start(plugin_id, action_id, arguments, "request", timeout)
         self.coordinator.wait(ref["task_id"], timeout)
         result = self.get_task(ref["task_id"])
         if result["state"] not in ("completed", "failed", "cancelled"):
@@ -199,12 +203,30 @@ class ExtensionHost:
             raise RuntimeError("request_cancelled")
         return result["result"]
 
+    # 只读当前安装版本的动作声明，未知动作由准入流程给出稳定错误码。
+    def _action_definition(self, plugin_id, action_id):
+        _, _, descriptor = self.descriptor(plugin_id)
+        return next(
+            (item for item in descriptor["actions"] if item["id"] == action_id), None
+        )
+
+    # 调用预算取动作声明值；声明缺失或不可读时回落默认值，错误仍由准入决定。
+    def _action_timeout(self, plugin_id, action_id):
+        try:
+            action = self._action_definition(plugin_id, action_id)
+        except (KeyError, OSError, RuntimeError, ValueError):
+            return DEFAULT_ACTION_TIMEOUT
+        value = (action or {}).get("timeout_seconds")
+        if type(value) is int and value > 0:
+            return value
+        return DEFAULT_ACTION_TIMEOUT
+
     # 长任务先准入和登记清理，再由协调线程启动 worker。
     def start_task(self, plugin_id, action_id, arguments):
         return self._start(plugin_id, action_id, arguments, "task")
 
     # 参数与配置校验只消费插件自己的 schema。
-    def _start(self, plugin_id, action_id, arguments, execution):
+    def _start(self, plugin_id, action_id, arguments, execution, timeout=None):
         with self._lock:
             spec, root, descriptor, action = self._admit(plugin_id, action_id)
             if action["execution"] != execution:
@@ -238,6 +260,7 @@ class ExtensionHost:
                 error=None,
                 progress={},
                 callbacks=0,
+                worker_timeout=timeout,
             )
             scope.cancel_requested = lambda: bool(
                 scope.operation and scope.operation.cancel_requested
@@ -324,7 +347,7 @@ class ExtensionHost:
                     "workspace": str(scope.workspace),
                     "generation": scope.generation,
                 },
-                timeout=None,
+                timeout=scope.worker_timeout,
             )
             validate_value(scope.result, scope.action["result_schema"])
         except Exception as error:

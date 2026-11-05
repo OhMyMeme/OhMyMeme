@@ -487,6 +487,68 @@ def test_import_requires_write_task_policy(execution, resources):
         normalize_descriptor(raw)
 
 
+# 可选能力字段缺省时补声明默认值，旧清单仍被接受且原文不变。
+def test_capability_fields_defaults_keep_old_manifests_valid():
+    raw = document()
+    normalized = normalize_descriptor(raw)
+    assert normalized["actions"][0]["timeout_seconds"] == 30
+    assert normalized["actions"][0]["interaction"] == "none"
+    assert normalized["services"][0]["mode"] == "on_demand"
+    assert "permissions" not in normalized and "triggers" not in normalized
+    assert "timeout_seconds" not in raw["actions"][0]
+    assert "mode" not in raw["services"][0]
+
+
+# 声明式能力字段只扩展结构，不改变既有字段约束。
+def test_capability_fields_accepted():
+    raw = document()
+    raw["actions"][0].update(timeout_seconds=120, interaction="dialog")
+    raw["services"][0]["mode"] = "serve"
+    raw["permissions"] = {
+        "library": ["read", "write"],
+        "filesystem": {"workspace": True, "paths": ["read:~/Documents/QQ"]},
+        "ui": ["dialog", "notify", "clipboard.write"],
+        "background": {"tasks": 1, "runtime_seconds": 3600},
+        "events": ["library.changed", "import.completed"],
+    }
+    raw["triggers"] = [
+        {"type": "startup"},
+        {"type": "interval", "interval_seconds": 900},
+        {"type": "event", "event": "library.changed"},
+    ]
+    assert validate_value(raw, descriptor_schema()) is raw
+    result = normalize_descriptor(raw)
+    assert result["actions"][0]["timeout_seconds"] == 120
+    assert result["actions"][0]["interaction"] == "dialog"
+    assert result["services"][0]["mode"] == "serve"
+    assert result["permissions"] == raw["permissions"]
+    assert result["triggers"] == raw["triggers"]
+    assert result["raw_document"] == raw
+
+
+# 能力字段边界、未知枚举与未知键均拒绝。
+@pytest.mark.parametrize("change", [
+    lambda d: d["actions"][0].update(timeout_seconds=0),
+    lambda d: d["actions"][0].update(timeout_seconds=86401),
+    lambda d: d["actions"][0].update(timeout_seconds=1.5),
+    lambda d: d["actions"][0].update(interaction="prompt"),
+    lambda d: d.update(permissions={"library": ["execute"]}),
+    lambda d: d.update(permissions={"network": []}),
+    lambda d: d.update(permissions={"ui": ["clipboard.read"]}),
+    lambda d: d.update(permissions={"filesystem": {"paths": [1]}}),
+    lambda d: d.update(permissions={"background": {"tasks": -1}}),
+    lambda d: d.update(triggers=[{"interval_seconds": 60}]),
+    lambda d: d.update(triggers=[{"type": "cron"}]),
+    lambda d: d.update(triggers=[{"type": "startup", "extra": True}]),
+    lambda d: d["services"][0].update(mode="always"),
+])
+def test_invalid_capability_fields(change):
+    raw = document()
+    change(raw)
+    with pytest.raises(ValidationError):
+        normalize_descriptor(raw)
+
+
 # DTO 与所有生产 import 都不能回指宿主或第三方图像包。
 def test_plain_stdlib_contracts():
     assert ImportResult([1, 2], 3).as_dict() == {"imported_ids": [1, 2], "rejected": 3}

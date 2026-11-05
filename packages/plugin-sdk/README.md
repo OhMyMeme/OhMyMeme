@@ -40,6 +40,11 @@ ID，value 为 `module:create_plugin`。所有声明路径为包内 POSIX 相对
 监听生命周期持有图库互斥；该标记不能绕过宿主的 mutation、DB lease 或导入校验。
 uses 是 `service-name@positive-version` 列表，不是可直接执行的 Python 名称。
 服务暂只声明 object-store 协议版本 1：id/protocol/version/open_schema/uses。
+可选能力字段只做结构声明：`actions[].timeout_seconds`（1..86400，缺省 30）用于
+请求型动作的单次调用预算，task 仍由协调器与取消控制生命周期；`actions[].interaction`
+（none/dialog/native_confirm，缺省 none）、`services[].mode`（on_demand/serve，缺省
+on_demand）、顶层 `permissions`（library/filesystem/ui/background/events）与
+`triggers`（startup/interval/event）解析时保留，宿主当前不据此强制或调度。
 贡献槽位只支持 imports/settings/menus，view 只支持 iframe；actions 引用本插件
 的已声明动作。resources 支持本地 id/path/sha256 声明，migrations 支持
 legacy-flat-config-v1 的 source/target/secret 映射规则及

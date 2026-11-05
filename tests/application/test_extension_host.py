@@ -486,6 +486,56 @@ def test_legacy_records_have_explicit_schema_for_mixed_management_lists(host):
     assert rows["future.unlisted"]["can_use"]
 
 
+def test_declared_action_timeout_reaches_worker_call(host, monkeypatch):
+    # request 预算优先取动作声明，未声明时回落 30。
+    value, _, _ = host
+    actual = value.descriptor
+    calls = []
+
+    def declared(plugin_id):
+        spec, root, declaration = actual(plugin_id)
+        declaration["actions"][1]["timeout_seconds"] = 120
+        return spec, root, declaration
+
+    def start(*args, **kwargs):
+        class Handle:
+            def call(self, method, params, timeout=None):
+                calls.append((method, timeout))
+                return "ready"
+
+        return Handle()
+
+    monkeypatch.setattr(value, "descriptor", declared)
+    monkeypatch.setattr(value.executor, "start", start)
+    assert value.invoke("future.unlisted", "inspect", {}) == "ready"
+    assert calls == [("action.invoke", 120)]
+    monkeypatch.setattr(value, "descriptor", actual)
+    assert value.invoke("future.unlisted", "inspect", {}) == "ready"
+    assert calls[-1] == ("action.invoke", 30)
+    with pytest.raises(ValueError, match="action_execution_mismatch"):
+        value.invoke("future.unlisted", "submit", {})
+
+
+def test_task_action_keeps_unbounded_worker_call(host, monkeypatch):
+    # task 生命周期由协调器与取消控制，不套用单次请求预算。
+    value, _, _ = host
+    calls = []
+
+    def start(*args, **kwargs):
+        class Handle:
+            def call(self, method, params, timeout=None):
+                calls.append((method, timeout))
+                return {"imported_ids": [], "rejected": 0}
+
+        return Handle()
+
+    monkeypatch.setattr(value.executor, "start", start)
+    task = value.start_task("future.unlisted", "submit", {})
+    value.coordinator.wait(task["task_id"], 5)
+    assert value.get_task(task["task_id"])["state"] == "completed"
+    assert calls == [("action.invoke", None)]
+
+
 def test_github_authorization_precedes_network_and_uses_sidecar_tags(host, monkeypatch):
     # 保持第三方仅本地 ZIP；官方新 ID 不需要宿主白名单，ABI 来源为 sidecar。
     from unittest.mock import Mock
