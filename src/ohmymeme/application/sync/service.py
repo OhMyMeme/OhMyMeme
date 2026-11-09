@@ -47,16 +47,25 @@ from ohmymeme.core.manifest import _write as write_manifest
 from ohmymeme.core.manifest import build as build_manifest
 from ohmymeme.core.manifest import load as load_manifest
 
-from . import planning
+from . import plan
 from .backends import ObjectStoreBackend, SyncError, connection, get_backend
+from .status import (  # noqa: F401 - 兼容旧模块入口的命名空间
+    _SYNC_DEFAULTS,
+    _increment_sync_progress,
+    _progress_state,
+    _reset_sync_state,
+    _sync_lock,
+    _sync_state,
+    _update_sync_state,
+    get_sync_progress,
+)
 
 logger = logging.getLogger(__name__)
 
-REMOTE_INDEX = planning.REMOTE_INDEX
-REMOTE_MEME_DIR = planning.REMOTE_MEME_DIR
+REMOTE_INDEX = plan.REMOTE_INDEX
+REMOTE_MEME_DIR = plan.REMOTE_MEME_DIR
 _HEARTBEAT_INTERVAL = 5
 
-_sync_lock = threading.Lock()
 _sync_run_lock = threading.Lock()  # 防止 push/pull 并发执行
 
 
@@ -394,89 +403,6 @@ def _run_legacy_mutation(
             return result
 
 
-# 仅旧模块入口使用的进度；容器路径使用 SyncService 自有状态。
-_SYNC_DEFAULTS = {
-    "status": "idle",  # idle | uploading | downloading | done | error
-    "direction": "",  # upload | download
-    "progress": 0,  # 0-100
-    "files_done": 0,
-    "files_total": 0,
-    "bytes_done": 0,
-    "bytes_total": 0,
-    "current_file": "",
-    "speed": 0,  # bytes/sec
-    "start_time": 0,
-    "results": None,
-    "error": "",
-    "failed_items": [],  # [{filename, status: error|unknown, error}]
-}
-_sync_state = copy.deepcopy(_SYNC_DEFAULTS)
-
-
-def _reset_sync_state(direction, files_total, bytes_total):
-    # 在同一状态锁内重置本轮计数。
-    _update_sync_state(
-        status="idle",
-        direction=direction,
-        progress=0,
-        files_done=0,
-        files_total=files_total,
-        bytes_done=0,
-        bytes_total=bytes_total,
-        current_file="",
-        speed=0,
-        start_time=0,
-        results=None,
-        error="",
-        failed_items=[],
-    )
-
-
-def _update_sync_state(**kw):
-    # 写入当前实例的进度，旧入口才回退模块状态。
-    state, lock = _progress_state()
-    with lock:
-        state.update(**kw)
-    runtime = _runtime()
-    if runtime is not None and runtime.operation is not None and "progress" in kw:
-        runtime.operation.update_progress(min(1.0, max(0.0, kw["progress"] / 100)))
-
-
-def _progress_state():
-    # ContextVar 只负责传播所属实例，不再共享可变进度。
-    runtime = _runtime()
-    if runtime is not None and runtime.progress is not None:
-        return runtime.progress, runtime.progress_lock
-    return _sync_state, _sync_lock
-
-
-def _increment_sync_progress(files_add=0, bytes_add=0, current_file=""):
-    """原子递增进度计数器（多线程安全）"""
-    state, lock = _progress_state()
-    with lock:
-        state["files_done"] += files_add
-        state["bytes_done"] += bytes_add
-        if current_file:
-            state["current_file"] = current_file
-        progress = min(0.99, state["files_done"] / max(1, state["files_total"]))
-    runtime = _runtime()
-    if runtime is not None and runtime.operation is not None:
-        runtime.operation.update_progress(progress)
-
-
-def get_sync_progress() -> dict:
-    """返回当前同步进度（供 JS 轮询）"""
-    state, lock = _progress_state()
-    with lock:
-        s = copy.deepcopy(state)
-    if s["start_time"] > 0 and s["status"] in ("uploading", "downloading"):
-        elapsed = max(time.time() - s["start_time"], 0.001)
-        s["speed"] = s["bytes_done"] / elapsed
-        if s["bytes_total"] > 0:
-            s["progress"] = min(int(s["bytes_done"] * 100 / s["bytes_total"]), 99)
-    return s
-
-
 def _get_backend():
     # 工厂与 operation 一起随 ContextVar 传播给传输线程。
     _check_cancelled()
@@ -500,48 +426,48 @@ def _check_cancelled():
 
 
 def _chunk_list(lst, n):
-    return planning._chunk_list(lst, n)
+    return plan._chunk_list(lst, n)
 
 
 def _remote_root(cfg):
-    return planning._remote_root(cfg)
+    return plan._remote_root(cfg)
 
 
 def _safe_remote_fname(name: str) -> bool:
-    return planning._safe_remote_fname(name)
+    return plan._safe_remote_fname(name)
 
 
 def _safe_remote_dir(name: str) -> bool:
-    return planning._safe_remote_dir(name)
+    return plan._safe_remote_dir(name)
 
 
 def _fetch_remote_memes(bk, remote_root):
-    return planning._fetch_remote_memes(bk, remote_root, _runtime_config())
+    return plan._fetch_remote_memes(bk, remote_root, _runtime_config())
 
 
 def _apply_remote_collections(remote_data: dict):
     def operation():
-        return planning._apply_remote_collections(remote_data, _runtime_db())
+        return plan._apply_remote_collections(remote_data, _runtime_db())
 
     return _run_legacy_mutation("sync.apply_remote_collections", None, operation)
 
 
 def _apply_remote_order(remote_data: dict):
     def operation():
-        return planning._apply_remote_order(remote_data, _runtime_db())
+        return plan._apply_remote_order(remote_data, _runtime_db())
 
     return _run_legacy_mutation("sync.apply_remote_order", None, operation)
 
 
 def _apply_remote_metadata(remote_data: dict):
     def operation():
-        return planning._apply_remote_metadata(remote_data, _runtime_db())
+        return plan._apply_remote_metadata(remote_data, _runtime_db())
 
     return _run_legacy_mutation("sync.apply_remote_metadata", None, operation)
 
 
 def list_remote_orphans(bk, remote_root) -> list:
-    return planning.list_remote_orphans(bk, remote_root, _runtime_config())
+    return plan.list_remote_orphans(bk, remote_root, _runtime_config())
 
 
 # ─── 多线程工作函数 ───
@@ -1227,7 +1153,7 @@ def _pull_with_commit(remove_local, cancelled=None):
     remote_data = download_index()
     if remote_data is None:
         raise SyncError("no remote manifest available")
-    remote_data = planning._with_remote_dirs(remote_data)
+    remote_data = plan._with_remote_dirs(remote_data)
     try:
         projection = ManifestService().parse_data(remote_data, strict_hash=True)
     except ManifestValidationError as error:

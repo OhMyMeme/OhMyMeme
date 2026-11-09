@@ -1246,7 +1246,7 @@ class TestSafeRemoteDir(unittest.TestCase):
 
 def test_apply_remote_collections_assigns_duplicate_filename_to_deepest_group():
     """同一文件名出现在多个远端分组时，只加入层级最深的分组"""
-    from ohmymeme.application.sync.planning import _apply_remote_collections
+    from ohmymeme.application.sync.plan import _apply_remote_collections
 
     class _Db:
         def __init__(self):

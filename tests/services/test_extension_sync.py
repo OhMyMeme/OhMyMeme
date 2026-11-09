@@ -13,7 +13,7 @@ from ohmymeme.app.pull_commit_service import PullCommitError
 from ohmymeme.app.remote_mutation_coordinator import RemoteMutationCoordinator
 from ohmymeme.app.remote_mutation_errors import RemoteMutationBusyError
 from ohmymeme.core.domain import TaskKind, TaskState
-from ohmymeme.application.sync import planning, service
+from ohmymeme.application.sync import plan, service
 from ohmymeme.application.sync.backends import (
     ObjectStoreBackend,
     SyncError,
@@ -199,7 +199,7 @@ def harness(tmp_path, monkeypatch):
         (service, "get_config"),
         (service, "get_db"),
         (service, "load_manifest"),
-        (planning, "get_config"),
+        (plan, "get_config"),
     ):
         monkeypatch.setattr(
             module, name, Mock(side_effect=AssertionError("global fallback"))
@@ -647,7 +647,7 @@ def test_adapter_retains_staging_until_session_drained(adapter_owner, tmp_path):
 def test_namespace_is_protocol_agnostic():
     cfg = Mock()
     cfg.get.side_effect = AssertionError("must not inspect config")
-    assert planning._remote_root(cfg) == ""
+    assert plan._remote_root(cfg) == ""
 
 
 # 模块兼容入口可注入明确假工厂，但不会自动发现具体 provider。
