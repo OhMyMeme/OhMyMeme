@@ -143,6 +143,68 @@ def test_mismatched_remote_hash_has_no_file_or_metadata_mutation(tmp_path):
     assert not service.journal_path.exists()
 
 
+@pytest.mark.parametrize("error", [ValueError("download failed"), KeyboardInterrupt()])
+def test_download_exception_cleans_all_owned_staging(tmp_path, error):
+    # 下载中断同时回收已验证文件和当前尚未登记的暂存文件。
+    assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
+    metadata = []
+    writes = []
+    service = PullCommitService(assets, metadata.append, writes.append, lambda: None)
+    data = _png((0, 0, 255, 255))
+    projection = _projection(data)
+    document = projection.to_data()
+    document["memes"].append(
+        dict(document["memes"][0], filename="second.png", sort_order=1)
+    )
+    projection = ManifestService().parse_data(document)
+    calls = []
+
+    def download(meme, destination):
+        # 第二次下载失败时，第一张图片也尚未发布。
+        destination.write_bytes(data)
+        calls.append(meme.filename)
+        if len(calls) == 2:
+            raise error
+        return True
+
+    with pytest.raises(type(error)):
+        service.commit(projection, download)
+
+    assert calls == ["asset.png", "second.png"]
+    assert metadata == []
+    assert writes == []
+    assert not list(assets.cache_dir.glob(".pull-stage-*.tmp"))
+    assert not list(assets.cache_dir.glob("*.png"))
+    assert not service.journal_path.exists()
+
+
+def test_cancel_after_file_replacement_finishes_durable_commit(tmp_path, monkeypatch):
+    # 发布边界后不再抛取消，以免把已提交的数据伪报为无变更。
+    assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
+    metadata = []
+    writes = []
+    service = PullCommitService(assets, metadata.append, writes.append, lambda: None)
+    requested = []
+    replace = service._replace_staged
+
+    def replace_then_cancel(record):
+        # 模拟文件发布完成时收到取消请求。
+        replace(record)
+        requested.append(True)
+
+    monkeypatch.setattr(service, "_replace_staged", replace_then_cancel)
+    data = _png((0, 0, 255, 255))
+    result = service.commit(
+        _projection(data), _download(data), cancelled=lambda: bool(requested)
+    )
+
+    assert result["ok"] is True
+    assert metadata and writes
+    assert (assets.cache_dir / "asset.png").read_bytes() == data
+    assert not service.journal_path.exists()
+    assert not list(assets.cache_dir.glob(".pull-stage-*.tmp"))
+
+
 def test_cancel_at_pull_precommit_boundary_leaves_no_ghosts(tmp_path):
     # Given: a fully valid staged pull and a cancellation at the documented pre-commit boundary
     assets = AssetPaths(tmp_path / "data", tmp_path / "cache")

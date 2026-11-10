@@ -147,6 +147,7 @@ class PullCommitService:
         self._assets.cache_dir.mkdir(parents=True, exist_ok=True)
         entries = []
         skipped = []
+        stages = []
         try:
             for meme in projection.memes:
                 if not is_safe_dir(meme.dir):
@@ -163,6 +164,7 @@ class PullCommitService:
                 )
                 os.close(descriptor)
                 stage = Path(name)
+                stages.append(stage)
                 if not download(meme, stage):
                     stage.unlink(missing_ok=True)
                     raise PullCommitError(f"download_failed:{meme.filename}")
@@ -187,9 +189,9 @@ class PullCommitService:
                         "source_backup": "",
                     }
                 )
-        except (OSError, PullCommitError):
-            for entry in entries:
-                (self._assets.cache_dir / entry["stage"]).unlink(missing_ok=True)
+        except BaseException:
+            for stage in stages:
+                stage.unlink(missing_ok=True)
             raise
         return entries, skipped
 
