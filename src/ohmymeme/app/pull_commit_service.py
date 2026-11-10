@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import logging
 import os
 import sqlite3
 import tempfile
@@ -14,6 +15,7 @@ from ohmymeme.core.domain import MAX_IMAGE_BYTES, check_dimensions
 from ohmymeme.core.recovery import StorageRecovery
 
 _JOURNAL_NAME = ".ohmymeme-pull-recovery.json"
+logger = logging.getLogger(__name__)
 
 
 class PullCommitError(RuntimeError):
@@ -191,7 +193,12 @@ class PullCommitService:
                 )
         except BaseException:
             for stage in stages:
-                stage.unlink(missing_ok=True)
+                try:
+                    stage.unlink(missing_ok=True)
+                except OSError:
+                    logger.warning(
+                        "pull staging cleanup failed: %s", stage, exc_info=True
+                    )
             raise
         return entries, skipped
 

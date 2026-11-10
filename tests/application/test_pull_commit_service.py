@@ -178,6 +178,32 @@ def test_download_exception_cleans_all_owned_staging(tmp_path, error):
     assert not service.journal_path.exists()
 
 
+def test_staging_cleanup_failure_preserves_download_error(tmp_path, monkeypatch):
+    # 单个文件被占用时继续回收其余暂存，并保留原始下载异常。
+    assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
+    service = PullCommitService(assets, lambda _: None, lambda _: None, lambda: None)
+    stages = []
+    unlink = type(assets.cache_dir).unlink
+
+    def fail_owned_unlink(path, *args, **kwargs):
+        # 仅模拟本次下载产生的暂存文件被占用。
+        if path in stages:
+            raise PermissionError("stage busy")
+        return unlink(path, *args, **kwargs)
+
+    def download(_meme, destination):
+        # 下载已经写入部分数据后失败。
+        destination.write_bytes(b"partial")
+        stages.append(destination)
+        raise ValueError("download interrupted")
+
+    monkeypatch.setattr(type(assets.cache_dir), "unlink", fail_owned_unlink)
+    with pytest.raises(ValueError, match="download interrupted"):
+        service.commit(_projection(_png((0, 0, 255, 255))), download)
+    assert stages[0].exists()
+    assert not service.journal_path.exists()
+
+
 def test_cancel_after_file_replacement_finishes_durable_commit(tmp_path, monkeypatch):
     # 发布边界后不再抛取消，以免把已提交的数据伪报为无变更。
     assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
