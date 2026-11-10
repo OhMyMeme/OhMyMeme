@@ -98,7 +98,9 @@ src/              # 源码根与固定运行时静态资产
         dependency_index.py # 镜像探测与逐源下载回退，官方 PyPI 始终最后回退
         dependency_install.py # 安装暂存阶段物化依赖并重算暂存指纹
         dependency_build.py # 受限构建脚本：白名单环境、超时/取消、产物复核，须原生确认
-      manifest_format.py # 唯一 manifest 格式解析/投影，读 4/5、写 5
+      manifest_format.py # 唯一 manifest 格式解析/投影；格式切换进展见重构方案 §25
+      adapters/filesystem/journal.py # JSON 原子发布原语，各恢复阶段机仍归各用例
+      ports/atomic_write.py # JSON 原子发布端口，manifest 消费
       recovery.py # 存储切换 marker、文件及空目录迁移/回滚
     application/sync/ # 通用对象存储同步用例；不含插件网络协议
     services/     # 更新与通用生命周期

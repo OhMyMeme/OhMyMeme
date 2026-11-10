@@ -8,6 +8,7 @@ import threading
 from contextlib import contextmanager
 from pathlib import Path
 
+from .adapters.filesystem.journal import atomic_json_write
 from .assets import is_safe_dir
 
 _MARKER_NAME = ".ohmymeme-storage-recovery.json"
@@ -332,13 +333,7 @@ class StorageRecovery:
             target_root / _MARKER_NAME,
         )
         for marker in markers:
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            temporary = marker.with_name(marker.name + ".tmp")
-            with temporary.open("w", encoding="utf-8") as output:
-                json.dump(record, output, ensure_ascii=False, sort_keys=True)
-                output.flush()
-                os.fsync(output.fileno())
-            os.replace(temporary, marker)
+            atomic_json_write(marker, record)
 
     def _clear_record(self):
         record = self._require_record()

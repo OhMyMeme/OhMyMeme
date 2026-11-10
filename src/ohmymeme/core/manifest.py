@@ -1,16 +1,15 @@
 """远端同步索引清单维护。"""
 
-import json
 import logging
 import os
-from pathlib import Path
-from tempfile import NamedTemporaryFile
 
+from .adapters.filesystem.journal import atomic_json_write
 from .assets import INDEX_FILENAME as _INDEX_FILENAME
 from .assets import AssetPaths, is_safe_dir
 from .config import get_config
 from .database import get_db
 from .manifest_format import ManifestService, ManifestValidationError
+from .ports.atomic_write import AtomicWritePort
 
 logger = logging.getLogger(__name__)
 INDEX_FILENAME = _INDEX_FILENAME
@@ -57,29 +56,11 @@ def _build_collection_tree(db, parent_id=None, empty_ids=None, derived_ids=None)
     return items
 
 
-def _write(data, assets=None):
+def _write(data, assets=None, writer: AtomicWritePort = atomic_json_write):
     # 在目标目录独占临时文件，失败仅回收本次写入的临时文件
     path = _index_path() if assets is None else assets.manifest_path
-    tmp = None
     projection = ManifestService().parse_data(data)
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with NamedTemporaryFile(
-            mode="w",
-            encoding="utf-8",
-            dir=path.parent,
-            prefix=path.name + ".",
-            suffix=".tmp",
-            delete=False,
-        ) as output:
-            tmp = Path(output.name)
-            json.dump(projection.to_data(), output, ensure_ascii=False, indent=2)
-            output.flush()
-            os.fsync(output.fileno())
-        os.replace(tmp, path)
-    finally:
-        if tmp is not None:
-            tmp.unlink(missing_ok=True)
+    writer(path, projection.to_data())
 
 
 def _row_dir(row):

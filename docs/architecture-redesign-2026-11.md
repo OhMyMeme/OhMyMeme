@@ -1491,3 +1491,5 @@ uv workspace 共享锁但不保证依赖隔离，保持插件独立环境与静�
 - W3 原子写切片规划复核：复用三个 journal 的写入步骤而非合并阶段机；端口只表达 JSON 原子发布，文件适配器以同目录独占临时文件、flush/fsync/replace 实现。manifest、pull、storage 先消费，import 在写门代理收口时切换；失败仅回收本次临时文件，保留旧目标。网络依据为 Python `os.replace` 同文件系统原子替换文档，禁止把这一原语宣称为多文件事务。
 - W8 CI 准备已完成网络核对：upload/download-artifact 的 v4 引用通过官方仓库 `git ls-remote` 核实并固定到完整 SHA，默认 CODEOWNER 采用当前仓库已有提交身份 `@Adsicmes`；不操作远端权限或分支保护。质量配置单元 9 项通过，最终收口时统一提交。
 - W7 前端机械切片：焦点工具共享化、三个展示块/feature composable、纯缓存函数抽取已接入实际调用者；虚拟网格/手势/FLIP 未迁移，样式和 token 不变。相关 Vitest 83 项、类型检查、双窗口构建和一项动态 Bridge 契约通过；仅静态外观复核，不启动应用或浏览器。Envelope/控制器切换仍在独立实施，不以此切片勾选整个 W7。
+- W3 原子发布原语已接入 manifest、storage、pull 与 import journal；原语及直接消费者定向复核 48 项通过，覆盖发布失败保留旧值、仅清理本次临时文件及序列化失败不落盘。此提交先收口公共原语、manifest 与 storage；import/pull 的消费方随各自完整切片提交。
+- W6d 规划复核确定图库同事务 outbox、按可信通道绑定的 token ack，以及持久调度状态；不引入外部 MQ。备份恢复保留 event ID 和已确认记录，未确认项作废旧 token 后重投，仍是至少一次；同步中断只报告远端结果未知，不自动重做远端写。SDK/宿主/生产装配尚未全部通过，不标记完成。
