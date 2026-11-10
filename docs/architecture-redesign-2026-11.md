@@ -369,9 +369,9 @@ frontend/
 | `app/operations*.py` | `application/operations/*` | 整文件迁入；W-1 先在原位修关闭判定，迁移只发生一次 | W2 |
 | `app/remote_mutation_*` | `application/library/transactions.py` + `domain/errors.py` | W2 建 WriteGate；W4 把 remote mutation 合并进 gate（唯一调用方是 sync/LAN） | W2 → W4 |
 | `app/extension_host.py` | `application/plugin/{catalog,invoke,tasks,callbacks,lifecycle,install,connections,settings}` | 拆分 | W6 |
-| `app/extension_services.py` | `application/plugin/services/*` | 按服务拆（7 个 handler） | W6 |
+| `app/extension_services.py` | `application/plugin/services/host.py` + `adapters/plugins/service_files.py` | 分离公共协调与实际文件能力；持久存储另经具名端口注入 | W6 |
 | `app/extension_sessions.py` | 同上 + `ports/plugins.py` | 去 `host._*` 私有访问 | W6 |
-| `app/extension_transfer.py` | `application/plugin/settings/transfer.py` | 移动 | W6 |
+| `app/extension_transfer.py` | `application/plugin/transfer.py` | 移动 | W6 |
 | `app/settings.py`/`app/ports.py`/`services/ports.py` | `application/settings/apply.py` + `ports/desktop.py` | 合并 | W2 |
 | `services/sync/*` | `application/sync/*` + `adapters/sync/object_store.py` | 重写；删 legacy 双轨 | W4 |
 | `services/updates.py` | `application/update/*` + `adapters/network/download.py` | 拆分；状态进实例 | W3 |
@@ -1493,3 +1493,28 @@ uv workspace 共享锁但不保证依赖隔离，保持插件独立环境与静�
 - W7 前端机械切片：焦点工具共享化、三个展示块/feature composable、纯缓存函数抽取已接入实际调用者；虚拟网格/手势/FLIP 未迁移，样式和 token 不变。相关 Vitest 83 项、类型检查、双窗口构建和一项动态 Bridge 契约通过；仅静态外观复核，不启动应用或浏览器。Envelope/控制器切换仍在独立实施，不以此切片勾选整个 W7。
 - W3 原子发布原语已接入 manifest、storage、pull 与 import journal；原语及直接消费者定向复核 48 项通过，覆盖发布失败保留旧值、仅清理本次临时文件及序列化失败不落盘。此提交先收口公共原语、manifest 与 storage；import/pull 的消费方随各自完整切片提交。
 - W6d 规划复核确定图库同事务 outbox、按可信通道绑定的 token ack，以及持久调度状态；不引入外部 MQ。备份恢复保留 event ID 和已确认记录，未确认项作废旧 token 后重投，仍是至少一次；同步中断只报告远端结果未知，不自动重做远端写。SDK/宿主/生产装配尚未全部通过，不标记完成。
+- W4 语义切片复核：运行期 v5-only、旧 v4 远端 push 升级、pull 删除 journal 恢复、部分成功结果及 worker 启动失败屏障已实现。主会话直接相关同步/manifest/pull 单元 197 项、3 个子测试通过；代理更宽定向批次 217 项、3 个子测试通过。receipt/事件生产与最终六层迁址仍在其他切片，不据此标记整轮 W4 或发布完成。
+- W3 离线迁移及密钥切片：运行期 Fernet-only，旧 XOR 仅由工具解码并重加密。数据库租约、快照摘要/空目录、候选升级、原子换入、持久恢复 marker 和配置/插件转换已接 CLI。主会话 migration 与 secret-box 定向 33 项通过；工具当前消费 schema 常量，不将 v4 数据库、SDK3 全部联调或真实用户恢复预先视为通过。
+- W5 离线工具准备复核：统一 `build.py`，职责归 `payload/common.py/runtime.py/wheels.py/package.py` 与 `inventory.py/checks.py`；Windows staging 生成完整 payload ZIP，不生成安装期依赖包。主会话直接相关构建、库存、安装否定回归 193 项通过；已删除无生产消费者的宿主安装期依赖链，安装/HTTP/SDK3 原子联调仍随 W6c 收口。
+- 最终分层第一批已迁 `domain/ports`，物理路径定位归 filesystem adapter，manifest 纯格式归 domain；旧聚合路径及 manifest 转发壳已删除，169 项定向测试通过。平台和密钥适配器后续迁址已开始；SQLite、文件系统仓储、应用用例及组合根的剩余迁址未完成，不把目录首批完成视为最终架构验收。
+- 单元边界复核发现启动测试会访问默认数据根、注册真实热键和修改剪贴板；已改临时数据根与假平台边界，3 项直接单元通过。后续全量单元验证不得据测试名称默认其无系统副作用。
+- 实验命令采用 `experimental_commands: false` 默认关闭；注册表已显式装配，启用状态在 Container 构造时取快照，运行期开启需要重启，关闭须实时拒绝后续调用。只有依赖版本、可信 scope 调用链、原子准入及真实资源忙回归均通过后才完成该切片验收。
+- 前端单元全量复核：默认 `npm test` 首轮 157 通过、1 项首次动态组件编译超时，限制 worker 后同一首例仍超时；将真实 Naive UI 预加载至收集阶段、仍逐例重置业务模块后，默认命令 16 文件、158 项全部通过。未调大超时、跳过用例或替换真实组件；该结果不是浏览器验收。
+- 离线恢复事件语义已补齐：用户 `--restore-backup` 与恢复中断续跑会在完整快照校验之后作废未确认 token/lease，保留 event ID 与已确认项；纯迁移失败回滚精确保留快照中的状态。增加三种路径的合成负向/往返断言，迁移 CLI 定向 20 项通过；整个恢复过程仍在持久 marker 保护下。
+- SDK HTML 静态校验与宿主 CSP 已共用 `ui_policy.validate_ui_html`；打包器对全部声明 UI HTML 执行同一拒绝规则，HTML/打包/路由回归 72 项通过。SDK 新增 PEP 561 标记与 wheel 包含性单元，完整 SDK 236 项通过；不将静态 CSP 校验作为真实 WebView 行为证据。
+- 四个同步插件改为显式保存按钮与输入框 Enter，不再依赖沙箱原生 form 提交；保留输入校验、初始化和忙碌门禁，四包各自 Node 内存 DOM 单元通过。未改变布局或 sandbox，未执行浏览器验收。
+- 任务协调器、运行上下文、资源排空与契约已迁入 `application/operations`；写门异常归 `application/library/errors.py`，生命周期实现归 `application/lifecycle.py`、能力归 `ports/lifecycle.py`，不保留旧模块转发。同步 SDK3 会话夹具、公开 worker 初始化参数和受授权运输句柄打桩后，任务/生命周期/架构定向 102 项通过；当前默认 Python 类型门禁为零错误，其他图库/扩展与组合根迁层仍未完成。
+- 目录监控协调器迁入 `application/library/watch.py`，仍注入监听器工厂；监控与存储切根单元 33 项通过。Manifest 构建、备份归档与 pull 文件阶段机分别通过实际端口注入；旧 `app/manifest_service.py`、`core/manifest.py`、`app/pull_commit_service.py` 不保留转发。pull/locator 代理定向 180 项及 3 子测试、随后切根/架构 58 项通过。
+- 首轮非 e2e Python 回归为 1716 通过、37 失败、15 跳过、11 子测试通过。失败组已定位旧 SDK2 fixture、facade 工厂替身、目录 locale 默认值及静态 Bridge 断言；修复包/下载/目录/进程树/Bridge 静态组 85 项通过。图库控制器与日志组 25 项通过，并修复正常单项删除的重复 manifest 发布；最终全量回归仍待后续完整切片稳定后执行，不提前改写为全绿。
+- SQL outbox/投递租约/receipt 存取迁至 `adapters/sqlite/events.py`，派发协调保留 `application/plugin/events.py` 并消费注入存储；队列满错误归纯领域异常。不保留旧 EventStore 转发，事件、调度、触发、Container 与离线恢复定向 58 项通过；至少一次及备份恢复语义不变。
+- 宿主 ack 的 SQL 已归同一 EventStore，资格与 generation 仍在原数据库事务/宿主锁顺序下复核，真实合成 worker/触发/自动化 27 项通过。触发器持久定义、投递核验、退避状态与线程连接释放归 `adapters/sqlite/triggers.py`，调度器经 `ports/triggers.py` 注入；保留 startup/interval/event 和实际排空后的唯一确认，直接相关 24 项通过。
+- 导入用例最终位于 `application/imports/service.py`，桌面动作位于同包 `desktop.py`；媒体、文件/journal 和 SQL 元数据/receipt/outbox 分别通过实际端口注入，旧 `core/imports.py` 删除无转发。代理相关 120 项及事件/架构 23 项通过，补齐 metadata_committing 无 receipt 回滚与有 receipt 前滚。
+- 目录移动真实 I/O 经 `FolderMoverPort` 注入，纯名称/records 投影归 domain，收敛编排归 `application/library/folder_convergence.py`。目录重建/扫描管线归 `application/library/folders.py`，文件扫描与持久化错误翻译归适配器；写门和扫描器均显式注入，保留单 lease、切根与待发布 manifest 行为。目录相关及架构 84 项通过；旧 app/folder_moves、folder_sync 均删除，不保留越界基线。
+- 插件包、设置、权限、路径授权与 KV 持久化归 `adapters/plugins`，纯授权规则归 `domain/plugin_permissions.py`；`ports/plugin_stores.py` 的具名 Protocol 已由宿主/回调注入边界消费。配置分享与持久设置共用公开 `apply_patch`，不再调用适配器私有方法。代理存储定向 276 项、Container/探针 42 项、具名端口及组件 12 项通过；另一个集合出现一次 Windows 文件锁 flush 的 PermissionError，单项复测通过，保留间歇风险记录，不视为稳定全量证据。
+- 公共回调协调迁至 `application/plugin/services/host.py`，实际工作区文件读取、快照、导出及包内资源摘要检查通过 `PluginFilesPort` 注入；适配器归 `adapters/plugins/service_files.py`。配置分享归 `application/plugin/transfer.py`，旧 app 模块删除无转发。主会话直接服务、分享及架构 44 项通过，包含大小失败/导出失败仅清本次文件、相对产物和摘要回归；默认 Python 类型检查零错误。任务工作区、服务会话与组合根最终迁层仍待收口。
+- 后续组合根归 `composition/container.py`，唯一启动入口归 `composition/cli.py`；CLI 的平台能力装配不再反向留在表现层。扩展协调与服务 owner 分别归 `application/plugin/host.py`、`sessions.py`，工作区工厂为实际消费的具名端口；合成生命周期/worker 50 项通过，释放失败保留工作区及可重试记录。旧 app/core/integrations/services 的 Python 实现和空壳均删除。
+- W8 六层 import-linter 为 `composition → presentation | adapters → application → ports → domain`，表现层和适配器互不依赖；无 ignore 或越界基线。AST 覆盖相对及子模块导入、真实六层与旧业务模块移除。贡献者抓取能力由组合根注入，连接探测归网络适配器；媒体定位与隐写解码、GPU 配置均由组合根提供，不在表现层创建具体适配器。主会话 import-linter 三契约通过，网络/控制器/组合根相关 60 项通过。
+- 最新允许范围验证：SDK 237 项、十包 Node 内存 UI 34 项、前端 16 文件 159 项通过，前端类型与双窗口构建通过；保留 IIFE 体积警告，不做无关拆包。非 e2e Python 全量为 1774 通过、1 失败、15 跳过、11 子测试通过；唯一失败为媒体夹具缺少必填定位注入，补齐实际共享 assets 后相关 16 项通过，最终稳定全量仍待任务运行切片后确认。生成契约检查、repo_lint 与 contract-only package smoke 通过；后者必须用 `python -m scripts.package_smoke --contract-only`，直接文件调用不具备 `scripts` 包搜索根，不作为制品失败。
+- 任务实际运行由 `application/plugin/tasks.py::PluginTaskRunner` 消费显式能力，宿主直接提交 `runner.run`，原 `_run` 删除，不传整 host 或使用 mixin。worker 注册、工作区、权限复核、取消、回调排空与终态清理保持原顺序；代理 task/service/callback 29 项通过。一次并行检查的真实合成 worker 超时“仍忙”时序断言曾波动，单独复测及主会话最终完整回归均通过，保留此时序风险记录。
+- 主会话最终非 e2e Python 全量：**1775 passed、15 skipped、11 subtests passed**；重复 ZIP 成员的否定夹具产生一条预期 UserWarning。SDK、前端及十包 UI 结果沿用上述同一稳定批次，不重复刷数。`mise run lint` 通过；Black 明确 `py312` 目标以保留当前 Python 的 AST 等价检查。独立十包 QA 与提交记录另续，不以此提前宣布发布或完整制品通过。
+- 十个官方包通过唯一 `plugins/tools/build.py checks qa --plugin <id> --execute` 创建各自派生环境，独立 QA 合计 **476 Python、34 Node、6 Telegram 子测试**通过，零失败、零跳过；依赖安装访问包索引，测试不访问真实业务服务或设备。`.plugin-qa` 为已忽略的开发环境并保留；期间发现九份插件 LICENSE 仅有行尾变化，未纳入提交，正文未改。源码与合成验证完成不替代真实 runtime/payload 发布制品和安装生命周期验收，保持 `release_verified: false`。

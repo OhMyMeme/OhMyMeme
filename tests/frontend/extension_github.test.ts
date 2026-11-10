@@ -7,7 +7,7 @@ import ExtensionManager from '../../src/ohmymeme/presentation/frontend/settings-
 const id = 'vendor.unexpected'
 const name = 'OhMyMeme-extension-' + id + '-v1.2.3-py3-none-any.zip'
 const wrappers: VueWrapper[] = []
-const existing = { id: 'already.installed', label: 'Existing extension', schema_version: 2, version: '1', can_use: false }
+const existing = { id: 'already.installed', label: 'Existing extension', schema_version: 3, version: '1', can_use: false }
 
 // 仅挂载内存展示桩，fetch 全为假响应，不启动浏览器。
 const stubs = {
@@ -17,14 +17,14 @@ const stubs = {
   Select: defineComponent({ props: ['value', 'options', 'disabled'], emits: ['update:value'], setup: (props, { emit }) => () => h('select', { value: props['value'] || '', disabled: props['disabled'], onChange: (event: Event) => emit('update:value', (event.target as HTMLSelectElement).value) }, [h('option', { value: '' }, '选择 ZIP'), ...((props['options'] || []) as { value: string; label: string }[]).map(option => h('option', { value: option.value }, option.label))]) }),
 }
 
-function response(data: unknown, ok = true) { return { ok, status: ok ? 200 : 400, json: async () => data } }
+function response(data: unknown, ok = true) { return { ok, status: ok ? 200 : 400, json: async () => ok ? { ok: true, status: 'success', data, failures: [] } : { ok: false, status: 'error', error: { code: (data as { error: string }).error, message: 'failed', retryable: false, details: {} } } } }
 function fixture(assets: unknown[] = [{ name, size: 321, version: '1.2.3', target_tag: 'py3-none-any' }]) {
   const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
-    if (url === '/api/extensions') return response({ api_version: 2, plugins: [existing] })
+    if (url === '/api/extensions') return response({ api_version: 3, plugins: [existing] })
     if (url === '/api/extensions/github/inspect') return response({ ok: true, repo: 'someone/repo', ref: 'v2', plugin_id: id, assets })
     if (url === '/api/extensions/github/install' || url === '/api/extensions/install') return response({ ok: true, plugin: id, version: '1.2.3' })
     if (url.endsWith('/enabled')) return response({ ok: true })
-    if (url.endsWith('/settings')) return response({ ok: true, schema: { type: 'object', properties: {} }, values: {} })
+    if (url.endsWith('/settings')) return response({ ok: true, schema: { type: 'object', properties: {} }, values: {}, migration_required: [] })
     throw new Error('unexpected endpoint: ' + url + ' ' + String(options?.method))
   })
   vi.stubGlobal('fetch', fetcher)

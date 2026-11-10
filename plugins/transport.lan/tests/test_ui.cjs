@@ -23,7 +23,7 @@ function harness() {
   const latest = (type, name) => messages.findLast(m => m.type === type && (!name || m.name === name));
   const reply = (request, result, source = parent) => deliver({ type: 'result', request_id: request.request_id, result }, source);
   const click = id => elements.get(id).listeners.get('click')();
-  const initialize = (settings = {}) => deliver({ type: 'init', sdk: 2, settings });
+  const initialize = (settings = {}) => deliver({ type: 'init', sdk: 3, settings });
   const tick = () => { const [id, timer] = [...timers.entries()].find(([, t]) => t.delay === 300); timers.delete(id); return timer.callback(); };
   return { elements, messages, parent, deliver, latest, reply, click, initialize, tick };
 }
@@ -36,8 +36,8 @@ async function start(h) {
 }
 
 test('SDK2 ready/init 绑定父窗口，初始化只消费 masked secret 状态', () => {
-  const h = harness(); assert.deepEqual(h.messages, [{ type: 'ready', sdk: 2 }]);
-  h.deliver({ type: 'init', sdk: 2, settings: { port: 1 } }, {}); h.deliver({ type: 'init', sdk: 1 });
+  const h = harness(); assert.deepEqual(h.messages, [{ type: 'ready', sdk: 3 }]);
+  h.deliver({ type: 'init', sdk: 3, settings: { port: 1 } }, {}); h.deliver({ type: 'init', sdk: 1 });
   assert.equal(h.elements.get('port').value, '');
   h.initialize({ port: 17852, hostname: 'desktop', secret: { configured: true } });
   assert.equal(h.elements.get('port').value, 17852); assert.equal(h.elements.get('secret').value, '');

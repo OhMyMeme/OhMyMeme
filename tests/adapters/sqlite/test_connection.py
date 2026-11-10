@@ -2,7 +2,7 @@ import sqlite3
 
 import pytest
 
-from ohmymeme.core.adapters.sqlite.connection import (
+from ohmymeme.adapters.sqlite.connection import (
     configure,
     connect,
     read_deadline,
@@ -57,6 +57,27 @@ def test_transaction_does_not_commit_an_outer_transaction(tmp_path):
         connection.commit()
 
         assert connection.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 2
+    finally:
+        connection.close()
+
+
+def test_failed_commit_rolls_back_and_connection_remains_usable(tmp_path):
+    connection = connect(tmp_path / "store.db")
+    try:
+        configure(connection)
+        connection.execute("CREATE TABLE parent (id INTEGER PRIMARY KEY)")
+        connection.execute(
+            "CREATE TABLE child (parent_id INTEGER REFERENCES parent(id) "
+            "DEFERRABLE INITIALLY DEFERRED)"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            with transaction(connection):
+                connection.execute("INSERT INTO child VALUES (1)")
+        assert not connection.in_transaction
+        assert connection.execute("SELECT COUNT(*) FROM child").fetchone()[0] == 0
+        with transaction(connection):
+            connection.execute("INSERT INTO parent VALUES (1)")
+            connection.execute("INSERT INTO child VALUES (1)")
     finally:
         connection.close()
 

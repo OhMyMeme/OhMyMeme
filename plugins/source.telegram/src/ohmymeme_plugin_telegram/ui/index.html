@@ -11,8 +11,8 @@
 <body>
   <p>从 Telegram Desktop 本地缓存解密提取 WebP 表情。WebM 转换使用有损 q80 并保留透明动画，需显式选择 ffmpeg。</p>
   <fieldset id="config" disabled>
-    <label for="tdata">tdata 目录（留空自动检测）</label>
-    <div class="row"><input id="tdata" type="text" placeholder="未设置，将自动检测"><button id="pick" type="button">选择目录</button><button id="inspect" type="button">验证</button></div>
+    <label for="tdata">tdata 目录</label>
+    <div class="row"><input id="tdata" type="text" readonly placeholder="请先选择目录"><button id="pick" type="button">选择目录</button><button id="inspect" type="button">验证</button></div>
     <label for="passcode">本地密码（仅本次使用，不保存）</label>
     <input id="passcode" type="password" autocomplete="off" placeholder="设置了 Telegram 本地密码时填写">
     <label class="row"><input id="convert" type="checkbox" checked>WebM 转 WebP（未转换的 WebM 无法作为图片入库）</label>

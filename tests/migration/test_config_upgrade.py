@@ -1,18 +1,30 @@
+import base64
 import hashlib
 import json
 import threading
 
 import pytest
+from tools import migrate_legacy
 
-from ohmymeme.core import crypto
-from ohmymeme.core.config import Config, ConfigCorrupt
+from ohmymeme.adapters.security import secret_box as crypto
+from ohmymeme.adapters.config_store import Config, ConfigCorrupt
 
 
 def _secret() -> str:
     return hashlib.sha256(b"config-upgrade-fixture").hexdigest()
 
 
-def test_historical_config_when_loaded_and_saved_then_known_values_and_future_fields_survive(
+def _xor_fixture(value, machine_id):
+    salt = b"0123456789abcdef"
+    key = base64.urlsafe_b64encode(
+        hashlib.pbkdf2_hmac("sha256", machine_id.encode(), salt, 600000)
+    )
+    return base64.b64encode(
+        salt + bytes(c ^ key[i % len(key)] for i, c in enumerate(value.encode()))
+    ).decode()
+
+
+def test_historical_config_preserves_known_and_future_fields(
     tmp_path,
 ):
     # Given: a pre-copy-mode config with an encrypted secret and a future field
@@ -23,7 +35,7 @@ def test_historical_config_when_loaded_and_saved_then_known_values_and_future_fi
             {
                 "cache_dir": str(custom_cache),
                 "copy_resize_enabled": False,
-                "s3_secret_key": crypto.encrypt_data(_secret()),
+                "s3_secret_key": _xor_fixture(_secret(), migrate_legacy._machine_id()),
                 "future_setting": {"enabled": True},
             }
         ),
@@ -31,35 +43,38 @@ def test_historical_config_when_loaded_and_saved_then_known_values_and_future_fi
     )
 
     # When: the current reader migrates and persists the fixture twice
+    migrate_legacy._migrate_configuration(
+        tmp_path, migrate_legacy._descriptors(migrate_legacy._ROOT / "plugins")
+    )
     config = Config(config_path)
-    config.save()
-    Config(config_path).save()
 
     # Then: migration, secret readability, cache semantics and future data persist
     saved = json.loads(config_path.read_text(encoding="utf-8"))
-    assert config.get("copy_resize_mode") == 0
-    assert config.get("s3_secret_key") == _secret()
+    assert config.get("s3_secret_key") is None
+    stored = json.loads((tmp_path / "plugin-data/sync.s3/settings.json").read_text())
+    assert (
+        json.loads(crypto.decrypt_data(stored["values"]["secret_key"]["$secret"]))
+        == _secret()
+    )
     assert config.cache_dir == custom_cache.resolve()
-    assert saved["future_setting"] == {"enabled": True}
+    assert saved["archived_settings"]["future_setting"] == {"enabled": True}
 
 
-def test_xor_ciphertext_when_cryptography_becomes_available_then_current_reader_decrypts_it(
-    monkeypatch,
-):
+def test_xor_ciphertext_upgraded_before_current_reader():
     # Given: a value written by the historical no-cryptography fallback
     machine_id = "config-fixture-machine"
-    monkeypatch.setattr(crypto, "HAS_CRYPTO", False)
-    ciphertext = crypto.encrypt_data(_secret(), machine_id)
-    monkeypatch.setattr(crypto, "HAS_CRYPTO", True)
+    ciphertext = _xor_fixture(_secret(), machine_id)
 
     # When: a cryptography-capable runtime reads the historical ciphertext
-    value = crypto.decrypt_data(ciphertext, machine_id)
+    value = crypto.decrypt_data(
+        migrate_legacy.reencrypt_legacy_xor(ciphertext, machine_id), machine_id
+    )
 
     # Then: the XOR payload remains readable
     assert value == _secret()
 
 
-def test_ciphertext_when_machine_id_is_wrong_then_decryption_fails_without_disclosing_value():
+def test_wrong_machine_id_does_not_decrypt_ciphertext():
     # Given: a Fernet ciphertext owned by a different machine identity
     ciphertext = crypto.encrypt_data(_secret(), "config-fixture-machine")
 
@@ -70,7 +85,7 @@ def test_ciphertext_when_machine_id_is_wrong_then_decryption_fails_without_discl
     assert value == ""
 
 
-def test_corrupt_json_when_config_opens_then_file_is_retained_and_error_is_deterministic(
+def test_corrupt_json_is_retained_and_open_fails(
     tmp_path,
 ):
     # Given: an interrupted write left invalid JSON at the authoritative path
@@ -84,16 +99,17 @@ def test_corrupt_json_when_config_opens_then_file_is_retained_and_error_is_deter
     assert config_path.read_bytes() == original
 
 
-def test_write_interruption_when_fsync_fails_then_original_file_and_dirty_snapshot_remain(
-    tmp_path, monkeypatch
-):
+def test_fsync_failure_preserves_original_and_dirty_snapshot(tmp_path, monkeypatch):
     # Given: an existing authoritative configuration and a pending update
     config_path = tmp_path / "config.json"
     original = b'{"hotkey":"old"}\n'
     config_path.write_bytes(original)
     config = Config(config_path)
     config.set("hotkey", "new")
-    monkeypatch.setattr("ohmymeme.core.config.os.fsync", lambda _descriptor: (_ for _ in ()).throw(OSError("interrupted write")))
+    monkeypatch.setattr(
+        "ohmymeme.adapters.config_store.os.fsync",
+        lambda _descriptor: (_ for _ in ()).throw(OSError("interrupted write")),
+    )
 
     # When: the temporary snapshot cannot be durably flushed
     with pytest.raises(OSError, match="interrupted write"):
@@ -105,7 +121,9 @@ def test_write_interruption_when_fsync_fails_then_original_file_and_dirty_snapsh
     assert config._dirty
 
 
-def test_concurrent_instances_when_saving_distinct_fields_then_neither_update_is_lost(tmp_path):
+def test_concurrent_instances_when_saving_distinct_fields_then_neither_update_is_lost(
+    tmp_path,
+):
     # Given: two independently loaded configuration instances
     config_path = tmp_path / "config.json"
     first = Config(config_path)
@@ -140,7 +158,9 @@ def test_concurrent_instances_when_saving_distinct_fields_then_neither_update_is
     assert saved.get("theme") == "light"
 
 
-def test_malformed_or_missing_secret_when_read_then_legacy_access_contract_is_preserved(tmp_path):
+def test_malformed_or_missing_secret_when_read_then_legacy_access_contract_is_preserved(
+    tmp_path,
+):
     # Given: historical files with unreadable and absent secret values
     malformed = tmp_path / "malformed.json"
     malformed.write_text('{"s3_secret_key":"not-a-ciphertext"}', encoding="utf-8")
@@ -152,6 +172,9 @@ def test_malformed_or_missing_secret_when_read_then_legacy_access_contract_is_pr
     missing_config = Config(missing)
 
     # Then: get retains the historical unreadable value while UI export stays blank
-    assert malformed_config.get("s3_secret_key") == "not-a-ciphertext"
-    assert malformed_config.to_dict()["s3_secret_key"] == ""
-    assert missing_config.get("s3_secret_key") == ""
+    assert malformed_config.get("s3_secret_key") is None
+    assert (
+        json.loads(malformed.read_text(encoding="utf-8"))["s3_secret_key"]
+        == "not-a-ciphertext"
+    )
+    assert missing_config.get("s3_secret_key") is None

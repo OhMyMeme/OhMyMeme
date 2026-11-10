@@ -4,8 +4,11 @@ from .descriptor import (
     ENTRY_POINT_GROUP,
     SDK_API_VERSION,
     descriptor_schema,
+    host_api_matches,
     load_descriptor,
+    localize_descriptor,
     normalize_descriptor,
+    permission_for_call,
 )
 from .registry import Registrar
 from .validation import (
@@ -15,7 +18,7 @@ from .validation import (
     validate_value,
 )
 
-__version__ = "2.0.0"
+__version__ = "3.0.0"
 
 __all__ = [
     "ENTRY_POINT_GROUP",
@@ -27,8 +30,11 @@ __all__ = [
     "ValidationError",
     "apply_defaults",
     "descriptor_schema",
+    "host_api_matches",
     "load_descriptor",
+    "localize_descriptor",
     "normalize_descriptor",
+    "permission_for_call",
     "validate_schema",
     "validate_value",
 ]

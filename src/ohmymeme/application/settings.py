@@ -2,9 +2,6 @@
 
 import logging
 
-from ohmymeme.core.plugins.dependency_index import normalize_indexes
-from ohmymeme.core.plugins.dependency_materializer import DependencyError
-
 logger = logging.getLogger(__name__)
 
 
@@ -23,11 +20,6 @@ class Settings:
     def save_settings(self, settings):
         if not isinstance(settings, dict):
             return None
-        if "dependency_indexes" in settings:
-            try:
-                normalize_indexes(settings["dependency_indexes"])
-            except DependencyError as error:
-                raise ValueError("dependency_indexes_invalid") from error
         previous = self._config.to_dict()
         self._config.update_from_dict(settings)
         self._config.save()

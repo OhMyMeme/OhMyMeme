@@ -1,14 +1,99 @@
 # pyright: basic
 
+from contextlib import nullcontext
 from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
-from ohmymeme.app.folder_moves import converge_duplicate_names
-from ohmymeme.app.folder_sync import FolderRebuilder, FolderSyncService
-from ohmymeme.core.config import Config
-from ohmymeme.core.database import MemeDB
+from ohmymeme.adapters.filesystem.folder_moves import FolderMover
+from ohmymeme.application.library import folder_convergence
+from ohmymeme.application.library.folders import FolderRebuilder as _FolderRebuilder, FolderSyncService as _FolderSyncService
+from ohmymeme.adapters.filesystem.folder_scan import FolderScanner
+from ohmymeme.adapters.sqlite.folders import FolderPersistence
+from ohmymeme.adapters.config_store import Config
+from ohmymeme.adapters.sqlite.store import MemeDB
+
+
+def converge_duplicate_names(cache_dir, db):
+    return folder_convergence.converge_duplicate_names(db, FolderMover(cache_dir, db))
+
+
+def FolderSyncService(config, db, *args, **kwargs):
+    kwargs.setdefault("converge_names", lambda root: converge_duplicate_names(root, db))
+    kwargs.setdefault("converge_members", lambda root: folder_convergence.converge_memberships(db, FolderMover(root, db)))
+    kwargs.setdefault("mutation_coordinator", SimpleNamespace(mutation=lambda _name: nullcontext(None)))
+    return _FolderSyncService(config, FolderPersistence(db), FolderScanner(), *args, **kwargs)
+
+
+def FolderRebuilder(cache_dir, db, *args):
+    return _FolderRebuilder(cache_dir, FolderPersistence(db), FolderScanner(), *args)
+
+
+def test_convergence_dependencies_required(tmp_path):
+    config, _, db = _setup(tmp_path)
+    try:
+        with pytest.raises(RuntimeError, match="folder_mutation_coordinator_required"):
+            _FolderSyncService(config, FolderPersistence(db), FolderScanner()).rebuild()
+        with pytest.raises(RuntimeError, match="folder_convergence_required"):
+            _FolderSyncService(
+                config, FolderPersistence(db), FolderScanner(),
+                mutation_coordinator=SimpleNamespace(mutation=lambda _name: nullcontext(None)),
+            ).rebuild()
+    finally:
+        db.close()
+
+
+def test_scanner_rejects_link_and_unsafe_directory(tmp_path, monkeypatch):
+    # 模拟链接判定，避免依赖 Windows 创建符号链接的权限。
+    from ohmymeme.adapters.filesystem import folder_scan
+
+    (tmp_path / "link").mkdir()
+    (tmp_path / ".unsafe").mkdir()
+    (tmp_path / "good").mkdir()
+    original = folder_scan.os.path.islink
+    monkeypatch.setattr(
+        folder_scan.os.path, "islink",
+        lambda path: str(path).endswith("link") or original(path),
+    )
+    directories, _, skipped = FolderScanner().snapshot(tmp_path)
+    assert directories == {"", "good"}
+    assert skipped == 2
+
+
+def test_persistence_translates_only_sqlite_errors():
+    import sqlite3
+
+    from ohmymeme.ports.library import FolderPersistenceError
+
+    db = Mock()
+    persistence = FolderPersistence(db)
+    db.update_meme.side_effect = sqlite3.OperationalError("fixture")
+    with pytest.raises(FolderPersistenceError):
+        persistence.update_meme(1, rel_path="group")
+    db.update_meme.side_effect = ValueError("unexpected")
+    with pytest.raises(ValueError, match="unexpected"):
+        persistence.update_meme(1, rel_path="group")
+
+
+def test_rebuild_matches_unicode_identity_and_preserves_disk_spelling(tmp_path):
+    _, cache_dir, db = _setup(tmp_path)
+    directory = cache_dir / "STRASSE"
+    directory.mkdir()
+    (directory / "É.PNG").write_bytes(b"image")
+    meme_id = db.add_meme("e\u0301.png", rel_path="Straße")
+    group_id = db.create_collection("Straße")
+    try:
+        rebuilder = FolderRebuilder(cache_dir, db)
+        rebuilder.run()
+        meme = db.get_by_id(meme_id)
+        assert (meme["filename"], meme["rel_path"]) == ("É.PNG", "STRASSE")
+        assert db.meme_collection_ids(meme_id) == [group_id]
+        assert db.get_collections()[0][1] == "Straße"
+        rebuilder.run()
+        assert db.meme_collection_ids(meme_id) == [group_id]
+    finally:
+        db.close()
 
 
 @pytest.mark.parametrize("phase", ["names", "memberships"])
@@ -18,19 +103,13 @@ def test_convergence_alone_publishes_once(tmp_path, monkeypatch, phase):
     publish = Mock()
     names = {"renamed": int(phase == "names"), "skipped": 0}
     members = {"moved": int(phase == "memberships"), "removed": 0}
-    monkeypatch.setattr(
-        "ohmymeme.app.folder_sync.converge_duplicate_names", Mock(return_value=names)
-    )
-    monkeypatch.setattr(
-        "ohmymeme.app.folder_sync.converge_memberships", Mock(return_value=members)
-    )
     rebuilder = Mock()
     rebuilder.return_value.run.return_value = {"removed": 0}
-    monkeypatch.setattr("ohmymeme.app.folder_sync.FolderRebuilder", rebuilder)
-    service = FolderSyncService(config, db, publish)
+    monkeypatch.setattr("ohmymeme.application.library.folders.FolderRebuilder", rebuilder)
+    service = FolderSyncService(config, db, publish, converge_names=Mock(return_value=names), converge_members=Mock(return_value=members))
     service.rebuild()
     publish.assert_called_once_with()
-    rebuilder.assert_called_once_with(cache_dir, db)
+    assert rebuilder.call_args.args[0] == cache_dir
     assert not service._manifest_pending
 
 
@@ -38,21 +117,15 @@ def test_publish_failure_is_pending_without_further_changes(tmp_path, monkeypatc
     # 第一次发布失败后，即使下轮各阶段都无变更也必须重试发布。
     config, _, db = _setup(tmp_path)
     publish = Mock(side_effect=[OSError("publish failed"), None])
-    monkeypatch.setattr(
-        "ohmymeme.app.folder_sync.converge_duplicate_names",
-        Mock(
+    names = Mock(
             side_effect=[
                 {"renamed": 1, "skipped": 0},
                 {"renamed": 0, "skipped": 0},
                 {"renamed": 0, "skipped": 0},
             ]
-        ),
-    )
-    monkeypatch.setattr(
-        "ohmymeme.app.folder_sync.converge_memberships", Mock(return_value={})
-    )
-    monkeypatch.setattr(FolderRebuilder, "run", Mock(return_value={}))
-    service = FolderSyncService(config, db, publish)
+        )
+    monkeypatch.setattr(_FolderRebuilder, "run", Mock(return_value={}))
+    service = FolderSyncService(config, db, publish, converge_names=names, converge_members=Mock(return_value={}))
     with pytest.raises(OSError, match="publish failed"):
         service.rebuild()
     assert service._manifest_pending
@@ -258,7 +331,12 @@ def test_legacy_collections_table_gains_derived_column(tmp_path):
     legacy.commit()
     legacy.close()
 
-    # When: the database is reopened through the migrating schema
+    # When: the isolated legacy database is explicitly migrated before opening
+    from ohmymeme.adapters.sqlite.repository import SqliteMemeRepository
+
+    candidate = SqliteMemeRepository(db_path)
+    candidate.open(migrate=True)
+    candidate.close()
     db = MemeDB(db_path)
 
     # Then: the column exists with a manual default of 0 and reopens idempotently
@@ -287,13 +365,14 @@ def test_build_manifest_exempts_empty_derived_group(tmp_path, monkeypatch):
     (cache_dir / "empty_derived").mkdir()
     FolderRebuilder(cache_dir, db).run()
     db.create_collection("empty_manual")
-    monkeypatch.setattr("ohmymeme.core.manifest.get_config", lambda: config)
-    monkeypatch.setattr("ohmymeme.core.manifest.get_db", lambda: db)
+    from ohmymeme.adapters.filesystem.assets import AssetPaths
 
     # When: the manifest is rebuilt
-    from ohmymeme.core.manifest import build
+    from ohmymeme.application.library.manifest import build
+    from ohmymeme.adapters.filesystem.manifest_store import ManifestFiles
+    from ohmymeme.adapters.filesystem.journal import atomic_json_write
 
-    build()
+    build(db, ManifestFiles(AssetPaths(config.data_dir, config.cache_dir), atomic_json_write))
 
     # Then: the derived empty group survives while the manual one is pruned
     remaining = {name for _, name, _, _ in db.get_collections()}
@@ -373,13 +452,14 @@ def test_manifest_declares_converged_same_basename_files(tmp_path, monkeypatch):
     _place(cache_dir, db, "beta", "same.png", "b" * 64)
     converge_duplicate_names(cache_dir, db)
     FolderRebuilder(cache_dir, db).run()
-    monkeypatch.setattr("ohmymeme.core.manifest.get_config", lambda: config)
-    monkeypatch.setattr("ohmymeme.core.manifest.get_db", lambda: db)
+    from ohmymeme.adapters.filesystem.assets import AssetPaths
 
     # When: manifest 重建
-    from ohmymeme.core.manifest import build
+    from ohmymeme.application.library.manifest import build
+    from ohmymeme.adapters.filesystem.manifest_store import ManifestFiles
+    from ohmymeme.adapters.filesystem.journal import atomic_json_write
 
-    memes = build()
+    memes = build(db, ManifestFiles(AssetPaths(config.data_dir, config.cache_dir), atomic_json_write))
 
     # Then: 两条都进 manifest，各自带自己的目录，不再丢一个
     assert sorted((m["filename"], m["dir"]) for m in memes) == [

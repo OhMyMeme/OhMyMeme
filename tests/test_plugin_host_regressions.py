@@ -35,7 +35,7 @@ def test_pull_connection_failure_clears_previous_progress(monkeypatch):
     monkeypatch.setattr(
         pull, "_pull_with_commit", Mock(side_effect=service.SyncError("missing"))
     )
-    sync = service.SyncService(None, None, None, None, None)
+    sync = service.SyncService(None, None, None, None, None, object(), lambda *_: None)
     with sync._bind(None):
         sync._status.update(status="done", files_done=42)
         with pytest.raises(service.SyncError, match="missing"):
@@ -48,8 +48,8 @@ def test_pull_connection_failure_clears_previous_progress(monkeypatch):
 
 def test_sync_instances_do_not_share_progress():
     # 实例进度既不污染另一实例，也不继承旧模块入口状态。
-    first = service.SyncService(None, None, None, None, None)
-    second = service.SyncService(None, None, None, None, None)
+    first = service.SyncService(None, None, None, None, None, object(), lambda *_: None)
+    second = service.SyncService(None, None, None, None, None, object(), lambda *_: None)
     with first._bind(None):
         first._context().status.update(status="uploading", files_done=3)
         first._context().status.increment(files_add=2, bytes_add=100)
@@ -68,8 +68,8 @@ def test_sync_helpers_require_bound_runtime():
 
 
 def test_sync_progress_explicitly_shared_with_workers():
-    sync = service.SyncService(None, None, None, None, None)
-    other = service.SyncService(None, None, None, None, None)
+    sync = service.SyncService(None, None, None, None, None, object(), lambda *_: None)
+    other = service.SyncService(None, None, None, None, None, object(), lambda *_: None)
     with sync._bind(None), ThreadPoolExecutor(max_workers=2) as pool:
         context = sync._context()
         futures = [
@@ -112,6 +112,8 @@ def test_startup_cleanup_uses_injected_root_and_preserves_unowned_files(
     recovery = tmp_path / ".pull-stage-test.tmp"
     for path in (owned, user, recovery):
         path.write_bytes(b"data")
-    assert service.cleanup_stale_temp_files(SimpleNamespace(data_dir=tmp_path)) == 1
+    from ohmymeme.adapters.filesystem.sync_temp import cleanup_stale_temp_files
+
+    assert cleanup_stale_temp_files(tmp_path) == 1
     assert not owned.exists()
     assert user.exists() and recovery.exists()

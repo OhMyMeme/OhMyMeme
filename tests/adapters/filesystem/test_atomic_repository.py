@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from ohmymeme.core.adapters.filesystem.atomic_repository import AtomicFileRepository
-from ohmymeme.core.assets import AssetPaths
+from ohmymeme.adapters.filesystem.atomic_repository import AtomicFileRepository
+from ohmymeme.adapters.filesystem.assets import AssetPaths
 
 
 def _force_cross_volume(repository, monkeypatch):
@@ -24,7 +24,7 @@ def _force_cross_volume(repository, monkeypatch):
 
     monkeypatch.setattr(repository._recovery, "_same_volume", lambda *_paths: False)
     monkeypatch.setattr(repository._recovery, "_copy_and_verify", record_copy)
-    monkeypatch.setattr("ohmymeme.core.recovery.os.replace", record_replace)
+    monkeypatch.setattr("ohmymeme.adapters.filesystem.storage_recovery.os.replace", record_replace)
     return copies, replaces
 
 
@@ -75,7 +75,7 @@ def test_commit_bytes_when_duplicate_exists_does_not_replace_live_file(tmp_path,
         targets.append(Path(destination))
         return replace(source, destination)
 
-    monkeypatch.setattr("ohmymeme.core.adapters.filesystem.atomic_repository.os.replace", record_replace)
+    monkeypatch.setattr("ohmymeme.adapters.filesystem.atomic_repository.os.replace", record_replace)
 
     # When: identical content arrives again
     second = repository.commit_bytes(payload, ".gif")
@@ -95,12 +95,12 @@ def test_commit_bytes_when_filesystem_commit_fails_leaves_no_asset_or_temp(
     repository = AtomicFileRepository(AssetPaths(tmp_path / "data", cache_dir))
     if fault == "fsync":
         monkeypatch.setattr(
-            "ohmymeme.core.adapters.filesystem.atomic_repository.os.fsync",
+            "ohmymeme.adapters.filesystem.atomic_repository.os.fsync",
             lambda _descriptor: (_ for _ in ()).throw(OSError("disk full")),
         )
     else:
         monkeypatch.setattr(
-            "ohmymeme.core.adapters.filesystem.atomic_repository.os.replace",
+            "ohmymeme.adapters.filesystem.atomic_repository.os.replace",
             lambda _source, _destination: (_ for _ in ()).throw(OSError("rename failed")),
         )
 

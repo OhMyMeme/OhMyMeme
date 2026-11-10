@@ -24,7 +24,7 @@ function harness() {
   const latest = (type, name) => messages.findLast(m => m.type === type && (!name || m.name === name));
   const reply = (request, result, source = parent) => deliver({ type: 'result', request_id: request.request_id, result }, source);
   const click = id => elements.get(id).listeners.get('click')();
-  const initialize = () => deliver({ type: 'init', sdk: 2, settings: {} });
+  const initialize = () => deliver({ type: 'init', sdk: 3, settings: {} });
   const tick = () => { const [id, timer] = [...timers.entries()].find(([, t]) => t.delay === 300); timers.delete(id); return timer.callback(); };
   return { elements, messages, timers, parent, deliver, latest, reply, click, initialize, tick };
 }
@@ -33,8 +33,8 @@ function task(state = 'running', values = {}) { return { task_id: 'owned', plugi
 async function start(h) { h.elements.get('cookie').value = 'sessionid=once'; const starting = h.click('start'); const request = h.latest('call', 'import'); assert.equal(request.arguments.cookie, 'sessionid=once'); assert.equal(h.elements.get('cookie').value, ''); h.reply(request, task()); await starting; return h.latest('task.get'); }
 
 test('ready/init 绑定父窗口和 SDK2，错误来源/版本不放行', () => {
-  const h = harness(); assert.deepEqual(h.messages, [{ type: 'ready', sdk: 2 }]);
-  h.deliver({ type: 'init', sdk: 2 }, {}); h.deliver({ type: 'init', sdk: 1 });
+  const h = harness(); assert.deepEqual(h.messages, [{ type: 'ready', sdk: 3 }]);
+  h.deliver({ type: 'init', sdk: 3 }, {}); h.deliver({ type: 'init', sdk: 1 });
   assert.equal(h.elements.get('status').textContent, '');
   h.initialize(); assert.equal(h.elements.get('config').disabled, false);
 });

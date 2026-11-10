@@ -4,17 +4,33 @@ import inspect
 import io
 import os
 import threading
+import weakref
 
 import pytest
 from PIL import Image
 
-from ohmymeme.core.assets import AssetPaths
-from ohmymeme.core.imports import (
-    HostImportSink,
-    ImageImportService,
-    ImportBytes,
-    ImportPath,
-)
+from ohmymeme.application.library.transactions import LibraryWriteGate
+from ohmymeme.adapters.filesystem.assets import AssetPaths
+from ohmymeme.adapters.filesystem.import_files import ImportFiles
+from ohmymeme.adapters.media.import_decoder import ImportDecoder
+from ohmymeme.application.imports.service import HostImportSink
+from ohmymeme.domain.imports import ImportBytes
+from ohmymeme.ports.imports import ImportPath
+from ohmymeme.application.imports.service import ImageImportService as _ImageImportService
+from ohmymeme.adapters.sqlite.imports import ImportMetadata
+
+_gates = weakref.WeakValueDictionary()
+
+
+def ImageImportService(
+    db, assets, build_manifest, stego_decoder=None, mutation_coordinator=None
+):
+    gate = mutation_coordinator or _gates.get(assets.data_dir)
+    if gate is None:
+        gate = LibraryWriteGate(assets.data_dir)
+        _gates[assets.data_dir] = gate
+    decoder = ImportDecoder(stego_decoder) if stego_decoder else ImportDecoder()
+    return _ImageImportService(ImportMetadata(db, None), ImportFiles(assets), build_manifest, decoder, gate)
 
 
 def _png_bytes(width=1, height=1):
@@ -230,7 +246,7 @@ def test_import_bytes_restores_stg3_payload_without_storing_carrier(tmp_path):
 
 def test_import_bytes_uses_default_stg3_decoder(tmp_path):
     # Given: a real STG3 GIF generated from a source PNG
-    from ohmymeme.core.gif_stego import make_stego_gif
+    from ohmymeme.adapters.media.gif_stego import make_stego_gif
 
     original = tmp_path / "original.png"
     original.write_bytes(_png_bytes())
@@ -405,7 +421,7 @@ def test_existing_corrupt_content_addressed_target_fails_closed(tmp_path):
         service.import_bytes(ImportBytes(payload, "example.png"))
 
     # Then: corrupt existing content is never trusted or registered
-    assert not service._db.rows
+    assert not service._metadata._database.rows
 
 
 def test_concurrent_duplicate_imports_create_one_row(tmp_path):
@@ -416,7 +432,13 @@ def test_concurrent_duplicate_imports_create_one_row(tmp_path):
 
     def import_same():
         barrier.wait()
-        results.append(service.import_bytes(ImportBytes(_png_bytes(), "same.png")))
+        with service._mutation_coordinator.mutation("test.import", wait=True) as lease:
+            result = service.import_batch(
+                (ImportBytes(_png_bytes(), "same.png"),), lease=lease
+            )
+            if result.imported_ids:
+                lease.commit()
+            results.append(result)
 
     workers = [threading.Thread(target=import_same) for _ in range(24)]
 
@@ -428,7 +450,7 @@ def test_concurrent_duplicate_imports_create_one_row(tmp_path):
 
     # Then: content-addressed dedup has one durable winner
     assert sum(bool(result.imported_ids) for result in results) == 1
-    assert len(service._db.rows) == 1
+    assert len(service._metadata._database.rows) == 1
     assert len(list(cache_dir.iterdir())) == 1
 
 
@@ -444,7 +466,7 @@ def test_manifest_restore_failure_writes_recovery_marker(tmp_path, monkeypatch):
             raise OSError("restore")
         return replace(source, destination)
 
-    monkeypatch.setattr("ohmymeme.core.imports.os.replace", fail_manifest_restore)
+    monkeypatch.setattr("ohmymeme.adapters.filesystem.import_files.os.replace", fail_manifest_restore)
 
     # When: the import fails after mutation
     with pytest.raises(OSError):
@@ -481,7 +503,14 @@ def test_recovery_marker_failure_preserves_primary_import_error(tmp_path, monkey
     def fail_marker(*_):
         raise OSError("marker")
 
-    monkeypatch.setattr(service, "_write_recovery_marker", fail_marker)
+    original = service._write_import_journal
+
+    def fail_rollback(record):
+        if record.get("phase") == "rollback":
+            fail_marker()
+        original(record)
+
+    monkeypatch.setattr(service, "_write_import_journal", fail_rollback)
 
     # When: the primary manifest mutation raises
     with pytest.raises(OSError, match="manifest replace failed"):
@@ -514,7 +543,7 @@ def test_external_cache_keeps_manifest_marker_and_cleanup_in_data_dir(
             raise OSError("restore")
         return replace(source, destination)
 
-    monkeypatch.setattr("ohmymeme.core.imports.os.replace", fail_manifest_restore)
+    monkeypatch.setattr("ohmymeme.adapters.filesystem.import_files.os.replace", fail_manifest_restore)
     with pytest.raises(OSError, match="manifest replace failed"):
         service.import_bytes(ImportBytes(_png_bytes(), "example.png"))
 
@@ -530,7 +559,7 @@ def test_external_cache_keeps_manifest_marker_and_cleanup_in_data_dir(
 
 def test_container_consumes_legacy_import_marker_by_rebuilding_manifest(tmp_path):
     # Given: a legacy text marker from the pre-transactional recovery format
-    from ohmymeme.app.container import Container
+    from ohmymeme.composition.container import Container
 
     root = tmp_path / "app"
     container = Container(root)
@@ -656,7 +685,7 @@ def test_host_import_sink_routes_path_and_bytes_through_precommit_boundary(tmp_p
     # Then: cancellation has no durable effect and bytes use the host transaction
     assert cancelled.imported_ids == ()
     assert committed.imported_ids == (1,)
-    assert len(service._db.rows) == 1
+    assert len(service._metadata._database.rows) == 1
     assert len(tuple(cache_dir.iterdir())) == 1
 
 
@@ -682,7 +711,10 @@ def test_host_import_sink_forwards_manifest_after_postcommit_crash(tmp_path):
         sink.import_bytes(ImportBytes(_png_bytes(), "crash.png"))
     marker = __import__("json").loads(assets.recovery_marker_path.read_text())
     rebuilt = []
-    recovered = ImageImportService(db, assets, lambda: rebuilt.append(True))
+    recovered = ImageImportService(
+        db, assets, lambda: rebuilt.append(True),
+        mutation_coordinator=sink._service._mutation_coordinator,
+    )
     result = recovered.recover()
 
     # Then: recovery keeps committed media/metadata, rebuilds manifest, and clears journal

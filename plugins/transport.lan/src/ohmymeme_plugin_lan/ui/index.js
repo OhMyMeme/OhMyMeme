@@ -76,7 +76,7 @@ el('reconnect').addEventListener('click', () => { clearTimeout(timer); void poll
 window.addEventListener('message', event => {
   if (event.source !== parent || !event.data || typeof event.data !== 'object') return;
   const data = event.data;
-  if (data.type === 'init' && data.sdk === 2 && !initialized) {
+  if (data.type === 'init' && data.sdk === 3 && !initialized) {
     initialized = true; const settings = data.settings || {};
     el('port').value = settings.port ?? 17852; el('hostname').value = settings.hostname || '';
     el('secret').value = ''; el('secret-operation').value = 'keep'; el('transfer').checked = false;
@@ -89,4 +89,4 @@ window.addEventListener('message', event => {
   pending.delete(data.request_id); clearTimeout(entry.timeout);
   if (data.type === 'result') entry.resolve(data.result); else entry.reject(new Error(data.error || '操作失败'));
 });
-parent.postMessage({ type: 'ready', sdk: 2 }, '*');
+parent.postMessage({ type: 'ready', sdk: 3 }, '*');

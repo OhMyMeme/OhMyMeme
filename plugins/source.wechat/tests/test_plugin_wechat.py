@@ -58,7 +58,13 @@ class Context(PluginContext):
     def __init__(self, root, settings=None, cancelled=None):
         self.workspace = root / "workspace"
         self.workspace.mkdir(exist_ok=True)
-        self.settings = settings or {}
+        self.settings = dict(settings or {})
+        self.grants = {}
+        for field in ("user_root", "helper_path"):
+            if self.settings.get(field) and Path(self.settings[field]).is_absolute():
+                token = "fixture-" + field
+                self.grants[token] = self.settings[field]
+                self.settings[field] = token
         self.events, self.calls = [], []
         self.paths, self.kv = [], {}
         self.import_result = {"imported_ids": [101], "rejected": 0}
@@ -73,11 +79,18 @@ class Context(PluginContext):
         # 路径只能由 workspace 或声明资源解析得到。
         self.calls.append((service, method, arguments))
         if service == "dialog@1":
-            return {"paths": self.paths}
+            if not self.paths:
+                return {"grants": []}
+            token = "selected-" + str(len(self.grants))
+            self.grants[token] = self.paths[0]
+            return {"grants": [{"grant_id": token, "display_path": self.paths[0]}]}
         if service == "config@1":
             self.settings.update(arguments.get("patch", {}))
             return self.settings.copy()
         if service == "resource@1":
+            if method == "path.resolve":
+                assert arguments["mode"] == "read"
+                return {"path": self.grants[arguments["grant_id"]]}
             assert arguments == {"id": "offsets"}
             path = ROOT / "src/ohmymeme_plugin_wechat/resources/offsets.json"
             return {"path": str(path)}
@@ -173,9 +186,10 @@ def configured_helper(tmp_path, context):
     helper = tmp_path / "trusted.exe"
     helper.write_bytes(b"fixture helper")
     context.settings.update(
-        helper_path=str(helper),
+        helper_path="fixture-helper",
         helper_sha256=hashlib.sha256(helper.read_bytes()).hexdigest(),
     )
+    context.grants["fixture-helper"] = str(helper)
     return helper
 
 
@@ -256,7 +270,7 @@ def test_invalid_or_mismatched_helper_hash_never_launches(tmp_path, monkeypatch,
     context.settings["helper_sha256"] = value
     monkeypatch.setenv("OHMYMEME_INSECURE_SKIP_HELPER_HASH", "1")
     assert not wx.verify_binary_integrity(
-        context.settings["helper_path"], value, allow_missing=True
+        context.grants[context.settings["helper_path"]], value, allow_missing=True
     )
     with pytest.raises(wx.WeChatError):
         wx.prepare_helper(context)
@@ -525,11 +539,25 @@ def test_pick_and_save_actions_use_only_generic_services(tmp_path):
     context.paths = [str(tmp_path / "source")]
     result = provider.pick_path(context, {})
     assert result["environment"]["status"] == "supported"
-    assert context.settings["user_root"] == result["path"]
-    context.paths = ["explicit.exe"]
-    assert provider.pick_tool(context, {})["path"] == "explicit.exe"
+    assert context.settings["user_root"] == result["grant_id"]
+    context.paths = [str(tmp_path / "explicit.exe")]
+    assert provider.pick_tool(context, {})["display_path"] == context.paths[0]
     saved = provider.save_settings(context, {"helper_sha256": "0" * 64})
     assert saved["helper_sha256"] == "0" * 64
+
+
+def test_source_grant_revocation_and_account_identity(tmp_path):
+    context = Context(tmp_path)
+    context.settings["user_root"] = str(tmp_path / "legacy")
+    with pytest.raises(ValueError, match="migration_required"):
+        wx.create_plugin().inspect(context, {})
+    context.settings["user_root"] = "revoked"
+    with pytest.raises(KeyError):
+        wx.create_plugin().inspect(context, {})
+    env = {"accounts": [{"id": "wxid_one", "path": str(tmp_path / "outside"),
+                          "status": "supported"}]}
+    assert wx._pick_account(env, str(tmp_path / "outside")) is None
+    assert wx._pick_account(env, "wxid_one")["id"] == "wxid_one"
 
 
 def test_invalid_library_result_fails_closed(tmp_path, monkeypatch):

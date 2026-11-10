@@ -8,7 +8,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from ohmymeme.core.plugins import github_source as github
+from ohmymeme.adapters.plugins import github_source as github
+from ohmymeme.adapters.plugins.package_store import PackageStore
 
 REPO = "someone/arbitrary"
 IDENTITY = "vendor.unexpected"
@@ -36,15 +37,20 @@ class Response(io.BytesIO):
         return super().read(min(size, 4096))
 
 
-# 合成有效 SDK2 包和真实静态库存，不执行包内的故意失败入口。
+# 合成有效 SDK3 包和真实静态库存，不执行包内的故意失败入口。
 def package(identity=IDENTITY, version=VERSION, payload=True, corrupt=False):
     descriptor = {
-        "schema_version": 2, "id": identity, "version": version,
+        "schema_version": 3,
+        "id": identity,
+        "version": version,
         "display_name": "Unknown extension",
-        "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+        "engines": {"host_api": ">=3.0,<4"},
         "runtime": {
-            "entry_point": {"group": "ohmymeme.plugins.v2", "name": identity,
-                            "value": "never_execute:create_plugin"},
+            "entry_point": {
+                "group": "ohmymeme.plugins.v3",
+                "name": identity,
+                "value": "never_execute:create_plugin",
+            },
             "payloads": [{"tag": TAG, "root": "payloads/portable"}],
         },
         "actions": [],
@@ -57,15 +63,22 @@ def package(identity=IDENTITY, version=VERSION, payload=True, corrupt=False):
                 "site-packages/never_execute/__init__.py": b"raise RuntimeError()",
                 "runtime.env.json": b'{"schema_version":1,"dll_dirs":[]}',
             }
-            inventory = {name: hashlib.sha256(value).hexdigest()
-                         for name, value in files.items()}
+            inventory = {
+                name: hashlib.sha256(value).hexdigest() for name, value in files.items()
+            }
             if corrupt:
                 inventory["runtime.env.json"] = "0" * 64
             for name, value in files.items():
                 archive.writestr("payloads/portable/" + name, value)
-            archive.writestr("payloads/portable/inventory.json", json.dumps({
-                "schema_version": 1, "files": inventory,
-            }))
+            archive.writestr(
+                "payloads/portable/inventory.json",
+                json.dumps(
+                    {
+                        "schema_version": 1,
+                        "files": inventory,
+                    }
+                ),
+            )
     return data.getvalue()
 
 
@@ -78,31 +91,41 @@ def source(tmp_path, data=None, digest=None, asset_patch=None, release_patch=Non
     asset.update(asset_patch or {})
     release = {"id": 17, "tag_name": "v2", "assets": [asset]}
     release.update(release_patch or {})
+
     def open_url(url):
         if url == API:
             return Response(json.dumps(release).encode(), url)
         assert url == URL
         return Response(data, "https://release-assets.githubusercontent.com/download")
+
     opener = Mock(side_effect=open_url)
-    return github.GithubSource(tmp_path / "persistent-data", opener), opener, release
+    data_dir = tmp_path / "persistent-data"
+    return (
+        github.GithubSource(data_dir, opener, packages=PackageStore(data_dir)),
+        opener,
+        release,
+    )
 
 
 @pytest.fixture(autouse=True)
 def no_real_http(monkeypatch):
     # 误接默认 opener 会立即失败，不产生真实 HTTP。
     monkeypatch.setattr(
-        github.urllib.request, "build_opener",
+        github.urllib.request,
+        "build_opener",
         Mock(side_effect=AssertionError("real HTTP prohibited")),
     )
 
 
 def test_inspect_dynamic_identity_and_matching_filename_only(tmp_path):
     importer, opener, release = source(tmp_path)
-    release["assets"].extend([
-        {"name": "source.zip"},
-        {"name": NAME.replace(IDENTITY, "another.identity")},
-        {"name": NAME.replace(TAG, "cp399-cp399-other_arch")},
-    ])
+    release["assets"].extend(
+        [
+            {"name": "source.zip"},
+            {"name": NAME.replace(IDENTITY, "another.identity")},
+            {"name": NAME.replace(TAG, "cp399-cp399-other_arch")},
+        ]
+    )
     result = importer.inspect(REPO, "v2", IDENTITY)
     assert [asset["name"] for asset in result["assets"]] == [NAME]
     assert result["assets"][0]["version"] == VERSION
@@ -145,7 +168,8 @@ def test_consumer_failure_cleans_download_and_preserves_exception(tmp_path):
 @pytest.mark.parametrize("ref", ["HEAD", "v2"])
 def test_head_or_404_reports_build_required_without_source_archive(tmp_path, ref):
     opener = Mock(side_effect=urllib.error.HTTPError(API, 404, "missing", {}, None))
-    importer = github.GithubSource(tmp_path / "data", opener)
+    data = tmp_path / "data"
+    importer = github.GithubSource(data, opener, packages=PackageStore(data))
     result = importer.inspect(REPO, ref, IDENTITY)
     assert result["ref"] == "HEAD"
     assert result["source"]["requested_ref"] == ref
@@ -154,13 +178,16 @@ def test_head_or_404_reports_build_required_without_source_archive(tmp_path, ref
     assert opener.call_count == (0 if ref == "HEAD" else 1)
 
 
-@pytest.mark.parametrize("data,reason", [
-    (package(payload=False), "payload_build_required"),
-    (package(corrupt=True), "payload_build_required"),
-    (package(identity="another.identity"), "package_identity_mismatch"),
-    (package(version="different"), "package_identity_mismatch"),
-    (b"not a zip", "payload_build_required"),
-])
+@pytest.mark.parametrize(
+    "data,reason",
+    [
+        (package(payload=False), "payload_build_required"),
+        (package(corrupt=True), "payload_build_required"),
+        (package(identity="another.identity"), "package_identity_mismatch"),
+        (package(version="different"), "package_identity_mismatch"),
+        (b"not a zip", "payload_build_required"),
+    ],
+)
 def test_incomplete_or_wrong_identity_zip_never_installs(tmp_path, data, reason):
     importer, _, _ = source(tmp_path, data)
     with pytest.raises(github.GitHubSourceError, match=reason):
@@ -180,12 +207,16 @@ def test_wrong_digest_and_size_are_rejected(tmp_path):
             pytest.fail("bad size yielded")
 
 
-@pytest.mark.parametrize("url", [
-    "https://evil.example/release.zip", "http://github.com/x/releases/download/a/b",
-    "https://github.com/other/repo/releases/download/v2/" + NAME,
-    "https://github.com/" + REPO + "/archive/HEAD.zip",
-    "https://github.com@127.0.0.1/releases/download/a/b",
-])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://evil.example/release.zip",
+        "http://github.com/x/releases/download/a/b",
+        "https://github.com/other/repo/releases/download/v2/" + NAME,
+        "https://github.com/" + REPO + "/archive/HEAD.zip",
+        "https://github.com@127.0.0.1/releases/download/a/b",
+    ],
+)
 def test_asset_url_must_belong_to_repo_release(tmp_path, url):
     importer, _, _ = source(tmp_path, asset_patch={"browser_download_url": url})
     with pytest.raises(github.GitHubSourceError):
@@ -228,14 +259,24 @@ def test_response_and_redirect_hosts_checked_before_read(tmp_path):
     redirect = github._Redirects(False)
     with pytest.raises(github.GitHubSourceError, match="blocked_github_url"):
         redirect.redirect_request(
-            urllib.request.Request(URL), None, 302, "redirect", {}, "http://evil.example/"
+            urllib.request.Request(URL),
+            None,
+            302,
+            "redirect",
+            {},
+            "http://evil.example/",
         )
 
 
-@pytest.mark.parametrize("field,value", [
-    ("repo", "https://evil.example/a/b"), ("repo", "a/../b"),
-    ("ref", "https://evil.example/tag"), ("plugin_id", "../escape"),
-])
+@pytest.mark.parametrize(
+    "field,value",
+    [
+        ("repo", "https://evil.example/a/b"),
+        ("repo", "a/../b"),
+        ("ref", "https://evil.example/tag"),
+        ("plugin_id", "../escape"),
+    ],
+)
 def test_invalid_inputs_rejected_without_http(tmp_path, field, value):
     importer, opener, _ = source(tmp_path)
     arguments = {"repo": REPO, "ref": "v2", "plugin_id": IDENTITY, field: value}

@@ -1,0 +1,224 @@
+"""Public extension HTTP request and response projections."""
+
+from typing import ClassVar, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, RootModel
+
+from .bridge import JsonValue
+
+
+class HttpModel(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(strict=True, extra="allow")
+
+
+class ExtensionDependency(HttpModel):
+    id: str
+    version: str
+    actual_version: str | None
+    reason: str
+
+
+class PointView(HttpModel):
+    kind: Literal["iframe"]
+    entry: str
+    assets_root: str
+
+
+class ProjectedPoint(HttpModel):
+    id: str
+    point: str
+    renderer: str
+    label: str
+    view: PointView | None = None
+    actions: list[str] | None = None
+    action: str | None = None
+    execution: str | None = None
+
+
+class PointDiagnostic(HttpModel):
+    id: str | None
+    point: str | None
+    reason: str
+
+
+class PointProjection(HttpModel):
+    points: list[ProjectedPoint]
+    diagnostics: list[PointDiagnostic]
+
+
+class PluginProjection(HttpModel):
+    id: str
+    can_use: bool
+    schema_version: int | None = None
+    generation: int | str | None = None
+    reason: str | None = None
+    configured_enabled: bool | None = None
+    effective_enabled: bool | None = None
+    pending_restart: bool | None = None
+    available: bool | None = None
+    environment_compatible: bool | None = None
+    runtime_health: str | None = None
+    label: str | None = None
+    version: str | None = None
+    active: str | None = None
+    extension_dependencies: list[ExtensionDependency] | None = None
+    point_projection: PointProjection | None = None
+    descriptor: dict[str, JsonValue] | None = None
+
+
+class ConnectionReference(HttpModel):
+    plugin_id: str
+    service_id: str
+    arguments: dict[str, JsonValue]
+
+
+class EmptyConnection(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(strict=True, extra="forbid")
+
+
+class ConnectionCandidate(HttpModel):
+    plugin_id: str
+    service_id: str
+    label: str
+    can_use: bool
+    reason: str
+
+
+class TaskProjection(HttpModel):
+    task_id: str
+    state: str
+    generation: int | str | None = None
+    plugin_id: str | None = None
+    action_id: str | None = None
+    cancellable: bool | None = None
+    cancel_requested: bool | None = None
+    error: JsonValue = None
+
+
+class HttpCatalog(HttpModel):
+    api_version: Literal[3]
+    plugins: list[PluginProjection]
+
+
+class HttpSuccess(HttpModel):
+    ok: Literal[True]
+
+
+class HttpConnections(HttpSuccess):
+    connections: list[ConnectionCandidate]
+    selected: ConnectionReference | EmptyConnection | None
+
+
+class HttpSelected(HttpSuccess):
+    selected: ConnectionReference | EmptyConnection | None
+
+
+class HttpInstall(HttpSuccess):
+    plugin: str
+    version: str
+
+
+class HttpPlugin(HttpSuccess):
+    plugin: PluginProjection
+
+
+class InstalledPlugin(HttpModel):
+    id: str
+    active: str | None = None
+    upgrade_required: bool | None = None
+
+
+class HttpActivation(HttpSuccess):
+    plugin: InstalledPlugin
+
+
+class HttpTask(HttpSuccess):
+    task: TaskProjection
+
+
+class HttpInvoke(HttpSuccess):
+    result: JsonValue
+
+
+class HttpSettings(HttpSuccess):
+    settings_schema: dict[str, JsonValue] = Field(alias="schema")
+    values: dict[str, JsonValue]
+    migration_required: list[str]
+
+
+class HttpSettingsSaved(HttpSuccess):
+    values: dict[str, JsonValue]
+
+
+class HttpGithubAsset(HttpModel):
+    name: str
+    size: int
+
+
+class HttpGithubInspect(HttpSuccess):
+    repo: str
+    plugin_id: str
+    assets: list[HttpGithubAsset]
+    ref: str | None = None
+
+
+class JsonBody(RootModel[dict[str, JsonValue]]):
+    pass
+
+
+class BinaryBody:
+    pass
+
+
+class EmptyBody(BaseModel):
+    model_config: ClassVar[ConfigDict] = ConfigDict(strict=True, extra="forbid")
+
+
+class SelectBody(HttpModel):
+    connection: ConnectionReference | EmptyConnection
+
+
+class GithubInspectBody(HttpModel):
+    plugin_id: str
+    repo: str | None = None
+    ref: str | None = None
+
+
+class GithubInstallBody(GithubInspectBody):
+    asset_name: str
+
+
+class ActivateBody(HttpModel):
+    revision: str
+
+
+class EnabledBody(HttpModel):
+    enabled: bool
+
+
+class InvokeBody(HttpModel):
+    action: str
+    arguments: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+# 路由通过函数名绑定该表；路径仅存在于路由装饰器，不复制第二份。
+HTTP_CONTRACTS: dict[
+    str, tuple[type[BaseModel] | type[BinaryBody] | None, type[BaseModel] | None]
+] = {
+    "extensions": (None, HttpCatalog),
+    "connections": (None, HttpConnections),
+    "select_connection": (SelectBody, HttpSelected),
+    "migrate_connection": (EmptyBody, HttpSelected),
+    "install": (BinaryBody, HttpInstall),
+    "inspect_github": (GithubInspectBody, HttpGithubInspect),
+    "install_github": (GithubInstallBody, HttpInstall),
+    "uninstall": (EmptyBody, HttpSuccess),
+    "activate": (ActivateBody, HttpActivation),
+    "enabled": (EnabledBody, HttpPlugin),
+    "invoke": (InvokeBody, HttpInvoke),
+    "task": (None, HttpTask),
+    "cancel": (EmptyBody, HttpTask),
+    "settings": (None, HttpSettings),
+    "save_settings": (JsonBody, HttpSettingsSaved),
+    "asset": (None, None),
+}

@@ -2,8 +2,8 @@ import subprocess
 import sys
 import threading
 
-from ohmymeme.app.operation_coordinator import OperationCoordinator
-from ohmymeme.core.domain import TaskKind, TaskState
+from ohmymeme.application.operations.coordinator import OperationCoordinator
+from ohmymeme.domain import TaskKind, TaskState
 
 
 def _sleeping_child():
@@ -38,7 +38,7 @@ def test_normal_worker_completion_reaps_registered_child_process():
 
 
 def test_shutdown_drains_child_registered_during_process_snapshot(monkeypatch):
-    import ohmymeme.app.operation_coordinator as coordinator_module
+    import ohmymeme.application.operations.coordinator as coordinator_module
 
     coordinator = OperationCoordinator()
     snapshot_ready = threading.Event()
@@ -74,7 +74,10 @@ def test_shutdown_drains_child_registered_during_process_snapshot(monkeypatch):
         assert snapshot_ready.wait(timeout=1)
         register_now.set()
         assert registered.wait(timeout=1)
-        assert coordinator.wait(TaskKind.CACHE_RESCAN, timeout=1).state is TaskState.CANCELLED
+        assert (
+            coordinator.wait(TaskKind.CACHE_RESCAN, timeout=1).state
+            is TaskState.CANCELLED
+        )
         release_shutdown.set()
         shutdown_thread.join(timeout=2)
 

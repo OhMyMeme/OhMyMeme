@@ -1,116 +1,213 @@
 import hashlib
+import os
 import threading
-import time
+from pathlib import Path
 
-from ohmymeme.services import updates as updater
-
-
-def test_download_release_rejects_unregistered_asset_before_network(tmp_path, monkeypatch):
-    monkeypatch.setattr(updater.tempfile, "gettempdir", lambda: str(tmp_path))
-    monkeypatch.setattr(
-        updater,
-        "_urlretrieve_mirror",
-        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("network")),
-    )
-
-    assert updater.download_release("https://public.example/release.exe") is None
+from ohmymeme.adapters.network import releases
+from ohmymeme.adapters.platform import update_installer
+from ohmymeme.application.update.service import UpdateService
+from ohmymeme.domain.update import parse_release
 
 
-def test_release_asset_digest_is_required_and_recorded(monkeypatch):
-    url = "https://github.example/release.exe"
-    monkeypatch.setattr(updater.platform, "system", lambda: "Windows")
-
-    assert updater._pick_asset_url(
-        [{"name": "OhMyMeme-setup.exe", "browser_download_url": url}]
-    ) == url
-    assert url not in updater._ASSET_HASHES
-    assert updater._pick_asset_url(
-        [
-            {
-                "name": "OhMyMeme-setup.exe",
-                "browser_download_url": url,
-                "digest": "sha256:" + "a" * 64,
-            }
-        ]
-    ) == url
-    assert updater._ASSET_HASHES[url] == "a" * 64
-
-
-def test_download_release_rejects_hash_mismatch_without_publishing(tmp_path, monkeypatch):
+def test_release_requires_digest_to_download():
     url = "https://public.example/release.exe"
-    expected = hashlib.sha256(b"trusted").hexdigest()
-    monkeypatch.setitem(updater._ASSET_HASHES, url, expected)
-    monkeypatch.setattr(updater.tempfile, "gettempdir", lambda: str(tmp_path))
+    parsed = parse_release(
+        {
+            "tag_name": "v1.0",
+            "assets": [{"name": "release.exe", "browser_download_url": url}],
+        },
+        "Windows",
+        "x86_64",
+    )
+    assert parsed[2] == url and parsed[4] == ""
+    updater = UpdateService(
+        lambda: ({}, {}), lambda *_: None, lambda *_: False, lambda: "x"
+    )
+    assert not updater.start_download(url)
 
-    def write_untrusted(_url, destination, *_args, **_kwargs):
-        destination_path = __import__("pathlib").Path(destination)
-        destination_path.write_bytes(b"untrusted")
 
-    monkeypatch.setattr(updater, "_urlretrieve_mirror", write_untrusted)
+def test_release_fallback_chooses_highest_stable_and_preserves_digest(monkeypatch):
+    monkeypatch.setattr(releases.platform, "system", lambda: "Windows")
+    client = releases.ReleaseClient()
 
-    assert updater.download_release(url) is None
+    def fetch(url):
+        if url == releases.LATEST:
+            raise OSError("offline")
+        return [
+            {
+                "tag_name": "v3.0",
+                "prerelease": True,
+                "assets": [{"name": "x.exe", "browser_download_url": "x"}],
+            },
+            {
+                "tag_name": "v2.0",
+                "assets": [
+                    {
+                        "name": "x.exe",
+                        "browser_download_url": "good",
+                        "digest": "sha256:" + "a" * 64,
+                    }
+                ],
+            },
+            {
+                "tag_name": "v1.0",
+                "assets": [{"name": "x.exe", "browser_download_url": "old"}],
+            },
+        ]
+
+    monkeypatch.setattr(client, "fetch_json", fetch)
+    result, hashes = client.check_latest()
+    assert result["latest"] == "2.0"
+    assert result["download_url"] == "good"
+    assert hashes == {"good": "a" * 64}
+
+
+def test_download_and_install_uses_verified_digest(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "ohmymeme.application.update.service.tempfile.gettempdir", lambda: str(tmp_path)
+    )
+    url = "https://public.example/release.exe"
+    digest = hashlib.sha256(b"trusted").hexdigest()
+    calls = []
+
+    def download(_url, dest, progress, expected, cancelled):
+        assert expected == digest and not cancelled()
+        progress(1, 1, 1)
+        Path(dest).write_bytes(b"trusted")
+
+    updater = UpdateService(
+        lambda: ({}, {}),
+        download,
+        lambda path, expected: calls.append((path, expected)) or True,
+        lambda: "x",
+    )
+    updater._hashes[url] = digest
+    assert updater.download_and_install(url) == {"ok": True, "error": ""}
+    assert calls == [(str(tmp_path / "release.exe"), digest)]
+    assert updater.shutdown(1)
+
+
+def test_download_mismatched_hash_is_not_published(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "ohmymeme.application.update.service.tempfile.gettempdir", lambda: str(tmp_path)
+    )
+    url = "https://public.example/release.exe"
+    done = threading.Event()
+
+    def download(_url, dest, _progress, _expected, _cancelled):
+        Path(dest).write_bytes(b"untrusted")
+        done.set()
+
+    updater = UpdateService(lambda: ({}, {}), download, lambda *_: False, lambda: "x")
+    updater._hashes[url] = hashlib.sha256(b"trusted").hexdigest()
+    assert updater.start_download(url)
+    assert done.wait(2)
+    assert updater.shutdown(2)
+    assert updater.get_download_progress()["status"] == "error"
     assert not (tmp_path / "release.exe").exists()
 
 
-def test_run_installer_requires_verified_asset_hash(tmp_path, monkeypatch):
-    installer = tmp_path / "release.exe"
-    installer.write_bytes(b"trusted")
+def test_installer_requires_verified_hash(tmp_path, monkeypatch):
+    path = tmp_path / "release.exe"
+    path.write_bytes(b"trusted")
     started = []
-    monkeypatch.setattr(updater.platform, "system", lambda: "Windows")
-    monkeypatch.setattr(updater.os, "startfile", started.append)
-
-    assert updater.run_installer(str(installer)) is False
-    assert updater.run_installer(
-        str(installer), hashlib.sha256(b"trusted").hexdigest()
-    ) is True
-    assert started == [str(installer)]
-
-
-def test_update_download_uses_a_limit_above_the_generic_fetch_default(tmp_path, monkeypatch):
-    # 安装包超过通用 20MiB 抓取上限，更新下载必须显式传入专用边界。
-    class Policy:
-        def __init__(self):
-            self.max_bytes = None
-
-        def download_to(self, url, destination, **kwargs):
-            self.max_bytes = kwargs["max_bytes"]
-            destination.write_bytes(b"release")
-
-    policy = Policy()
-    monkeypatch.setattr(updater, "_FETCH_POLICY", policy)
-
-    updater._try_download(
-        "https://public.example/release.bin", str(tmp_path / "release.bin"), None
+    monkeypatch.setattr(update_installer.platform, "system", lambda: "Windows")
+    monkeypatch.setattr(update_installer.os, "startfile", started.append, raising=False)
+    assert not update_installer.run_installer(str(path))
+    assert update_installer.run_installer(
+        str(path), hashlib.sha256(b"trusted").hexdigest()
     )
-
-    assert policy.max_bytes == updater._MAX_UPDATE_BYTES
-    assert policy.max_bytes > 20 * 1024 * 1024
+    assert started == [str(path)]
 
 
-def test_start_download_rejects_unsigned_url():
-    assert updater.start_download("https://public.example/release.exe") is False
+def test_network_download_uses_update_size_limit(tmp_path, monkeypatch):
+    monkeypatch.setattr(releases, "MIRRORS", ())
+    seen = []
+
+    class Policy:
+        def download_to(self, url, destination, **kwargs):
+            seen.append(kwargs["max_bytes"])
+            destination.write_bytes(b"fixture")
+
+    client = releases.ReleaseClient(Policy())
+    client.download(
+        "https://example.invalid/x",
+        tmp_path / "x",
+        lambda *_: None,
+        "a" * 64,
+        lambda: False,
+    )
+    assert seen == [releases.MAX_UPDATE_BYTES]
+    assert seen[0] > 20 * 1024 * 1024
 
 
-def test_start_download_does_not_mark_untrusted_bytes_done(tmp_path, monkeypatch):
-    url = "https://public.example/async-release.exe"
-    monkeypatch.setitem(updater._ASSET_HASHES, url, hashlib.sha256(b"trusted").hexdigest())
-    monkeypatch.setattr(updater.tempfile, "gettempdir", lambda: str(tmp_path))
-    completed = threading.Event()
+def test_linux_installer_uses_appimage_fallback(tmp_path, monkeypatch):
+    path = tmp_path / "app.AppImage"
+    path.write_bytes(b"trusted")
+    calls = []
+    monkeypatch.setattr(update_installer.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(update_installer, "needs_appimage_fallback", lambda _path: True)
+    monkeypatch.setattr(
+        update_installer.subprocess,
+        "Popen",
+        lambda *args, **kwargs: calls.append((args, kwargs)),
+    )
+    assert update_installer.run_installer(
+        str(path), hashlib.sha256(b"trusted").hexdigest()
+    )
+    assert calls[0][0][0] == [str(path), "--appimage-extract-and-run"]
+    assert calls[0][1]["shell"] is False
 
-    def write_untrusted(_url, destination, *_args, **_kwargs):
-        __import__("pathlib").Path(destination).write_bytes(b"untrusted")
-        completed.set()
 
-    monkeypatch.setattr(updater, "_urlretrieve_mirror", write_untrusted)
-    with updater._download_lock:
-        updater._download_state.update(status="idle", progress=0, error="", path=None)
+def test_macos_dmg_installer_runs_attach_copy_and_detach(tmp_path, monkeypatch):
+    mount = "/Volumes/Fixture"
+    calls = []
 
-    assert updater.start_download(url) is True
-    assert completed.wait(2)
-    deadline = time.monotonic() + 2
-    while time.monotonic() < deadline:
-        if updater.get_download_progress()["status"] == "error":
-            break
-        completed.wait(0.01)
+    class Result:
+        returncode = 0
+        stdout = "disk " + mount
+        stderr = ""
+
+    monkeypatch.setattr(update_installer.os.path, "isdir", lambda path: path == mount)
+    monkeypatch.setattr(update_installer.os, "listdir", lambda _: ["Fixture.app"])
+    monkeypatch.setattr(
+        update_installer.subprocess,
+        "run",
+        lambda args, **kwargs: calls.append(args) or Result(),
+    )
+    monkeypatch.setattr(
+        update_installer.subprocess, "Popen", lambda args, **kwargs: calls.append(args)
+    )
+    assert update_installer.install_dmg_macos(str(tmp_path / "app.dmg"))
+    assert calls == [
+        ["hdiutil", "attach", str(tmp_path / "app.dmg"), "-nobrowse"],
+        [
+            "ditto",
+            os.path.join(mount, "Fixture.app"),
+            os.path.join("/Applications", "Fixture.app"),
+        ],
+        ["hdiutil", "detach", mount],
+        ["open", "/Applications"],
+    ]
+
+
+def test_shutdown_waits_for_download_even_after_cancellation(tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "ohmymeme.application.update.service.tempfile.gettempdir", lambda: str(tmp_path)
+    )
+    started, release = threading.Event(), threading.Event()
+
+    def download(_url, _dest, _progress, _expected, cancelled):
+        started.set()
+        release.wait(3)
+        assert cancelled()
+        raise RuntimeError("cancelled")
+
+    updater = UpdateService(lambda: ({}, {}), download, lambda *_: False, lambda: "x")
+    updater._hashes["https://example.invalid/x"] = "a" * 64
+    assert updater.start_download("https://example.invalid/x")
+    assert started.wait(1)
+    assert not updater.shutdown(0)
+    release.set()
+    assert updater.shutdown(2)
     assert updater.get_download_progress()["status"] == "error"
-    assert not (tmp_path / "async-release.exe").exists()

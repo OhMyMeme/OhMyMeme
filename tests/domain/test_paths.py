@@ -1,7 +1,7 @@
 import pytest
 
-from ohmymeme.core.assets import is_safe_dir as exported_is_safe_dir
-from ohmymeme.core.domain.paths import (
+from ohmymeme.adapters.filesystem.assets import is_safe_dir as exported_is_safe_dir
+from ohmymeme.domain.paths import (
     is_portable_filename,
     is_safe_dir,
     is_safe_filename,
@@ -10,7 +10,7 @@ from ohmymeme.core.domain.paths import (
 
 
 def test_assets_reexports_the_shared_path_rules():
-    # Given: 现有调用方仍从 core.assets 导入
+    # Given: 文件适配器向现有调用方提供共享路径规则
     # When: 比较导入对象
     # Then: 重导出的就是 domain 规则本身，而不是副本
     assert exported_is_safe_dir is is_safe_dir
@@ -18,12 +18,9 @@ def test_assets_reexports_the_shared_path_rules():
 
 @pytest.mark.parametrize(
     "value",
-    ("a.png", "x:y", "分组.png", "a.b.c", "x" * 64),
+    ("a.png", "分组.png", "a.b.c", "x" * 64),
 )
-def test_safe_filename_keeps_existing_read_admission(value):
-    # Given: 既有读取准入允许的名字
-    # When: 校验文件名
-    # Then: 行为保持逐字一致（包括仍允许冒号）
+def test_safe_filename_accepts_portable_names(value):
     assert is_safe_filename(value)
 
 
@@ -67,6 +64,10 @@ def test_safe_dir_accepts_root_and_nested_segments(value):
         "C:",
         "C:/x",
         "a:b",
+        "a/CON",
+        "a.",
+        "a ",
+        "a/*",
         "x" * 65,
         "a" * 64 + "/" + "b" * 65,
         "a" * 130 + "/" + "b" * 130,
@@ -119,6 +120,7 @@ def test_portable_filename_rejects_reserved_and_unportable_names(value):
     # When: 按可移植规则校验
     # Then: 拒绝写入与迁移
     assert not is_portable_filename(value)
+    assert not is_safe_filename(value)
 
 
 @pytest.mark.parametrize("value", ("", "a", "a/b", "分组/子组", "CONSOLE/a"))

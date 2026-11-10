@@ -5,13 +5,45 @@ import zipfile
 
 import pytest
 
-from ohmymeme.app.backup import create_backup, restore_backup
-from ohmymeme.core.database import MemeDB
+from ohmymeme.adapters.filesystem.backup_archive import create_backup, restore_backup
+from ohmymeme.adapters.sqlite.store import MemeDB
 
 
 def _tick(done, total):
     # 测试用的进度回调不产生副作用
     return None
+
+
+@pytest.mark.parametrize("failure", ["cancel", "database"])
+def test_restore_rolls_back_new_files_and_directories_on_failure(tmp_path, failure):
+    from unittest.mock import Mock
+
+    archive_path = tmp_path / "backup.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("backup.json", json.dumps({"file_count": 1}))
+        archive.writestr("db/memes.db", b"candidate")
+        archive.writestr("files/group/nested/a.png", b"fixture")
+    data = tmp_path / "data"
+    cache = tmp_path / "cache"
+    data.mkdir()
+    cache.mkdir()
+    database = Mock()
+    database.has_any_data.return_value = False
+    if failure == "database":
+        database.restore_from.side_effect = ValueError("nonempty")
+
+    def tick(done, total):
+        if failure == "cancel" and done == 3:
+            raise InterruptedError("cancelled")
+
+    with pytest.raises((InterruptedError, ValueError)):
+        restore_backup(archive_path, data, cache, database, tick)
+    assert not (cache / "group").exists()
+    assert not list(data.glob("backup-restore-*"))
+    if failure == "cancel":
+        database.restore_from.assert_not_called()
+    else:
+        database.restore_from.assert_called_once()
 
 
 def _flat_archive(tmp_path, db, members, file_count=None):
@@ -151,7 +183,7 @@ def test_restore_rejects_unsafe_relative_entries(tmp_path, member):
 
 def test_backup_entry_validation_rejects_unsafe_shapes():
     # zipfile 在 Windows 上会把写入名中的反斜杠归一化，故直接校验拆解函数
-    from ohmymeme.app.backup import _backup_entry_parts
+    from ohmymeme.adapters.filesystem.backup_archive import _backup_entry_parts
 
     assert _backup_entry_parts("files/a\\b.png") is None
     assert _backup_entry_parts("files/../x.png") is None

@@ -1,11 +1,12 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "source.douyin",
   "version": "0.1.0",
   "display_name": "抖音",
-  "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+  "permissions": {"library": ["write"], "background": {"tasks": 1, "runtime_seconds": 3600}},
+  "engines": {"host_api": ">=3.0,<4"},
   "runtime": {
-    "entry_point": {"group": "ohmymeme.plugins.v2", "name": "source.douyin", "value": "ohmymeme_plugin_douyin:create_plugin"},
+    "entry_point": {"group": "ohmymeme.plugins.v3", "name": "source.douyin", "value": "ohmymeme_plugin_douyin:create_plugin"},
     "payloads": [
       {"tag": "cp312-cp312-win_amd64", "root": "payloads/cp312-cp312-win_amd64"},
       {"tag": "cp312-cp312-linux_x86_64", "root": "payloads/cp312-cp312-linux_x86_64"},
@@ -20,6 +21,6 @@
     "input_schema": {"type": "object", "additionalProperties": false, "required": ["cookie"], "properties": {"cookie": {"type": "string", "minLength": 1, "x-secret": true}}},
     "result_schema": "schemas/result.json"
   }],
-  "contributes": [{"id": "douyin-import", "slot": "imports", "label": "抖音", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_douyin/ui/index.html"}, "actions": ["import"]}],
+  "contributes": [{"id": "douyin-import", "point": "import.dialog", "label": "抖音", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_douyin/ui/index.html", "assets_root": "src/ohmymeme_plugin_douyin/ui"}, "actions": ["import"]}],
   "migrations": []
 }

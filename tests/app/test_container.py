@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from ohmymeme.app.container import Container  # noqa: E402
+from ohmymeme.composition.container import Container  # noqa: E402
 
 
 def test_starts_with_unavailable_configured_cache_dir(tmp_path):
@@ -34,8 +34,8 @@ def test_base_library_without_installed_plugins_or_worker_start(tmp_path, monkey
 
     from PIL import Image
 
-    from ohmymeme.core.imports import ImportBytes
-    from ohmymeme.core.plugins.isolated_runtime import Supervisor
+    from ohmymeme.domain.imports import ImportBytes
+    from ohmymeme.adapters.plugins.isolated_runtime import Supervisor
 
     def unexpected_worker(*_args, **_kwargs):
         raise AssertionError("base library started a plugin worker")
@@ -65,26 +65,22 @@ def test_base_library_without_installed_plugins_or_worker_start(tmp_path, monkey
 
 def test_manifest_concurrent_containers_keep_owned_dependencies(tmp_path, monkeypatch):
     # 两个实例同时读库和发布，不修改模块级兼容 getter
-    from ohmymeme.core import manifest
+    from ohmymeme.application.library import manifest
+    from ohmymeme.adapters.filesystem.manifest_store import ManifestFiles
+    from ohmymeme.adapters.filesystem.journal import atomic_json_write
 
     first = Container(tmp_path / "first")
     second = Container(tmp_path / "second")
     barrier = threading.Barrier(2)
-    original_write = manifest._write
-    original_getters = manifest.get_config, manifest.get_db
-
-    def fail():
-        # 实例路径不得触及兼容 getter
-        raise AssertionError("global getter called")
-
-    def overlapping_write(data, assets=None):
+    original_write = manifest.write
+    def overlapping_write(data, files):
         # 强制两个实例的写入阶段重叠
         barrier.wait(timeout=5)
-        original_write(data, assets=assets)
+        original_write(data, files)
 
-    monkeypatch.setattr(manifest, "get_config", fail)
-    monkeypatch.setattr(manifest, "get_db", fail)
-    monkeypatch.setattr(manifest, "_write", overlapping_write)
+    assert not hasattr(manifest, "get_config")
+    assert not hasattr(manifest, "get_db")
+    monkeypatch.setattr(manifest, "write", overlapping_write)
     try:
         for container, name in ((first, "first"), (second, "second")):
             container.db.add_meme(name + ".png", file_hash=name[0] * 64)
@@ -96,9 +92,9 @@ def test_manifest_concurrent_containers_keep_owned_dependencies(tmp_path, monkey
             ]
             for job in jobs:
                 job.result(timeout=10)
-        assert manifest.load(assets=first.assets)["memes"][0]["filename"] == "first.png"
+        assert manifest.load(ManifestFiles(first.assets, atomic_json_write))["memes"][0]["filename"] == "first.png"
         assert (
-            manifest.load(assets=second.assets)["memes"][0]["filename"] == "second.png"
+            manifest.load(ManifestFiles(second.assets, atomic_json_write))["memes"][0]["filename"] == "second.png"
         )
 
         with ThreadPoolExecutor(max_workers=2) as executor:
@@ -106,7 +102,7 @@ def test_manifest_concurrent_containers_keep_owned_dependencies(tmp_path, monkey
                 executor.submit(
                     container._write_manifest_data,
                     {
-                        "version": 4,
+                        "version": 5,
                         "memes": [],
                         "collections": [{"name": name, "filenames": []}],
                     },
@@ -115,22 +111,19 @@ def test_manifest_concurrent_containers_keep_owned_dependencies(tmp_path, monkey
             ]
             for job in jobs:
                 job.result(timeout=10)
-        assert manifest.load(assets=first.assets)["collections"][0]["name"] == "one"
-        assert manifest.load(assets=second.assets)["collections"][0]["name"] == "two"
-        assert (manifest.get_config, manifest.get_db) == (fail, fail)
+        assert manifest.load(ManifestFiles(first.assets, atomic_json_write))["collections"][0]["name"] == "one"
+        assert manifest.load(ManifestFiles(second.assets, atomic_json_write))["collections"][0]["name"] == "two"
         assert first._manifest_lock is not second._manifest_lock
     finally:
         first.close()
         second.close()
-        monkeypatch.setattr(manifest, "get_config", original_getters[0])
-        monkeypatch.setattr(manifest, "get_db", original_getters[1])
 
 
 def test_manifest_publication_lock_covers_database_read_and_direct_write(
     tmp_path, monkeypatch
 ):
     # 读取旧投影期间阻止直接发布，保证后续新投影不会被旧构建覆盖
-    from ohmymeme.core import manifest
+    from ohmymeme.application.library import manifest
 
     container = Container(tmp_path / "app")
     reading = threading.Event()
@@ -138,7 +131,7 @@ def test_manifest_publication_lock_covers_database_read_and_direct_write(
     writer_started = threading.Event()
     writing = threading.Event()
     original_search = container.db.search
-    original_write = manifest._write
+    original_write = manifest.write
 
     def blocked_search(*args, **kwargs):
         # 暂停在构建最早的数据库读取阶段
@@ -146,18 +139,18 @@ def test_manifest_publication_lock_covers_database_read_and_direct_write(
         assert release.wait(timeout=5)
         return original_search(*args, **kwargs)
 
-    def observed_write(data, assets=None):
+    def observed_write(data, files):
         # 观察实际文件发布是否过早进入
         writing.set()
-        original_write(data, assets=assets)
+        original_write(data, files)
 
     def direct_write():
         # 与构建并发提交一个新清单
         writer_started.set()
-        container._write_manifest_data({"version": 4, "memes": [], "collections": []})
+        container._write_manifest_data({"version": 5, "memes": [], "collections": []})
 
     monkeypatch.setattr(container.db, "search", blocked_search)
-    monkeypatch.setattr(manifest, "_write", observed_write)
+    monkeypatch.setattr(manifest, "write", observed_write)
     try:
         with ThreadPoolExecutor(max_workers=2) as executor:
             build = executor.submit(container.build_manifest)
@@ -173,7 +166,7 @@ def test_manifest_publication_lock_covers_database_read_and_direct_write(
         # 同线程重入发布锁可立即提交，不能使用非重入协调器
         with container._manifest_lock:
             container._write_manifest_data(
-                {"version": 4, "memes": [], "collections": []}
+                {"version": 5, "memes": [], "collections": []}
             )
         assert container.assets.manifest_path.exists()
     finally:

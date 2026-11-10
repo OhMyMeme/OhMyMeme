@@ -2,13 +2,15 @@
 
 import lzma
 import struct
+import sys
 import tracemalloc
 
 import pytest
+from PIL import Image
 
-from ohmymeme.core import gif_stego
-from ohmymeme.core.domain import import_policy
-from ohmymeme.core.domain.import_policy import (
+from ohmymeme.adapters.media import gif_stego
+from ohmymeme.domain import import_policy
+from ohmymeme.domain.import_policy import (
     MAX_EDGE_PX,
     MAX_IMAGE_BYTES,
     MAX_PIXELS,
@@ -25,6 +27,38 @@ GIF87 = b"GIF87a" + b"\x00" * 16
 GIF89 = b"GIF89a" + b"\x00" * 16
 WEBP = b"RIFF\x24\x00\x00\x00WEBPVP8 " + b"\x00" * 16
 BMP = b"BM" + b"\x00" * 16
+
+
+def test_desktop_stego_decoder_uses_real_synthetic_carrier(tmp_path):
+    from ohmymeme.adapters.media.import_decoder import decode_desktop_stego
+
+    original = tmp_path / "source.png"
+    carrier = tmp_path / "carrier.gif"
+    Image.new("RGB", (2, 2), "red").save(original)
+    gif_stego.make_stego_gif(str(original), str(carrier), quiet=True)
+    assert decode_desktop_stego(carrier.read_bytes())
+    assert decode_desktop_stego(b"not a gif") is None
+    assert decode_desktop_stego(b"GIF89aSTG3") is None
+
+
+def test_stego_cli_encode_decode_roundtrip(tmp_path, monkeypatch):
+    # 使用合成图片检验迁移后命令行的两个子命令。
+    original = tmp_path / "original.png"
+    carrier = tmp_path / "carrier.gif"
+    encoded = tmp_path / "encoded.gif"
+    restored = tmp_path / "restored.png"
+    Image.new("RGB", (3, 3), "red").save(original)
+    Image.new("RGB", (3, 3), "red").save(carrier)
+    monkeypatch.setattr(
+        sys, "argv", ["gif_stego", "encode", str(carrier), str(original), str(encoded)]
+    )
+    gif_stego.main()
+    monkeypatch.setattr(
+        sys, "argv", ["gif_stego", "decode", str(encoded), str(restored)]
+    )
+    gif_stego.main()
+    with Image.open(original) as expected, Image.open(restored) as actual:
+        assert actual.convert("RGB").tobytes() == expected.convert("RGB").tobytes()
 
 
 def test_extension_for_magic_covers_every_supported_format():

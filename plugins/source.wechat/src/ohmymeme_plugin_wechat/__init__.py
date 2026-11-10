@@ -64,6 +64,7 @@ def prepare_helper(context):
     binary = root / "wechat_keyfinder.exe"
     source = settings.get("helper_path", "")
     if source:
+        source = context.resolve_path(source, "read")
         if not Path(source).is_file():
             raise WeChatError("no_binary", "所选辅助工具不存在，请重新选择")
         shutil.copyfile(source, binary)
@@ -159,7 +160,8 @@ def _find_account_dirs(root):
         for entry in os.listdir(root):
             if entry.startswith("wxid_"):
                 p = os.path.join(root, entry)
-                if os.path.isdir(p):
+                if (os.path.isdir(p) and not os.path.islink(p)
+                        and Path(p).resolve().is_relative_to(Path(root).resolve())):
                     accounts.append(p)
     except OSError:
         pass
@@ -173,7 +175,8 @@ def _find_emoticon_db(account_root):
         os.path.join(account_root, "Msg", "emoticon.db"),
     ]
     for p in candidates:
-        if os.path.isfile(p):
+        if (os.path.isfile(p)
+                and Path(p).resolve().is_relative_to(Path(account_root).resolve())):
             return p
     return ""
 
@@ -612,7 +615,7 @@ def _pick_account(env, account_path=None):
     accounts = [a for a in env.get("accounts", []) if a["status"] in _PROCEEDABLE]
     if account_path:
         for a in accounts:
-            if a["path"] == account_path or a["id"] == account_path:
+            if a["id"] == account_path:
                 return a
         return None
     if len(accounts) == 1:
@@ -912,27 +915,35 @@ class WeChatProvider:
 
     def inspect(self, context, arguments):
         # 检测只读来源，不启动 helper，不联网。
-        return inspect_wechat_environment(
-            arguments.get("user_root", context.settings.get("user_root", ""))
-        )
+        grant = context.settings.get("user_root", "")
+        if not grant:
+            raise ValueError("migration_required: 请重新选择微信目录")
+        return inspect_wechat_environment(context.resolve_path(grant, "read"))
 
     def pick_path(self, context, arguments):
         # 只有路径选择在宿主执行，账号校验和旧字段含义归插件。
-        result = context.call("dialog@1", "pick_path", {"kind": "directory"})
-        paths = result.get("paths", [])
+        result = context.call("dialog@1", "pick_path", {
+            "kind": "directory", "mode": "read", "setting": "user_root"})
+        paths = result.get("grants", [])
         if not paths:
             return {"cancelled": True}
-        context.call("config@1", "patch", {"patch": {"user_root": paths[0]}})
-        return {"path": paths[0], "environment": inspect_wechat_environment(paths[0])}
+        grant = paths[0]["grant_id"]
+        path = context.resolve_path(grant, "read")
+        context.call("config@1", "patch", {"patch": {"user_root": grant}})
+        return {"grant_id": grant, "display_path": paths[0]["display_path"],
+                "environment": inspect_wechat_environment(path)}
 
     def pick_tool(self, context, arguments):
         # 显式选择不等于受信任，执行前仍须匹配用户确认的 SHA-256。
-        result = context.call("dialog@1", "pick_path", {"kind": "file"})
-        paths = result.get("paths", [])
+        result = context.call("dialog@1", "pick_path", {
+            "kind": "file", "mode": "read", "setting": "helper_path"})
+        paths = result.get("grants", [])
         if not paths:
             return {"cancelled": True}
-        context.call("config@1", "patch", {"patch": {"helper_path": paths[0]}})
-        return {"path": paths[0]}
+        grant = paths[0]["grant_id"]
+        context.resolve_path(grant, "read")
+        context.call("config@1", "patch", {"patch": {"helper_path": grant}})
+        return {"grant_id": grant, "display_path": paths[0]["display_path"]}
 
     def save_settings(self, context, arguments):
         # config 服务按本插件 schema 校验和持久化。
@@ -977,7 +988,7 @@ class WeChatProvider:
             self._reset_state()
             _wechat_worker(
                 self,
-                context.settings.get("user_root", ""),
+                context.resolve_path(context.settings.get("user_root", ""), "read"),
                 download,
                 arguments.get("account_path", ""),
             )

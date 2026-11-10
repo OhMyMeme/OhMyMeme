@@ -1,6 +1,7 @@
 import importlib.util
 import json
 import socket
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -437,16 +438,26 @@ def test_gui_cli_uses_full_application_branch_without_clearing_work(
     monkeypatch.setattr(probe, "run", forbidden)
     work = tmp_path / "work"
     stage = tmp_path / "stage"
-    assert probe.main(
-        [
-            "device",
-            "--gui",
-            "--stage",
-            str(stage),
-            "--work",
-            str(work),
-            "--resume",
-            "--no-cdp",
-        ]
-    ) == 0
+    monkeypatch.setitem(sys.modules, "probe", probe)
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[2] / "plugins/tools")
+    )
+    from build import main
+
+    assert (
+        main(
+            [
+                "probe",
+                "device",
+                "--gui",
+                "--stage",
+                str(stage),
+                "--work",
+                str(work),
+                "--resume",
+                "--no-cdp",
+            ]
+        )
+        == 0
+    )
     assert calls == [(str(stage), str(work), 0, True, True)]

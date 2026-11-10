@@ -1,11 +1,12 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "source.qqnt",
   "version": "0.1.0",
   "display_name": "QQNT",
-  "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+  "permissions": {"library": ["write"], "ui": ["dialog"], "background": {"tasks": 1, "runtime_seconds": 3600}},
+  "engines": {"host_api": ">=3.0,<4"},
   "runtime": {
-    "entry_point": {"group": "ohmymeme.plugins.v2", "name": "source.qqnt", "value": "ohmymeme_plugin_qqnt:create_plugin"},
+    "entry_point": {"group": "ohmymeme.plugins.v3", "name": "source.qqnt", "value": "ohmymeme_plugin_qqnt:create_plugin"},
     "payloads": [
       {"tag": "cp312-cp312-win_amd64", "root": "payloads/cp312-cp312-win_amd64"},
       {"tag": "cp312-cp312-linux_x86_64", "root": "payloads/cp312-cp312-linux_x86_64"},
@@ -14,16 +15,16 @@
     ]
   },
   "settings": {"version": 1, "schema": {"type": "object", "additionalProperties": false, "properties": {
-    "ini_path": {"type": "string", "default": "", "title": "QQ 用户数据 INI"},
-    "userdata_path": {"type": "string", "default": "", "title": "用户数据根（优先于 INI）"}
+    "ini_path": {"type": "string", "default": "", "title": "QQ 用户数据 INI", "x-path-grant": {"kind": "file", "mode": "read"}},
+    "userdata_path": {"type": "string", "default": "", "title": "用户数据根（优先于 INI）", "x-path-grant": {"kind": "directory", "mode": "read"}}
   }}},
   "actions": [
-    {"id": "inspect", "execution": "request", "uses": ["storage@1"], "input_schema": {"type": "object", "additionalProperties": false, "properties": {"fetch_nicknames": {"type": "boolean"}}}, "result_schema": {"type": "object"}},
-    {"id": "pick-path", "execution": "request", "uses": ["dialog@1", "config@1"], "input_schema": {"type": "object", "additionalProperties": false, "required": ["field"], "properties": {"field": {"type": "string", "enum": ["ini_path", "userdata_path"]}}}, "result_schema": {"type": "object"}},
+    {"id": "inspect", "execution": "request", "uses": ["storage@1", "resource@1"], "input_schema": {"type": "object", "additionalProperties": false, "properties": {"fetch_nicknames": {"type": "boolean"}}}, "result_schema": {"type": "object"}},
+    {"id": "pick-path", "execution": "request", "interaction": "dialog", "uses": ["dialog@1", "config@1", "resource@1"], "input_schema": {"type": "object", "additionalProperties": false, "required": ["field"], "properties": {"field": {"type": "string", "enum": ["ini_path", "userdata_path"]}}}, "result_schema": {"type": "object"}},
     {"id": "save-settings", "execution": "request", "uses": ["config@1"], "input_schema": {"type": "object", "additionalProperties": false, "properties": {"ini_path": {"type": "string"}, "userdata_path": {"type": "string"}}}, "result_schema": {"type": "object"}},
-    {"id": "import", "execution": "task", "uses": ["library.import@1"], "task": {"cancellable": true, "concurrency": "single", "resources": ["library.write"]}, "input_schema": {"type": "object", "additionalProperties": false, "required": ["qq_number"], "properties": {"qq_number": {"type": "string", "pattern": "^[0-9]+$"}, "image_only": {"type": "boolean"}}}, "result_schema": {"type": "object"}},
-    {"id": "export", "execution": "task", "uses": ["dialog@1", "storage@1"], "task": {"cancellable": true, "concurrency": "single", "resources": []}, "input_schema": {"type": "object", "additionalProperties": false, "required": ["qq_number"], "properties": {"qq_number": {"type": "string", "pattern": "^[0-9]+$"}, "image_only": {"type": "boolean"}, "overwrite": {"type": "boolean"}, "fetch_nickname": {"type": "boolean"}}}, "result_schema": {"type": "object"}}
+    {"id": "import", "execution": "task", "uses": ["library.import@1", "resource@1"], "task": {"cancellable": true, "concurrency": "single", "resources": ["library.write"]}, "input_schema": {"type": "object", "additionalProperties": false, "required": ["qq_number"], "properties": {"qq_number": {"type": "string", "pattern": "^[0-9]+$"}, "image_only": {"type": "boolean"}}}, "result_schema": {"type": "object"}},
+    {"id": "export", "execution": "task", "interaction": "dialog", "uses": ["dialog@1", "storage@1", "resource@1"], "task": {"cancellable": true, "concurrency": "single", "resources": []}, "input_schema": {"type": "object", "additionalProperties": false, "required": ["qq_number"], "properties": {"qq_number": {"type": "string", "pattern": "^[0-9]+$"}, "image_only": {"type": "boolean"}, "overwrite": {"type": "boolean"}, "fetch_nickname": {"type": "boolean"}}}, "result_schema": {"type": "object"}}
   ],
-  "contributes": [{"id": "qqnt-import", "slot": "imports", "label": "QQNT", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_qqnt/ui/index.html"}, "actions": ["inspect", "pick-path", "save-settings", "import", "export"]}],
+  "contributes": [{"id": "qqnt-import", "point": "import.dialog", "label": "QQNT", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_qqnt/ui/index.html", "assets_root": "src/ohmymeme_plugin_qqnt/ui"}, "actions": ["inspect", "pick-path", "save-settings", "import", "export"]}],
   "migrations": [{"id": "qqnt-settings-v1", "from": "legacy-flat-config-v1", "rules": [{"source": "qqnt_ini_path", "target": "ini_path", "secret": false}, {"source": "qqnt_userdata_path", "target": "userdata_path", "secret": false}]}]
 }

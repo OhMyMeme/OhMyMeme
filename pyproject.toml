@@ -8,7 +8,7 @@ license-files = ["LICENSE"]
 authors = [{ name = "OhMyMeme Team" }]
 dynamic = ["version"]
 dependencies = [
-  "ohmymeme-plugin-sdk>=2,<3",
+  "ohmymeme-plugin-sdk>=3,<4",
   "pydantic==2.11.7",
   "Pillow>=10.0.0",
   "pywebview>=6.0.0",
@@ -35,7 +35,7 @@ dev = [
 build = ["pyinstaller>=6.0.0"]
 
 [project.gui-scripts]
-ohmymeme = "ohmymeme.app.bootstrap:main"
+ohmymeme = "ohmymeme.composition.cli:main"
 
 [build-system]
 requires = ["setuptools>=68"]
@@ -63,22 +63,27 @@ root_packages = ["ohmymeme"]
 exclude_type_checking_imports = true
 
 [[tool.importlinter.contracts]]
-name = "顶层依赖方向"
+name = "六层依赖方向"
 type = "layers"
 layers = [
-  "ohmymeme.presentation",
-  "ohmymeme.app | ohmymeme.services",
-  "ohmymeme.integrations | ohmymeme.core",
-]
-ignore_imports = [
-  "ohmymeme.app.container -> ohmymeme.presentation.desktop.window_manager",
+  "ohmymeme.composition",
+  "ohmymeme.presentation | ohmymeme.adapters",
+  "ohmymeme.application",
+  "ohmymeme.ports",
+  "ohmymeme.domain",
 ]
 
 [[tool.importlinter.contracts]]
-name = "core 内部分层"
-type = "layers"
-containers = ["ohmymeme.core"]
-layers = ["adapters", "ports", "domain"]
+name = "表现层不得依赖适配器"
+type = "forbidden"
+source_modules = ["ohmymeme.presentation"]
+forbidden_modules = ["ohmymeme.adapters"]
+
+[[tool.importlinter.contracts]]
+name = "适配器不得依赖表现层"
+type = "forbidden"
+source_modules = ["ohmymeme.adapters"]
+forbidden_modules = ["ohmymeme.presentation"]
 
 [tool.basedpyright]
 typeCheckingMode = "all"
@@ -91,34 +96,34 @@ include = [
   "src/ohmymeme/presentation/desktop/routes/contributors.py",
   "src/ohmymeme/presentation/desktop/routes/media.py",
   "src/ohmymeme/presentation/desktop/routes/pages.py",
-  "src/ohmymeme/app/ports.py",
-  "src/ohmymeme/app/operations.py",
-  "src/ohmymeme/app/operation_coordinator.py",
-  "src/ohmymeme/app/operation_runtime.py",
-  "src/ohmymeme/app/operation_shutdown.py",
-  "src/ohmymeme/services/ports.py",
-  "src/ohmymeme/services/lifecycle.py",
+  "src/ohmymeme/ports/desktop.py",
+  "src/ohmymeme/application/operations/contracts.py",
+  "src/ohmymeme/application/operations/coordinator.py",
+  "src/ohmymeme/application/operations/runtime.py",
+  "src/ohmymeme/application/operations/shutdown.py",
+  "src/ohmymeme/ports/lifecycle.py",
+  "src/ohmymeme/application/lifecycle.py",
   "tests/architecture/test_package_boundaries.py",
   "tests/architecture/test_import_boundaries.py",
   "tests/architecture/test_quality_gates.py",
 ]
 strict = [
-  "src/ohmymeme/core/domain",
-  "src/ohmymeme/core/ports",
-  "src/ohmymeme/core/adapters",
-  "src/ohmymeme/core/schemas",
+  "src/ohmymeme/domain",
+  "src/ohmymeme/ports",
+  "src/ohmymeme/adapters",
+  "src/ohmymeme/presentation/contracts",
 ]
 exclude = [
   # Windows native clipboard APIs via ctypes.
-  "src/ohmymeme/integrations/platform/clipboard.py",
+  "src/ohmymeme/adapters/platform/clipboard.py",
   # OS hook backends selected dynamically at runtime.
-  "src/ohmymeme/integrations/platform/hotkey.py",
+  "src/ohmymeme/adapters/platform/hotkey.py",
   # pythonnet/WinForms runtime bindings.
-  "src/ohmymeme/integrations/platform/native_drag.py",
+  "src/ohmymeme/adapters/platform/native_drag.py",
   # Windows DLL and COM bindings through ctypes.
-  "src/ohmymeme/integrations/platform/system.py",
+  "src/ohmymeme/adapters/platform/system.py",
   # pystray imports chosen only when the desktop supports a tray.
-  "src/ohmymeme/integrations/platform/tray.py",
+  "src/ohmymeme/adapters/platform/tray.py",
   # pywebview native, GTK, and Win32 bindings.
   "src/ohmymeme/presentation/desktop/window_manager.py",
 ]
@@ -126,7 +131,10 @@ exclude = [
 [tool.ruff.lint]
 select = ["F", "E", "W", "I"]
 
+[tool.black]
+target-version = ["py312"]
+line-length = 88
+
 [tool.ruff]
 target-version = "py312"
 src = ["src"]
-

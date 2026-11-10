@@ -6,6 +6,7 @@ import ExtensionSlot from '../../src/ohmymeme/presentation/frontend/settings-vue
 import ExtensionManager from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionManager.vue'
 import { createConnectionState, createExtensionState, extensionStatus, notifyExtensionsChanged, useConnectionState } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
 import type { ConnectionSelection, ExtensionPlugin } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
+import { readiness } from '../../src/ohmymeme/presentation/frontend/shared/bridge/client'
 
 const id = 'unknown.' + Math.random().toString(36).slice(2)
 const inputField = 'field_' + Math.random().toString(36).slice(2)
@@ -22,7 +23,7 @@ function connectionFixture() {
   const reference = { plugin_id: id, service_id: 'unknown-store', arguments: {} }
   const state = { selected: reference as ConnectionSelection, canUse: true, declared: true }
   const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
-    if (url === '/api/extensions') return response({ api_version: 2, plugins: [plugin({ can_use: state.canUse, descriptor: {
+    if (url === '/api/extensions') return response({ api_version: 3, plugins: [plugin({ can_use: state.canUse, descriptor: {
       actions: [], contributes: [], services: state.declared ? [{ id: reference.service_id, protocol: 'object-store', version: 1 }] : [],
     } })] })
     if (url === '/api/extensions/connections/migrate') {
@@ -90,6 +91,7 @@ describe('通用对象存储连接选择', () => {
     const failed = f.connections.refresh()
     expect(f.connections.canUse.value).toBe(false)
     await failed
+    expect(readiness.connection).toBe('error')
     expect(f.connections.error.value).toContain('offline')
     expect(f.connections.selected.value).toEqual(f.reference)
     let resolveOld: (value: ReturnType<typeof response>) => void = () => {}
@@ -97,10 +99,22 @@ describe('通用对象存储连接选择', () => {
     const old = f.connections.refresh()
     f.state.selected = {}
     await f.connections.refresh()
+    expect(readiness.connection).toBe('ready')
     resolveOld(response({ ok: true, selected: f.reference, connections: [] }))
     await old
     expect(f.connections.selected.value).toEqual({})
     expect(f.connections.canUse.value).toBe(false)
+  })
+
+  it('rejects raw catalog responses and recovers on a valid retry', async () => {
+    const f = connectionFixture()
+    f.fetcher.mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ api_version: 3, plugins: [plugin()] }) } as unknown as ReturnType<typeof response>)
+    await f.extensions.refresh()
+    expect(readiness.extensions).toBe('error')
+    expect(f.extensions.canUse(plugin())).toBe(false)
+    await f.extensions.refresh()
+    expect(readiness.extensions).toBe('ready')
+    expect(f.extensions.canUse(f.extensions.plugins.value[0]!)).toBe(true)
   })
 
   it('refreshes mounted connection consumers on same-window changes and cross-window focus', async () => {
@@ -133,23 +147,26 @@ const stubs = {
 
 // 每个测试使用随机未知身份及输入字段，证明没有固定 provider 消费。
 function plugin(overrides: Partial<ExtensionPlugin> = {}): ExtensionPlugin {
-  return {
-    id, label: 'Unknown extension', version: '2.3', schema_version: 2, can_use: true,
+  const result: ExtensionPlugin = {
+    id, label: 'Unknown extension', version: '2.3', schema_version: 3, can_use: true,
     descriptor: {
       settings: { schema: { type: 'object', properties: { [inputField]: { type: 'string' }, [secretField]: { type: 'string', 'x-secret': true } } } },
       actions: [{ id: action, execution: 'request' }, { id: taskAction, execution: 'task' }, { id: 'not_contributed', execution: 'request' }],
-      contributes: [{ id: 'arbitrary-view', slot: 'imports', label: 'Unknown contribution', view: { kind: 'iframe', entry: 'ui/index.html' }, actions: [action, taskAction] }],
+      contributes: [{ id: 'arbitrary-view', point: 'import.dialog', label: 'Unknown contribution', view: { kind: 'iframe', entry: 'ui/index.html', assets_root: 'ui' }, actions: [action, taskAction] }],
     }, ...overrides,
   }
+  const renderers: Record<string, string> = { 'import.dialog': 'imports', 'settings.section': 'settings', 'menu.item': 'menus', 'main.toolbar': 'toolbar' }
+  if (!overrides.point_projection) result.point_projection = { points: result.can_use ? (result.descriptor?.contributes || []).filter(c => !!renderers[c.point]).map(c => ({ ...c, renderer: renderers[c.point]! })) : [], diagnostics: [] }
+  return result
 }
 
 // 模拟冻结的 v2 API 响应。
-function response(data: unknown) { return { ok: true, status: 200, json: async () => data } }
+function response(data: unknown) { return { ok: true, status: 200, json: async () => ({ ok: true, status: 'success', data, failures: [] }) } }
 function task(state = 'running', cancelRequested = false) { return { task_id: taskId, plugin_id: id, action_id: taskAction, generation: 9, state, cancel_requested: cancelRequested, progress: {}, result: null, error: null } }
 function mockApi(plugins = [plugin()]) {
   const fetcher = vi.fn(async (url: string, options?: RequestInit): Promise<ReturnType<typeof response>> => {
-    if (url === '/api/extensions') return response({ api_version: 2, plugins })
-    if (url === path + '/settings') return response({ ok: true, schema: plugin().descriptor!.settings!.schema, values: { [inputField]: 'sample', [secretField]: { configured: true } } })
+    if (url === '/api/extensions') return response({ api_version: 3, plugins })
+    if (url === path + '/settings') return response({ ok: true, schema: plugin().descriptor!.settings!.schema, values: { [inputField]: 'sample', [secretField]: { configured: true } }, migration_required: [] })
     if (url === path + '/invoke') {
       const body = JSON.parse(String(options?.body))
       return response({ ok: true, result: body.action === taskAction ? task() : { [inputField]: body.arguments[inputField] } })
@@ -183,7 +200,7 @@ async function opened(wrapper: VueWrapper) {
   await flushPromises()
   const iframe = wrapper.get('iframe').element as HTMLIFrameElement
   const { source, post } = mockFrame(iframe)
-  send(source, { type: 'ready', sdk: 2 })
+  send(source, { type: 'ready', sdk: 3 })
   await flushPromises()
   return { iframe, source, post }
 }
@@ -195,20 +212,58 @@ afterEach(() => {
 })
 
 describe('通用 v2 扩展状态', () => {
+  it('renders only the three projected view renderers and never falls back to raw contributions', async () => {
+    const base = plugin()
+    const view = { kind: 'iframe' as const, entry: 'ui/index.html', assets_root: 'ui' }
+    const contributions = [
+      { id: 'import', point: 'import.dialog', label: 'Import', view, actions: [action] },
+      { id: 'settings', point: 'settings.section', label: 'Settings', view, actions: [action] },
+      { id: 'menu', point: 'menu.item', label: 'Menu', view, actions: [action] },
+      { id: 'toolbar', point: 'main.toolbar', label: 'Toolbar', action },
+      { id: 'proposed', point: 'main.panel', label: 'Proposed', view, actions: [action] },
+      { id: 'unknown', point: 'thirdparty.unknown', label: 'Unknown', view, actions: [action] },
+    ]
+    const eligible = plugin({ descriptor: { ...base.descriptor!, contributes: contributions } })
+    expect(eligible.point_projection?.points.map(item => item.renderer)).toEqual(['imports', 'settings', 'menus', 'toolbar'])
+    mockApi([eligible])
+    for (const [kind, expected] of [['imports', 'Import'], ['settings', 'Settings'], ['menus', 'Menu']] as const) {
+      const wrapper = mount(ExtensionSlot, { props: { slot: kind }, global: { stubs } })
+      wrappers.push(wrapper)
+      await flushPromises()
+      expect(wrapper.findAll('button.import-row').map(button => button.text())).toEqual([expected])
+    }
+    mockApi([plugin({ descriptor: { ...base.descriptor!, contributes: contributions }, point_projection: { points: [], diagnostics: [{ id: 'proposed', point: 'main.panel', reason: 'proposed_point' }, { id: 'unknown', point: 'thirdparty.unknown', reason: 'unknown_point' }] } })])
+    const closed = slot()
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(closed.findAll('button.import-row')).toHaveLength(0)
+    const missing = plugin({ descriptor: { ...base.descriptor!, contributes: contributions } })
+    delete missing.point_projection
+    mockApi([missing])
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(closed.findAll('button.import-row')).toHaveLength(0)
+    mockApi([plugin({ can_use: false, descriptor: { ...base.descriptor!, contributes: contributions } })])
+    const disabled = slot()
+    window.dispatchEvent(new Event('focus'))
+    await flushPromises()
+    expect(disabled.findAll('button.import-row')).toHaveLength(0)
+  })
+
   it('fails closed during refresh/errors, retries and rejects stale snapshots', async () => {
     const state = createExtensionState()
     expect(state.canUse(plugin())).toBe(false)
     // 未加载时也必须保持关闭。
     let resolveOld: (value: ReturnType<typeof response>) => void = () => {}
     const fetcher = vi.fn().mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve }))
-      .mockResolvedValueOnce(response({ api_version: 2, plugins: [plugin({ can_use: false })] }))
+      .mockResolvedValueOnce(response({ api_version: 3, plugins: [plugin({ can_use: false })] }))
       .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValueOnce(response({ api_version: 2, plugins: [plugin()] }))
+      .mockResolvedValueOnce(response({ api_version: 3, plugins: [plugin()] }))
     vi.stubGlobal('fetch', fetcher)
     const old = state.refresh()
     expect(state.canUse(plugin())).toBe(false)
     await state.refresh()
-    resolveOld(response({ api_version: 2, plugins: [plugin()] }))
+    resolveOld(response({ api_version: 3, plugins: [plugin()] }))
     await old
     expect(state.plugins.value[0]?.can_use).toBe(false)
     await state.refresh()
@@ -229,8 +284,8 @@ describe('通用 v2 扩展状态', () => {
 
   it('rejects malformed descriptors, wrong API versions and unsafe frame entries', async () => {
     const bad = plugin()
-    bad.descriptor!.contributes[0]!.view.entry = '../escape.html'
-    const fetcher = vi.fn().mockResolvedValueOnce(response({ api_version: 2, plugins: [bad] }))
+    bad.descriptor!.contributes[0]!.view!.entry = '../escape.html'
+    const fetcher = vi.fn().mockResolvedValueOnce(response({ api_version: 3, plugins: [bad] }))
       .mockResolvedValueOnce(response({ api_version: 1, plugins: [plugin()] }))
     vi.stubGlobal('fetch', fetcher)
     const state = createExtensionState()
@@ -247,7 +302,7 @@ describe('通用贡献 iframe 协议', () => {
     const wrapper = slot()
     const { post } = await opened(wrapper)
     const payload = post.mock.calls[0]?.[0]
-    expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'init', sdk: 2 }), '*')
+    expect(post).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'init', sdk: 3 }), '*')
     expect(() => structuredClone(payload)).not.toThrow()
     expect(isProxy(payload.plugin)).toBe(false)
     expect(isProxy(payload.contribution)).toBe(false)
@@ -265,7 +320,7 @@ describe('通用贡献 iframe 协议', () => {
     const { iframe, source, post } = await opened(wrapper)
     expect(iframe.getAttribute('sandbox')).toBe('allow-scripts')
     expect(iframe.getAttribute('src')).toBe(path + '/ui/ui/index.html')
-    expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'init', sdk: 2, settings: { [inputField]: 'sample', [secretField]: { configured: true } }, actions: expect.arrayContaining([expect.objectContaining({ id: action })]) }), '*')
+    expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'init', sdk: 3, settings: { [inputField]: 'sample', [secretField]: { configured: true } }, actions: expect.arrayContaining([expect.objectContaining({ id: action })]) }), '*')
     send(source, { type: 'call', request_id: 'one', name: action, arguments: { [inputField]: 'new' } })
     await flushPromises()
     expect(JSON.parse(String(fetcher.mock.calls.find(call => call[0] === path + '/invoke')?.[1]?.body))).toEqual({ action, arguments: { [inputField]: 'new' } })
@@ -280,11 +335,11 @@ describe('通用贡献 iframe 协议', () => {
     await flushPromises()
     const { source, post } = mockFrame(wrapper.get('iframe').element as HTMLIFrameElement)
     send(source, { type: 'call', request_id: 'early', name: action })
-    send(window, { type: 'ready', sdk: 2 })
+    send(window, { type: 'ready', sdk: 3 })
     expect(post).not.toHaveBeenCalled()
     send(source, { type: 'ready', sdk: 1 })
     expect(post).not.toHaveBeenCalled()
-    send(source, { type: 'ready', sdk: 2 })
+    send(source, { type: 'ready', sdk: 3 })
     send(source, { type: 'call', request_id: 'bad', name: 'not_contributed' })
     send(window, { type: 'call', request_id: 'foreign', name: action })
     await flushPromises()
@@ -376,7 +431,7 @@ describe('通用贡献 iframe 协议', () => {
     await wrapper.get('[role=alert] button').trigger('click')
     await flushPromises()
     const { source, post } = mockFrame(wrapper.get('iframe').element as HTMLIFrameElement)
-    send(source, { type: 'ready', sdk: 2 })
+    send(source, { type: 'ready', sdk: 3 })
     send(source, { type: 'call', request_id: 'start', name: taskAction })
     await flushPromises()
     fetcher.mockResolvedValueOnce(response({ ok: true, task: { ...task(), generation: 10 } }))

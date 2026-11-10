@@ -30,13 +30,27 @@ from ohmymeme_plugin_sdk import (  # noqa: E402
 from ohmymeme_plugin_sdk.worker import WorkerContext  # noqa: E402
 
 
+class GrantSettings(dict):
+    def __init__(self, values=None):
+        super().__init__()
+        self.grants = {}
+        self.update(values or {})
+
+    def __setitem__(self, key, value):
+        if key in ("tdata_path", "ffmpeg_path") and value and Path(value).is_absolute():
+            token = "fixture-" + key + "-" + str(len(self.grants))
+            self.grants[token] = (value, "read" if key == "tdata_path" else "execute")
+            value = token
+        super().__setitem__(key, value)
+
+
 class FakeContext(PluginContext):
     # 模拟公共上下文，不导入任何宿主实现。
     def __init__(self, workspace, settings=None, cancelled=None):
         self.calls = []
         self.events = []
         self.workspace = Path(workspace)
-        self.settings = settings or {}
+        self.settings = GrantSettings(settings)
         self.paths = []
         self.on_import = None
         super().__init__(
@@ -44,14 +58,22 @@ class FakeContext(PluginContext):
             self.dispatch,
             report=self.events.append,
             cancelled=cancelled,
-            uses=("library.import@1", "dialog@1", "config@1"),
+            uses=("library.import@1", "dialog@1", "config@1", "resource@1"),
         )
 
     def dispatch(self, service, method, arguments, timeout=None):
         # 用明确的方法形状模拟图库、对话框和插件配置。
         self.calls.append((service, method, arguments))
         if service == "dialog@1":
-            return {"paths": self.paths}
+            if not self.paths:
+                return {"grants": []}
+            token = "selected-" + str(len(self.settings.grants))
+            self.settings.grants[token] = (self.paths[0], arguments["mode"])
+            return {"grants": [{"grant_id": token, "display_path": self.paths[0]}]}
+        if service == "resource@1":
+            path, mode = self.settings.grants[arguments["grant_id"]]
+            assert method == "path.resolve" and arguments["mode"] == mode
+            return {"path": path}
         if service == "config@1":
             self.settings.update(arguments["patch"])
             return dict(self.settings)
@@ -107,7 +129,11 @@ class FixtureChannel:
         self.calls.append((method, params))
         if params["service"] == "config@1":
             self.settings.update(params["arguments"]["patch"])
-            return deepcopy(self.settings)
+            return deepcopy(dict(self.settings))
+        if params["service"] == "resource@1":
+            path, mode = self.settings.grants[params["arguments"]["grant_id"]]
+            assert params["arguments"]["mode"] == mode
+            return {"path": path}
         if params["service"] != "library.import@1":
             raise AssertionError("unexpected service")
         items = params["arguments"]["items"]
@@ -166,8 +192,9 @@ class TestTelegram(unittest.TestCase):
             task_id,
             channel,
             event or Event(),
-            uses or ("library.import@1", "config@1"),
+            uses or ("library.import@1", "config@1", "resource@1"),
             {"workspace": str(self.workspace), "settings": channel.settings},
+            permissions={"library": ["write"]},
         )
 
     def image_bytes(self):
@@ -184,7 +211,7 @@ class TestTelegram(unittest.TestCase):
         self.provider.register(registrar)
         registrar.freeze()
         self.assertEqual(
-            descriptor["runtime"]["entry_point"]["group"], "ohmymeme.plugins.v2"
+            descriptor["runtime"]["entry_point"]["group"], "ohmymeme.plugins.v3"
         )
         self.assertEqual(
             apply_defaults(descriptor["settings"]["schema"], {}),
@@ -192,9 +219,7 @@ class TestTelegram(unittest.TestCase):
         )
         action = next(a for a in descriptor["actions"] if a["id"] == "import")
         self.assertTrue(action["input_schema"]["properties"]["passcode"]["x-secret"])
-        result = registrar.dispatch(
-            "inspect", self.context, {"tdata_path": str(self.root)}
-        )
+        result = registrar.dispatch("inspect", self.context, {})
         self.assertFalse(result["valid"])
         self.assertEqual(
             descriptor["migrations"][0]["rules"][0]["source"], "tg_tdata_path"
@@ -229,13 +254,13 @@ class TestTelegram(unittest.TestCase):
         self.context.paths = [str(self.root)]
         result = self.provider.pick_path(self.context, {})
         self.assertFalse(result["valid"])
-        self.assertEqual(len(self.context.calls), 1)
+        self.assertEqual(len(self.context.calls), 2)
         (self.root / "key_data").write_bytes(b"fixture")
         result = self.provider.pick_path(self.context, {})
         self.assertTrue(result["valid"])
         self.assertEqual(
             self.context.calls[-1],
-            ("config@1", "patch", {"patch": {"tdata_path": str(self.root)}}),
+            ("config@1", "patch", {"patch": {"tdata_path": result["grant_id"]}}),
         )
         self.context.paths = []
         self.assertTrue(self.provider.pick_path(self.context, {})["cancelled"])
@@ -244,27 +269,38 @@ class TestTelegram(unittest.TestCase):
         tool = self.root / "fixture-ffmpeg"
         tool.write_bytes(b"not-executed")
         self.context.paths = [str(tool)]
-        self.assertEqual(self.provider.pick_tool(self.context, {}), {"path": str(tool)})
+        self.assertEqual(self.provider.pick_tool(self.context, {})["display_path"], str(tool))
         self.assertEqual(
-            self.context.calls[0], ("dialog@1", "pick_path", {"kind": "file"})
+            self.context.calls[0], ("dialog@1", "pick_path", {
+                "kind": "file", "mode": "execute", "setting": "ffmpeg_path"})
         )
         self.provider.save_settings(self.context, {"convert_webm": False})
         self.assertFalse(self.context.settings["convert_webm"])
 
-    def test_inspect_autodetection_is_plugin_owned(self):
+    def test_inspect_without_grant_never_autodetects(self):
         (self.root / "key_datas").write_bytes(b"fixture")
-        with patch.object(tg, "find_tdata_path", return_value=str(self.root)):
+        with patch.object(tg, "find_tdata_path", return_value=str(self.root)) as discover:
             result = self.provider.inspect(self.context, {})
-        self.assertTrue(result["valid"])
+        self.assertFalse(result["valid"])
+        discover.assert_not_called()
+
+    def test_legacy_and_revoked_tdata_require_reselection(self):
+        self.context.settings["tdata_path"] = "opaque-revoked"
+        with self.assertRaises(KeyError):
+            self.provider.inspect(self.context, {})
+        dict.__setitem__(self.context.settings, "tdata_path", str(self.root))
+        with self.assertRaisesRegex(ValueError, "migration_required"):
+            self.provider.inspect(self.context, {})
 
     def test_invalid_path_and_empty_detection(self):
         self.context.settings["tdata_path"] = str(self.root / "missing")
         result = self.provider.run_import(self.context, {})
         self.assertEqual(result["error_code"], "invalid_tdata")
         self.context.settings.clear()
-        with patch.object(tg, "find_tdata_path", return_value=""):
-            result = self.provider.run_import(self.context, {})
-        self.assertEqual(result["error_code"], "no_tdata")
+        with patch.object(tg, "find_tdata_path", return_value="") as discover:
+            with self.assertRaisesRegex(ValueError, "migration_required"):
+                self.provider.run_import(self.context, {})
+        discover.assert_not_called()
 
     def test_bad_key_does_not_emit_transient_password(self):
         self.fixture_tdata()
@@ -354,7 +390,7 @@ class TestTelegram(unittest.TestCase):
             with self.assertRaises(TaskCancelled):
                 self.provider.run_import(self.context, {})
         self.assertEqual(self.provider.get_tg_progress()["status"], "cancelled")
-        self.assertFalse(self.context.calls)
+        self.assertFalse(any(call[0] == "library.import@1" for call in self.context.calls))
 
     def test_convert_uses_explicit_tool_and_alpha_quality_options(self):
         tool = self.root / "ffmpeg"
@@ -540,7 +576,7 @@ class TestTelegram(unittest.TestCase):
         ):
             result = registrar.dispatch("import", self.context, {})
         self.assertEqual(result["error_code"], "no_cryptography")
-        self.assertFalse(self.context.calls)
+        self.assertFalse(any(call[0] == "library.import@1" for call in self.context.calls))
 
     def test_parallel_conversion_main_path_counts_failures_and_drains(self):
         source = self.fixture_tdata(webm=True)
@@ -712,7 +748,7 @@ class TestTelegram(unittest.TestCase):
                 self.registrar().dispatch(
                     "import", self.worker_context(channel, event=event), {}
                 )
-        self.assertEqual(len(channel.calls), 1)
+        self.assertEqual(sum(call[1]["service"] == "library.import@1" for call in channel.calls), 1)
         self.assertEqual(len(channel.items), 20)
         final = channel.notifications[-1][1]["value"]
         self.assertEqual(final["status"], "cancelled")
@@ -798,7 +834,7 @@ class TestTelegram(unittest.TestCase):
 
     def test_ui_uses_sdk2_and_not_legacy_bridges(self):
         script = (ROOT / "src/ohmymeme_plugin_telegram/ui/index.js").read_text("utf-8")
-        self.assertIn("type: 'ready', sdk: 2", script)
+        self.assertIn("type: 'ready', sdk: 3", script)
         self.assertIn("request('task.get'", script)
         self.assertIn("request('task.cancel'", script)
         for old in (

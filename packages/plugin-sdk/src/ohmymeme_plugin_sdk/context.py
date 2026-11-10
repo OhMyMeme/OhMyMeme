@@ -6,7 +6,10 @@ from .validation import validate_json
 
 class PluginContext:
     # 注入任务作用域回调；不持有宿主配置、图库或传输实现。
-    def __init__(self, task_id, call, report=None, log=None, cancelled=None, uses=()):
+    def __init__(
+        self, task_id, call, report=None, log=None, cancelled=None, uses=(),
+        host=None, command=None,
+    ):
         if not isinstance(task_id, str) or not task_id:
             raise ValueError("task_id: expected non-empty string")
         callbacks = (call, report, log, cancelled)
@@ -25,6 +28,33 @@ class PluginContext:
         self._log = log
         self._cancelled = cancelled
         self._uses = frozenset(uses)
+        if host is not None:
+            if type(host) is not dict:
+                raise ValueError("host: expected object")
+            validate_json(host)
+        self._host = deepcopy(host or {})
+        self._command = command
+
+    @property
+    def host(self):
+        return deepcopy(self._host)
+
+    # 仅根据协商快照检查能力，不推测宿主提供的接口。
+    def supports(self, feature):
+        return isinstance(feature, str) and feature in self._host.get("features", [])
+
+    # 命令必须经过宿主复核依赖、权限和目标状态。
+    def command(self, command_id, arguments):
+        self.check_cancelled()
+        if (not isinstance(command_id, str) or not command_id
+                or type(arguments) is not dict):
+            raise ValueError("command: invalid arguments")
+        validate_json(arguments)
+        if self._command is None or not self.supports("x-commands"):
+            raise ValueError("command: unsupported")
+        result = self._command(command_id, deepcopy(arguments))
+        validate_json(result)
+        return deepcopy(result)
 
     # 查询取消标志；取消并不表示宿主已经排空任务。
     def cancelled(self):
@@ -37,6 +67,25 @@ class PluginContext:
     def check_cancelled(self):
         if self.cancelled():
             raise TaskCancelled("task cancelled")
+
+    # 路径引用只能由宿主解析；引用本身不是文件路径。
+    def resolve_path(self, grant_id, mode):
+        from pathlib import Path, PureWindowsPath
+
+        if type(grant_id) is not str or not grant_id:
+            raise ValueError("migration_required")
+        if Path(grant_id).is_absolute() or PureWindowsPath(grant_id).is_absolute():
+            raise ValueError("migration_required")
+        if mode not in ("read", "write", "execute"):
+            raise ValueError("invalid_path_mode")
+        result = self.call("resource@1", "path.resolve", {
+            "grant_id": grant_id, "mode": mode,
+        })
+        if type(result) is not dict or type(result.get("path")) is not str:
+            raise ValueError("invalid_path_grant_result")
+        if not Path(result["path"]).is_absolute():
+            raise ValueError("invalid_path_grant_result")
+        return result["path"]
 
     # 只调用本动作声明的公共服务，宿主仍须复核作用域和授权。
     def call(self, service, method, arguments, timeout=None):

@@ -96,7 +96,8 @@ class MobileQQProvider:
 
     # 静态状态查询不运行 ADB，也不探测宿主 PATH。
     def inspect(self, context, arguments):
-        value = context.settings.get("adb_path", "")
+        grant = context.settings.get("adb_path", "")
+        value = context.resolve_path(grant, "execute") if grant else ""
         expected = context.settings.get("adb_sha256", "")
         valid = bool(
             value
@@ -120,11 +121,13 @@ class MobileQQProvider:
         paths = context.call(
             "dialog@1",
             "pick_path",
-            {"kind": "file", "title": "选择 Platform Tools 中的 adb/adb.exe"},
-        ).get("paths", [])
+            {"kind": "file", "mode": "execute", "setting": "adb_path",
+             "title": "选择 Platform Tools 中的 adb/adb.exe"},
+        ).get("grants", [])
         if not paths:
             return {"cancelled": True}
-        path = Path(paths[0])
+        grant = paths[0]["grant_id"]
+        path = Path(context.resolve_path(grant, "execute"))
         if (
             not path.is_absolute()
             or not path.is_file()
@@ -139,9 +142,9 @@ class MobileQQProvider:
         context.call(
             "config@1",
             "patch",
-            {"patch": {"adb_path": str(path), "adb_sha256": digest}},
+            {"patch": {"adb_path": grant, "adb_sha256": digest}},
         )
-        return {"path": str(path)}
+        return {"grant_id": grant, "display_path": paths[0]["display_path"]}
 
     # 仅保存下载开关，工具信任值只能由显式选取动作产生。
     def save_settings(self, context, arguments):
@@ -352,13 +355,15 @@ class MobileQQProvider:
                 "pick_path",
                 {
                     "kind": "save",
+                    "mode": "write",
+                    "lifetime": "operation",
                     "title": "保存 QQ 收藏表情 ZIP",
                     "filters": ["ZIP (*.zip)"],
                 },
-            ).get("paths", [])
+            ).get("grants", [])
             if not selected:
                 return {"status": "cancelled", "message": "未选择保存位置"}
-            output = Path(selected[0])
+            output = Path(context.resolve_path(selected[0]["grant_id"], "write"))
             if (
                 not output.is_absolute()
                 or output.suffix.lower() != ".zip"

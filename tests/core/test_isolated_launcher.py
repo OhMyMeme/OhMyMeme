@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from ohmymeme.core.plugins import isolated_runtime as isolated
+from ohmymeme.adapters.plugins import isolated_runtime as isolated
 
 
 @pytest.fixture
@@ -198,7 +198,7 @@ def test_gate_pipe_failure(monkeypatch):
 
 def test_nuitka_frozen_requires_launcher_even_without_sys_frozen(tmp_path, monkeypatch):
     # Nuitka 编译标记不一定设置 sys.frozen，不能误走源码启动路径。
-    import ohmymeme.core.plugins.isolated_runtime as runtime
+    import ohmymeme.adapters.plugins.isolated_runtime as runtime
 
     monkeypatch.setattr(runtime, "__compiled__", object(), raising=False)
     with pytest.raises(runtime.IsolatedRuntimeError, match="frozen_launcher_required"):
@@ -209,7 +209,7 @@ def test_distribution_tags_follow_sidecar_version_not_current_python(
     tmp_path, monkeypatch
 ):
     # 宿主和 sidecar 的 Python 版本可以不同，下载器不得借宿主 ABI。
-    import ohmymeme.core.plugins.isolated_runtime as runtime
+    import ohmymeme.adapters.plugins.isolated_runtime as runtime
 
     root = tmp_path / "sidecar"
     root.mkdir()

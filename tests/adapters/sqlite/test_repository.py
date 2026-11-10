@@ -1,17 +1,46 @@
 import sqlite3
+import threading
 
 import pytest
 
-from ohmymeme.core.adapters.sqlite.repository import (
+from ohmymeme.adapters.sqlite.connection import register_collation
+from ohmymeme.adapters.sqlite.library import MemeDbLibraryPort
+from ohmymeme.adapters.sqlite.repository import (
+    APPLICATION_ID,
+    SCHEMA_VERSION,
     SqliteMemeQuery,
     SqliteMemeRepository,
+    UnknownDatabaseSchema,
 )
-from ohmymeme.core.database import MemeDB
+from ohmymeme.adapters.sqlite.store import MemeDB
+from ohmymeme.ports.library import LibraryPersistenceError
 
 
-def test_typed_query_when_relations_filters_and_sorting_are_present_then_matches_legacy_results(
-    tmp_path,
-):
+def test_library_port_translates_only_sqlite_errors(tmp_path, monkeypatch):
+    # 应用层只消费持久化异常契约，文件错误与其他业务异常不被误翻译。
+    database = MemeDB(tmp_path / "translation.db")
+    port = MemeDbLibraryPort(database)
+    try:
+        for error in (sqlite3.OperationalError("write failed"), OSError("file failed")):
+
+            def fail(*_args, **_kwargs):
+                raise error
+
+            monkeypatch.setattr(database, "update_meme", fail)
+            expected = (
+                LibraryPersistenceError if isinstance(error, sqlite3.Error) else OSError
+            )
+            with pytest.raises(expected) as caught:
+                port.rename_meme(1, "renamed")
+            if isinstance(error, sqlite3.Error):
+                assert caught.value.__cause__ is error
+            else:
+                assert caught.value is error
+    finally:
+        database.close()
+
+
+def test_typed_query_matches_legacy_results(tmp_path):
     # Given: all relation filters plus custom collection ordering
     database_path = tmp_path / "memes.db"
     legacy = MemeDB(database_path)
@@ -21,29 +50,33 @@ def test_typed_query_when_relations_filters_and_sorting_are_present_then_matches
     legacy.add_to_collection(first, collection)
     legacy.add_to_collection(second, collection)
     legacy.reorder_collection_members(collection, [second, first])
+    expected = legacy.count(tags=["shared"], collection_id=collection)
+    legacy.close()
 
     # When: the typed adapter runs the equivalent search and count
     adapter = SqliteMemeRepository(database_path)
     adapter.open()
-    query = SqliteMemeQuery(
-        tags=("shared",), collection_ids=(collection,), limit=20
-    )
+    query = SqliteMemeQuery(tags=("shared",), collection_ids=(collection,), limit=20)
     rows = adapter.search(query)
 
     # Then: relation intersection, count, and member sort equal the public facade
     assert [row.id for row in rows] == [second, first]
-    assert adapter.count(query) == legacy.count(tags=["shared"], collection_id=collection)
-    legacy.close()
+    assert adapter.count(query) == expected
     adapter.close()
 
 
-def test_migration_interruption_when_alter_fails_then_database_rolls_back_without_partial_columns(
-    tmp_path,
-):
+def test_migration_interruption_rolls_back_without_partial_columns(tmp_path):
     # Given: a legacy database and a connection that loses storage during migration
     database_path = tmp_path / "legacy.db"
     connection = sqlite3.connect(database_path)
-    connection.execute("CREATE TABLE memes (id INTEGER PRIMARY KEY, filename TEXT NOT NULL)")
+    connection.execute(
+        "CREATE TABLE memes (id INTEGER PRIMARY KEY, filename TEXT NOT NULL, "
+        "file_hash TEXT NOT NULL DEFAULT '', original_name TEXT NOT NULL DEFAULT '', "
+        "width INTEGER DEFAULT 0, height INTEGER DEFAULT 0, "
+        "file_size INTEGER DEFAULT 0, "
+        "mime_type TEXT DEFAULT 'image/png', created_at TEXT NOT NULL DEFAULT '', "
+        "updated_at TEXT NOT NULL DEFAULT '')"
+    )
     connection.commit()
     connection.close()
 
@@ -67,10 +100,373 @@ def test_migration_interruption_when_alter_fails_then_database_rolls_back_withou
 
     # When: a migration loses storage after its first ALTER
     with pytest.raises(sqlite3.OperationalError, match="disk full"):
-        SqliteMemeRepository(database_path, connect).open()
+        SqliteMemeRepository(database_path, connect).open(migrate=True)
 
     # Then: the transaction leaves the original legacy table untouched
     check = sqlite3.connect(database_path)
     columns = {row[1] for row in check.execute("PRAGMA table_info(memes)").fetchall()}
     check.close()
-    assert columns == {"id", "filename"}
+    assert columns == {
+        "id",
+        "filename",
+        "file_hash",
+        "original_name",
+        "width",
+        "height",
+        "file_size",
+        "mime_type",
+        "created_at",
+        "updated_at",
+    }
+
+
+def test_legacy_requires_explicit_offline_migration_and_releases_failed_lease(tmp_path):
+    path = tmp_path / "legacy.db"
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "CREATE TABLE memes (id INTEGER PRIMARY KEY, filename TEXT NOT NULL, "
+        "file_hash TEXT NOT NULL DEFAULT '', original_name TEXT NOT NULL DEFAULT '', "
+        "width INTEGER DEFAULT 0, height INTEGER DEFAULT 0, "
+        "file_size INTEGER DEFAULT 0, "
+        "mime_type TEXT DEFAULT 'image/png', created_at TEXT NOT NULL DEFAULT '', "
+        "updated_at TEXT NOT NULL DEFAULT '')"
+    )
+    connection.execute("INSERT INTO memes(filename) VALUES ('old.png')")
+    connection.commit()
+    connection.close()
+    original = path.read_bytes()
+
+    repository = SqliteMemeRepository(path)
+    with pytest.raises(UnknownDatabaseSchema, match="offline migration"):
+        repository.open()
+    assert path.read_bytes() == original
+    repository.open(migrate=True)
+    repository.close()
+    database = MemeDB(path)
+    try:
+        assert database.get_by_filename("old.png") is not None
+        assert (
+            database._get_conn().execute("PRAGMA application_id").fetchone()[0]
+            == APPLICATION_ID
+        )
+        assert (
+            database._get_conn().execute("PRAGMA user_version").fetchone()[0]
+            == SCHEMA_VERSION
+        )
+    finally:
+        database.close()
+
+
+def test_repository_lease_rejects_second_instance_until_close(tmp_path):
+    path = tmp_path / "store.db"
+    first = SqliteMemeRepository(path)
+    second = SqliteMemeRepository(path)
+    first.open()
+    try:
+        with pytest.raises(RuntimeError, match="database_in_use"):
+            second.open(migrate=True)
+    finally:
+        first.close()
+    second.open()
+    second.close()
+
+
+def test_close_refuses_live_thread_and_preserves_lease_until_drained(tmp_path):
+    path = tmp_path / "store.db"
+    repository = SqliteMemeRepository(path)
+    repository.open()
+    ready = threading.Event()
+    release = threading.Event()
+
+    def worker():
+        repository.connection().execute("SELECT 1").fetchone()
+        ready.set()
+        release.wait(5)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    try:
+        assert ready.wait(5)
+        with pytest.raises(RuntimeError, match="not_drained"):
+            repository.close()
+        with pytest.raises(RuntimeError, match="database_in_use"):
+            SqliteMemeRepository(path).open()
+    finally:
+        release.set()
+        thread.join(5)
+    repository.close()
+    reopened = SqliteMemeRepository(path)
+    reopened.open()
+    reopened.close()
+
+
+def test_worker_close_only_closes_own_connection(tmp_path):
+    repository = SqliteMemeRepository(tmp_path / "store.db")
+    repository.open()
+    errors = []
+
+    def worker():
+        try:
+            repository.connection().execute("SELECT 1").fetchone()
+            repository.close()
+        except BaseException as error:
+            errors.append(error)
+
+    thread = threading.Thread(target=worker)
+    thread.start()
+    thread.join(5)
+    assert not thread.is_alive()
+    assert not errors
+    assert repository.connection().execute("SELECT 1").fetchone()[0] == 1
+    repository.close()
+
+
+def test_close_rejects_open_transaction(tmp_path):
+    repository = SqliteMemeRepository(tmp_path / "store.db")
+    repository.open()
+    connection = repository.connection()
+    connection.execute("BEGIN IMMEDIATE")
+    with pytest.raises(RuntimeError, match="connection_active"):
+        repository.close()
+    connection.rollback()
+    repository.close()
+
+
+def test_runtime_open_refuses_pending_migration_recovery(tmp_path):
+    path = tmp_path / "store.db"
+    database = MemeDB(path)
+    database.close()
+    marker = tmp_path / ".migration-recovery.json"
+    marker.write_text("{}", encoding="utf-8")
+    with pytest.raises(UnknownDatabaseSchema, match="migration_recovery_required"):
+        SqliteMemeRepository(path).open()
+    with pytest.raises(UnknownDatabaseSchema, match="migration_recovery_required"):
+        SqliteMemeRepository(path).open(migrate=True)
+    marker.unlink()
+    reopened = SqliteMemeRepository(path)
+    reopened.open()
+    reopened.close()
+
+
+def test_backup_candidate_refuses_pending_migration_recovery(tmp_path):
+    database = MemeDB(tmp_path / "active.db")
+    candidate_dir = tmp_path / "candidate"
+    candidate_dir.mkdir()
+    candidate = candidate_dir / "backup.db"
+    try:
+        database.backup_to(str(candidate))
+        (candidate_dir / ".migration-recovery.json").write_text("{}", encoding="utf-8")
+        with pytest.raises(UnknownDatabaseSchema, match="migration_recovery_required"):
+            database.prepare_restore_source(str(candidate))
+    finally:
+        database.close()
+
+
+def test_matching_identity_with_wrong_fingerprint_is_rejected_without_rewrite(tmp_path):
+    path = tmp_path / "store.db"
+    database = MemeDB(path)
+    database.close()
+    connection = sqlite3.connect(path)
+    connection.execute("UPDATE schema_meta SET value='wrong' WHERE key='fingerprint'")
+    connection.commit()
+    connection.close()
+    with pytest.raises(UnknownDatabaseSchema, match="fingerprint"):
+        SqliteMemeRepository(path).open()
+
+
+def test_nonportable_existing_path_fails_closed_without_dropping_row(tmp_path):
+    path = tmp_path / "store.db"
+    database = MemeDB(path)
+    meme_id = database.add_meme("valid.png")
+    database.close()
+    connection = sqlite3.connect(path)
+    register_collation(connection)
+    connection.execute("UPDATE memes SET filename='CON.png' WHERE id=?", (meme_id,))
+    connection.commit()
+    connection.close()
+    for migrate in (False, True):
+        with pytest.raises(UnknownDatabaseSchema, match="nonportable_meme_path"):
+            SqliteMemeRepository(path).open(migrate=migrate)
+    connection = sqlite3.connect(path)
+    try:
+        assert (
+            connection.execute("SELECT filename FROM memes").fetchone()[0] == "CON.png"
+        )
+    finally:
+        connection.close()
+
+
+def test_portable_identity_allows_same_name_in_distinct_directories(tmp_path):
+    database = MemeDB(tmp_path / "store.db")
+    try:
+        first = database.add_meme("Straße.png", rel_path="One")
+        second = database.add_meme("STRASSE.png", rel_path="Two")
+        assert first != second
+        assert database.get_by_filename("strasse.png", "one")["id"] == first
+        with pytest.raises(sqlite3.IntegrityError):
+            database.add_meme("STRASSE.png", rel_path="one")
+        assert database.create_collection("Straße") == database.create_collection(
+            "STRASSE"
+        )
+        third = database.add_meme("É.png", rel_path="Three")
+        assert database.get_by_filename("e\u0301.PNG", "three")["id"] == third
+    finally:
+        database.close()
+
+
+def test_offline_migration_rejects_duplicate_identity_without_data_loss(tmp_path):
+    path = tmp_path / "legacy.db"
+    database = MemeDB(path)
+    database.add_meme("Straße.png", rel_path="a")
+    database.close()
+    connection = sqlite3.connect(path)
+    register_collation(connection)
+    connection.execute("DROP INDEX idx_memes_identity")
+    connection.execute("PRAGMA user_version=1")
+    connection.execute(
+        "INSERT INTO memes(filename, rel_path) VALUES ('STRASSE.png', 'A')"
+    )
+    connection.commit()
+    connection.close()
+    with pytest.raises(UnknownDatabaseSchema, match="duplicate_meme_identity"):
+        SqliteMemeRepository(path).open(migrate=True)
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute("SELECT count(*) FROM memes").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+    finally:
+        connection.close()
+
+
+def test_offline_migration_rejects_duplicate_collection_without_data_loss(tmp_path):
+    path = tmp_path / "legacy.db"
+    database = MemeDB(path)
+    database.create_collection("Straße")
+    database.close()
+    connection = sqlite3.connect(path)
+    register_collation(connection)
+    connection.execute("DROP INDEX idx_collections_identity")
+    connection.execute("PRAGMA user_version=1")
+    connection.execute("INSERT INTO collections(name) VALUES ('STRASSE')")
+    connection.commit()
+    connection.close()
+    with pytest.raises(UnknownDatabaseSchema, match="duplicate_collection_identity"):
+        SqliteMemeRepository(path).open(migrate=True)
+    connection = sqlite3.connect(path)
+    try:
+        assert connection.execute("SELECT count(*) FROM collections").fetchone()[0] == 2
+        assert connection.execute("PRAGMA user_version").fetchone()[0] == 1
+    finally:
+        connection.close()
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "add_meme",
+        "delete_memes",
+        "update_meme",
+        "set_meme_tags",
+        "add_tags_to_memes",
+        "toggle_favorite",
+        "create_collection",
+        "mark_collection_derived",
+        "add_to_collection",
+        "add_memes_to_collection",
+        "move_memes_to_collection",
+        "remove_from_collection",
+        "set_collection_members",
+        "delete_all",
+        "delete_collection",
+        "rename_collection",
+        "update_rel_path_prefix",
+        "set_perceptual_hash",
+        "reorder_memes",
+        "reorder_collections",
+        "reorder_collection_members",
+        "apply_remote_metadata",
+        "apply_remote_pull_metadata",
+        "record_use",
+        "remove_from_recent",
+        "clear_recent",
+    ],
+)
+def test_write_sites_rollback_after_statement(tmp_path, monkeypatch, operation):
+    database = MemeDB(tmp_path / "store.db")
+    first = database.add_meme("first.png", rel_path="old", tags=["tag"])
+    second = database.add_meme("second.png")
+    source = database.create_collection("source")
+    target = database.create_collection("target")
+    database.add_to_collection(first, source)
+    database.record_use(first)
+    conn = database._get_conn()
+    before = tuple(conn.iterdump())
+
+    class FailureAfterWrite:
+        def execute(self, statement, *args):
+            result = conn.execute(statement, *args)
+            if statement.lstrip().upper().startswith(("INSERT ", "UPDATE ", "DELETE ")):
+                raise RuntimeError("injected after write")
+            return result
+
+        def executemany(self, statement, args):
+            conn.executemany(statement, args)
+            raise RuntimeError("injected after write")
+
+        def __getattr__(self, name):
+            return getattr(conn, name)
+
+    remote = {
+        "collections": [{"name": "remote", "filenames": ["first.png"]}],
+        "memes": [
+            {"filename": "first.png", "sha256": "x", "name": "x", "file_size": 1}
+        ],
+    }
+    calls = {
+        "add_meme": lambda: database.add_meme("third.png"),
+        "delete_memes": lambda: database.delete_memes([first]),
+        "update_meme": lambda: database.update_meme(first, original_name="new"),
+        "set_meme_tags": lambda: database.set_meme_tags(first, ["new"]),
+        "add_tags_to_memes": lambda: database.add_tags_to_memes([first], ["new"]),
+        "toggle_favorite": lambda: database.toggle_favorite(first),
+        "create_collection": lambda: database.create_collection("new"),
+        "mark_collection_derived": lambda: database.mark_collection_derived(source),
+        "add_to_collection": lambda: database.add_to_collection(second, source),
+        "add_memes_to_collection": lambda: database.add_memes_to_collection(
+            [second], source
+        ),
+        "move_memes_to_collection": lambda: database.move_memes_to_collection(
+            [first], [source], target
+        ),
+        "remove_from_collection": lambda: database.remove_from_collection(
+            first, source
+        ),
+        "set_collection_members": lambda: database.set_collection_members(
+            source, [second]
+        ),
+        "delete_all": database.delete_all,
+        "delete_collection": lambda: database.delete_collection(source),
+        "rename_collection": lambda: database.rename_collection(source, "new"),
+        "update_rel_path_prefix": lambda: database.update_rel_path_prefix("old", "new"),
+        "set_perceptual_hash": lambda: database.set_perceptual_hash(first, 123),
+        "reorder_memes": lambda: database.reorder_memes([second, first]),
+        "reorder_collections": lambda: database.reorder_collections([target, source]),
+        "reorder_collection_members": lambda: database.reorder_collection_members(
+            source, [first]
+        ),
+        "apply_remote_metadata": lambda: database.apply_remote_metadata(remote),
+        "apply_remote_pull_metadata": lambda: database.apply_remote_pull_metadata(
+            remote
+        ),
+        "record_use": lambda: database.record_use(second),
+        "remove_from_recent": lambda: database.remove_from_recent(first),
+        "clear_recent": database.clear_recent,
+    }
+    try:
+        monkeypatch.setattr(database, "_get_conn", lambda: FailureAfterWrite())
+        with pytest.raises(RuntimeError, match="injected after write"):
+            calls[operation]()
+        assert not conn.in_transaction
+        assert tuple(conn.iterdump()) == before
+    finally:
+        database.close()

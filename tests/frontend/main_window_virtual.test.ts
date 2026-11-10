@@ -155,7 +155,7 @@ function installBridge(handlers: Record<string, BridgeHandler>): Call[] {
           const name = String(method)
           calls.push({ method: name, args })
           const handler = handlers[name]
-          return handler ? handler(args) : null
+          return Promise.resolve(handler ? handler(args) : null).then(data => ({ ok: true, status: 'success', data, failures: [] }))
         },
       },
     ),
@@ -451,10 +451,10 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
         expect(rescanned).toBe(true)
         expect(options?.method).toBe('POST')
         migrated = true
-        return { ok: true, json: async () => ({ ok: true, selected: reference }) }
+        return { ok: true, json: async () => ({ ok: true, status: 'success', data: { ok: true, selected: reference }, failures: [] }) }
       }
-      if (url.endsWith('/connections')) return { ok: true, json: async () => ({ ok: true, selected: reference, connections: [{ ...reference, label: 'Opaque store', can_use: usable, reason: '' }] }) }
-      return { ok: true, json: async () => ({ api_version: 2, plugins: [{ id: reference.plugin_id, schema_version: 2, can_use: usable, descriptor: { actions: [], contributes: [], services: declared ? [{ id: reference.service_id, protocol: 'object-store', version: 1 }] : [] } }] }) }
+      if (url.endsWith('/connections')) return { ok: true, json: async () => ({ ok: true, status: 'success', data: { ok: true, selected: reference, connections: [{ ...reference, label: 'Opaque store', can_use: usable, reason: '' }] }, failures: [] }) }
+      return { ok: true, json: async () => ({ ok: true, status: 'success', data: { api_version: 3, plugins: [{ id: reference.plugin_id, schema_version: 3, can_use: usable, descriptor: { actions: [], contributes: [], services: declared ? [{ id: reference.service_id, protocol: 'object-store', version: 1 }] : [] } }] }, failures: [] }) }
     })
     vi.stubGlobal('fetch', fetcher)
     const handlers = baseHandlers(() => [])

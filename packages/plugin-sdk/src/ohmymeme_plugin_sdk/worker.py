@@ -9,27 +9,40 @@ from types import MappingProxyType
 
 from .context import PluginContext
 from .contracts import TaskCancelled
+from .descriptor import host_api_matches, permission_for_call
 from .object_store import ObjectStoreSessions, workspace
 from .registry import Registrar
 from .rpc import RpcChannel, RpcError
-from .validation import apply_defaults, validate_value
+from .validation import apply_defaults, validate_json, validate_value
 
 
 class WorkerContext(PluginContext):
     # 给公共上下文补充本次调用的窄配置和临时工作区。
-    def __init__(self, task_id, channel, event, uses, values):
+    def __init__(
+        self, task_id, channel, event, uses, values, host=None, permissions=None,
+    ):
         self.workspace = Path(values["workspace"]).resolve(strict=True)
         if not self.workspace.is_dir():
             raise ValueError("workspace must be a directory")
         self.settings = MappingProxyType(copy.deepcopy(values.get("settings") or {}))
         self.secrets = MappingProxyType(copy.deepcopy(values.get("secrets") or {}))
-        super().__init__(
-            task_id,
-            lambda service, method, arguments, timeout=None: channel.call(
+        declared = frozenset((permissions or {}).get("library", []))
+
+        def callback(service, method, arguments, timeout=None):
+            # 图库读写按方法细分；未知方法仍交宿主注册表拒绝。
+            capability = permission_for_call(service, method)
+            if (capability and capability.startswith("library.")
+                    and capability.removeprefix("library.") not in declared):
+                raise ValueError("permission_not_declared: " + capability)
+            return channel.call(
                 "callback.call", {"task_id": task_id, "service": service,
                                   "method": method, "arguments": arguments},
                 timeout=timeout,
-            ),
+            )
+
+        super().__init__(
+            task_id,
+            callback,
             report=lambda value: channel.notify(
                 "progress", {"task_id": task_id, "value": value}
             ),
@@ -37,6 +50,11 @@ class WorkerContext(PluginContext):
                 "task_id": task_id, "level": level, "message": message}),
             cancelled=event.is_set,
             uses=uses,
+            host=host,
+            command=lambda command_id, arguments: channel.call(
+                "command.invoke", {"task_id": task_id, "command": command_id,
+                                   "arguments": arguments}
+            ),
         )
 
 
@@ -108,6 +126,7 @@ class PluginWorker:
         self.channel = None
         self._registrar = None
         self._descriptor = None
+        self._host = None
         self._tasks = {}
         self._lock = threading.RLock()
         self._stopping = False
@@ -116,7 +135,8 @@ class PluginWorker:
         self.drained.set()
         self._services = ObjectStoreSessions(
             lambda owner, event, uses, values: WorkerContext(
-                owner, self.channel, event, uses, values
+                owner, self.channel, event, uses, values, self._host,
+                (self._descriptor or {}).get("permissions", {}),
             ),
             self._lock,
             self._refresh_drained,
@@ -160,7 +180,20 @@ class PluginWorker:
                 or str(params.get("generation")) != self.generation
             ):
                 raise RpcError("identity_mismatch", "worker identity mismatch")
+            if (type(params.get("protocol_version")) is not int
+                    or params["protocol_version"] != 3):
+                raise RpcError("protocol_mismatch", "protocol version 3 required")
             descriptor = load_descriptor(self.package_root)
+            host = params.get("host")
+            if (type(host) is not dict or type(host.get("host_api")) is not str
+                    or type(host.get("features")) is not list
+                    or any(type(item) is not str for item in host["features"])):
+                raise RpcError("protocol_mismatch", "host capability snapshot required")
+            validate_json(host)
+            if not host_api_matches(
+                descriptor["engines"]["host_api"], host["host_api"]
+            ):
+                raise RpcError("protocol_mismatch", "host API not supported")
             if descriptor["id"] != self.plugin_id:
                 raise RpcError("identity_mismatch", "descriptor identity mismatch")
             if any(
@@ -190,17 +223,45 @@ class PluginWorker:
             factory = getattr(module, attribute, None)
             if not callable(factory):
                 raise RpcError("invalid_entry", "plugin factory missing")
-            registrar = Registrar(descriptor["actions"], descriptor.get("services", []))
+            events = [
+                row["event"] for row in descriptor.get("triggers", [])
+                if row["type"] == "event"
+            ]
+            registrar = Registrar(
+                descriptor["actions"], descriptor.get("services", []), events
+            )
             instance = factory()
             instance.register(registrar)
             registrar.freeze()
             self._registrar = registrar
             self._descriptor = descriptor
+            self._host = copy.deepcopy(host)
             return {
-                "protocol_version": 2, "plugin_id": self.plugin_id,
+                "protocol_version": 3, "plugin_id": self.plugin_id,
                 "generation": self.generation,
                 "actions": [row["id"] for row in descriptor["actions"]],
             }
+
+    # 处理成功后才发送确认；失败留给宿主队列重投。
+    def handle_notification(self, method, params):
+        if method != "event.deliver" or type(params) is not dict:
+            return
+        event_id = params.get("event_id")
+        token = params.get("token")
+        topic = params.get("topic")
+        if (type(event_id) is not str or not event_id or type(token) is not str
+                or not token or type(topic) is not str):
+            return
+        with self._lock:
+            registrar = self._registrar
+            if registrar is None or self._stopping:
+                return
+        try:
+            validate_json(params)
+            registrar.deliver_event(topic, params)
+            self.channel.call("event.ack", {"event_id": event_id, "token": token})
+        except Exception:
+            return
 
     # 同步返回动作结果，取消在独立控制线程处理。
     def invoke(self, params):
@@ -262,7 +323,8 @@ class PluginWorker:
             values = dict(params)
             values["settings"] = settings
             context = WorkerContext(
-                task_id, self.channel, event, spec.get("uses", []), values
+                task_id, self.channel, event, spec.get("uses", []), values, self._host,
+                self._descriptor.get("permissions", {}),
             )
             result = self._registrar.dispatch(action_id, context, arguments)
             context.check_cancelled()
@@ -340,6 +402,7 @@ def run(arguments, reader, writer):
         worker.closed.set()
 
     channel = RpcChannel(reader, writer, on_request=worker.handle_request,
+                         on_notification=worker.handle_notification,
                          on_close=disconnected,
                          on_request_complete=lambda method: worker.closed.set()
                          if method == "runtime.shutdown" else None)

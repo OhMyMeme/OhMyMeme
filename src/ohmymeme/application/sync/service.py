@@ -6,12 +6,7 @@ from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
 
-from ohmymeme.app.operations import (
-    OperationBusyError,
-    OperationClosedError,
-    ResourceKind,
-)
-from ohmymeme.app.remote_mutation_errors import (
+from ohmymeme.application.library.errors import (
     RemoteMutationBarrierError,
     RemoteMutationBusyError,
     RemoteMutationClosedError,
@@ -20,8 +15,13 @@ from ohmymeme.app.remote_mutation_errors import (
     RemoteMutationReentrantError,
     RemoteMutationWorkerError,
 )
-from ohmymeme.core.manifest import INDEX_FILENAME
-from ohmymeme.core.manifest_format import ManifestService
+from ohmymeme.application.operations.contracts import (
+    OperationBusyError,
+    OperationClosedError,
+    ResourceKind,
+)
+from ohmymeme.domain.manifest import INDEX_FILENAME, ManifestService
+from ohmymeme.ports.pull_commit import PullCommitPort
 
 from . import plan, pull, push, transfer
 from .backends import ObjectStoreBackend, SyncError, connection, get_backend
@@ -45,6 +45,8 @@ class _SyncRuntime:
     operation: object
     token: object
     load_manifest: object
+    pull_commit: PullCommitPort
+    locate_file: object
 
 
 _SYNC_RUNTIME = ContextVar("ohmymeme_sync_runtime", default=None)
@@ -60,6 +62,8 @@ class SyncService:
         build_manifest,
         write_manifest,
         coordinator,
+        pull_commit: PullCommitPort,
+        locate_file,
     ):
         # 图库、配置和进度全部由当前 Container 显式注入。
         self._config = config
@@ -67,8 +71,21 @@ class SyncService:
         self._build_manifest = build_manifest
         self._write_manifest = write_manifest
         self._coordinator = coordinator
+        if pull_commit is None:
+            raise ValueError("pull_commit_port_required")
+        self._pull_commit = pull_commit
+        if not callable(locate_file):
+            raise ValueError("locate_file_required")
+        self._locate_file = locate_file
         self._extensions = None
+        self._events = None
         self._status = SyncStatus()
+
+    def bind_events(self, events):
+        # 事件存储必须使用同一图库数据库。
+        if events is not None and events.database is not self._database:
+            raise ValueError("event_store_database_mismatch")
+        self._events = events
 
     def bind_extensions(self, host):
         # 网络连接由当前扩展宿主持有，不扫描全局 provider。
@@ -83,7 +100,7 @@ class SyncService:
             host.resolve_connection()
         reference = connection(self._config)
         key = "plugin:%s:sync.%s:%s" % (reference["plugin_id"], kind, uuid.uuid4())
-        results, failures = [], []
+        results, failures, cancelled = [], [], []
         caller = copy_context()
 
         def execute(operation):
@@ -149,12 +166,38 @@ class SyncService:
                 )
                 if not operation.cancel_requested:
                     operation.fail("同步操作失败")
+            finally:
+                cancelled.append(operation.cancel_requested)
 
-        host.coordinator.start(
-            key, lambda operation: caller.run(execute, operation), group="sync"
-        )
+        if self._events is not None and kind in ("push", "pull"):
+            self._events.begin_sync(key, kind)
+        try:
+            host.coordinator.start(
+                key, lambda operation: caller.run(execute, operation), group="sync"
+            )
+        except BaseException:
+            if self._events is not None and kind in ("push", "pull"):
+                self._events.finish_sync(key, "failed")
+            raise
         while host.coordinator.wait(key, timeout=0.1).inventory.threads:
             pass
+        if self._events is not None and kind in ("push", "pull"):
+            committed = bool(
+                results
+                and isinstance(results[0], dict)
+                and results[0].get("committed") is True
+            )
+            if cancelled and cancelled[0] and not committed:
+                status = "cancelled"
+            elif (
+                failures
+                or not results
+                or (isinstance(results[0], dict) and not results[0].get("ok"))
+            ):
+                status = "failed"
+            else:
+                status = "completed"
+            self._events.finish_sync(key, status)
         if failures:
             raise failures[0]
         if not results:
@@ -263,6 +306,8 @@ class SyncService:
                 operation,
                 cancellation,
                 self.load_manifest,
+                self._pull_commit,
+                self._locate_file,
             )
         )
         previous = self._status.operation
@@ -392,23 +437,3 @@ def _cleanup_remote_orphans_impl(delete=False):
         return {"ok": False, "error": str(error)}
     finally:
         backend.close()
-
-
-def cleanup_stale_temp_files(config):
-    """只清理显式数据根内宿主拥有的同步临时文件。"""
-    count = 0
-    if not config.data_dir.exists():
-        return count
-    for path in config.data_dir.iterdir():
-        name = path.name
-        owned = (
-            name.startswith((".remote-index-", ".remote-merged-"))
-            and name.endswith(".json")
-        ) or (name.startswith(INDEX_FILENAME + ".") and name.endswith(".tmp"))
-        if path.is_file() and owned:
-            try:
-                path.unlink()
-                count += 1
-            except OSError:
-                pass
-    return count

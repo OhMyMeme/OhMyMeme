@@ -9,23 +9,6 @@ SRC = ROOT / "src"
 PACKAGE = SRC / "ohmymeme"
 PLUGINS = ROOT / "plugins"
 
-# 组合根允许知道最外层；其余应用模块不得直接引用适配器与表现层。
-COMPOSITION_ROOT = {
-    "src/ohmymeme/app/container.py",
-    "src/ohmymeme/app/bootstrap.py",
-}
-
-# 现存越界：只能在修复时删除，不能新增。
-APP_OUTER_BASELINE = frozenset(
-    {
-        ("src/ohmymeme/app/folder_watch.py", "ohmymeme.integrations.platform.fs_watch"),
-    }
-)
-
-SERVICES_BASELINE: frozenset[tuple[str, str]] = frozenset()
-
-PORTS_BASELINE: frozenset[tuple[str, str]] = frozenset()
-
 
 def _python_files(root: Path) -> list[Path]:
     # 递归枚举目录下的 Python 文件
@@ -66,6 +49,9 @@ def _imported_modules(path: Path, root: Path = SRC) -> set[str]:
             name = _resolve_from(path, node, root)
             if name:
                 modules.add(name)
+                modules.update(
+                    f"{name}.{alias.name}" for alias in node.names if alias.name != "*"
+                )
         elif isinstance(node, ast.Import):
             modules.update(alias.name for alias in node.names)
     return modules
@@ -85,26 +71,21 @@ def _violations(
         (_relative(path), module)
         for path in paths
         for module in _imported_modules(path, root)
-        if module.startswith(prefixes)
+        if any(
+            module == prefix or module.startswith(prefix + ".") for prefix in prefixes
+        )
     }
 
 
 def _assert_boundary(
     paths: Iterable[Path],
     forbidden: Iterable[str],
-    baseline: frozenset[tuple[str, str]] | None = None,
     root: Path = SRC,
 ) -> None:
-    # 新越界必须失败；基线条目一旦消失也必须清理，保证门禁只收紧
+    # 不允许保留跨层依赖基线。
     found = _violations(paths, forbidden, root)
-    known = baseline or frozenset()
-    unexpected = sorted(found - set(known))
-    stale = sorted(set(known) - found)
-    assert not unexpected, "新增跨层依赖：\n" + "\n".join(
-        f"{path} -> {module}" for path, module in unexpected
-    )
-    assert not stale, "基线条目已不再越界，请从基线删除：\n" + "\n".join(
-        f"{path} -> {module}" for path, module in stale
+    assert not found, "跨层依赖：\n" + "\n".join(
+        f"{path} -> {module}" for path, module in sorted(found)
     )
 
 
@@ -113,9 +94,24 @@ def _files_in(package: str) -> list[Path]:
     return _python_files(PACKAGE / package)
 
 
-def _not_composition_root(path: Path) -> bool:
-    # 组合根单独放行，其余应用模块受同一方向约束
-    return _relative(path) not in COMPOSITION_ROOT
+def test_import_inspector_resolves_from_import_and_relative_submodules(
+    tmp_path: Path,
+) -> None:
+    root = tmp_path / "src"
+    package = root / "ohmymeme" / "application"
+    package.mkdir(parents=True)
+    module = package / "example.py"
+    _ = module.write_text(
+        "from ohmymeme import adapters\nfrom .. import presentation\n"
+        + "import ohmymeme.composition.cli\n",
+        encoding="utf-8",
+    )
+    imports = _imported_modules(module, root)
+    assert {
+        "ohmymeme.adapters",
+        "ohmymeme.presentation",
+        "ohmymeme.composition.cli",
+    } <= imports
 
 
 def test_business_python_lives_only_in_ohmymeme() -> None:
@@ -123,6 +119,19 @@ def test_business_python_lives_only_in_ohmymeme() -> None:
     source_python = _python_files(SRC)
     assert all(path.is_relative_to(PACKAGE) for path in source_python)
     assert not [path for path in SRC.glob("*.py")]
+
+
+def test_all_six_layers_exist_and_contain_python() -> None:
+    for layer in (
+        "composition",
+        "presentation",
+        "adapters",
+        "application",
+        "ports",
+        "domain",
+    ):
+        assert (PACKAGE / layer / "__init__.py").is_file(), layer
+        assert _files_in(layer), layer
 
 
 def test_src_imports_are_removed() -> None:
@@ -136,49 +145,170 @@ def test_src_imports_are_removed() -> None:
     assert not offenders
 
 
-def test_core_does_not_depend_on_outer_layers() -> None:
-    """Given core modules, they do not depend on outer layers."""
+def test_application_modules_stay_off_outer_adapters() -> None:
+    """应用层只依赖应用自身及内部端口/领域。"""
     _assert_boundary(
-        _files_in("core"),
+        _files_in("application"),
         (
-            "ohmymeme.app",
-            "ohmymeme.services",
-            "ohmymeme.integrations",
+            "ohmymeme.adapters",
             "ohmymeme.presentation",
+            "ohmymeme.composition",
+            "ohmymeme.app",
+            "ohmymeme.core",
         ),
     )
 
 
-def test_integrations_do_not_depend_on_presentation() -> None:
-    """Given integration adapters, they do not import presentation code."""
-    _assert_boundary(_files_in("integrations"), ("ohmymeme.presentation",))
-
-
-def test_application_modules_stay_off_outer_adapters() -> None:
-    """Given application modules, only the composition root may reach outward."""
-    paths = [path for path in _files_in("app") if _not_composition_root(path)]
+def test_adapters_and_presentation_are_independent() -> None:
     _assert_boundary(
-        paths,
-        ("ohmymeme.presentation", "ohmymeme.integrations"),
-        baseline=APP_OUTER_BASELINE,
+        _files_in("adapters"),
+        (
+            "ohmymeme.application",
+            "ohmymeme.presentation",
+            "ohmymeme.composition",
+            "ohmymeme.app",
+            "ohmymeme.core",
+        ),
+    )
+    _assert_boundary(
+        _files_in("presentation"),
+        ("ohmymeme.adapters", "ohmymeme.composition", "ohmymeme.app", "ohmymeme.core"),
     )
 
 
-def test_services_do_not_depend_on_application_or_presentation() -> None:
-    """Given general services, they do not orchestrate layers above them."""
-    _assert_boundary(
-        _files_in("services"),
-        ("ohmymeme.app", "ohmymeme.presentation"),
-        baseline=SERVICES_BASELINE,
+def test_legacy_packages_are_removed_and_main_is_only_entrypoint() -> None:
+    for name in ("app", "core", "services", "integrations"):
+        assert not _files_in(name), name
+    tree = ast.parse((PACKAGE / "__main__.py").read_text(encoding="utf-8"))
+    assert len(tree.body) == 3
+    assert isinstance(tree.body[1], ast.ImportFrom)
+    assert tree.body[1].module == "composition.cli"
+    assert tree.body[1].level == 1
+    assert [(item.name, item.asname) for item in tree.body[1].names] == [("main", None)]
+    assert isinstance(tree.body[2], ast.Expr)
+    call = tree.body[2].value
+    assert isinstance(call, ast.Call) and isinstance(call.func, ast.Name)
+    assert call.func.id == "main" and not call.args and not call.keywords
+
+
+def test_manifest_usecase_uses_injected_files_not_direct_io() -> None:
+    path = PACKAGE / "application" / "library" / "manifest.py"
+    imports = _imported_modules(path)
+    assert not any(
+        module.startswith(("ohmymeme.adapters", "ohmymeme.core", "pathlib"))
+        for module in imports
     )
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    forbidden = {"open", "exists", "stat", "read_bytes", "write_bytes", "replace"}
+    assert not [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (
+            isinstance(node.func, ast.Name)
+            and node.func.id in forbidden
+            or isinstance(node.func, ast.Attribute)
+            and node.func.attr in forbidden
+        )
+    ]
+
+
+def test_backup_usecase_does_not_perform_archive_or_filesystem_io() -> None:
+    path = PACKAGE / "application" / "backup.py"
+    modules = _imported_modules(path)
+    assert not any(
+        name.startswith(("zipfile", "PIL", "ohmymeme.adapters", "pathlib"))
+        for name in modules
+    )
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    forbidden = {
+        "mkdir",
+        "glob",
+        "rglob",
+        "unlink",
+        "open",
+        "read_bytes",
+        "write_bytes",
+    }
+    assert not [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (
+            isinstance(node.func, ast.Name)
+            and node.func.id in forbidden
+            or isinstance(node.func, ast.Attribute)
+            and node.func.attr in forbidden
+        )
+    ]
+    archive = PACKAGE / "adapters" / "filesystem" / "backup_archive.py"
+    assert not any(
+        name.startswith(("ohmymeme.application", "ohmymeme.app"))
+        for name in _imported_modules(archive)
+    )
+
+
+def test_plugin_callbacks_use_injected_files() -> None:
+    # 公共回调可协调文件能力，但实际 I/O 必须归注入端口。
+    path = PACKAGE / "application/plugin/services/host.py"
+    assert not _imported_modules(path).intersection(
+        {"os", "tempfile", "pathlib", "hashlib", "json"}
+    )
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    forbidden = {
+        "open",
+        "stat",
+        "read_bytes",
+        "write_bytes",
+        "unlink",
+        "mkstemp",
+        "file_digest",
+        "is_file",
+        "mkdir",
+    }
+    assert not [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call)
+        and (
+            isinstance(node.func, ast.Name)
+            and node.func.id in forbidden
+            or isinstance(node.func, ast.Attribute)
+            and node.func.attr in forbidden
+        )
+    ]
+
+
+def test_event_and_trigger_orchestration_does_not_execute_sql() -> None:
+    # 存储事务由 SQLite 适配器承担，派发和调度只消费注入能力。
+    paths = [
+        PACKAGE / "application" / "plugin" / name
+        for name in ("events.py", "triggers.py", "automation.py")
+    ]
+    paths.append(PACKAGE / "application" / "plugin" / "host.py")
+    for path in paths:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        assert not [
+            node
+            for node in ast.walk(tree)
+            if isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in {"execute", "executemany", "executescript"}
+        ], path
 
 
 def test_ports_do_not_depend_on_concrete_adapters() -> None:
-    """Given port definitions, concrete persistence stays outside."""
+    """端口只依赖端口及领域层。"""
     _assert_boundary(
-        _files_in("core/ports"),
-        ("ohmymeme.core.adapters", "ohmymeme.core.database"),
-        baseline=PORTS_BASELINE,
+        _files_in("ports"),
+        (
+            "ohmymeme.application",
+            "ohmymeme.adapters",
+            "ohmymeme.presentation",
+            "ohmymeme.composition",
+            "ohmymeme.app",
+            "ohmymeme.core",
+        ),
     )
 
 
@@ -198,7 +328,7 @@ def test_sync_does_not_depend_on_business_implementations() -> None:
 
 def test_transport_protocol_has_no_runtime_owner_dependency() -> None:
     """纯 JSON 帧传输不导入宿主业务或运行时所有者。"""
-    protocol = PACKAGE / "core" / "plugins" / "runtime" / "protocol.py"
+    protocol = PACKAGE / "adapters" / "plugins" / "runtime" / "protocol.py"
     imported = _imported_modules(protocol)
     assert not any(
         name.startswith(("ohmymeme.app", "ohmymeme.services")) for name in imported

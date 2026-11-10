@@ -192,7 +192,7 @@ def build_pyinstaller(target=None, worker_runtime=None):
             "--add-data", str(SRC_DIR / "webui") + sep + "ohmymeme/webui",
             "--add-data", str(SRC_DIR / "resources") + sep + "ohmymeme/resources",
             "--add-data", str(PROJECT_ROOT / "LICENSE") + sep + "ohmymeme/LICENSE",
-            "--hidden-import", "ohmymeme.app.bootstrap",
+            "--hidden-import", "ohmymeme.composition.cli",
             "--collect-data", "ohmymeme_plugin_sdk",
             "--collect-submodules", "watchdog",
             str(PROJECT_ROOT / "scripts" / "launcher.py"),

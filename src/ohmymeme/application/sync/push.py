@@ -8,11 +8,10 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-from ohmymeme.core.assets import locate_in
-from ohmymeme.core.manifest import INDEX_FILENAME
+from ohmymeme.domain.manifest import INDEX_FILENAME
 
 from . import plan, transfer
-from .backends import SyncError
+from .backends import SyncError, close_backend
 
 logger = logging.getLogger(__name__)
 PLAN_TIMEOUT = 300
@@ -44,9 +43,7 @@ def push(ctx, delete_remote=None):
     size = 0
     for entry in local["memes"]:
         planning.check()
-        file = locate_in(
-            cfg.cache_dir, entry["filename"], paths.get(entry["filename"], "")
-        )
+        file = ctx.locate_file(entry["filename"], paths.get(entry["filename"], ""))
         if file is not None and file.exists():
             size += file.stat().st_size
     ctx.status.reset("upload", total, size)
@@ -55,6 +52,9 @@ def push(ctx, delete_remote=None):
     aggregated = None
     remote = {}
     deleted = set()
+    completed = None
+    final_manifest_committed = False
+    failed = []
     try:
         planning.check()
         backend = ctx.backend_factory()
@@ -75,30 +75,49 @@ def push(ctx, delete_remote=None):
         }
         token = ctx.token.phase(transfer.TRANSFER_TIMEOUT)
         token.check()
-        ctx.lease.start_workers(len(chunks))
         heartbeat_at = time.monotonic()
         with ThreadPoolExecutor(max_workers=len(chunks)) as executor:
-            futures = {
-                executor.submit(
-                    transfer.push_worker,
-                    ctx,
-                    token,
-                    chunk,
-                    root,
-                    cfg.cache_dir,
-                    remote,
-                    paths,
-                ): chunk
-                for chunk in chunks
-            }
+            ctx.lease.start_workers(len(chunks))
+            futures = {}
+            for index, chunk in enumerate(chunks):
+                try:
+                    future = executor.submit(
+                        transfer.push_worker,
+                        ctx,
+                        token,
+                        chunk,
+                        root,
+                        remote,
+                        paths,
+                    )
+                except Exception:
+                    for pending in chunks[index:]:
+                        ctx.lease.worker_done()
+                        aggregated["errors"] += len(pending)
+                        aggregated["failed"].extend(
+                            {
+                                "filename": entry["filename"],
+                                "status": "error",
+                                "error": "传输任务启动失败",
+                            }
+                            for entry in pending
+                        )
+                        ctx.status.increment(files_add=len(pending))
+                    break
+                futures[future] = chunk
             for future in as_completed(futures):
                 try:
                     result = future.result()
                 except Exception as error:
                     count = len(futures[future])
                     aggregated["errors"] += count
-                    aggregated["failed"].append(
-                        {"filename": "", "status": "error", "error": "传输连接失败"}
+                    aggregated["failed"].extend(
+                        {
+                            "filename": entry["filename"],
+                            "status": "error",
+                            "error": "传输连接失败",
+                        }
+                        for entry in futures[future]
                     )
                     logger.warning("push connection failed: %s", error)
                     ctx.status.increment(files_add=count)
@@ -166,6 +185,7 @@ def push(ctx, delete_remote=None):
                             ),
                         }
                     )
+                    result["errors"] += 1
         if not deleted:
             commit.check()
         ctx.coordinator.assert_generation(ctx.lease.generation)
@@ -201,17 +221,26 @@ def push(ctx, delete_remote=None):
             ):
                 raise SyncError("远端 manifest 上传失败")
             result["committed"] = True
+            final_manifest_committed = True
         finally:
             if temporary is not None:
                 temporary.unlink(missing_ok=True)
+        result["partial"] = bool(result["errors"] or result.get("removal_interrupted"))
+        result["cancelled"] = bool(ctx.token.cancelled)
+        result["final_manifest_committed"] = True
         ctx.status.update(
-            status="done",
+            status=(
+                "cancelled"
+                if result["cancelled"]
+                else "error" if result["errors"] else "done"
+            ),
             progress=100,
             files_done=total,
             bytes_done=size,
             results=result,
             failed_items=failed,
         )
+        completed = result
         return result
     except Exception as error:
         if (
@@ -220,19 +249,60 @@ def push(ctx, delete_remote=None):
             and (aggregated["confirmed"] or aggregated["errors"] or deleted)
         ):
             # 已发生的远端变更必须先尝试收敛清单，不能被取消检查跳过。
-            ctx.lease.assert_generation()
-            transfer.publish_heartbeat(
-                backend,
-                root.rstrip("/") + "/" + plan.REMOTE_INDEX,
-                local,
-                {name: entry for name, entry in remote.items() if name not in deleted},
-                aggregated["confirmed"],
-                cfg.data_dir,
-            )
+            try:
+                ctx.lease.assert_generation()
+                transfer.publish_heartbeat(
+                    backend,
+                    root.rstrip("/") + "/" + plan.REMOTE_INDEX,
+                    local,
+                    {
+                        name: entry
+                        for name, entry in remote.items()
+                        if name not in deleted
+                    },
+                    aggregated["confirmed"],
+                    cfg.data_dir,
+                )
+            except Exception:
+                logger.warning("收敛清单失败，保留原始同步错误", exc_info=True)
         ctx.status.update(
             status="cancelled" if ctx.token.cancelled else "error", error=str(error)
         )
+        if aggregated and (aggregated["uploaded"] or deleted):
+            failures = list(failed or aggregated["failed"])
+            if not failures:
+                failures.append(
+                    {"filename": "", "status": "error", "error": str(error)}
+                )
+            partial = {
+                "uploaded": aggregated["uploaded"],
+                "skipped": aggregated["skipped"],
+                "errors": max(1, aggregated["errors"]),
+                "deleted": len(deleted),
+                "failed_files": failures,
+                "committed": True,
+                "partial": True,
+                "cancelled": bool(ctx.token.cancelled),
+                "final_manifest_committed": final_manifest_committed,
+            }
+            ctx.status.update(results=partial, failed_items=partial["failed_files"])
+            completed = partial
+            return partial
         raise
     finally:
         if backend is not None:
-            backend.close()
+            try:
+                close_backend(backend)
+            except Exception:
+                if completed is None:
+                    raise
+                completed["errors"] += 1
+                completed["partial"] = True
+                completed["failed_files"].append(
+                    {"filename": "", "status": "error", "error": "连接关闭失败"}
+                )
+                ctx.status.update(
+                    status="error",
+                    results=completed,
+                    failed_items=completed["failed_files"],
+                )

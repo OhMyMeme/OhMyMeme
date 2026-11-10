@@ -7,15 +7,14 @@ from pathlib import Path
 import pytest
 from PIL import Image
 
-from ohmymeme.core.adapters import fetch_policy as fetch_module
-from ohmymeme.core.adapters.fetch_policy import (
+from ohmymeme.adapters.network import fetch_policy as fetch_module
+from ohmymeme.adapters.network import releases
+from ohmymeme.adapters.network.fetch_policy import (
     FetchLimitError,
     FetchPolicy,
     FetchRejected,
     validate_image_bytes,
 )
-from ohmymeme.presentation.desktop import window_manager
-from ohmymeme.services import updates
 
 
 @dataclass
@@ -189,7 +188,14 @@ def test_policy_uses_one_total_deadline_for_connect_and_read(monkeypatch):
         policy.fetch_bytes("https://public.example/data")
 
 
-def test_storage_settings_image_download_uses_policy_and_cleans_staging(monkeypatch):
+def test_storage_settings_image_download_uses_policy_and_cleans_staging():
+    from unittest.mock import Mock
+
+    from ohmymeme.adapters.network.original_image import (
+        downloaded_image,
+        local_image_path,
+    )
+    from ohmymeme.application.imports.desktop import ImportActions
     class Config:
         def get(self, key, default=None):
             return True if key == "try_original_image" else default
@@ -209,15 +215,13 @@ def test_storage_settings_image_download_uses_policy_and_cleans_staging(monkeypa
             return _png_bytes()
 
     webui = Webui()
-    api = object.__new__(window_manager.JsApi)
-    api._cfg = Config()
-    api._webui = webui
-    from ohmymeme.presentation.desktop.api import legacy
-
-    monkeypatch.setattr(legacy, "_FETCH_POLICY", ImagePolicy())
-    monkeypatch.setattr(legacy, "_check_connectivity", lambda: {"ok": True})
-
-    result = api.download_original_image("https://public.example/image.png")
+    policy = ImagePolicy()
+    actions = ImportActions(
+        webui._do_import, Mock(), Mock(), Mock(), local_image_path,
+        lambda url: downloaded_image(policy.fetch_bytes, url), Config(),
+        lambda: {"ok": True},
+    )
+    result = actions.original_image("https://public.example/image.png")
 
     assert result == {"ok": True, "id": 7}
     assert len(webui.imported) == 1
@@ -232,13 +236,15 @@ def test_updater_download_seam_uses_atomic_policy_destination(tmp_path, monkeypa
                 kwargs["progress"](7, 7)
 
     progress = []
-    monkeypatch.setattr(updates, "_FETCH_POLICY", Policy())
+    monkeypatch.setattr(releases, "MIRRORS", ())
 
-    assert updates._try_download(
+    releases.ReleaseClient(Policy()).download(
         "https://public.example/release.bin",
         str(tmp_path / "release.bin"),
         lambda done, size, total: progress.append((done, size, total)),
-    ) == str(tmp_path / "release.bin")
+        "a" * 64,
+        lambda: False,
+    )
     assert (tmp_path / "release.bin").read_bytes() == b"release"
     assert progress == [(0, 8192, 7)]
     assert not (tmp_path / "release.bin.fetching").exists()
@@ -384,7 +390,9 @@ def test_download_to_accepts_a_wider_limit_and_still_rejects_oversize(tmp_path):
     # 更新包超过默认 20MiB 边界；显式上限放宽后成功，超限仍抛 FetchLimitError。
     body = b"x" * (21 * 1024 * 1024)
     resolver = FakeResolver([["93.184.216.34"], ["93.184.216.34"]])
-    connector = FakeConnector([FakeResponse(200, body, {}), FakeResponse(200, body, {})])
+    connector = FakeConnector(
+        [FakeResponse(200, body, {}), FakeResponse(200, body, {})]
+    )
     policy = FetchPolicy(resolver=resolver, connector=connector)
 
     destination = policy.download_to(
@@ -427,7 +435,7 @@ def test_validate_image_bytes_rejects_zero_dimension_and_accepts_magic():
 
 def test_fake_ip_proxy_range_is_allowed_but_other_private_ranges_are_not():
     # Clash/Surge fake-IP 解析到 RFC 2544 基准网段时放行更新检查
-    from ohmymeme.core.adapters import fetch_policy_validation as validation
+    from ohmymeme.adapters.network import fetch_policy_validation as validation
 
     assert validation._safe_ip("198.18.0.7") is True
     assert validation._safe_ip("198.19.255.254") is True

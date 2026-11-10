@@ -1,8 +1,9 @@
 {
-  "schema_version": 2, "id": "sync.ftp", "version": "0.1.0", "display_name": "FTP / 显式 FTPS",
-  "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+  "schema_version": 3, "id": "sync.ftp", "version": "0.1.0", "display_name": "FTP / 显式 FTPS",
+  "permissions": {},
+  "engines": {"host_api": ">=3.0,<4"},
   "runtime": {
-    "entry_point": {"group": "ohmymeme.plugins.v2", "name": "sync.ftp", "value": "ohmymeme_plugin_sync_ftp:create_plugin"},
+    "entry_point": {"group": "ohmymeme.plugins.v3", "name": "sync.ftp", "value": "ohmymeme_plugin_sync_ftp:create_plugin"},
     "payloads": [{"tag": "py3-none-any", "root": "payloads/py3-none-any"}]
   },
   "settings": {"version": 1, "schema": "src/ohmymeme_plugin_sync_ftp/settings.schema.json"},
@@ -11,7 +12,7 @@
     {"id": "save-settings", "execution": "request", "uses": ["config@1"], "input_schema": "src/ohmymeme_plugin_sync_ftp/patch.schema.json", "result_schema": {"type": "object"}},
     {"id": "test", "execution": "request", "uses": [], "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "result_schema": {"type": "object", "additionalProperties": false, "required": ["ok", "error"], "properties": {"ok": {"type": "boolean"}, "error": {"type": "string"}}}}
   ],
-  "contributes": [{"id": "connection", "slot": "settings", "label": "FTP / FTPS 连接", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_sync_ftp/ui/index.html"}, "actions": ["save-settings", "test"]}],
+  "contributes": [{"id": "connection", "point": "settings.section", "label": "FTP / FTPS 连接", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_sync_ftp/ui/index.html", "assets_root": "src/ohmymeme_plugin_sync_ftp/ui"}, "actions": ["save-settings", "test"]}],
   "migrations": [{"id": "ftp-settings-v1", "from": "legacy-flat-config-v1", "rules": [
     {"source": "ftp_host", "target": "host", "secret": false},
     {"source": "ftp_port", "target": "port", "secret": false},

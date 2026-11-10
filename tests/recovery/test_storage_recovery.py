@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from ohmymeme.core.recovery import RecoveryLocked, RecoveryUnavailable, StorageRecovery
+from ohmymeme.adapters.filesystem.storage_recovery import RecoveryLocked, RecoveryUnavailable, StorageRecovery
 
 
 def _digest(path: Path) -> str:
@@ -119,7 +119,7 @@ def test_same_volume_uses_atomic_replace_and_cross_volume_hash_verifies(tmp_path
         calls.append((Path(source), Path(destination)))
         return real_replace(source, destination)
 
-    monkeypatch.setattr("ohmymeme.core.recovery.os.replace", record_replace)
+    monkeypatch.setattr("ohmymeme.adapters.filesystem.storage_recovery.os.replace", record_replace)
     recovery.begin(same_destination.parent, True)
     recovery.copy_files()
     assert calls
@@ -139,7 +139,7 @@ def test_same_volume_rename_failure_preserves_pre_database_source(tmp_path, monk
             raise OSError("rename failed")
         return replace(from_path, to_path)
 
-    monkeypatch.setattr("ohmymeme.core.recovery.os.replace", fail_target_replace)
+    monkeypatch.setattr("ohmymeme.adapters.filesystem.storage_recovery.os.replace", fail_target_replace)
 
     # When: the final filesystem commit cannot complete
     with pytest.raises(OSError, match="rename failed"):
@@ -153,8 +153,8 @@ def test_same_volume_rename_failure_preserves_pre_database_source(tmp_path, monk
 
 def test_container_finishes_post_database_recovery_before_exposing_storage(tmp_path):
     # Given: a prior process committed config and cache files but died before manifest commit
-    from ohmymeme.app.container import Container
-    from ohmymeme.core.config import Config
+    from ohmymeme.composition.container import Container
+    from ohmymeme.adapters.config_store import Config
 
     root = tmp_path / "app"
     config = Config(root / "config.json", root / "data")
@@ -195,8 +195,8 @@ def test_process_lock_rejects_concurrent_storage_mutation(tmp_path):
 
 def test_metadata_committing_marker_forwards_when_config_persisted(tmp_path, monkeypatch):
     # Given: config persistence succeeds but the following db_committed marker replace fails
-    from ohmymeme.app.container import Container
-    from ohmymeme.core.config import Config
+    from ohmymeme.composition.container import Container
+    from ohmymeme.adapters.config_store import Config
 
     root = tmp_path / "app"
     config = Config(root / "config.json", root / "data")
@@ -214,7 +214,7 @@ def test_metadata_committing_marker_forwards_when_config_persisted(tmp_path, mon
         return replace(from_path, to_path)
 
     monkeypatch.setattr(
-        "ohmymeme.core.recovery.os.replace", fail_db_committed_marker
+        "ohmymeme.adapters.filesystem.storage_recovery.os.replace", fail_db_committed_marker
     )
 
     def commit_database():

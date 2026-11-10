@@ -6,21 +6,21 @@ from pathlib import Path
 
 import pytest
 
-from ohmymeme.core.plugins import package_store
-from ohmymeme.core.plugins.package_store import PackageStore, PackageStoreError
+from ohmymeme.adapters.plugins import package_store
+from ohmymeme.adapters.plugins.package_store import PackageStore, PackageStoreError
 
 
-# 未知 ID 的 SDK2 描述符不依赖任何官方表或前缀。
+# 未知 ID 的 SDK3 描述符不依赖任何官方表或前缀。
 def _descriptor(plugin_id="acme.unusual", version="1.0.0"):
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "id": plugin_id,
         "version": version,
         "display_name": "自定义扩展",
-        "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+        "engines": {"host_api": ">=3.0,<4"},
         "runtime": {
             "entry_point": {
-                "group": "ohmymeme.plugins.v2",
+                "group": "ohmymeme.plugins.v3",
                 "name": plugin_id,
                 "value": "acme_extension:create_plugin",
             },
@@ -31,9 +31,13 @@ def _descriptor(plugin_id="acme.unusual", version="1.0.0"):
         "contributes": [
             {
                 "id": "settings",
-                "slot": "settings",
+                "point": "settings.section",
                 "label": "自定义设置",
-                "view": {"kind": "iframe", "entry": "ui/index.html"},
+                "view": {
+                    "kind": "iframe",
+                    "entry": "ui/index.html",
+                    "assets_root": "ui",
+                },
                 "actions": [],
             }
         ],
@@ -64,7 +68,7 @@ def _state(data_dir, state):
 
 
 # 准备阶段只解包，保留原始描述符字节和所有资源。
-def test_unknown_v2_prepare_commit_resources_and_cleanup(tmp_path):
+def test_unknown_v3_prepare_commit_resources_and_cleanup(tmp_path):
     store = PackageStore(tmp_path / "data")
     archive, raw = _archive(tmp_path / "extension.zip")
     with store.prepare_zip(archive) as prepared:
@@ -77,7 +81,7 @@ def test_unknown_v2_prepare_commit_resources_and_cleanup(tmp_path):
         assert prepared.package_dir == temporary
     assert not temporary.exists()
     assert spec["id"] == "acme.unusual"
-    assert spec["schema_version"] == 2
+    assert spec["schema_version"] == 3
     assert spec["entry"] == "acme_extension:create_plugin"
     installed = Path(spec["package_dir"])
     assert installed.parent == store.root / "acme.unusual"
@@ -89,7 +93,7 @@ def test_unknown_v2_prepare_commit_resources_and_cleanup(tmp_path):
     row = store.list()[0]
     assert row["display_name"] == "自定义扩展"
     assert row["engines"] == _descriptor()["engines"]
-    assert row["api_version"] == 2
+    assert row["api_version"] == 3
     assert row["upgrade_required"] is False
     assert "kind" not in row
     assert list(store.root.glob("*.json")) == [store.state_path]

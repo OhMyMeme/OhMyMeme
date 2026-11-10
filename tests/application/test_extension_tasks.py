@@ -3,8 +3,8 @@ from uuid import uuid4
 
 import pytest
 
-from ohmymeme.app.operation_coordinator import OperationCoordinator
-from ohmymeme.app.operations import (
+from ohmymeme.application.operations.coordinator import OperationCoordinator
+from ohmymeme.application.operations.contracts import (
     OperationBusyError,
     OperationClosedError,
     OperationContextPort,
@@ -13,7 +13,7 @@ from ohmymeme.app.operations import (
     UnsupportedTaskKindError,
     parse_task_kind,
 )
-from ohmymeme.core.domain import TaskId, TaskKind, TaskState
+from ohmymeme.domain import TaskId, TaskKind, TaskState
 
 
 def _key() -> str:
@@ -167,6 +167,101 @@ def test_group_remains_busy_until_temporary_cleanup_drains() -> None:
         coordinator.start(next_key, _wait_cancelled, group="library")
     finally:
         release.set()
+        coordinator.shutdown(timeout=1)
+
+
+def test_prune_keeps_active_cleanup_and_builtin_records() -> None:
+    # 即使状态已完成，清理线程退出前仍不能回收；内建记录不参与预算。
+    coordinator = OperationCoordinator()
+    cleaning = Event()
+    release = Event()
+    active = _key()
+    finished = _key()
+
+    def cleanup() -> None:
+        cleaning.set()
+        release.wait()
+
+    def worker(context: OperationContextPort) -> None:
+        context.register_temp(cleanup)
+
+    try:
+        coordinator.start(finished, lambda _context: None)
+        coordinator.wait(finished, 1)
+        coordinator.start(TaskKind.UPDATE_CHECK, lambda _context: None)
+        coordinator.wait(TaskKind.UPDATE_CHECK, 1)
+        coordinator.start(active, worker)
+        assert cleaning.wait(1)
+        assert coordinator.prune_plugin_records(0) == (finished,)
+        assert coordinator.query(active) is not None
+        assert coordinator.query(TaskKind.UPDATE_CHECK) is not None
+        release.set()
+        coordinator.wait(active, 1)
+        assert coordinator.prune_plugin_records(0) == (active,)
+    finally:
+        release.set()
+        coordinator.shutdown(timeout=1)
+
+
+def test_failed_cleanup_remains_recoverable_and_cannot_be_pruned() -> None:
+    # 清理失败必须保留同一回调，显式重试成功后才能淘汰记录。
+    coordinator = OperationCoordinator()
+    key = _key()
+    attempts = []
+
+    def cleanup() -> None:
+        attempts.append(True)
+        if len(attempts) == 1:
+            raise OSError("temporary cleanup failed")
+
+    try:
+        coordinator.start(key, lambda context: context.register_temp(cleanup))
+        result = coordinator.wait(key, 1)
+        assert result.state is TaskState.FAILED
+        assert result.inventory.temporary
+        assert coordinator.prune_plugin_records(0) == ()
+        assert coordinator.retry_cleanup(key)
+        assert len(attempts) == 2
+        assert coordinator.prune_plugin_records(0) == (key,)
+    finally:
+        coordinator.shutdown(timeout=1)
+
+
+def test_failed_process_drain_remains_recoverable() -> None:
+    # 子进程终止异常不能把尚存活的资源从库存中移除。
+    coordinator = OperationCoordinator()
+    key = _key()
+
+    class Process:
+        def __init__(self):
+            self.done = False
+            self.attempts = 0
+
+        def poll(self):
+            return 0 if self.done else None
+
+        def terminate(self):
+            self.attempts += 1
+            if self.attempts == 1:
+                raise OSError("terminate failed")
+            self.done = True
+
+        def wait(self, timeout):
+            return 0
+
+        def kill(self):
+            self.done = True
+
+    process = Process()
+    try:
+        coordinator.start(key, lambda context: context.register_process(process))
+        result = coordinator.wait(key, 1)
+        assert result.state is TaskState.FAILED
+        assert result.inventory.processes
+        assert coordinator.prune_plugin_records(0) == ()
+        assert coordinator.retry_cleanup(key)
+        assert coordinator.prune_plugin_records(0) == (key,)
+    finally:
         coordinator.shutdown(timeout=1)
 
 

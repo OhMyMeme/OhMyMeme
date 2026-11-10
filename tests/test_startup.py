@@ -12,12 +12,12 @@ import pytest
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["OHMYMEME_TEST"] = "1"
 
-from ohmymeme.core.config import Config
-from ohmymeme.core.crypto import decrypt_data, encrypt_data
-from ohmymeme.core.database import MemeDB
-from ohmymeme.integrations.platform.clipboard import copy_image_to_clipboard, copy_text
-from ohmymeme.integrations.platform.hotkey import GlobalHotkey
-from ohmymeme.integrations.platform.tray import _create_default_icon
+from ohmymeme.adapters.config_store import Config
+from ohmymeme.adapters.security.secret_box import decrypt_data, encrypt_data
+from ohmymeme.adapters.sqlite.store import MemeDB
+from ohmymeme.adapters.platform.clipboard import copy_image_to_clipboard, copy_text
+from ohmymeme.adapters.platform.hotkey import GlobalHotkey
+from ohmymeme.adapters.platform.tray import _create_default_icon
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -70,7 +70,7 @@ class _FakeMemeDB:
 
 
 def _fake_webui(hotkey_show_at_mouse, root, visible=False):
-    from ohmymeme.app.container import Container
+    from ohmymeme.composition.container import Container
 
     container = Container(root)
     ui = container.create_webui()
@@ -107,11 +107,18 @@ def test_database_operations(tmp_path):
     db.close()
 
 
-def test_hotkey_init():
+def test_hotkey_init(monkeypatch):
+    # 单元只校验注册与注销边界，不安装真实系统热键。
+    keyboard = Mock()
+    monkeypatch.setitem(sys.modules, "keyboard", keyboard)
+    monkeypatch.setattr(sys, "platform", "win32")
     hk = GlobalHotkey()
+    monkeypatch.setattr(hk, "_start_keyboard_watchdog", lambda: None)
     result = hk.register("Ctrl+Alt+N", lambda: None)
     assert result
+    keyboard.add_hotkey.assert_called_once()
     hk.unregister()
+    keyboard.remove_hotkey.assert_called_once()
 
 
 def test_tray_icon():
@@ -133,21 +140,30 @@ def test_crypto():
         assert dec == s
 
 
-def test_clipboard():
+def test_clipboard(monkeypatch, tmp_path):
+    # 不覆盖用户剪贴板；只验证文本与图片适配器的调用。
+    from ohmymeme.adapters.platform import clipboard
+
+    target = Mock()
+    monkeypatch.setattr(clipboard, "HAS_PYPERCLIP", True)
+    monkeypatch.setattr(clipboard, "pyperclip", target, raising=False)
     result = copy_text("test")
-    assert isinstance(result, bool)
-    icon_path = (
-        Path(__file__).resolve().parent.parent / "src" / "resources" / "icon.png"
-    )
-    if icon_path.exists():
-        result = copy_image_to_clipboard(str(icon_path))
-        assert isinstance(result, bool)
+    assert result is True
+    target.copy.assert_called_once_with("test")
+    image_writer = Mock(return_value=True)
+    for name in ("_copy_image_windows", "_copy_image_macos", "_copy_image_linux"):
+        monkeypatch.setattr(clipboard, name, image_writer)
+    image_path = tmp_path / "fixture.png"
+    image_path.write_bytes(b"fixture")
+    assert copy_image_to_clipboard(str(image_path)) is True
+    image_writer.assert_called_once_with(str(image_path), ".png")
 
 
-def test_webui_import():
-    from ohmymeme.app.container import Container
+def test_webui_import(tmp_path, request):
+    from ohmymeme.composition.container import Container
 
-    container = Container()
+    container = Container(tmp_path / "app")
+    request.addfinalizer(container.close)
     w = container.create_webui()
     assert w._port > 0
     assert w._window is None
@@ -290,42 +306,38 @@ def test_toggle_hotkey_safe_placement_exception_still_shows(monkeypatch, tmp_pat
 
 
 def test_successful_native_drag_requests_hide_only_for_hotkey_session(monkeypatch, tmp_path):
-    import ohmymeme.integrations.platform.native_drag as native_drag
-
     ui = _fake_webui(True, tmp_path)
     monkeypatch.setattr(ui._api._catalog, "get_meme_filename", lambda _meme_id: "meme.png")
-    monkeypatch.setattr(ui._api, "_find_meme_file", lambda filename, meme_id=None: filename)
-    monkeypatch.setattr(native_drag, "start_native_drag", lambda path: True)
+    monkeypatch.setattr(ui._api._media._actions, "_locate", lambda filename, meme_id: filename)
+    monkeypatch.setattr(ui._api._media._actions, "_drag", lambda path: True)
     monkeypatch.setattr(ui, "_run_on_gui", lambda delay, func: func())
 
     ui.show()
-    assert ui._api.start_native_drag(1)
+    assert ui._api.start_native_drag(1)["data"] is True
     assert ui._visible is True
 
     ui.hide()
     ui.toggle_hotkey_safe()
-    assert ui._api.start_native_drag(1)
+    assert ui._api.start_native_drag(1)["data"] is True
     assert ui._visible is False
 
 
 def test_successful_copy_requests_hide_only_for_hotkey_session(monkeypatch, tmp_path):
-    from ohmymeme.presentation.desktop.api import legacy
-
     ui = _fake_webui(True, tmp_path)
     monkeypatch.setattr(ui._api._catalog, "get_meme_filename", lambda _meme_id: "meme.png")
-    monkeypatch.setattr(ui._api, "_find_meme_file", lambda filename, meme_id=None: filename)
-    monkeypatch.setattr(legacy, "copy_image_to_clipboard", lambda path: True)
+    monkeypatch.setattr(ui._api._media._actions, "_locate", lambda filename, meme_id: filename)
+    monkeypatch.setattr(ui._api._media._actions, "_clipboard", lambda path: True)
     monkeypatch.setattr(ui, "_run_on_gui", lambda delay, func: func())
 
     ui.show()
     result = ui._api.copy_meme(1)
     assert result["ok"]
-    assert result["status"] == "copied"
+    assert result["data"]["status"] == "copied"
     assert ui._visible is True
 
     ui.hide()
     ui.toggle_hotkey_safe()
-    assert ui._api.copy_meme(1)
+    assert ui._api.copy_meme(1)["data"]["ok"]
     assert ui._visible is False
 
 
@@ -353,7 +365,7 @@ def _start_fake_webui(monkeypatch, tmp_path, silent_start):
     )
     monkeypatch.setattr(webui_module.time, "sleep", lambda _: None)
 
-    from ohmymeme.app.container import Container
+    from ohmymeme.composition.container import Container
 
     ui = Container(tmp_path / "app").create_webui(silent_start=silent_start)
     ui._cfg = _FakeConfig(True)
@@ -392,7 +404,7 @@ def test_webui_start_silent_visibility_allows_hotkey_placement(monkeypatch, tmp_
 def test_app_routes_hotkey_and_tray_to_separate_zero_argument_methods():
     import inspect
 
-    from ohmymeme.app.bootstrap import OhMyMemeApp
+    from ohmymeme.composition.app import OhMyMemeApp
 
     class FakeWebUI:
         def __init__(self):
@@ -418,9 +430,19 @@ def test_app_routes_hotkey_and_tray_to_separate_zero_argument_methods():
 
 
 def test_package_main_is_the_only_bootstrap_callable():
-    from ohmymeme.app.bootstrap import main as package_main
+    from ohmymeme.composition.cli import main as package_main
 
-    assert package_main.__module__ == "ohmymeme.app.bootstrap"
+    assert package_main.__module__ == "ohmymeme.composition.cli"
+    root = Path(__file__).resolve().parent.parent
+    import tomllib
+
+    metadata = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))
+    assert metadata["project"]["gui-scripts"]["ohmymeme"] == (
+        "ohmymeme.composition.cli:main"
+    )
+    assert "from .composition.cli import main" in (
+        root / "src/ohmymeme/__main__.py"
+    ).read_text(encoding="utf-8")
 
 
 def test_module_entrypoint_help_matches_bootstrap_main():
@@ -444,7 +466,7 @@ def test_module_entrypoint_help_matches_bootstrap_main():
 
 
 def test_bootstrap_preserves_unknown_arguments(monkeypatch):
-    from ohmymeme.app import bootstrap
+    from ohmymeme.composition import cli as bootstrap
 
     created = []
 
@@ -455,8 +477,8 @@ def test_bootstrap_preserves_unknown_arguments(monkeypatch):
         def run(self):
             return None
 
-    monkeypatch.setattr("ohmymeme.app.bootstrap.compose_app", lambda args: FakeApp())
-    monkeypatch.setattr("ohmymeme.app.bootstrap.acquire_single_instance", lambda: True)
+    monkeypatch.setattr(bootstrap, "compose_app", lambda args: FakeApp())
+    monkeypatch.setattr(bootstrap, "acquire_single_instance", lambda: True)
     monkeypatch.setattr(sys, "argv", ["ohmymeme", "--unknown-benign-flag"])
 
     bootstrap.main()
@@ -466,7 +488,7 @@ def test_bootstrap_preserves_unknown_arguments(monkeypatch):
 
 def test_bootstrap_exits_when_another_instance_is_running(monkeypatch):
     # 已有实例时不创建桌面对象图，直接以 0 退出
-    from ohmymeme.app import bootstrap
+    from ohmymeme.composition import cli as bootstrap
 
     composed = []
     monkeypatch.setattr(bootstrap, "acquire_single_instance", lambda: False)
@@ -483,7 +505,7 @@ def test_bootstrap_exits_when_another_instance_is_running(monkeypatch):
 
 def test_bootstrap_acquires_single_instance_before_composing(monkeypatch):
     # 互斥检查先于容器装配执行
-    from ohmymeme.app import bootstrap
+    from ohmymeme.composition import cli as bootstrap
 
     calls = []
 
@@ -511,19 +533,44 @@ def test_bootstrap_acquires_single_instance_before_composing(monkeypatch):
 )
 def test_vue_autobuild_failure_only_warns(monkeypatch, error):
     # 构建超时或非零退出只告警，不阻断启动
-    from ohmymeme.app import bootstrap
+    from ohmymeme.adapters.platform import vite_build
 
     monkeypatch.setattr(sys, "frozen", False, raising=False)
     monkeypatch.setattr(Path, "exists", lambda self: self.name == "package.json")
-    monkeypatch.setattr(bootstrap.subprocess, "run", Mock(side_effect=error))
+    monkeypatch.setattr(vite_build.subprocess, "run", Mock(side_effect=error))
 
-    assert bootstrap._ensure_vue_frontend() is None
+    assert vite_build.ensure_vue_frontend() is None
+
+
+def test_vue_autobuild_uses_source_root_and_only_missing_bundle(tmp_path, monkeypatch):
+    # 迁移后的 __file__ 位于 adapters/platform，构建根仍须是项目根。
+    from ohmymeme.adapters.platform import vite_build
+
+    source = tmp_path / "src/ohmymeme/adapters/platform/vite_build.py"
+    source.parent.mkdir(parents=True)
+    source.touch()
+    (tmp_path / "package.json").write_text("{}", encoding="utf-8")
+    dist = tmp_path / "src/webui/dist"
+    dist.mkdir(parents=True)
+    (dist / "ohmymeme.js").touch()
+    run = Mock()
+    monkeypatch.setattr(vite_build, "__file__", str(source))
+    monkeypatch.setattr(vite_build.subprocess, "run", run)
+    monkeypatch.setattr(sys, "frozen", False, raising=False)
+    vite_build.ensure_vue_frontend()
+    assert run.call_count == 1
+    args, kwargs = run.call_args
+    assert args[0][1:] == ["vite", "build", "--config", "vite.settings.config.ts"]
+    assert kwargs == {"cwd": str(tmp_path), "check": False, "timeout": 600}
+    monkeypatch.setattr(sys, "frozen", True)
+    vite_build.ensure_vue_frontend()
+    assert run.call_count == 1
 
 
 def test_single_instance_guard_is_reexported_and_failure_is_open(monkeypatch):
     # system 保留旧导入路径；机制自身异常时不阻塞启动
-    from ohmymeme.integrations.platform import single_instance
-    from ohmymeme.integrations.platform.system import acquire_single_instance
+    from ohmymeme.adapters.platform import single_instance
+    from ohmymeme.adapters.platform.system import acquire_single_instance
 
     assert acquire_single_instance is single_instance.acquire_single_instance
 
@@ -542,12 +589,12 @@ def test_single_instance_lock_blocks_a_second_process():
     env = os.environ.copy()
     env["PYTHONPATH"] = str(ROOT / "src")
     owner_code = (
-        "from ohmymeme.integrations.platform.system import acquire_single_instance;"
+        "from ohmymeme.adapters.platform.system import acquire_single_instance;"
         "import sys; print(acquire_single_instance(sys.argv[1]), flush=True);"
         "sys.stdin.readline()"
     )
     second_code = (
-        "from ohmymeme.integrations.platform.system import acquire_single_instance;"
+        "from ohmymeme.adapters.platform.system import acquire_single_instance;"
         "import sys; print(acquire_single_instance(sys.argv[1]))"
     )
     owner = subprocess.Popen(
@@ -576,7 +623,7 @@ def test_single_instance_lock_blocks_a_second_process():
 def test_windows_auto_start_rewrites_legacy_source_command(monkeypatch):
     import types
 
-    from ohmymeme.integrations.platform import system as platform_util
+    from ohmymeme.adapters.platform import system as platform_util
 
     class FakeKey:
         def __enter__(self):
@@ -701,14 +748,15 @@ def test_vue_main_window_feature_layout_static_contract():
 
     raw_bridge_users = [
         path
-        for path in frontend.rglob("*.*")
+        for path in frontend.parent.rglob("*.*")
         if path.suffix in {".ts", ".vue"}
         and (
             "pywebview.api" in path.read_text(encoding="utf-8")
             or "window.pywebview" in path.read_text(encoding="utf-8")
+            or ".pywebview?.api" in path.read_text(encoding="utf-8")
         )
     ]
-    assert raw_bridge_users == [bridge]
+    assert raw_bridge_users == [frontend.parent / "shared" / "bridge" / "client.ts"]
 
 
 def test_sorting_visual_feedback_static_contract():
@@ -1401,10 +1449,10 @@ def test_storage_dir_validation(tmp_path):
 
 
 def test_storage_move_save_failure_rolls_back_files_and_config(tmp_path):
-    from ohmymeme.app.container import Container
+    from ohmymeme.composition.container import Container
 
     data_dir = tmp_path / "data"
-    with patch("ohmymeme.core.config._get_data_dir", return_value=data_dir):
+    with patch("ohmymeme.adapters.config_store._get_data_dir", return_value=data_dir):
         cfg = Config(tmp_path / "config.json")
         old = cfg.cache_dir
         source = old / "nested" / "meme.png"
@@ -1416,7 +1464,7 @@ def test_storage_move_save_failure_rolls_back_files_and_config(tmp_path):
         api._cfg = cfg
 
         with patch(
-            "ohmymeme.core.config.Config.save", side_effect=OSError("disk full")
+            "ohmymeme.adapters.config_store.Config.save", side_effect=OSError("disk full")
         ):
             result = api.apply_storage_dir(str(destination), move_files=True)
 

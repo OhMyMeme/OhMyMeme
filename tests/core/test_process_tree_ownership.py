@@ -7,8 +7,8 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from ohmymeme.core.plugins import isolated_runtime as isolated
-from ohmymeme.core.plugins.runtime import process_tree
+from ohmymeme.adapters.plugins import isolated_runtime as isolated
+from ohmymeme.adapters.plugins.runtime import process_tree
 
 
 @pytest.fixture(autouse=True)
@@ -248,7 +248,7 @@ def test_missing_job_cannot_finish_sdk2_lease_from_exited_source_root(
         close=Mock(),
         call=Mock(
             return_value={
-                "protocol_version": 2,
+                "protocol_version": 3,
                 "plugin_id": "fixture.test",
                 "generation": "1",
             }

@@ -5,13 +5,14 @@ import json
 import pytest
 from PIL import Image
 
-from ohmymeme.app.manifest_service import (
+from ohmymeme.domain.manifest import (
     ManifestMeme,
     ManifestProjection,
     ManifestService,
 )
-from ohmymeme.app.pull_commit_service import PullCommitError, PullCommitService
-from ohmymeme.core.assets import AssetPaths
+from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
+from ohmymeme.ports.pull_commit import PullCommitError
+from ohmymeme.adapters.filesystem.assets import AssetPaths
 
 
 def _png(color):
@@ -24,7 +25,7 @@ def _projection(data):
     digest = hashlib.sha256(data).hexdigest()
     raw = json.dumps(
         {
-            "version": 4,
+            "version": 5,
             "memes": [
                 {
                     "filename": "asset.png",
@@ -33,6 +34,7 @@ def _projection(data):
                     "file_size": len(data),
                     "mtime": "1",
                     "sort_order": 0,
+                    "dir": "",
                 }
             ],
             "collections": [],
@@ -117,7 +119,7 @@ def test_mismatched_remote_hash_has_no_file_or_metadata_mutation(tmp_path):
     service = PullCommitService(assets, metadata.append, writes.append, lambda: None)
     projection = ManifestService().parse_data(
         {
-            "version": 4,
+            "version": 5,
             "memes": [
                 {
                     "filename": "asset.png",
@@ -126,6 +128,7 @@ def test_mismatched_remote_hash_has_no_file_or_metadata_mutation(tmp_path):
                     "file_size": len(data),
                     "mtime": "1",
                     "sort_order": 0,
+                    "dir": "",
                 }
             ],
             "collections": [],
@@ -301,7 +304,7 @@ def _projection_in_dir(data, dir_path, filename="asset.png"):
     digest = hashlib.sha256(data).hexdigest()
     return ManifestService().parse_data(
         {
-            "version": 4,
+            "version": 5,
             "memes": [
                 {
                     "filename": filename,

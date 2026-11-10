@@ -1,7 +1,7 @@
 import pytest
 
-from ohmymeme.core.domain import TaskId
-from ohmymeme.core.domain.errors import InvalidDomainValue
+from ohmymeme.domain import TaskId
+from ohmymeme.domain.errors import InvalidDomainValue
 
 
 def test_task_id_rejects_empty_value():

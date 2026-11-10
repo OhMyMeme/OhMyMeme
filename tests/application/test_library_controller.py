@@ -1,0 +1,89 @@
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+
+from ohmymeme.presentation.desktop.api.controllers.library import LibraryController
+from ohmymeme.presentation.desktop.api.main_facade import MainBridgeFacade
+
+
+@pytest.mark.parametrize(
+    "method,target,args",
+    [
+        ("search_memes", "search_memes", ("cat", ["x"], 2, 10, 20)),
+        ("count_memes", "count_memes", ("cat", ["x"], 2)),
+        ("get_tags", "get_tags", ()),
+        ("get_meme_tags", "get_meme_tags", (1,)),
+        ("set_meme_tags", "set_meme_tags", (1, ["x"])),
+        ("toggle_favorite", "toggle_favorite", (1,)),
+        ("is_favorite", "is_favorite", (1,)),
+        ("rename_meme", "rename_meme", (1, "name")),
+        ("get_collections", "get_collections", ()),
+        ("get_child_collections", "get_child_collections", (2,)),
+        ("search_collections", "search_collections", ("name",)),
+        ("get_collection_members", "get_collection_members", (2,)),
+        ("add_to_collection", "add_to_collection", (1, "name")),
+        ("add_to_existing_collection", "add_to_existing_collection", (1, 2)),
+        ("set_collection_members", "set_collection_members", (2, [1])),
+        ("set_collection_members_new", "create_collection_members", ("name", [1])),
+        ("reorder_memes", "reorder_memes", ([1, 2],)),
+        ("reorder_collections", "reorder_collections", ([2, 3],)),
+        ("reorder_collection_members", "reorder_collection_members", (2, [1])),
+        ("delete_collection", "delete_collection", (2,)),
+        ("rename_collection", "rename_collection", (2, "name")),
+        ("create_subcollection", "create_subcollection", ("name", 2)),
+        ("record_meme_use", "record_meme_use", (1,)),
+        ("remove_from_recent", "remove_from_recent", (1,)),
+        ("clear_recent", "clear_recent", ()),
+        ("remove_from_collection", "remove_from_collection", (1, 2)),
+    ],
+)
+def test_controller_calls_catalog(method, target, args):
+    # 每个控制器入口调用明确的应用用例，不经 legacy。
+    catalog = Mock()
+    result = object()
+    getattr(catalog, target).return_value = result
+    controller = LibraryController(catalog, "#000000")
+    assert getattr(controller, method)(*args) is result
+    getattr(catalog, target).assert_called_once_with(*args)
+
+
+def test_init_projection_and_default_query_arguments():
+    # 启动颜色由装配注入，默认分页与原协议一致。
+    catalog = Mock()
+    controller = LibraryController(catalog, "black")
+    controller.get_init_data()
+    controller.search_memes()
+    controller.count_memes()
+    controller.search_collections()
+    catalog.get_init_data.assert_called_once_with("black")
+    catalog.search_memes.assert_called_once_with("", None, None, 0, 200)
+    catalog.count_memes.assert_called_once_with("", None, None)
+    catalog.search_collections.assert_called_once_with("")
+
+
+def test_facade_binds_controller_and_maps_exception_to_envelope():
+    # 控制器异常由 facade 统一转换，不泄漏异常内容。
+    catalog = Mock()
+    catalog.get_tags.return_value = ["tag"]
+    webui = SimpleNamespace(
+        _cfg={},
+        _container=SimpleNamespace(
+            sync=None, create_media_controller=Mock(), create_import_controller=Mock(),
+            create_settings_controller=Mock(),
+            create_sync_controller=Mock(),
+            create_system_controller=Mock(),
+            create_window_controller=Mock(),
+        ),
+        schedule_hide=Mock(),
+    )
+    facade = MainBridgeFacade(webui, catalog, Mock())
+    assert facade._bindings["get_tags"].__self__ is facade._library
+    assert facade.get_tags() == {
+        "ok": True, "status": "success", "data": ["tag"], "failures": []
+    }
+    catalog.get_tags.side_effect = RuntimeError("sensitive")
+    result = facade.get_tags()
+    assert result["status"] == "error"
+    assert result["error"]["code"] == "internal_error"
+    assert "sensitive" not in str(result)

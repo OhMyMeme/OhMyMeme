@@ -1,9 +1,11 @@
-# 局域网互联插件（SDK2，LAN v1）
+# 局域网互联插件（SDK3，LAN v1）
+
+本包使用 SDK3 描述符及 `ohmymeme.plugins.v3` 入口；公共协议与能力协商见 [SDK 文档](../../packages/plugin-sdk/README.md)。
 
 UDP/TCP 监听、多网卡发现、challenge/proof 握手、AES-GCM、重放缓存、
 设备审批、全部手机命令、配置扁平映射及设置/进度 UI 均由本插件持有。
 不 import `ohmymeme` 或邻插件，不使用宿主 LAN dispatcher/socket 代理/专属 Bridge。
-保留 GPL-3.0 LICENSE；依赖 SDK 2.0.0、cryptography、Pillow 由插件声明。
+保留 GPL-3.0 LICENSE；依赖 SDK3、cryptography、Pillow 由插件声明。
 
 ## 动作、设置和迁移
 
@@ -17,14 +19,14 @@ UDP/TCP 监听、多网卡发现、challenge/proof 握手、AES-GCM、重放缓�
   resources 为 `library.transaction/config.write`：图库 mutation/DB lease 仅在
   公共回调的短事务内取得，不在 LAN 整个在线期占用 `library.write`，允许本地重扫/导入。
 - settings schema：`port` 默认 17852、整数 0..65535（0 保留临时端口语义）；
-  `secret` 默认空且 `x-secret:true`；`hostname` 默认空，回退系统主机名。
+  `secret` 的 schema 默认值为空且标记 `x-secret:true`，但启动服务须设置非空密钥；`hostname` 默认空，回退系统主机名。
 - 旧字段迁移严格为 `lan_port → port`、`lan_secret → secret`（secret 标记为 true）。
   旧字节归档及命名空间密钥加密由宿主通用设置存储负责，不复制 Crypto/Config。
 - `allow_secret_config` 不是持久设置，只是本次 serve 的 boolean argument，默认 false。
   改变它需先停止再启动；不保存启动开关或密钥授权。
 
 插件自带无需构建的 HTML/JS/CSS、网络图标、密钥 keep/set/clear、端口/名称、
-设备列表、状态/IP、错误与任务重连。严格使用 SDK2 `ready/init/call/task.get/task.cancel`。
+设备列表、状态/IP、错误与任务重连。严格使用 SDK3 `ready/init/call/task.get/task.cancel`。
 iframe 只展示设备信息，没有批准设备的替代入口。关闭当前扩展外壳由通用
 ExtensionSlot 取消任务；不会让脱离所属会话的监听器继续运行。
 
@@ -32,9 +34,9 @@ ExtensionSlot 取消任务；不会让脱离所属会话的监听器继续运行
 
 - UDP `discover → hello{t,name,os,ver,need_secret}`，无密钥内容；保留 Linux
   `in_pktinfo` 的 spec_dst、Windows 的 ifindex/IP_UNICAST_IF 和 recvmsg/sendmsg 降级。
-- TCP 明文四字节网络序长度；空密钥直接 `ok`；非空密钥使用 16 字节随机 nonce、
+- TCP 明文四字节网络序长度；非空密钥使用 16 字节随机 nonce、
   HMAC-SHA256 proof、三次重试上限。PBKDF2-HMAC-SHA256 的盐
-  `ohmy-meme-lan`、100000 次、32 字节不变；空密钥派生 32 个零字节。
+  `ohmy-meme-lan`、100000 次、32 字节不变；空密钥和零密钥回退被拒绝。
 - 加密帧仍为 length + 12B IV + AES-GCM ciphertext/tag。MAX_FRAME 64MiB、
   握手 10s、空闲 60s、设备确认 60s、重放缓存 4096/600s 不变。
   重放身份限定 session/direction/frame-hash/command，只阻止写命令重放。
@@ -127,11 +129,11 @@ grant；本包仅运行相关公共协议 mock 单元，不把它当作完整宿
 
 读取并迁移原 `test_lan.py`、`test_plugin_lan.py`、`protocol/test_lan_v1_protocol.py`、
 `integration/test_lan_{server,coordinator}.py`、`test_lan_optional_crypto.py` 的有效语义：
-wire oracle、截断/超长/篡改、派生/HMAC、重试、空密钥、UDP 布局/源接口/降级、
+wire oracle、截断/超长/篡改、派生/HMAC、重试、空密钥拒绝、UDP 布局/源接口/降级、
 manifest 顺序、图片/哈希/路径/大小拒绝、secret 过滤与授权、审批拒绝/过期/会话隔离、
 重放作用域/容量/TTL、无 crypto、并发启动、失败清理、取消等待及线程排空。
 原真实 socket/安装/worker 测试不运行，改用内存管道及 transport/native-dialog 桩。
-旧专属 Bridge/registry/coordinator 检查由通用 SDK2 测试负责，不复制旧宿主 shim。
+旧专属 Bridge/registry/coordinator 检查由通用 SDK3 测试负责，不复制旧宿主 shim。
 新增 17MiB 合法未知字段填充清单证明：旧 dict IPC 拒绝，但文件回调只传小引用，
 原 v1 帧仍可编码；同时覆盖 escape/symlink/摘要/大小/JSON 拒绝、回调期间保留
 输入及结束清理。这是本地假数据单元，不是规模基准或真实网络互操作验证。

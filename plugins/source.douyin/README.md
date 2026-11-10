@@ -1,4 +1,6 @@
-# 抖音来源插件（SDK2）
+# 抖音来源插件（SDK3）
+
+本包使用 SDK3 描述符及 `ohmymeme.plugins.v3` 入口；公共协议与能力协商见 [SDK 文档](../../packages/plugin-sdk/README.md)。
 
 插件独占 ABogus、curl_cffi 网络请求、Cookie 解析、分页/下载、错误/任务流程、
 SVG 图标、iframe 向导和开发 CLI。代码不导入宿主或邻插件。
@@ -16,7 +18,7 @@ SVG 图标、iframe 向导和开发 CLI。代码不导入宿主或邻插件。
 
 插件自有 HTML/JS/CSS 可直接服务，无需构建。向导包含瞬时 Cookie、进度、
 login_failed/sign_failed/no_stickers 的中文建议、取消与连接重试；
-使用 ExtensionSlot SDK2 `ready/init/call/task.get/task.cancel`，只信任当前父窗口，
+使用 ExtensionSlot SDK3 `ready/init/call/task.get/task.cancel`，只信任当前父窗口，
 轮询失败保留任务身份，收到取消终态后才解锁下次导入。
 
 `python -m ohmymeme_plugin_douyin.cli` 或独立安装后的
@@ -31,7 +33,7 @@ settings schema 为严格空对象，`migrations: []`，不虚构旧字段映射
 也不将任何旧档里的未知 Cookie 变成持久插件配置。
 SDK1 专属宿主 Bridge/UI/CLI 和旧根测试的删除由主会话统一执行。
 
-插件 pyproject 自持 SDK 2.0.0、curl_cffi、gmssl、Pillow 依赖与 v2 entry point。
+插件 pyproject 声明 SDK3、curl_cffi、gmssl、Pillow 依赖与 v3 entry point。
 保留 ABogus 算法，不以缺依赖为由删除测试或切换宿主副本。
 manifest 的 cp312 Windows/Linux/macOS 四个 payload 目标槽尚未物化，
 安装状态必须 fail-closed；不借宿主 site-packages，不运行时 pip。
@@ -45,7 +47,7 @@ manifest 的 cp312 Windows/Linux/macOS 四个 payload 目标槽尚未物化，
 旧 `test_douyin_dl.py` 的有效 CLI/生产语义保留：随机串/指纹版本与分段、
 签名参数不变/URL 编码、真实签名差异、CLI 惰性定义与缺包提示、共享调用、
 分页上限/403/游标终止、session 初始化四阶段各两种关闭故障、成功转交所有权、
-Cookie 整串及组件异常不泄露。新增 SDK2 注册→下载假图→相对 sink、取消排空、
+Cookie 整串及组件异常不泄露。新增 SDK3 注册→下载假图→相对 sink、取消排空、
 失败/无数据/无效 sink 和内存 iframe 消息测试。旧 SDK1 host policy/worker
 专属接线已由公共上下文 mock 取代，不保留插件对宿主的测试依赖。
 

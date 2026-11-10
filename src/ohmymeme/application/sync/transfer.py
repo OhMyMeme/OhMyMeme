@@ -6,11 +6,10 @@ import os
 import tempfile
 from pathlib import Path
 
-from ohmymeme.app.manifest_service import ManifestService, ManifestValidationError
-from ohmymeme.core.assets import locate_in
+from ohmymeme.domain.manifest import ManifestService, ManifestValidationError
 
 from . import plan
-from .backends import SyncError
+from .backends import SyncError, close_backend
 
 logger = logging.getLogger(__name__)
 TRANSFER_TIMEOUT = 1800
@@ -43,24 +42,31 @@ def download_index(ctx, token):
         )
     except SyncError:
         raise
+    except ManifestValidationError as error:
+        if error.code == "unsupported_version":
+            raise SyncError(
+                "远端 manifest 版本不支持，请先离线迁移或从新版客户端 push"
+            ) from error
+        raise SyncError("远端 manifest 解析失败: %s" % error) from error
     except Exception as error:
         raise SyncError("远端 manifest 解析失败: %s" % error) from error
     finally:
         try:
             if backend is not None:
-                backend.close()
+                close_backend(backend)
         finally:
             temporary.unlink(missing_ok=True)
 
 
-def push_worker(ctx, token, entries, remote_root, cache_dir, remote_memes, rel_paths):
+def push_worker(ctx, token, entries, remote_root, remote_memes, rel_paths):
     # 已登记的 worker 必须在任何失败路径通知屏障。
     lease = ctx.lease
-    ctx.coordinator.validate_lease(lease, owner_required=False)
     try:
+        ctx.coordinator.validate_lease(lease, owner_required=False)
         lease.assert_generation()
         token.check()
         backend = ctx.backend_factory()
+        result = None
         try:
             backend.connect()
             result = {
@@ -76,7 +82,7 @@ def push_worker(ctx, token, entries, remote_root, cache_dir, remote_memes, rel_p
                     token.check()
                     name = entry["filename"]
                     ctx.status.update(current_file=name)
-                    local = locate_in(cache_dir, name, rel_paths.get(name, ""))
+                    local = ctx.locate_file(name, rel_paths.get(name, ""))
                     size = (
                         local.stat().st_size
                         if local is not None and local.exists()
@@ -142,7 +148,16 @@ def push_worker(ctx, token, entries, remote_root, cache_dir, remote_memes, rel_p
                     )
                 return result
         finally:
-            backend.close()
+            try:
+                close_backend(backend)
+            except Exception as error:
+                if result is None or not entries:
+                    raise
+                logger.warning("push connection close failed: %s", error)
+                result["errors"] += 1
+                result["failed"].append(
+                    {"filename": "", "status": "error", "error": "传输连接关闭失败"}
+                )
     finally:
         lease.worker_done()
 
@@ -175,7 +190,7 @@ def heartbeat_data(local, remote_memes, confirmed):
     ]
     return (
         ManifestService()
-        .parse_data({"version": 4, "memes": entries, "collections": collections})
+        .parse_data({"version": 5, "memes": entries, "collections": collections})
         .to_data()
     )
 

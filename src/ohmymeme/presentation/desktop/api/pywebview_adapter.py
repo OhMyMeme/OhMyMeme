@@ -127,6 +127,28 @@ class PyWebViewAdapter:
             return False
         return True
 
+    def start_window_drag(self, role, button, root_x, root_y):
+        """Linux 使用合成器的原生拖动接口。"""
+        import platform
+
+        if platform.system() != "Linux":
+            return False
+        window = self.window(role)
+        if window is None:
+            return False
+        try:
+            from gi.repository import Gdk, GLib
+
+            native = getattr(window, "native", None)
+            if native is None:
+                return False
+            GLib.idle_add(
+                native.begin_move_drag, button, root_x, root_y, Gdk.CURRENT_TIME
+            )
+            return True
+        except Exception:
+            return False
+
     def confirm(self, role: WindowRole, title: str, message: str) -> bool | None:
         """在指定窗口请求通用原生确认，不可用时返回 None。"""
         window = self.window(role)

@@ -19,20 +19,6 @@ if platform.system() == "Linux":
     except Exception:
         pass
 
-# 仅核显禁用 WebView2 GPU 合成，独显保持硬件加速避免 CPU 滥用
-if platform.system() == "Windows":
-    from ohmymeme.integrations.platform.system import is_integrated_gpu
-
-    if is_integrated_gpu():
-        logging.getLogger(__name__).debug(
-            "integrated GPU detected, disable gpu compositing"
-        )
-        _wv2_args = os.environ.get("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", "")
-        if "--disable-gpu-compositing" not in _wv2_args:
-            os.environ["WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS"] = (
-                f"{_wv2_args} --disable-gpu-compositing".strip()
-            )
-
 try:
     import webview
 
@@ -47,35 +33,10 @@ try:
 except ImportError:
     HAS_BOTTLE = False
 
-from ohmymeme.app.folder_watch import FolderWatch
-from ohmymeme.app.legacy_imports import import_paths
+from ohmymeme.presentation.desktop.imports import import_paths
 
 from .api.facades import JsApi, SettingsApi
-from .api.legacy import (
-    _LegacyJsApi as _LegacyJsApi,
-)
-from .api.legacy import (
-    _LegacySettingsApi as _LegacySettingsApi,
-)
-from .api.legacy import (
-    convert_image_mode_1 as convert_image_mode_1,
-)
-from .api.legacy import (
-    convert_image_mode_2 as convert_image_mode_2,
-)
-from .api.legacy import (
-    convert_image_mode_3 as convert_image_mode_3,
-)
-from .api.legacy import (
-    copy_image_to_clipboard as copy_image_to_clipboard,
-)
-from .api.legacy import (
-    updater as updater,
-)
 from .api.pywebview_adapter import PyWebViewAdapter
-from .api.shared import (
-    _FETCH_POLICY as _FETCH_POLICY,
-)
 from .api.shared import (
     _LOG_BUFFER as _LOG_BUFFER,
 )
@@ -87,9 +48,6 @@ from .api.shared import (
 )
 from .api.shared import (
     _STARTUP_BG_COLOR as _STARTUP_BG_COLOR,
-)
-from .api.shared import (
-    _check_connectivity as _check_connectivity,
 )
 from .api.shared import (
     _LogBufferHandler as _LogBufferHandler,
@@ -175,25 +133,6 @@ def _file_sha256(path):
     return sha.hexdigest()
 
 
-def _try_decode_stego(data):
-    """实验性：在内存中解码 GIF 隐写；非隐写或失败返回 None。"""
-    try:
-        from ohmymeme.core.domain import is_stego_gif
-
-        if not is_stego_gif(data):
-            return None
-        from ohmymeme.core.gif_stego import decode_bytes
-    except Exception as e:
-        logger.warning(f"_try_decode_stego detect: {e}")
-        return None
-    try:
-        decoded, _extension = decode_bytes(data)
-        return decoded
-    except Exception as e:
-        logger.warning(f"_try_decode_stego decode: {e}")
-        return None
-
-
 class WebUI:
     """PyWebView UI 管理器"""
 
@@ -224,7 +163,9 @@ class WebUI:
         self._on_hotkey_change_cb = None
         self._update_debug = update_debug
         self._silent_start = silent_start
-        self._decode_stego = _try_decode_stego
+        self._resolve_media = container.assets.resolve
+        self._locate_media = container.assets.locate
+        self._decode_stego = container.decode_desktop_stego
         self._folder_watch = None
 
     def _extension_dialog(self, method, arguments):
@@ -256,7 +197,7 @@ class WebUI:
         )
         if isinstance(selected, str):
             selected = [selected]
-        return {"paths": list(selected or [])}
+        return {"selected_paths": list(selected or [])}
 
     def _extension_library_changed(self):
         # 成功提交后通知公共图库刷新，不根据插件动作名称猜测完成。
@@ -460,7 +401,9 @@ class WebUI:
         pages.register_page_routes(self, app, bottle)
         register_extension_routes(self, app, bottle)
 
-        contributors.register_contributor_routes(self, app, bottle)
+        contributors.register_contributor_routes(
+            self, app, bottle, fetch_bytes=self._container.fetch_policy.fetch_bytes
+        )
         media.register_media_routes(self, app, bottle)
         upload.register_upload_routes(self, app, bottle)
         media.register_resource_routes(self, app, bottle)
@@ -485,7 +428,7 @@ class WebUI:
 
     def scan_cache(self) -> int:
         """扫描本地缓存目录，把已有文件注册到数据库，返回本次新增条数"""
-        added, _ = self._container.folders.scan_and_rebuild(self._scan_cache_root)
+        added, _ = self._container.folders.scan_and_rebuild()
         return added
 
     def _scan_cache_root(self, cache_dir):
@@ -498,7 +441,7 @@ class WebUI:
 
     def rescan_cache(self) -> bool:
         """手动/启动重扫：扫描新文件后把目录对齐成派生分组"""
-        added, summary = self._container.folders.scan_and_rebuild(self._scan_cache_root)
+        added, summary = self._container.folders.scan_and_rebuild()
         if added or summary:
             logger.info(f"重扫目录重建完成: 新增 {added} 个文件 {summary}")
         return True
@@ -508,9 +451,8 @@ class WebUI:
         if self._folder_watch is not None:
             return
         try:
-            self._folder_watch = FolderWatch(
-                cache_dir=self._container.assets.cache_dir,
-                job=self._folder_watch_job,
+            self._folder_watch = self._container.create_folder_watch(
+                self._folder_watch_job
             )
             self._folder_watch.start()
         except Exception as e:
@@ -557,6 +499,9 @@ class WebUI:
             easy_drag=False,
             hidden=self._silent_start,
         )
+        bind_clipboard = getattr(self._container, "bind_desktop_clipboard", None)
+        if bind_clipboard is not None:
+            bind_clipboard()
         self._visible = not self._silent_start
 
         self._started = True
@@ -629,6 +574,12 @@ class WebUI:
             pass
 
     def stop(self):
+        unbind_clipboard = getattr(self._container, "unbind_desktop_clipboard", None)
+        if unbind_clipboard is not None:
+            unbind_clipboard()
+        extensions = getattr(self._container, "extensions", None)
+        if extensions is not None:
+            extensions.services.bind_dialog(None)
         if self._folder_watch is not None:
             try:
                 self._folder_watch.stop()

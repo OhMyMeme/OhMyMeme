@@ -4,7 +4,7 @@ import sqlite3
 
 import pytest
 
-from ohmymeme.core.database import MemeDB
+from ohmymeme.adapters.sqlite.store import MemeDB
 
 
 class _RecordingConnection:
@@ -26,6 +26,10 @@ class _RecordingConnection:
             if self._fail_on_write and self.writes >= self._fail_on_write:
                 raise sqlite3.Error("injected write failure")
         return cursor
+
+    @property
+    def in_transaction(self):
+        return self._connection.in_transaction
 
     def executemany(self, sql, parameters):
         return self._connection.executemany(sql, parameters)

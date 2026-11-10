@@ -1,53 +1,16 @@
 """远端清单的暂存与可恢复提交。"""
 
-import os
-import tempfile
 import time
 from pathlib import Path
 
-from ohmymeme.app.manifest_service import ManifestService, ManifestValidationError
-from ohmymeme.app.pull_commit_service import PullCommitError, PullCommitService
-from ohmymeme.core.assets import AssetPaths
+from ohmymeme.domain.manifest import ManifestService, ManifestValidationError
+from ohmymeme.ports.pull_commit import PullCommitError
 
 from . import plan, transfer
-from .backends import SyncError
+from .backends import SyncError, close_backend
 
 PLAN_TIMEOUT = 300
 COMMIT_TIMEOUT = 300
-
-
-def _remove_local_asset(database, assets, filename):
-    # 原图先换入可回滚位置，数据库删除失败时原位恢复。
-    row = database.get_by_filename(filename)
-    path = assets.locate(filename, (row or {}).get("rel_path") or "")
-    backup = None
-    try:
-        if path is not None and path.exists():
-            descriptor, name = tempfile.mkstemp(
-                prefix=".pull-remove-", suffix=".bak", dir=path.parent
-            )
-            os.close(descriptor)
-            backup = Path(name)
-            try:
-                os.replace(path, backup)
-            except BaseException:
-                backup.unlink(missing_ok=True)
-                backup = None
-                raise
-        if row:
-            database.delete_meme(row["id"])
-    except BaseException:
-        if backup is not None:
-            os.replace(backup, path)
-        raise
-    if backup is not None:
-        backup.unlink()
-    return backup is not None
-
-
-def apply_pulled_metadata(projection, database):
-    # 元数据只通过数据库的单事务入口发布。
-    database.apply_remote_pull_metadata(projection.to_data())
 
 
 def pull(ctx, remove_local=None, cancelled=None):
@@ -71,16 +34,16 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
     planning.check()
     root = plan._remote_root(cfg)
     database = ctx.database
-    assets = AssetPaths(cfg.data_dir, cfg.cache_dir)
+    commit_service = ctx.pull_commit
+    if commit_service is None:
+        raise SyncError("pull_commit_port_required")
     local_data = ctx.load_manifest()
     remote_data = transfer.download_index(ctx, planning)
     if remote_data is None:
         raise SyncError("no remote manifest available")
     planning.check()
     try:
-        projection = ManifestService().parse_data(
-            plan._with_remote_dirs(remote_data), strict_hash=True
-        )
+        projection = ManifestService().parse_data(remote_data, strict_hash=True)
     except ManifestValidationError as error:
         raise SyncError("远端 manifest 解析失败: %s" % error) from error
     total = len(projection.memes)
@@ -90,6 +53,8 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
     token = ctx.token.phase(transfer.TRANSFER_TIMEOUT)
     token.check()
     backend = ctx.backend_factory()
+    result = None
+    close_error = None
     try:
         backend.connect()
 
@@ -116,16 +81,7 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
                 or (cancelled and cancelled())
             )
 
-        result = PullCommitService(
-            assets,
-            lambda manifest: apply_pulled_metadata(manifest, database),
-            lambda manifest: ctx.write_manifest(manifest.to_data()),
-            ctx.build_manifest,
-            lambda record: PullCommitService.metadata_matches(database, record),
-            previous_location=lambda filename: (
-                database.get_by_filename(filename) or {}
-            ).get("rel_path"),
-        ).commit(projection, download, cancelled=before_commit)
+        result = commit_service.commit(projection, download, cancelled=before_commit)
     except PullCommitError as error:
         ctx.status.update(status="error", error=str(error))
         code, _, filename = str(error).partition(":")
@@ -161,7 +117,12 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
             raise SyncError("下载失败") from error
         raise SyncError(str(error)) from error
     finally:
-        backend.close()
+        try:
+            close_backend(backend)
+        except Exception as error:
+            if result is None:
+                raise
+            close_error = str(error)
     skipped = list(result.get("skipped", []))
     results = {
         "downloaded": total - len(skipped),
@@ -172,7 +133,11 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
         "cleanup_pending": result["cleanup_pending"],
         "committed": True,
     }
-    if remove_local:
+    if close_error:
+        results["errors"] += 1
+        skipped.append({"filename": "", "status": "error", "error": "连接关闭失败"})
+        results["removal_interrupted"] = bool(remove_local)
+    if remove_local and not close_error:
         removal = ctx.token.phase(COMMIT_TIMEOUT)
         remote_names = {meme.filename for meme in projection.memes}
         for entry in local_data.get("memes", []):
@@ -184,9 +149,8 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
                 continue
             try:
                 results["removed_local"] += int(
-                    _remove_local_asset(database, assets, filename)
+                    commit_service.remove_local(database, filename)
                 )
-                (assets.thumbnail_dir / filename).unlink(missing_ok=True)
             except Exception:
                 results["errors"] += 1
                 skipped.append(
@@ -199,7 +163,7 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
     ctx.status.update(
         status="done",
         progress=100,
-        files_done=total - len(skipped),
+        files_done=results["downloaded"],
         bytes_done=size,
         results=results,
         failed_items=skipped,

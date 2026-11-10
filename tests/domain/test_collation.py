@@ -1,4 +1,4 @@
-from ohmymeme.core.domain.collation import natural_key
+from ohmymeme.domain.collation import natural_key
 
 
 def test_natural_key_orders_digit_segments_as_integers():

@@ -1,0 +1,90 @@
+import json
+
+import pytest
+
+from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
+from ohmymeme.ports.pull_commit import metadata_matches
+from ohmymeme.adapters.filesystem.assets import AssetPaths
+
+
+class Database:
+    def __init__(self):
+        self.row = {"id": 1, "rel_path": ""}
+        self.fail = False
+
+    def get_by_filename(self, _filename):
+        return self.row
+
+    def delete_meme(self, _identifier):
+        if self.fail:
+            raise OSError("delete failed")
+        self.row = None
+
+
+def _service(assets, database, rebuilt):
+    return PullCommitService(
+        assets,
+        None,
+        None,
+        lambda: rebuilt.append(True),
+        lambda record: metadata_matches(database, record),
+    )
+
+
+def test_remove_db_failure_restores_original(tmp_path):
+    assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
+    assets.cache_dir.mkdir(parents=True)
+    target = assets.cache_dir / "a.png"
+    target.write_bytes(b"original")
+    database = Database()
+    database.fail = True
+    service = _service(assets, database, [])
+    with pytest.raises(OSError, match="delete failed"):
+        service.remove_local(database, "a.png")
+    assert target.read_bytes() == b"original"
+    assert not service.journal_path.exists()
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_interrupted_removal_recovers_using_database_state(tmp_path, committed):
+    assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
+    assets.cache_dir.mkdir(parents=True)
+    backup = assets.cache_dir / ".a.png.pull-test.bak"
+    backup.write_bytes(b"original")
+    database = Database()
+    if committed:
+        database.row = None
+    rebuilt = []
+    service = _service(assets, database, rebuilt)
+    service.journal_path.parent.mkdir(parents=True, exist_ok=True)
+    service.journal_path.write_text(json.dumps({
+        "version": 2, "operation": "remove", "phase": "remove_pending",
+        "cache_root": str(assets.cache_dir.resolve()), "filename": "a.png",
+        "dir": "", "id": 1, "backup": backup.name,
+    }), encoding="utf-8")
+    assert service.recover()
+    target = assets.cache_dir / "a.png"
+    assert target.exists() is not committed
+    if not committed:
+        assert target.read_bytes() == b"original"
+    assert bool(rebuilt) is committed
+    assert not service.journal_path.exists()
+
+
+def test_delete_commit_then_exception_reports_removed(tmp_path):
+    assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
+    assets.cache_dir.mkdir(parents=True)
+    (assets.cache_dir / "a.png").write_bytes(b"original")
+    database = Database()
+
+    def delete_then_fail(_identifier):
+        database.row = None
+        raise OSError("after commit")
+
+    database.delete_meme = delete_then_fail
+    rebuilt = []
+    service = _service(assets, database, rebuilt)
+    assert service.remove_local(database, "a.png")
+    assert rebuilt == [True]
+    assert not service.journal_path.exists()
+    assert not (assets.cache_dir / "a.png").exists()

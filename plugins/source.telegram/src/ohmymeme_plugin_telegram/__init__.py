@@ -374,8 +374,8 @@ class TelegramProvider:
     def inspect(self, context, arguments):
         # 路径发现与有效性判断均由插件执行。
         context.check_cancelled()
-        path = arguments.get("tdata_path", context.settings.get("tdata_path", ""))
-        path = path or find_tdata_path()
+        grant = context.settings.get("tdata_path", "")
+        path = context.resolve_path(grant, "read") if grant else ""
         valid = is_valid_tdata(path)
         return {
             "path": path,
@@ -386,28 +386,35 @@ class TelegramProvider:
 
     def pick_path(self, context, arguments):
         # 原生选目录后由插件验证，验证成功才持久化。
-        result = context.call("dialog@1", "pick_path", {"kind": "directory"})
-        paths = result.get("paths", [])
+        result = context.call("dialog@1", "pick_path", {
+            "kind": "directory", "mode": "read", "setting": "tdata_path"})
+        paths = result.get("grants", [])
         if not paths:
             return {"cancelled": True}
-        inspected = self.inspect(context, {"tdata_path": paths[0]})
-        if inspected["valid"]:
-            context.call("config@1", "patch", {"patch": {"tdata_path": paths[0]}})
-        return inspected
+        grant = paths[0]["grant_id"]
+        path = context.resolve_path(grant, "read")
+        valid = is_valid_tdata(path)
+        if valid:
+            context.call("config@1", "patch", {"patch": {"tdata_path": grant}})
+        return {"grant_id": grant, "display_path": paths[0]["display_path"],
+                "valid": valid, "error_code": "" if valid else "invalid_tdata",
+                "error": "" if valid else "未找到有效 tdata 目录，请手动选择"}
 
     def pick_tool(self, context, arguments):
         # 用户显式选取本机工具文件；插件不安装或下载。
-        result = context.call("dialog@1", "pick_path", {"kind": "file"})
-        paths = result.get("paths", [])
+        result = context.call("dialog@1", "pick_path", {
+            "kind": "file", "mode": "execute", "setting": "ffmpeg_path"})
+        paths = result.get("grants", [])
         if not paths:
             return {"cancelled": True}
-        if not _check_ffmpeg(paths[0]):
+        grant = paths[0]["grant_id"]
+        if not _check_ffmpeg(context.resolve_path(grant, "execute")):
             return {
                 "error": "请选择有效的 ffmpeg 绝对文件路径",
                 "error_code": "no_ffmpeg",
             }
-        context.call("config@1", "patch", {"patch": {"ffmpeg_path": paths[0]}})
-        return {"path": paths[0]}
+        context.call("config@1", "patch", {"patch": {"ffmpeg_path": grant}})
+        return {"grant_id": grant, "display_path": paths[0]["display_path"]}
 
     def save_settings(self, context, arguments):
         # 设置 schema 在公共边界验证，密码不属于配置字段。
@@ -583,7 +590,7 @@ class TelegramProvider:
                     )
                     return
             else:
-                tdata = find_tdata_path()
+                tdata = ""
                 if not tdata:
                     self._log.error("tg import: 未检测到 tdata 目录")
                     self._update_tg(
@@ -889,10 +896,12 @@ class TelegramProvider:
         self._context = context
         try:
             self._reset_state()
-            self._ffmpeg_path = context.settings.get("ffmpeg_path", "")
+            ffmpeg = context.settings.get("ffmpeg_path", "")
+            self._ffmpeg_path = context.resolve_path(ffmpeg, "execute") if ffmpeg else ""
+            tdata = context.resolve_path(context.settings.get("tdata_path", ""), "read")
             self._tg_worker(
                 self._submit,
-                context.settings.get("tdata_path", ""),
+                tdata,
                 arguments.get("passcode", ""),
                 context.settings.get("convert_webm", True),
             )

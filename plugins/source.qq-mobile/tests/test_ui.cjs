@@ -20,7 +20,7 @@ function harness() {
   });
   const send = (data, source = parent) => receive({ data, source });
   return { elements, messages, timers, send,
-    initialize: settings => send({ type: 'init', sdk: 2, settings }),
+    initialize: settings => send({ type: 'init', sdk: 3, settings }),
     click: id => elements.get(id).listeners.get('click')(),
     latest: (type, name) => messages.findLast(value => value.type === type && (!name || value.name === name)),
     reply: (request, result, source = parent) => send({ type: 'result', request_id: request.request_id, result }, source),
@@ -33,12 +33,12 @@ async function start(h) {
   h.reply(h.latest('call', 'export'), { task_id: 'owned' }); await operation; await settle(); return h.latest('task.get');
 }
 test('SDK2 初始化父窗口绑定且不能重复覆写', async () => {
-  const h = harness(); assert.deepEqual(h.messages, [{ type: 'ready', sdk: 2 }]);
+  const h = harness(); assert.deepEqual(h.messages, [{ type: 'ready', sdk: 3 }]);
   h.send({ type: 'init', sdk: 1, settings: { adb_path: 'old' } });
-  h.send({ type: 'init', sdk: 2, settings: { adb_path: 'forged' } }, {});
+  h.send({ type: 'init', sdk: 3, settings: { adb_path: 'forged' } }, {});
   await h.click('inspect'); assert.equal(h.messages.length, 1);
   h.initialize({ adb_path: 'chosen', allow_download: true }); h.initialize({ adb_path: 'duplicate' });
-  assert.equal(h.elements.get('adb').value, 'chosen'); assert.equal(h.elements.get('download').checked, true);
+  assert.equal(h.elements.get('adb').value, '已选择，重新选择可更改'); assert.equal(h.elements.get('download').checked, true);
 });
 test('帮助使用文本返回，错误请求归属和失败保存不启动', async () => {
   const h = harness(); h.initialize({}); const help = h.click('help'); const request = h.latest('call', 'help');

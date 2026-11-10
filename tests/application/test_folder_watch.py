@@ -7,7 +7,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from ohmymeme.app.folder_watch import FolderWatch
+from ohmymeme.application.library.watch import FolderWatch
 
 
 class _ManualTimer:
@@ -32,13 +32,40 @@ class _ManualTimer:
             self.callback()
 
 
+def test_container_injects_watcher_factory_and_webui_starts_it(tmp_path, monkeypatch):
+    from ohmymeme.adapters.platform import fs_watch
+    from ohmymeme.composition.container import Container
+    from ohmymeme.presentation.desktop.window_manager import WebUI
+
+    factory = Mock()
+    monkeypatch.setattr(fs_watch, "create_fs_watcher", factory)
+    container = Container.__new__(Container)
+    container.assets = SimpleNamespace(cache_dir=tmp_path)
+    watch = container.create_folder_watch(Mock())
+    assert watch._watcher_factory is factory
+
+    created = Mock()
+    webui = SimpleNamespace(
+        _folder_watch=None,
+        _container=SimpleNamespace(create_folder_watch=Mock(return_value=created)),
+        _folder_watch_job=Mock(),
+    )
+    WebUI._start_folder_watch(webui)
+    webui._container.create_folder_watch.assert_called_once_with(
+        webui._folder_watch_job
+    )
+    created.start.assert_called_once_with()
+
+
 def test_busy_job_retries_without_another_event(tmp_path, monkeypatch):
     # mutation busy 后没有新 FS 事件，也会由复用 timer 的退避补跑。
-    from ohmymeme.app.remote_mutation_coordinator import RemoteMutationBusyError
+    from ohmymeme.application.library.errors import RemoteMutationBusyError
 
-    monkeypatch.setattr("ohmymeme.app.folder_watch.threading.Timer", _ManualTimer)
+    monkeypatch.setattr(
+        "ohmymeme.application.library.watch.threading.Timer", _ManualTimer
+    )
     job = Mock(side_effect=[RemoteMutationBusyError("library-state"), None])
-    watch = FolderWatch(tmp_path, job)
+    watch = FolderWatch(tmp_path, job, Mock())
     watch._running = True
     watch._run_job()
     timer = watch._debounce_timer
@@ -57,13 +84,21 @@ def test_busy_job_retries_without_another_event(tmp_path, monkeypatch):
 
 def test_publish_failure_retries_without_new_fs_event(tmp_path, monkeypatch):
     # manifest_pending 与 watcher 退避组合，发布失败无需新事件即可恢复。
-    from ohmymeme.app.folder_sync import FolderSyncService
+    from ohmymeme.application.library.folders import FolderSyncService
+    from ohmymeme.adapters.filesystem.folder_scan import FolderScanner
 
-    monkeypatch.setattr("ohmymeme.app.folder_watch.threading.Timer", _ManualTimer)
+    monkeypatch.setattr(
+        "ohmymeme.application.library.watch.threading.Timer", _ManualTimer
+    )
     publish = Mock(side_effect=[OSError("manifest failed"), None])
-    folders = FolderSyncService(SimpleNamespace(cache_dir=tmp_path), Mock(), publish)
+    from contextlib import nullcontext
+
+    folders = FolderSyncService(
+        SimpleNamespace(cache_dir=tmp_path), Mock(), FolderScanner(), publish,
+        mutation_coordinator=SimpleNamespace(mutation=lambda _name: nullcontext(None)),
+    )
     folders._rebuild = Mock(side_effect=[{"renamed": 1}, {}])
-    watch = FolderWatch(tmp_path, folders.rebuild)
+    watch = FolderWatch(tmp_path, folders.rebuild, Mock())
     watch._running = True
     watch._run_job()
     assert folders._manifest_pending
@@ -79,8 +114,10 @@ def test_failed_job_backoff_is_capped_and_warning_is_not_repeated(
     tmp_path, monkeypatch, caplog
 ):
     # 永久错误不会忙循环刷 warning，重试延时始终封顶 60 秒。
-    monkeypatch.setattr("ohmymeme.app.folder_watch.threading.Timer", _ManualTimer)
-    watch = FolderWatch(tmp_path, Mock(side_effect=OSError("offline")))
+    monkeypatch.setattr(
+        "ohmymeme.application.library.watch.threading.Timer", _ManualTimer
+    )
+    watch = FolderWatch(tmp_path, Mock(side_effect=OSError("offline")), Mock())
     watch._running = True
     intervals = []
     for _ in range(10):
@@ -103,9 +140,11 @@ def test_failed_job_backoff_is_capped_and_warning_is_not_repeated(
 
 def test_stop_cancels_retry_and_late_failure_does_not_reschedule(tmp_path, monkeypatch):
     # stop 取消重试 timer；job 中途 stop 后的异常也不能重新调度。
-    monkeypatch.setattr("ohmymeme.app.folder_watch.threading.Timer", _ManualTimer)
+    monkeypatch.setattr(
+        "ohmymeme.application.library.watch.threading.Timer", _ManualTimer
+    )
     job = Mock(side_effect=OSError("offline"))
-    watch = FolderWatch(tmp_path, job)
+    watch = FolderWatch(tmp_path, job, Mock())
     watch._running = True
     watch._run_job()
     timer = watch._debounce_timer
@@ -288,18 +327,15 @@ def test_available_watcher_skips_fallback(tmp_path):
 
 
 def test_rescan_cache_triggers_folder_rebuild():
-    # Given: 绕过重量级构造的 WebUI 实例，记录 scan 与重建调用
+    # WebUI 只委托容器已装配的扫描重建管线，不传入旁路扫描器。
     from ohmymeme.presentation.desktop.window_manager import WebUI
 
     calls = []
     webui = object.__new__(WebUI)
-    webui._scan_cache_root = lambda root: calls.append("scan") or 0
 
-    def pipeline(scan):
-        # 假管线仍按固定根扫描后重建。
-        added = scan(None)
-        calls.append("rebuild")
-        return added, {}
+    def pipeline():
+        calls.append("pipeline")
+        return 0, {}
 
     webui._container = SimpleNamespace(
         folders=SimpleNamespace(scan_and_rebuild=pipeline)
@@ -308,9 +344,9 @@ def test_rescan_cache_triggers_folder_rebuild():
     # When: 调用重扫
     result = WebUI.rescan_cache(webui)
 
-    # Then: 先扫描再重建，返回形状保持 bool
+    # 返回形状保持 bool，扫描与写门归管线所有。
     assert result is True
-    assert calls == ["scan", "rebuild"]
+    assert calls == ["pipeline"]
 
 
 class _FakeAdapter:

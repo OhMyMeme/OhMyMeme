@@ -8,6 +8,7 @@ _KEYWORDS = {
     "required", "additionalProperties", "items", "minLength", "maxLength",
     "pattern", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum",
     "minItems", "maxItems", "minProperties", "maxProperties", "x-secret",
+    "x-path-grant",
 }
 _COUNTS = {
     "minLength", "maxLength", "minItems", "maxItems", "minProperties",
@@ -87,6 +88,13 @@ def _check_schema(schema, path):
         raise ValidationError(f"{path}.$schema: unsupported dialect")
     if "x-secret" in schema and type(schema["x-secret"]) is not bool:
         raise ValidationError(f"{path}.x-secret: expected boolean")
+    if "x-path-grant" in schema:
+        grant = schema["x-path-grant"]
+        if (schema.get("type") != "string" or schema.get("default") != ""
+                or type(grant) is not dict or set(grant) != {"kind", "mode"}
+                or grant["kind"] not in ("file", "directory", "save")
+                or grant["mode"] not in ("read", "write", "execute")):
+            raise ValidationError(f"{path}.x-path-grant: invalid declaration")
     for name in _COUNTS:
         if name in schema and (type(schema[name]) is not int or schema[name] < 0):
             raise ValidationError(f"{path}.{name}: expected non-negative integer")

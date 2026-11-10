@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip("watchdog")
 
-from ohmymeme.integrations.platform.fs_watch import (  # noqa: E402
+from ohmymeme.adapters.platform.fs_watch import (  # noqa: E402
     WatchdogFsWatcher,
     create_fs_watcher,
 )

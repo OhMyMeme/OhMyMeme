@@ -2,7 +2,7 @@
 
 from pathlib import Path
 
-from ohmymeme.core.assets import is_safe_filename
+from ohmymeme.domain.paths import is_safe_filename
 
 
 def safe_serve_filename(name: str) -> bool:

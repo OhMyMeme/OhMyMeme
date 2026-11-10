@@ -3,9 +3,9 @@ from unittest.mock import Mock
 
 import pytest
 
-from ohmymeme.app.extension_transfer import ConfigurationTransfer
-from ohmymeme.core.config import Config
-from ohmymeme.core.plugins.settings_store import PluginSettingsStore
+from ohmymeme.adapters.config_store import Config
+from ohmymeme.adapters.plugins.settings_store import PluginSettingsStore
+from ohmymeme.application.plugin.transfer import ConfigurationTransfer
 
 
 @pytest.fixture
@@ -58,7 +58,7 @@ def projection(tmp_path):
         _disabled=set(),
         settings=settings,
         packages=SimpleNamespace(
-            list=lambda: [{"id": key, "schema_version": 2} for key in declarations]
+            list=lambda: [{"id": key, "schema_version": 3} for key in declarations]
         ),
         descriptor=lambda key: ({}, None, declarations[key]),
         migrate_settings=Mock(),

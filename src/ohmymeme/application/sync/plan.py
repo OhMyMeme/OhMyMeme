@@ -5,9 +5,13 @@ import os
 import tempfile
 from pathlib import Path
 
-from ohmymeme.app.manifest_service import ManifestService, ManifestValidationError
-from ohmymeme.core.assets import is_safe_dir, is_safe_filename
-from ohmymeme.core.manifest import INDEX_FILENAME
+from ohmymeme.domain.manifest import (
+    INDEX_FILENAME,
+    ManifestService,
+    ManifestValidationError,
+    strict_json_parse,
+)
+from ohmymeme.domain.paths import is_safe_dir, is_safe_filename
 
 from .backends import SyncError
 
@@ -55,7 +59,7 @@ def _fetch_remote_memes(bk, remote_root, config):
         if not bk.download_file(remote_path, tmp):
             raise SyncError("远端 manifest 下载失败")
         raw_bytes = tmp.read_bytes()
-        rdata = ManifestService().parse_json(raw_bytes, strict_hash=True).to_data()
+        rdata = _parse_push_index(raw_bytes)
         return {
             m["filename"]: m
             for m in rdata.get("memes", [])
@@ -69,6 +73,35 @@ def _fetch_remote_memes(bk, remote_root, config):
     finally:
         if tmp.exists():
             tmp.unlink()
+
+
+def _parse_push_index(raw):
+    # 仅 push 可显式将旧远端 v4 投影为 v5；常规解析器始终拒绝旧版。
+    try:
+        data = strict_json_parse(raw)
+    except (ValueError, UnicodeDecodeError) as error:
+        raise ManifestValidationError("invalid_json") from error
+    if (
+        isinstance(data, dict)
+        and type(data.get("version")) is int
+        and data["version"] == 4
+    ):
+        data = {**data, "version": 5}
+        memes = data.get("memes", [])
+        if isinstance(memes, list):
+            dirs = _remote_dir_map(data)
+            data["memes"] = [
+                (
+                    {
+                        **entry,
+                        "dir": entry.get("dir", dirs.get(entry.get("filename"), "")),
+                    }
+                    if isinstance(entry, dict)
+                    else entry
+                )
+                for entry in memes
+            ]
+    return ManifestService().parse_data(data, strict_hash=True).to_data()
 
 
 def _collection_members(entries, path=(), depth=0, output=None):
@@ -105,7 +138,7 @@ def _remote_dir_map(remote_data: dict) -> dict:
         if not _safe_remote_fname(filename):
             continue
         value = entry.get("dir", "")
-        if value and _safe_remote_dir(value):
+        if "dir" in entry and _safe_remote_dir(value):
             dirs[filename] = value
             depths[filename] = len(value.split("/"))
             declared.add(filename)

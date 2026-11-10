@@ -15,16 +15,17 @@ from test_protocol import decode
 
 
 def connected(server, messages):
-    # 无密钥 v1 握手及加密帧仍真实编码，底层完全是内存管道。
-    data = b"".join(protocol.encode_frame(bytes(32), msg) for msg in messages)
+    # 握手由协议单测覆盖；此处使用非零会话密钥测试命令处理。
+    key = protocol.derive_key("fixture-secret")
+    server._handshake = lambda connection: key
+    data = b"".join(protocol.encode_frame(key, msg) for msg in messages)
     wire = MemoryConnection(data)
     server._running = True
     server._sessions.add(wire)
     server._handle_conn(wire, ("192.168.1.9", 1234))
-    assert decode(wire.sent[0]) == {"t": "ok"}
     assert wire.closed and not server._sessions
     assert wire.timeouts == [10, 60]
-    return [decode(frame, True, bytes(32))[0] for frame in wire.sent[1:]]
+    return [decode(frame, True, key)[0] for frame in wire.sent]
 
 
 @pytest.mark.parametrize("approved", [False, True])
@@ -113,16 +114,18 @@ def test_mutating_replay_rejected_ping_and_other_sessions_unaffected(tmp_path):
     context = Context(tmp_path)
     server = LanServer(context, "0.1.0")
     server._running = True
-    approved = protocol.encode_frame(bytes(32), {"cmd": "device_info"})
-    mutation = protocol.encode_frame(bytes(32), {
+    key = protocol.derive_key("fixture-secret")
+    server._handshake = lambda connection: key
+    approved = protocol.encode_frame(key, {"cmd": "device_info"})
+    mutation = protocol.encode_frame(key, {
         "cmd": "send_config", "config": {"theme": "light"},
     })
-    ping = protocol.encode_frame(bytes(32), {"cmd": "ping"})
+    ping = protocol.encode_frame(key, {"cmd": "ping"})
     for index in range(2):
         wire = MemoryConnection(approved + mutation + mutation + ping)
         server._sessions.add(wire)
         server._handle_conn(wire, ("192.168.1.9", index))
-        responses = [decode(frame, True, bytes(32))[0] for frame in wire.sent[1:]]
+        responses = [decode(frame, True, key)[0] for frame in wire.sent]
         assert responses[1:3] == [
             {"ok": True}, {"ok": False, "error": "重复请求"}
         ]
@@ -297,9 +300,11 @@ def test_cancel_during_native_approval_waits_and_late_reply_never_authorizes(
         assert release.wait(2)
         return {"approved": True}
     context.handlers[("dialog@1", "confirm")] = confirm
+    key = protocol.derive_key("fixture-secret")
     connection = BlockingConnection(
-        protocol.encode_frame(bytes(32), {"cmd": "device_info", "name": "phone"})
+        protocol.encode_frame(key, {"cmd": "device_info", "name": "phone"})
     )
+    monkeypatch.setattr(LanServer, "_handshake", lambda self, connection: key)
     transport = MemoryTransport(connection=connection)
     monkeypatch.setattr(server_module, "LanTransport", lambda port: transport)
     monkeypatch.setattr(server_module, "get_lan_ip", lambda: "127.0.0.1")

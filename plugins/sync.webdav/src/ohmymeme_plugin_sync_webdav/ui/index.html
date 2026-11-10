@@ -8,5 +8,5 @@
 <label>远端根目录<input data-setting="path" data-type="string" data-default='""'></label>
 <label>请求超时（秒）<input data-setting="timeout" data-type="integer" data-default="30" type="number" min="1"></label>
 <label>CA 文件（插件运行时可访问的路径）<input data-setting="ca_file" data-type="string" data-default='""'></label>
-<button type="submit">保存设置</button> <button id="test" type="button">保存并测试连接</button>
+<button id="save" type="button">保存设置</button> <button id="test" type="button">保存并测试连接</button>
 </fieldset></form><p id="status" role="status" aria-live="polite">等待宿主初始化…</p><p>连接测试使用 PROPFIND，不上传文件；不存在的目录会在首次上传时创建。目录创建缓存只属于当前会话，每个 run 应重新清空。</p><script src="settings.js"></script></html>

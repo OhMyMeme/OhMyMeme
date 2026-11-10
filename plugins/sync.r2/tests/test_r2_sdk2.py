@@ -82,8 +82,8 @@ def test_r2_descriptor_schema_migrations_and_ui(plugin):
     assert all(not (ROOT / row["root"]).exists()
                for row in descriptor["runtime"]["payloads"])
     project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]
-    assert "ohmymeme.plugins.v2" in project["entry-points"]
-    assert "ohmymeme-plugin-sdk>=2,<3" in project["dependencies"]
+    assert "ohmymeme.plugins.v3" in project["entry-points"]
+    assert "ohmymeme-plugin-sdk>=3,<4" in project["dependencies"]
     assert any(item.startswith("boto3") for item in project["dependencies"])
     fields = {}
 

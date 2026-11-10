@@ -1,0 +1,39 @@
+class SyncController:
+    """两个窗口共用的同步命令入口。"""
+
+    def __init__(self, actions, settings_window=False):
+        # 设置窗口拉取后刷新主窗口。
+        self._actions = actions
+        self._settings_window = settings_window
+
+    def get_sync_progress(self):
+        # 查询进度。
+        return self._actions.progress()
+
+    def sync_push(self, delete_remote=None):
+        # 上传选项交给同步用例。
+        return self._actions.transfer("push", delete_remote)
+
+    def sync_pull(self, remove_local=None):
+        # 下载完成后的刷新由用例执行。
+        return self._actions.transfer("pull", remove_local, self._settings_window)
+
+    def run_auto_sync(self):
+        # 启动自动同步。
+        return self._actions.automatic()
+
+    def sync_test(self):
+        # 测试连接。
+        return self._actions.test()
+
+    def delete_all_cloud(self):
+        # 删除远端内容。
+        return self._actions.delete_remote()
+
+    def get_remote_orphans(self, delete=False):
+        # 扫描或清理远端孤儿。
+        return self._actions.orphans(delete)
+
+    def check_sync_status(self):
+        # 比较本地和远端。
+        return self._actions.status()

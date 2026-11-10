@@ -13,10 +13,10 @@ import bottle
 import pytest
 from PIL import Image
 
-from ohmymeme.app.container import Container
-from ohmymeme.core import assets
-from ohmymeme.core.domain import TaskKind
-from ohmymeme.core.imports import ImportBytes
+from ohmymeme.composition.container import Container
+from ohmymeme.adapters.filesystem import assets
+from ohmymeme.domain import TaskKind
+from ohmymeme.domain.imports import ImportBytes
 from ohmymeme.presentation.desktop.bottle_app import create_bottle_app
 
 # 该文件由 3404f84d 清扫提交带入，来自未落库的平行工作流：所引用的 Container/Settings/
@@ -81,7 +81,7 @@ def test_frozen_composition_uses_packaged_assets(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(bundle), raising=False)
     monkeypatch.setattr(
-        assets, "__file__", str(bundle / "ohmymeme" / "core" / "assets.py")
+        assets, "__file__", str(bundle / "ohmymeme" / "adapters" / "filesystem" / "assets.py")
     )
     instance = Container(tmp_path / "app")
     try:
@@ -275,7 +275,7 @@ def test_multiple_uploads_reach_the_host_import_service(container):
 
 
 def test_interrupted_delete_is_recovered_before_media_is_exposed(container):
-    from ohmymeme.core.adapters.filesystem.atomic_repository import AtomicFileRepository
+    from ohmymeme.adapters.filesystem.atomic_repository import AtomicFileRepository
 
     meme_id = import_image(container)
     path = container.find_meme_file(container.db.get_by_id(meme_id)["filename"])
@@ -327,7 +327,7 @@ def test_single_instance_lock_prevents_a_second_process(tmp_path):
     import uuid
 
     name = "OhMyMeme_Test_" + uuid.uuid4().hex
-    code = "from ohmymeme.integrations.platform.system import acquire_single_instance; import sys; print(acquire_single_instance(sys.argv[1]), flush=True); sys.stdin.readline()"
+    code = "from ohmymeme.adapters.platform.system import acquire_single_instance; import sys; print(acquire_single_instance(sys.argv[1]), flush=True); sys.stdin.readline()"
     owner = subprocess.Popen(
         [sys.executable, "-u", "-c", code, name],
         stdin=subprocess.PIPE,
@@ -340,7 +340,7 @@ def test_single_instance_lock_prevents_a_second_process(tmp_path):
             [
                 sys.executable,
                 "-c",
-                "from ohmymeme.integrations.platform.system import acquire_single_instance; import sys; print(acquire_single_instance(sys.argv[1]))",
+                "from ohmymeme.adapters.platform.system import acquire_single_instance; import sys; print(acquire_single_instance(sys.argv[1]))",
                 name,
             ],
             capture_output=True,

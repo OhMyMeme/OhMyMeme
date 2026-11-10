@@ -18,10 +18,10 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from ohmymeme import __app_name__, __version__
-from ohmymeme.core.assets import AssetPaths, is_safe_dir
-from ohmymeme.core.config import Config
-from ohmymeme.core.crypto import decrypt_data, encrypt_data
-from ohmymeme.core.database import MemeDB
+from ohmymeme.adapters.filesystem.assets import AssetPaths, is_safe_dir
+from ohmymeme.adapters.config_store import Config
+from ohmymeme.adapters.security.secret_box import decrypt_data, encrypt_data
+from ohmymeme.adapters.sqlite.store import MemeDB
 
 
 class TestVersion(unittest.TestCase):
@@ -104,7 +104,7 @@ class TestConfig(unittest.TestCase):
         cfg = Config(self.config_path)
         cfg.set("hotkey", "new")
 
-        with patch("ohmymeme.core.config.os.replace", side_effect=OSError("disk full")):
+        with patch("ohmymeme.adapters.config_store.os.replace", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 cfg.save()
 
@@ -179,7 +179,7 @@ class TestConfig(unittest.TestCase):
         cfg = Config(self.config_path, data_dir)
         cfg.set("cache_dir", unavailable)
 
-        with self.assertLogs("ohmymeme.core.config", level="WARNING"):
+        with self.assertLogs("ohmymeme.adapters.config_store", level="WARNING"):
             resolved = cfg.cache_dir
 
         self.assertEqual(resolved, data_dir / "cache")
@@ -488,6 +488,19 @@ class TestDatabase(unittest.TestCase):
         self.assertIsNone(self.db.get_by_filename("partial.png"))
         self.assertEqual(self.db.get_all_tags(), [])
 
+    def test_add_meme_non_sql_failure_rolls_back_meme(self):
+        def fail_tags(conn, meme_id, tags):
+            conn.execute("INSERT INTO tags(name) VALUES ('partial')")
+            raise RuntimeError("injected failure")
+
+        with patch.object(self.db, "_set_tags", side_effect=fail_tags):
+            with self.assertRaises(RuntimeError):
+                self.db.add_meme("partial.png", tags=["broken"])
+
+        self.assertIsNone(self.db.get_by_filename("partial.png"))
+        self.assertEqual(self.db.get_all_tags(), [])
+        self.assertFalse(self.db._get_conn().in_transaction)
+
     def test_init_db_raises_for_non_duplicate_migration_error(self):
         db_path = self.tmp_dir / "broken-migration.db"
         original_connect = sqlite3.connect
@@ -505,7 +518,7 @@ class TestDatabase(unittest.TestCase):
                 return getattr(self.connection, name)
 
         with patch(
-            "ohmymeme.core.database.sqlite3.connect",
+            "ohmymeme.adapters.sqlite.store.sqlite3.connect",
             side_effect=lambda *args, **kwargs: BrokenConnection(
                 original_connect(*args, **kwargs)
             ),
@@ -532,6 +545,11 @@ class TestDatabase(unittest.TestCase):
         legacy.commit()
         legacy.close()
 
+        from ohmymeme.adapters.sqlite.repository import SqliteMemeRepository
+
+        candidate = SqliteMemeRepository(legacy_path)
+        candidate.open(migrate=True)
+        candidate.close()
         db = MemeDB(legacy_path)
 
         journal_mode = db._get_conn().execute("PRAGMA journal_mode").fetchone()[0]
@@ -1278,6 +1296,11 @@ class TestDatabase(unittest.TestCase):
         legacy.commit()
         legacy.close()
 
+        from ohmymeme.adapters.sqlite.repository import SqliteMemeRepository
+
+        candidate = SqliteMemeRepository(legacy_path)
+        candidate.open(migrate=True)
+        candidate.close()
         db = MemeDB(legacy_path)
         try:
             columns = {
@@ -1296,8 +1319,8 @@ class TestDatabase(unittest.TestCase):
             reopened.close()
 
     def test_restore_required_columns_match_migrated_memes_schema(self):
-        from ohmymeme.core.adapters.sqlite.schema import FINAL_COLUMNS
-        from ohmymeme.core.database import _RESTORE_REQUIRED_COLUMNS
+        from ohmymeme.adapters.sqlite.schema import FINAL_COLUMNS
+        from ohmymeme.adapters.sqlite.store import _RESTORE_REQUIRED_COLUMNS
 
         self.assertEqual(
             _RESTORE_REQUIRED_COLUMNS["memes"], set(FINAL_COLUMNS["memes"])
@@ -1433,12 +1456,12 @@ class TestHotkeyWatchdog(unittest.TestCase):
     @mock.patch.dict("sys.modules", {"keyboard": None}, clear=False)
     def test_file_logger_disabled_under_pytest(self):
         """pytest 下禁用热键文件日志，测试夹具错误不得写入真实 hotkey.log。"""
-        from ohmymeme.integrations.platform import hotkey
+        from ohmymeme.adapters.platform import hotkey
 
-        self.assertIs(hotkey._get_file_logger(), hotkey.logger)
+        self.assertIs(hotkey.GlobalHotkey()._get_file_logger(), hotkey.logger)
 
     def _fresh_hotkey(self):
-        from ohmymeme.integrations.platform.hotkey import GlobalHotkey
+        from ohmymeme.adapters.platform.hotkey import GlobalHotkey
 
         hk = GlobalHotkey()
         hk._hotkey = "Ctrl+Alt+N"
@@ -1453,7 +1476,7 @@ class TestHotkeyWatchdog(unittest.TestCase):
 
     def test_hook_health_check_probe_timeout_detects_dead_hook(self):
         """探针注入后超时未见任何键盘事件判死；用户按键即视为存活。"""
-        from ohmymeme.integrations.platform.hotkey import KEYBOARD_PROBE_TIMEOUT
+        from ohmymeme.adapters.platform.hotkey import KEYBOARD_PROBE_TIMEOUT
 
         hk = self._fresh_hotkey()
         calls = []
@@ -1556,7 +1579,7 @@ class TestHotkeyWatchdog(unittest.TestCase):
     def test_try_keyboard_hook_failure_degrades_gracefully(self):
         """hook 观察者注册失败：保留 keyboard 后端仅降级心跳，不回落 pynput
         造成双后端重复触发。"""
-        from ohmymeme.integrations.platform.hotkey import GlobalHotkey
+        from ohmymeme.adapters.platform.hotkey import GlobalHotkey
 
         fake_mod = self._fake_keyboard_module(hook_raises=True)
         hk = GlobalHotkey()
@@ -1747,7 +1770,7 @@ class TestHotkeyWatchdog(unittest.TestCase):
 
     @mock.patch.dict("sys.modules", {"keyboard": None}, clear=False)
     def test_reregister_restarts_listener_and_reattaches(self):
-        from ohmymeme.integrations.platform.hotkey import GlobalHotkey
+        from ohmymeme.adapters.platform.hotkey import GlobalHotkey
 
         fake_mod = self._fake_keyboard_module()
         fake_mod.add_calls = 0
@@ -1781,7 +1804,7 @@ class TestHotkeyWatchdog(unittest.TestCase):
     @mock.patch.dict("sys.modules", {"keyboard": None}, clear=False)
     def test_reregister_add_failure_sets_pending_and_not_success(self):
         """重注册 add_hotkey 失败：返回 False、置 pending，绝不记录成功/停止重试。"""
-        from ohmymeme.integrations.platform.hotkey import GlobalHotkey
+        from ohmymeme.adapters.platform.hotkey import GlobalHotkey
 
         fake_mod = self._fake_keyboard_module(should_raise=True)
         fake_mod.add_calls = 0
@@ -1809,7 +1832,7 @@ class TestHotkeyWatchdog(unittest.TestCase):
     @mock.patch.dict("sys.modules", {"keyboard": None}, clear=False)
     def test_reregister_after_unregister_does_not_add(self):
         """注销后重注册不得重新挂热键（同锁 + 停止标志/回调清空兜底）。"""
-        from ohmymeme.integrations.platform.hotkey import GlobalHotkey
+        from ohmymeme.adapters.platform.hotkey import GlobalHotkey
 
         fake_mod = self._fake_keyboard_module()
         fake_mod.add_calls = 0
@@ -1839,7 +1862,7 @@ class TestHotkeyWatchdog(unittest.TestCase):
     @mock.patch.dict("sys.modules", {"keyboard": None}, clear=False)
     def test_stale_generation_cannot_touch_after_reregister(self):
         """注销后重新注册：旧代次 watchdog 的重注册操作不得作用到新生命周期。"""
-        from ohmymeme.integrations.platform.hotkey import GlobalHotkey
+        from ohmymeme.adapters.platform.hotkey import GlobalHotkey
 
         fake_mod = self._fake_keyboard_module()
         fake_mod.add_calls = 0
@@ -1873,7 +1896,7 @@ class TestHotkeyWatchdog(unittest.TestCase):
 
     @mock.patch.dict("sys.modules", {"keyboard": None}, clear=False)
     def test_unregister_stops_watchdog(self):
-        from ohmymeme.integrations.platform.hotkey import GlobalHotkey
+        from ohmymeme.adapters.platform.hotkey import GlobalHotkey
 
         fake_mod = self._fake_keyboard_module()
         fake_mod.add_calls = 0

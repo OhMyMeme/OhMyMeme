@@ -6,14 +6,14 @@ from ohmymeme_plugin_sdk import ValidationError, normalize_descriptor
 # 构造仅声明依赖物化输入的最小 SDK2 描述符。
 def document():
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "id": "example.unknown",
         "version": "1.0.0",
         "display_name": "未知本地来源",
-        "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+        "engines": {"host_api": ">=3.0,<4"},
         "runtime": {
             "entry_point": {
-                "group": "ohmymeme.plugins.v2",
+                "group": "ohmymeme.plugins.v3",
                 "name": "example.unknown",
                 "value": "example_unknown:create_plugin",
             },
@@ -26,9 +26,8 @@ def document():
 def test_minimal_dependencies_kept_verbatim():
     value = document()
     value["runtime"]["dependencies"] = {"lock": "dependencies.lock"}
-    assert normalize_descriptor(value)["runtime"]["dependencies"] == {
-        "lock": "dependencies.lock"
-    }
+    with pytest.raises(ValidationError):
+        normalize_descriptor(value)
 
 
 def test_dependencies_with_wheels_and_build():
@@ -45,8 +44,8 @@ def test_dependencies_with_wheels_and_build():
             "requires_toolchain": True,
         }],
     }
-    result = normalize_descriptor(value)["runtime"]["dependencies"]
-    assert result == value["runtime"]["dependencies"]
+    with pytest.raises(ValidationError):
+        normalize_descriptor(value)
 
 
 @pytest.mark.parametrize(
@@ -55,7 +54,7 @@ def test_dependencies_with_wheels_and_build():
 def test_dependency_lock_path_escape_rejected(path, tmp_path):
     value = document()
     value["runtime"]["dependencies"] = {"lock": path}
-    with pytest.raises(ValidationError, match="path"):
+    with pytest.raises(ValidationError):
         normalize_descriptor(value, tmp_path)
 
 
@@ -70,7 +69,7 @@ def test_dependency_build_tag_must_match_payload_tag():
             "timeout_seconds": 60,
         }],
     }
-    with pytest.raises(ValidationError, match="descriptor:"):
+    with pytest.raises(ValidationError):
         normalize_descriptor(value)
 
 
@@ -86,7 +85,7 @@ def test_dependency_build_tag_duplicate_rejected():
         "lock": "dependencies.lock",
         "build": [build, dict(build)],
     }
-    with pytest.raises(ValidationError, match="duplicate"):
+    with pytest.raises(ValidationError):
         normalize_descriptor(value)
 
 

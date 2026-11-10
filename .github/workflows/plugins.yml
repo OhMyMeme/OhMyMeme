@@ -63,11 +63,11 @@ jobs:
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
       - name: Install the plugin SDK
         run: mise exec -- python -m pip install packages/plugin-sdk
-      - name: Package declared SDK2 payloads (offline staging prerequisite)
+      - name: Package declared SDK3 payloads (offline staging prerequisite)
         env:
           PLUGIN_PAYLOAD_STAGING: ${{ vars.PLUGIN_PAYLOAD_STAGING }}
         run: mise exec -- python plugins/tools/build.py checks pack --staging-root "$PLUGIN_PAYLOAD_STAGING" --out dist/plugins
-      - name: Upload unverified SDK2 payload packages
+      - name: Upload unverified SDK3 payload packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: OhMyMeme-Extensions-Unverified
@@ -85,11 +85,11 @@ jobs:
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
       - name: Install the plugin SDK
         run: mise exec -- python -m pip install packages/plugin-sdk
-      - name: Package declared SDK2 payloads (offline staging prerequisite)
+      - name: Package declared SDK3 payloads (offline staging prerequisite)
         env:
           PLUGIN_PAYLOAD_STAGING: ${{ vars.PLUGIN_PAYLOAD_STAGING }}
         run: mise exec -- python plugins/tools/build.py checks pack --staging-root "$PLUGIN_PAYLOAD_STAGING" --out dist/plugins
-      - name: Upload unverified SDK2 payload packages
+      - name: Upload unverified SDK3 payload packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nightly-plugins

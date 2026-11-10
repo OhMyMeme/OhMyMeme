@@ -23,7 +23,7 @@ NUITKA_BUILD_SCRIPT = ROOT / "scripts" / "nuitka" / "build.py"
 LAUNCHER = ROOT / "scripts" / "launcher.py"
 MACOS_INFO_PLIST = ROOT / "scripts" / "installer" / "macos" / "Info.plist"
 EXPECTED_MACOS_BUNDLE_ID = "com.ohmymeme.app"
-RUNTIME_ENTRYPOINT = "ohmymeme.app.bootstrap"
+RUNTIME_ENTRYPOINT = "ohmymeme.composition.cli"
 FROZEN_DATA_TARGETS = (
     "ohmymeme/webui",
     "ohmymeme/resources",
@@ -222,9 +222,9 @@ def _validate_source_contracts():
     legacy_entrypoint = "src" + ".main"
     if legacy_entrypoint in build_script or legacy_entrypoint in launcher:
         raise ContractViolation("legacy source entrypoint is wired to packaging")
-    if "from ohmymeme.app.bootstrap import main" not in launcher:
+    if "from ohmymeme.composition.cli import main" not in launcher:
         raise ContractViolation("package launcher entrypoint is missing")
-    if '"--hidden-import", "ohmymeme.app.bootstrap"' not in build_script:
+    if '"--hidden-import", "ohmymeme.composition.cli"' not in build_script:
         raise ContractViolation("PyInstaller package entrypoint is missing")
     if 'cmd.append(str(PACKAGE_DIR / "__main__.py"))' not in nuitka_build:
         raise ContractViolation("Nuitka package entrypoint is missing")

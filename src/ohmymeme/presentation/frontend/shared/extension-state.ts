@@ -1,16 +1,19 @@
 import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { decode, readiness, setReadiness } from './bridge/client'
+import { BridgeError } from './bridge/errors'
 
 export interface ExtensionAction { id: string; execution: 'request' | 'task'; [key: string]: unknown }
 export interface ExtensionContribution {
-  id: string; slot: 'imports' | 'settings' | 'menus'; label: string
-  view: { kind: 'iframe'; entry: string }; actions: string[]
+  id: string; point: string; label: string
+  view?: { kind: 'iframe'; entry: string; assets_root: string }; actions?: string[]; action?: string
 }
+export interface ProjectedContribution extends ExtensionContribution { renderer: string }
 export interface ExtensionPlugin {
   id: string; label?: string; version?: string; schema_version: number
   can_use: boolean; reason?: string; runtime_health?: unknown
   configured_enabled?: boolean; effective_enabled?: boolean; pending_restart?: boolean
   active?: string; generation?: string | number; available?: boolean; environment_compatible?: boolean
-  dependencies?: { declared: boolean; materialized: boolean }
+  point_projection?: { points: ProjectedContribution[]; diagnostics: { id: string | null; point: string | null; reason: string }[] }
   descriptor?: { settings?: { schema: Record<string, unknown> }; actions: ExtensionAction[]; contributes: ExtensionContribution[]; services?: ExtensionService[] }
 }
 export interface ExtensionService { id: string; protocol: string; version: number; open_schema?: Record<string, unknown> }
@@ -24,15 +27,19 @@ export function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-// 通用 v2 HTTP 边界，不触发任何旧 provider 路由。
+// HTTP 与桌面桥接使用同一信封解码，拒绝旧原始响应。
+export async function decodeExtensionResponse(response: Response): Promise<Record<string, unknown>> {
+  const data = decode<unknown>(await response.json())
+  if (!response.ok || !isObject(data)) throw new BridgeError('contract_violation', '扩展响应格式错误', false)
+  return data
+}
+
 export async function extensionRequest(path = '', body?: unknown, method?: string): Promise<Record<string, unknown>> {
   const response = await fetch('/api/extensions' + path, {
     credentials: 'same-origin', method: method || (body === undefined ? 'GET' : 'POST'),
     ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   })
-  const data: unknown = await response.json()
-  if (!response.ok || !isObject(data) || (path ? data['ok'] !== true : data['ok'] === false)) throw new Error(isObject(data) ? String(data['error'] || response.status) : '响应格式错误')
-  return data
+  return decodeExtensionResponse(response)
 }
 
 // 插件身份按路径段编码，不使用品牌或已知 ID 映射。
@@ -41,7 +48,7 @@ export function extensionPath(id: string): string { return '/' + encodeURICompon
 // 描述符只接受安全相对入口及已声明的动作。
 function validPlugin(value: unknown): value is ExtensionPlugin {
   if (!isObject(value) || typeof value['id'] !== 'string' || !value['id'] || typeof value['can_use'] !== 'boolean' || typeof value['schema_version'] !== 'number') return false
-  if (value['schema_version'] !== 2 || !value['can_use']) return true
+  if (value['schema_version'] !== 3 || !value['can_use']) return true
   const d = value['descriptor']
   if (!isObject(d) || !Array.isArray(d['actions']) || !Array.isArray(d['contributes'])) return false
   if (d['services'] !== undefined && (!Array.isArray(d['services']) || !d['services'].every((service: unknown) =>
@@ -49,10 +56,14 @@ function validPlugin(value: unknown): value is ExtensionPlugin {
     && typeof service['protocol'] === 'string' && Number.isInteger(service['version'])))) return false
   if (!d['actions'].every((a: unknown) => isObject(a) && typeof a['id'] === 'string' && (a['execution'] === 'request' || a['execution'] === 'task'))) return false
   const actions = new Set(d['actions'].map((a: Record<string, unknown>) => a['id']))
-  return d['contributes'].every((c: unknown) => isObject(c) && typeof c['id'] === 'string' && typeof c['label'] === 'string'
-    && (c['slot'] === 'imports' || c['slot'] === 'settings' || c['slot'] === 'menus') && isObject(c['view']) && c['view']['kind'] === 'iframe'
-    && typeof c['view']['entry'] === 'string' && c['view']['entry'].split('/').every((p: string) => /^[a-zA-Z0-9_.-]+$/.test(p) && p !== '.' && p !== '..')
-    && Array.isArray(c['actions']) && c['actions'].every((a: unknown) => typeof a === 'string' && actions.has(a)))
+  return d['contributes'].every((c: unknown) => {
+    if (!isObject(c) || typeof c['id'] !== 'string' || typeof c['label'] !== 'string' || typeof c['point'] !== 'string') return false
+    if (c['view'] === undefined) return typeof c['action'] === 'string' && actions.has(c['action'])
+    return isObject(c['view']) && c['view']['kind'] === 'iframe'
+      && typeof c['view']['entry'] === 'string' && c['view']['entry'].split('/').every((p: string) => /^[a-zA-Z0-9_.-]+$/.test(p) && p !== '.' && p !== '..')
+      && typeof c['view']['assets_root'] === 'string' && c['view']['entry'].startsWith(c['view']['assets_root'] + '/')
+      && Array.isArray(c['actions']) && c['actions'].every((a: unknown) => typeof a === 'string' && actions.has(a))
+  })
 }
 
 // 只比较执行资格与描述符；健康、配置意图和显示 metadata 不撤销现有会话。
@@ -60,7 +71,7 @@ function authority(plugin: ExtensionPlugin): string {
   return JSON.stringify({ id: plugin.id, schema_version: plugin.schema_version, version: plugin.version,
     active: plugin.active, generation: plugin.generation, effective_enabled: plugin.effective_enabled,
     can_use: plugin.can_use, available: plugin.available, environment_compatible: plugin.environment_compatible,
-    descriptor: plugin.descriptor }, (_key, value: unknown) => isObject(value)
+    descriptor: plugin.descriptor, point_projection: plugin.point_projection }, (_key, value: unknown) => isObject(value)
     ? Object.fromEntries(Object.keys(value).sort().map(key => [key, value[key]])) : value)
 }
 
@@ -80,6 +91,7 @@ export function createExtensionState() {
     wakePending = null
     pending = null
     loading.value = true
+    setReadiness('extensions', 'loading')
     error.value = ''
     revision.value++
     return generation
@@ -88,6 +100,7 @@ export function createExtensionState() {
     const current = ++generation
     wakePending?.()
     loading.value = true
+    setReadiness('extensions', 'loading')
     error.value = ''
     let complete!: () => void
     pending = new Promise<void>(resolve => { complete = resolve })
@@ -95,7 +108,7 @@ export function createExtensionState() {
     return (async () => {
       try {
         const data = await extensionRequest()
-        if (data['api_version'] !== 2 || !Array.isArray(data['plugins']) || !data['plugins'].every(validPlugin)
+        if (data['api_version'] !== 3 || !Array.isArray(data['plugins']) || !data['plugins'].every(validPlugin)
           || new Set(data['plugins'].map(row => row.id)).size !== data['plugins'].length) throw new Error('扩展描述符无效')
         if (current !== generation) return
         const previous = new Map(plugins.value.map(plugin => [plugin.id, plugin]))
@@ -108,11 +121,13 @@ export function createExtensionState() {
           return Object.assign(existing, row)
         })
         if (changed) revision.value++
+        setReadiness('extensions', 'ready')
       } catch (e) {
         if (current === generation) {
           plugins.value = []
           error.value = e instanceof Error ? e.message : String(e)
           revision.value++
+          setReadiness('extensions', 'error')
         }
       } finally {
         if (current === generation) { loading.value = false; pending = null; wakePending = null }
@@ -124,7 +139,7 @@ export function createExtensionState() {
   async function waitForRefresh() {
     while (pending) await pending
   }
-  function canUse(plugin: ExtensionPlugin) { return !loading.value && !error.value && plugins.value.includes(plugin) && plugin.schema_version === 2 && plugin.can_use === true }
+  function canUse(plugin: ExtensionPlugin) { return readiness.extensions === 'ready' && !loading.value && !error.value && plugins.value.includes(plugin) && plugin.schema_version === 3 && plugin.can_use === true }
   return { plugins, loading, error, revision, refresh, revoke, waitForRefresh, canUse }
 }
 
@@ -156,7 +171,7 @@ export function notifyExtensionsChanged() { window.dispatchEvent(new Event(exten
 
 // 管理页保留 SDK1 和 runtime 缺失的可诊断状态。
 export function extensionStatus(plugin: ExtensionPlugin): string {
-  if (plugin.schema_version !== 2) return 'upgrade_required：需要升级为 SDK 2'
+  if (plugin.schema_version !== 3) return 'upgrade_required：需要升级为 SDK 3'
   if (plugin.pending_restart) return (plugin.configured_enabled ? '启用' : '禁用') + '设置已保存，重启后生效'
   if (plugin.reason === 'runtime_missing' || plugin.runtime_health === 'runtime_missing') return 'runtime_missing：运行时未安装'
   return plugin.can_use ? '可用' : String(plugin.reason || '不可用')
@@ -191,7 +206,7 @@ export function createConnectionState(extensions: ReturnType<typeof createExtens
   }
   const canUse = computed(() => {
     const current = reference.value
-    if (loading.value || error.value || !current) return false
+    if (readiness.connection !== 'ready' || loading.value || error.value || !current) return false
     const candidate = connections.value.find(row => row.plugin_id === current.plugin_id && row.service_id === current.service_id)
     return !!candidate && canUseCandidate(candidate)
   })
@@ -205,7 +220,7 @@ export function createConnectionState(extensions: ReturnType<typeof createExtens
     return candidate?.reason || '所选对象存储服务不可用'
   })
   const failure = computed(() => error.value || extensions.error.value)
-  function revoke() { loading.value = true; error.value = ''; return ++generation }
+  function revoke() { loading.value = true; error.value = ''; setReadiness('connection', 'loading'); return ++generation }
   async function refresh() {
     const current = revoke()
     try {
@@ -214,9 +229,9 @@ export function createConnectionState(extensions: ReturnType<typeof createExtens
         || !data['connections'].every((row: unknown) => isObject(row) && typeof row['plugin_id'] === 'string' && !!row['plugin_id']
           && typeof row['service_id'] === 'string' && !!row['service_id'] && typeof row['label'] === 'string'
           && typeof row['can_use'] === 'boolean' && typeof row['reason'] === 'string')) throw new Error('连接状态无效')
-      if (current === generation) { connections.value = data['connections']; selected.value = data['selected'] }
+      if (current === generation) { connections.value = data['connections']; selected.value = data['selected']; setReadiness('connection', 'ready') }
     } catch (e) {
-      if (current === generation) { connections.value = []; error.value = e instanceof Error ? e.message : String(e) }
+      if (current === generation) { connections.value = []; error.value = e instanceof Error ? e.message : String(e); setReadiness('connection', 'error') }
     } finally { if (current === generation) loading.value = false }
   }
   async function refreshAll() { await Promise.all([extensions.refresh(), refresh()]) }
@@ -230,7 +245,7 @@ export function createConnectionState(extensions: ReturnType<typeof createExtens
       await refreshAll()
       return !error.value && !extensions.error.value
     } catch (e) {
-      if (current === generation) { error.value = e instanceof Error ? e.message : String(e); loading.value = false }
+      if (current === generation) { error.value = e instanceof Error ? e.message : String(e); loading.value = false; setReadiness('connection', 'error') }
       return false
     }
   }

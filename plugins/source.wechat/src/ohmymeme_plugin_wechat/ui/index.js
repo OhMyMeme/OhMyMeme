@@ -20,7 +20,7 @@ function environment(result) {
   const accounts = (result.accounts || []).filter(a => ['supported', 'encrypted_index'].includes(a.status));
   el('account').replaceChildren();
   const empty = document.createElement('option'); empty.value = ''; empty.textContent = accounts.length > 1 ? '检测到多个账号，请选择' : '自动选择唯一可用账号'; el('account').appendChild(empty);
-  for (const account of accounts) { const option = document.createElement('option'); option.value = account.path; option.textContent = account.id + (account.status === 'encrypted_index' ? '（加密）' : ''); el('account').appendChild(option); }
+  for (const account of accounts) { const option = document.createElement('option'); option.value = account.id; option.textContent = account.id + (account.status === 'encrypted_index' ? '（加密）' : ''); el('account').appendChild(option); }
   el('account').dataset.multiple = String(accounts.length > 1);
   const hints = { unsupported_platform: '仅支持 Windows', not_found: '未找到微信目录，请手动指定', no_accounts: '目录中没有 wxid_ 账号', no_database: '未找到支持的表情索引' };
   el('status').textContent = accounts.length ? '检测到 ' + accounts.length + ' 个可用账号' : (hints[result.status] || result.reason || '未检测到可用账号');
@@ -47,13 +47,13 @@ async function poll() {
   } catch (error) { fail(error); el('reconnect').hidden = false; }
   finally { polling = false; controls(); }
 }
-el('pick').addEventListener('click', () => configured(async () => { const r = await call('pick-path'); if (!r.cancelled) { el('root').value = r.path; environment(r.environment); } }));
+el('pick').addEventListener('click', () => configured(async () => { const r = await call('pick-path'); if (!r.cancelled) { el('root').value = r.display_path || '已授权'; environment(r.environment); } }));
 el('root').addEventListener('input', () => { el('account').value = ''; el('account').dataset.multiple = 'false'; });
-el('inspect').addEventListener('click', () => configured(async () => environment(await call('inspect', { user_root: el('root').value }))));
-el('tool').addEventListener('click', () => configured(async () => { const r = await call('pick-tool'); if (r.path) el('helper').value = r.path; }));
+el('inspect').addEventListener('click', () => configured(async () => environment(await call('inspect'))));
+el('tool').addEventListener('click', () => configured(async () => { const r = await call('pick-tool'); if (r.grant_id) el('helper').value = r.display_path || '已授权'; }));
 async function start(action) {
   if (el('account').dataset.multiple === 'true' && !el('account').value) throw new Error('检测到多个账号，请先选择');
-  await call('save-settings', { user_root: el('root').value, helper_path: el('helper').value, helper_sha256: el('hash').value.trim(), helper_url: el('url').value.trim() });
+  await call('save-settings', { helper_sha256: el('hash').value.trim(), helper_url: el('url').value.trim() });
   const task = await call(action, { account_path: el('account').value });
   taskId = task.task_id; el('progress').value = 0; void poll();
 }
@@ -65,9 +65,10 @@ el('reconnect').addEventListener('click', () => { clearTimeout(timer); void poll
 window.addEventListener('message', event => {
   if (event.source !== parent || !event.data || typeof event.data !== 'object') return;
   const data = event.data;
-  if (data.type === 'init' && data.sdk === 2 && !initialized) {
+  if (data.type === 'init' && data.sdk === 3 && !initialized) {
     initialized = true; const settings = data.settings || {};
-    for (const [id, key] of [['root', 'user_root'], ['helper', 'helper_path'], ['hash', 'helper_sha256'], ['url', 'helper_url']]) el(id).value = settings[key] || '';
+    for (const [id, key] of [['root', 'user_root'], ['helper', 'helper_path']]) el(id).value = settings[key] ? '已选择，重新选择可更改' : '';
+    for (const [id, key] of [['hash', 'helper_sha256'], ['url', 'helper_url']]) el(id).value = settings[key] || '';
     document.documentElement.style.colorScheme = data.theme?.colorScheme === 'light' ? 'light' : 'dark'; el('status').textContent = '准备就绪'; controls(); return;
   }
   const entry = pending.get(data.request_id);
@@ -75,4 +76,4 @@ window.addEventListener('message', event => {
   pending.delete(data.request_id); clearTimeout(entry.timeout);
   if (data.type === 'result') entry.resolve(data.result); else entry.reject(new Error(data.error || '操作失败'));
 });
-parent.postMessage({ type: 'ready', sdk: 2 }, '*');
+parent.postMessage({ type: 'ready', sdk: 3 }, '*');

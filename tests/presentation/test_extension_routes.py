@@ -9,9 +9,18 @@ import pytest
 from ohmymeme.presentation.desktop.routes.extensions import register_extension_routes
 
 
+def test_missing_container_does_not_register_routes():
+    # 未初始化容器时不访问路由或 Bottle。
+    app = Mock()
+    register_extension_routes(SimpleNamespace(), app, Mock())
+    app.route.assert_not_called()
+
+
 @pytest.fixture
 def routes(tmp_path):
     # 只调用回调，不启动 HTTP 服务或插件进程。
+    from bottle import HTTPResponse
+
     callbacks = {}
 
     class App:
@@ -34,17 +43,41 @@ def routes(tmp_path):
                 {"id": "submit", "execution": "task"},
             ],
             "settings": {"schema": {"type": "object"}},
-            "contributes": [{"view": {"kind": "iframe", "entry": "ui/index.html"}}],
+            "contributes": [
+                {
+                    "view": {
+                        "kind": "iframe",
+                        "entry": "ui/index.html",
+                        "assets_root": "ui",
+                    }
+                }
+            ],
         },
     )
     host.status.return_value = {"can_use": True}
+    host.settings_read.return_value = {
+        "schema": {"type": "object"},
+        "values": {},
+        "migration_required": [],
+    }
+    host.invoke.return_value = {"value": "ok"}
+    host.start_task.return_value = {
+        "task_id": "task:1",
+        "state": "running",
+        "generation": 1,
+    }
+    host.set_enabled.return_value = {"id": "new.external", "can_use": False}
+    host.resolve_connection.return_value = None
     bottle = SimpleNamespace(
         request=SimpleNamespace(json={}, content_length=0, body=io.BytesIO()),
         response=SimpleNamespace(status=200),
         static_file=Mock(return_value=Mock()),
+        HTTPResponse=HTTPResponse,
     )
     register_extension_routes(
-        SimpleNamespace(_container=SimpleNamespace(extensions=host)), App(), bottle
+        SimpleNamespace(_container=SimpleNamespace(extensions=host), _port=51234),
+        App(),
+        bottle,
     )
     return callbacks, host, bottle, tmp_path
 
@@ -53,7 +86,9 @@ def test_static_list_does_not_invoke_business(routes):
     # 查看目录不激活任何动作。
     callbacks, host, _, _ = routes
     host.list_plugins.return_value = [{"id": "new.external", "can_use": False}]
-    assert callbacks[("GET", "/api/extensions")]()["plugins"][0]["id"] == "new.external"
+    result = callbacks[("GET", "/api/extensions")]()
+    assert result["status"] == "success" and result["data"]["api_version"] == 3
+    assert result["data"]["plugins"][0]["id"] == "new.external"
     host.invoke.assert_not_called()
     host.start_task.assert_not_called()
 
@@ -82,6 +117,80 @@ def test_bad_input_and_secret_error_do_not_escape_json_envelope(routes):
     bottle.request.json = {"action": "inspect", "arguments": {}}
     host.invoke.side_effect = RuntimeError("private-value")
     assert "private-value" not in str(callback("new.external"))
+
+
+def test_busy_has_retryable_409_and_does_not_expose_details(routes):
+    from ohmymeme.application.operations.contracts import OperationBusyError
+
+    callbacks, host, bottle, _ = routes
+    bottle.request.json = {"action": "inspect", "arguments": {}}
+    host.invoke.side_effect = OperationBusyError("private-group")
+    result = callbacks[("POST", "/api/extensions/<plugin_id>/invoke")]("new.external")
+    assert bottle.response.status == 409
+    assert result["error"]["code"] == "busy" and result["error"]["retryable"] is True
+    assert "private-group" not in repr(result)
+
+
+def test_bad_host_projection_is_a_server_contract_error(routes):
+    callbacks, host, bottle, _ = routes
+    host.list_plugins.return_value = [{"id": "external", "can_use": "yes"}]
+    result = callbacks[("GET", "/api/extensions")]()
+    assert bottle.response.status == 500
+    assert result["error"]["code"] == "contract_violation"
+
+
+def test_catalog_retains_unknown_plugin_fields(routes):
+    callbacks, host, _, _ = routes
+    host.list_plugins.return_value = [
+        {"id": "thirdparty.unique", "can_use": True, "custom": {"feature": 1}}
+    ]
+    result = callbacks[("GET", "/api/extensions")]()
+    assert result["data"]["plugins"][0]["custom"] == {"feature": 1}
+
+
+def test_settings_returns_host_grant_migration_projection(routes):
+    callbacks, host, _, _ = routes
+    host.settings_read.return_value = {
+        "schema": {"type": "object"},
+        "values": {"profile": {"path": ""}},
+        "migration_required": ["profile.path"],
+    }
+    result = callbacks[("GET", "/api/extensions/<plugin_id>/settings")]("external")
+    assert result["data"]["values"]["profile"]["path"] == ""
+    assert result["data"]["migration_required"] == ["profile.path"]
+    host.settings_read.assert_called_once_with("external")
+
+
+def test_task_projection_rejects_invalid_identity(routes):
+    callbacks, host, bottle, _ = routes
+    host.get_task.return_value = {"task_id": False, "state": "running", "generation": 3}
+    result = callbacks[("GET", "/api/extensions/tasks/<task_id>")]("task:1")
+    assert bottle.response.status == 500
+    assert result["error"]["code"] == "contract_violation"
+
+
+def test_non_json_unknown_plugin_field_returns_structured_error(routes):
+    callbacks, host, bottle, _ = routes
+    host.list_plugins.return_value = [
+        {"id": "external", "can_use": True, "extra": object()}
+    ]
+    result = callbacks[("GET", "/api/extensions")]()
+    assert bottle.response.status == 500
+    assert result["error"]["code"] == "contract_violation"
+
+
+def test_invalid_known_request_field_is_rejected_before_host(routes):
+    callbacks, host, bottle, _ = routes
+    bottle.request.json = {"enabled": "false"}
+    result = callbacks[("POST", "/api/extensions/<plugin_id>/enabled")]("external")
+    assert result["ok"] is False and bottle.response.status == 400
+    host.set_enabled.assert_not_called()
+
+
+def test_installation_has_no_dependency_materialization_routes(routes):
+    callbacks, _, _, _ = routes
+    assert ("GET", "/api/extensions/dependency-indexes") not in callbacks
+    assert ("POST", "/api/extensions/dependency-indexes/probe") not in callbacks
 
 
 def test_incomplete_upload_never_reaches_package_transaction(routes):
@@ -116,7 +225,7 @@ def test_large_upload_keeps_a_single_real_bottle_body_stream(routes):
 
     host.install_zip.side_effect = install
     try:
-        assert callbacks[("POST", "/api/extensions/install")]() == {
+        assert callbacks[("POST", "/api/extensions/install")]()["data"] == {
             "ok": True,
             "plugin": "unknown.large",
             "version": "1",
@@ -133,10 +242,9 @@ def test_invalid_zip_returns_json_error_and_cleans_upload(routes):
     bottle.request.content_length = 7
     bottle.request.body = io.BytesIO(b"not zip")
     host.install_zip.side_effect = zipfile.BadZipFile("private path")
-    assert callbacks[("POST", "/api/extensions/install")]() == {
-        "ok": False,
-        "error": "invalid_package",
-    }
+    result = callbacks[("POST", "/api/extensions/install")]()
+    assert result["ok"] is False and result["status"] == "error"
+    assert result["error"]["code"] == "invalid_package"
     assert bottle.response.status == 400
     assert not list(root.glob("*.zip"))
 
@@ -146,10 +254,58 @@ def test_assets_are_confined_to_declared_view_tree(routes):
     callbacks, _, bottle, root = routes
     (root / "ui").mkdir()
     (root / "ui/index.html").write_text("view")
+    (root / "ui/shared.css").write_text("body{}")
     (root / "module.py").write_text("runtime code")
     callback = callbacks[("GET", "/api/extensions/<plugin_id>/ui/<asset:path>")]
-    assert callback("new.external", "ui/index.html") is bottle.static_file.return_value
+    assert callback("new.external", "ui/index.html").body == b"view"
+    assert callback("new.external", "ui/shared.css") is bottle.static_file.return_value
     assert callback("new.external", "module.py")["ok"] is False
+
+
+def test_html_csp_hashes_exact_returned_style_bytes(routes):
+    import base64
+    import hashlib
+
+    callbacks, _, _, root = routes
+    (root / "ui").mkdir()
+    style = b"body { color: red; }\n"
+    content = (
+        b"<!doctype html><!-- <style>fake</style> --><style>"
+        + style
+        + b"</style><script src='index.js'></script>"
+    )
+    (root / "ui/index.html").write_bytes(content)
+    response = callbacks[("GET", "/api/extensions/<plugin_id>/ui/<asset:path>")](
+        "new.external", "ui/index.html"
+    )
+    digest = base64.b64encode(hashlib.sha256(style).digest()).decode("ascii")
+    csp = response.get_header("Content-Security-Policy")
+    assert response.body == content
+    assert "'sha256-" + digest + "'" in csp
+    assert "'unsafe-inline'" not in csp
+    assert "http://127.0.0.1:51234/api/extensions/new.external/ui/" in csp
+    assert "allow-forms" not in csp and "allow-same-origin" not in csp
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"<script>secret()</script>",
+        b"<button onclick='secret()'>x</button>",
+        b"<style>unclosed",
+        b"\xff",
+    ],
+)
+def test_invalid_html_asset_fails_closed_without_parser_details(routes, content):
+    callbacks, _, bottle, root = routes
+    (root / "ui").mkdir()
+    (root / "ui/index.html").write_bytes(content)
+    result = callbacks[("GET", "/api/extensions/<plugin_id>/ui/<asset:path>")](
+        "new.external", "ui/index.html"
+    )
+    assert bottle.response.status == 403
+    assert result["error"]["code"] == "invalid_asset"
+    assert "secret" not in repr(result)
 
 
 def test_enable_route_only_updates_configured_intent(routes):
@@ -166,7 +322,7 @@ def test_connection_state_is_read_only_and_migration_is_explicit(routes):
     callbacks, host, _, _ = routes
     host.config.get = Mock(return_value=None)
     host.object_stores.return_value = []
-    assert callbacks[("GET", "/api/extensions/connections")]() == {
+    assert callbacks[("GET", "/api/extensions/connections")]()["data"] == {
         "ok": True,
         "connections": [],
         "selected": None,

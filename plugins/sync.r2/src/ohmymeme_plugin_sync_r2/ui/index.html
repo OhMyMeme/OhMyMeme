@@ -12,5 +12,5 @@
 <label>寻址风格<select data-setting="addressing_style" data-type="string" data-default='"virtual"'><option value="virtual">virtual（虚拟主机）</option><option value="path">path（路径）</option></select></label>
 <label>分片上传阈值（字节）<input data-setting="multipart_threshold" data-type="integer" data-default="8388608" type="number" min="1"></label>
 <label>分片大小（字节，实际至少 5 MiB）<input data-setting="multipart_part_size" data-type="integer" data-default="5242880" type="number" min="1"></label>
-<button type="submit">保存设置</button> <button id="test" type="button">保存并测试连接</button>
+<button id="save" type="button">保存设置</button> <button id="test" type="button">保存并测试连接</button>
 </fieldset></form><p id="status" role="status" aria-live="polite">等待宿主初始化…</p><p>连接测试只检查存储桶访问。凭据属于本插件 namespace，不从宿主或相邻插件借用。</p><script src="settings.js"></script></html>

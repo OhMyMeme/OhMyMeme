@@ -1,4 +1,6 @@
-# Telegram Desktop 插件（SDK2）
+# Telegram Desktop 插件（SDK3）
+
+本包使用 SDK3 描述符及 `ohmymeme.plugins.v3` 入口；公共协议与能力协商见 [SDK 文档](../../packages/plugin-sdk/README.md)。
 
 `create_plugin().register(registrar)` 注册 `inspect`、`pick-path`、`pick-tool`、
 `save-settings` 请求与 `import` 可取消任务。独立实例同步执行原有 TDF$/TDEF
@@ -8,10 +10,10 @@
 ## 配置与工具
 
 `plugin.json` 声明 `tdata_path`、`convert_webm`、`ffmpeg_path`；
-`tg_tdata_path` 通过 `legacy-flat-config-v1` 映射迁移，原配置归档由宿主负责。
+旧 `tg_tdata_path` 先备份，旧绝对路径不能自动授权，须重新选择；原配置归档由宿主负责。空设置不会自动扫描默认 tdata。
 本地密码只允许 `import` 的 `passcode` 参数（`x-secret`），不会写入配置或日志。
 
-ffmpeg 仅使用用户通过插件界面显式选择的绝对文件路径；不查 PATH、不借用
+ffmpeg 仅使用用户通过插件界面显式选择的 file/execute grant；不查 PATH、不借用
 宿主 ffmpeg、不下载或安装工具。未选择且遇到需转换的 WebM 时返回 `no_ffmpeg`。
 转换为有损 q80 WebP，显式使用 `libvpx-vp9` 保留透明通道。
 关闭转换时 WebM 不会变成受支持的图片，由图库接收边界拒绝；静态 WebP 仍可导入。
@@ -19,17 +21,19 @@ ffmpeg 仅使用用户通过插件界面显式选择的绝对文件路径；不�
 ## 公共 API 与 UI
 
 - `library.import@1/import_batch`：`items` 仅含 workspace 相对 `path`、`original_name`，消费 `imported_ids/rejected`。
-- `dialog@1/pick_path`：目录选择使用 `kind: directory`，工具选择使用 `kind: file`，读取 `paths`。
+- `dialog@1/pick_path`：tdata 使用持久 directory/read，工具使用持久 file/execute；返回 `grants`，设置只存引用，使用前经 `resource@1.path.resolve` 解析。
 - `config@1/patch`：只写本插件命名空间，密码不属于配置 schema。
 - `context.workspace/settings/check_cancelled/report`：仅本次临时目录、窄配置、取消和进度。
 
 `src/ohmymeme_plugin_telegram/ui/` 为 imports 槽位贡献，使用
-SDK2 `ready/init/call/task.get/task.cancel`。当前活动任务串行轮询，取消不等同完成，
+SDK3 `ready/init/call/task.get/task.cancel`。当前活动任务串行轮询，取消不等同完成，
 轮询失败保留任务身份供重试。iframe 不访问网络，不依赖宿主专属 DOM 或 Bridge。
 WorkerContext 用 `progress` 通知的 `{task_id, value}` 信封报告进度；宿主将 `value`
 置于任务快照的 `progress`，iframe 读取其中数字 `progress` 与中文 `message`，
 不把消息类型、任务外壳与插件进度对象混用。父窗口验证任务身份/代次，插件界面
 仅接收当前 `parent` 的匹配 `request_id`，取消确认前保持原活动任务身份。
+
+grant 不是 OS 沙箱，撤权只影响后续 resolve；详见 [SDK 文档](../../packages/plugin-sdk/README.md)。
 
 每次动作使用宿主新建的配置快照；`save-settings` 调用 `config@1/patch`，不试图
 修改旧的只读 `context.settings`。连续保存后下次 import 使用宿主重新读取的设置。
@@ -72,7 +76,7 @@ iframe 消息逻辑单元：`mise exec -- node --test plugins/source.telegram/te
 | success_adds_and_discards | convert_uses_explicit_tool_and_alpha_quality_options；parallel_conversion_main_path_counts_failures_and_drains |
 | timeout_kills_and_waits | timeout_and_cancel_reap_process；undrained_process_never_reports_success |
 | webm_conversion_preserves_alpha_decoder_and_quality_contract | convert_uses_explicit_tool_and_alpha_quality_options（解码器在输入前、q80、有损参数） |
-| cancel_terminates_active_proc | task_cancellation_drains_before_final_progress（SDK2 取消事件触发 kill/wait，排空后才报告取消） |
+| cancel_terminates_active_proc | task_cancellation_drains_before_final_progress（取消事件触发 kill/wait，排空后才报告取消） |
 | dedup_skips_matching_static | dedup_preserves_animation_and_different_static |
 | no_animated_keeps_all | dedup_preserves_animation_and_different_static（两个不同静态均保留） |
 | parallel_convert_syncs_done | parallel_conversion_main_path_counts_failures_and_drains（由只断言 RLock 增强为真实生产线程池、5 次 mock 转换与失败计数） |

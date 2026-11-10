@@ -81,27 +81,27 @@ async function configured(operation) {
 async function pickPath() {
   const result = await call('pick-path');
   if (result.cancelled) return;
-  if (result.valid) { el('tdata').value = result.path; el('status').textContent = 'tdata 目录已验证并保存'; }
+  if (result.valid) { el('tdata').value = result.display_path || '已授权'; el('status').textContent = 'tdata 目录已验证并保存'; }
   else failure(new Error(result.error || '目录无效'));
 }
 
 el('pick').addEventListener('click', () => configured(pickPath));
 el('retry').addEventListener('click', () => configured(pickPath));
 el('inspect').addEventListener('click', () => configured(async () => {
-  const result = await call('inspect', { tdata_path: el('tdata').value });
+  const result = await call('inspect');
   if (result.valid) { el('tdata').value = result.path; el('status').textContent = '有效的 tdata 目录'; }
   else failure(new Error(result.error));
 }));
 el('tool').addEventListener('click', () => configured(async () => {
   const result = await call('pick-tool');
-  if (result.path) el('ffmpeg').value = result.path;
+  if (result.grant_id) el('ffmpeg').value = result.display_path || '已授权';
   if (result.error) failure(new Error(result.error));
 }));
 el('start').addEventListener('click', () => configured(async () => {
   let passcode = el('passcode').value;
   el('passcode').value = '';
   try {
-    await call('save-settings', { tdata_path: el('tdata').value, convert_webm: el('convert').checked, ffmpeg_path: el('ffmpeg').value });
+    await call('save-settings', { convert_webm: el('convert').checked });
     const task = await call('import', { passcode });
     taskId = task.task_id;
     el('status').textContent = '准备导入';
@@ -124,12 +124,12 @@ el('reconnect').addEventListener('click', () => { clearTimeout(pollTimer); void 
 window.addEventListener('message', event => {
   if (event.source !== parent || !event.data || typeof event.data !== 'object') return;
   const data = event.data;
-  if (data.type === 'init' && data.sdk === 2 && !initialized) {
+  if (data.type === 'init' && data.sdk === 3 && !initialized) {
     initialized = true;
     const settings = data.settings || {};
-    el('tdata').value = settings.tdata_path || '';
+    el('tdata').value = settings.tdata_path ? '已选择，重新选择可更改' : '';
     el('convert').checked = settings.convert_webm !== false;
-    el('ffmpeg').value = settings.ffmpeg_path || '';
+    el('ffmpeg').value = settings.ffmpeg_path ? '已选择，重新选择可更改' : '';
     document.documentElement.style.colorScheme = data.theme?.colorScheme === 'light' ? 'light' : 'dark';
     el('status').textContent = '准备就绪';
     updateControls();
@@ -142,4 +142,4 @@ window.addEventListener('message', event => {
   if (data.type === 'result') entry.resolve(data.result);
   else entry.reject(new Error(data.error || '操作失败'));
 });
-parent.postMessage({ type: 'ready', sdk: 2 }, '*');
+parent.postMessage({ type: 'ready', sdk: 3 }, '*');

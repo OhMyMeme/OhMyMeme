@@ -1,9 +1,87 @@
 """Validated main-window bridge facade."""
 
-from ohmymeme.core.schemas.bridge import MAIN_BRIDGE_CONTRACT
+from ohmymeme.presentation.contracts.bridge import MAIN_BRIDGE_CONTRACT
 
+from .controllers.imports import ImportController
+from .controllers.library import LibraryController
+from .controllers.media import MediaController
+from .controllers.sync import SyncController
+from .controllers.system import SystemController
+from .controllers.window import WindowController
 from .facade_base import FacadeBase
-from .legacy import _LegacyJsApi
+from .shared import _STARTUP_BG_COLOR
+
+_LIBRARY_METHODS = (
+    LibraryController.search_memes,
+    LibraryController.count_memes,
+    LibraryController.get_tags,
+    LibraryController.get_meme_tags,
+    LibraryController.set_meme_tags,
+    LibraryController.get_init_data,
+    LibraryController.toggle_favorite,
+    LibraryController.is_favorite,
+    LibraryController.rename_meme,
+    LibraryController.get_collections,
+    LibraryController.get_child_collections,
+    LibraryController.search_collections,
+    LibraryController.get_collection_members,
+    LibraryController.add_to_collection,
+    LibraryController.add_to_existing_collection,
+    LibraryController.set_collection_members,
+    LibraryController.set_collection_members_new,
+    LibraryController.reorder_memes,
+    LibraryController.reorder_collections,
+    LibraryController.reorder_collection_members,
+    LibraryController.delete_collection,
+    LibraryController.rename_collection,
+    LibraryController.create_subcollection,
+    LibraryController.record_meme_use,
+    LibraryController.remove_from_recent,
+    LibraryController.clear_recent,
+    LibraryController.remove_from_collection,
+)
+
+_MEDIA_METHODS = (
+    MediaController.get_meme_path,
+    MediaController.get_meme_paths,
+    MediaController.copy_meme,
+    MediaController.start_native_drag,
+    MediaController.delete_meme,
+    MediaController.delete_memes,
+)
+
+_IMPORT_METHODS = (
+    ImportController.import_memes,
+    ImportController.import_folder,
+    ImportController.import_from_clipboard,
+    ImportController.download_original_image,
+)
+
+_SYNC_METHODS = (
+    SyncController.get_sync_progress,
+    SyncController.sync_push,
+    SyncController.sync_pull,
+    SyncController.run_auto_sync,
+    SyncController.sync_test,
+)
+
+_SYSTEM_METHODS = (
+    SystemController.log,
+    SystemController.rescan_cache,
+    SystemController.check_update,
+    SystemController.start_download,
+    SystemController.get_download_progress,
+    SystemController.run_downloaded_installer,
+    SystemController.download_update,
+    SystemController.check_connectivity,
+)
+
+_WINDOW_METHODS = (
+    WindowController.open_settings,
+    WindowController.move_window,
+    WindowController.start_window_drag,
+    WindowController.hide_window,
+)
 
 
 class MainBridgeFacade(FacadeBase):
@@ -13,22 +91,70 @@ class MainBridgeFacade(FacadeBase):
 
     def __init__(self, webui, catalog, settings) -> None:
         # 直接绑定 API 实现，不经窗口模块回指。
-        self._legacy = _LegacyJsApi(webui, catalog, settings)
+        self._media = webui._container.create_media_controller(catalog, webui)
+        self._imports = webui._container.create_import_controller(
+            catalog,
+            lambda *args: webui._do_import(*args),
+            webui,
+            "main",
+        )
+        self._sync_controller = webui._container.create_sync_controller(webui)
+        self._system = webui._container.create_system_controller(webui)
+        self._window = webui._container.create_window_controller(webui, "main")
+        self._bindings = {}
+        self._library = LibraryController(catalog, _STARTUP_BG_COLOR)
+        self._bindings.update(
+            {
+                method.__name__: method.__get__(self._library, LibraryController)
+                for method in _LIBRARY_METHODS
+            }
+        )
+        self._bindings.update(
+            {
+                method.__name__: method.__get__(self._window, WindowController)
+                for method in _WINDOW_METHODS
+            }
+        )
+        self._bindings.update(
+            {
+                method.__name__: method.__get__(self._system, SystemController)
+                for method in _SYSTEM_METHODS
+            }
+        )
+        self._bindings.update(
+            {
+                method.__name__: method.__get__(self._sync_controller, SyncController)
+                for method in _SYNC_METHODS
+            }
+        )
+        self._bindings.update(
+            {
+                method.__name__: method.__get__(self._media, MediaController)
+                for method in _MEDIA_METHODS
+            }
+        )
+        self._bindings.update(
+            {
+                method.__name__: method.__get__(self._imports, ImportController)
+                for method in _IMPORT_METHODS
+            }
+        )
+        self._settings_controller = webui._container.create_settings_controller(
+            webui, settings
+        )
+        self._bindings.update(
+            {
+                "get_settings": self._settings_controller.get_settings,
+                "save_settings": self._settings_controller.save_settings,
+                "reset_settings": self._settings_controller.reset_settings,
+            }
+        )
         self._contract = MAIN_BRIDGE_CONTRACT
         self._webui = webui
         self._cfg = webui._cfg
         self._catalog = catalog
         self._settings = settings
-        self._sync = self._legacy._sync
-        self._find_meme_file = self._legacy._find_meme_file
-
-    def _ensure_legacy(self):
-        # 兼容测试及旧调用方绕过构造函数的实例。
-        if hasattr(self, "_legacy"):
-            return
-        legacy = _LegacyJsApi.__new__(_LegacyJsApi)
-        legacy.__dict__.update(self.__dict__)
-        self._legacy = legacy
+        self._sync = webui._container.sync
 
     def search_memes(
         self, keyword="", tags=None, collection_id=None, offset=0, limit=200
@@ -59,11 +185,9 @@ class MainBridgeFacade(FacadeBase):
         return self._call("get_meme_paths", (meme_ids,), {})
 
     def start_native_drag(self, meme_id: int) -> bool:
-        self._legacy._find_meme_file = self._find_meme_file
         return self._call("start_native_drag", (meme_id,), False)
 
     def copy_meme(self, meme_id):
-        self._legacy._find_meme_file = self._find_meme_file
         return self._call(
             "copy_meme", (meme_id,), {"ok": False, "status": "copy_failed"}
         )

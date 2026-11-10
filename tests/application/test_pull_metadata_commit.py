@@ -10,15 +10,18 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
-from ohmymeme.app.container import Container
-from ohmymeme.app.operation_coordinator import OperationCoordinator
-from ohmymeme.app.pull_commit_service import PullCommitError, PullCommitService
-from ohmymeme.app.remote_mutation_coordinator import RemoteMutationCoordinator
-from ohmymeme.core.assets import AssetPaths
-from ohmymeme.core.config import Config
-from ohmymeme.core.database import MemeDB
-from ohmymeme.core.manifest import _write, build
-from ohmymeme.core.manifest_format import ManifestService
+from ohmymeme.composition.container import Container
+from ohmymeme.application.operations.coordinator import OperationCoordinator
+from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
+from ohmymeme.ports.pull_commit import PullCommitError, metadata_matches
+from ohmymeme.application.library.transactions import LibraryWriteGate
+from ohmymeme.adapters.filesystem.assets import AssetPaths
+from ohmymeme.adapters.config_store import Config
+from ohmymeme.adapters.sqlite.store import MemeDB
+from ohmymeme.application.library.manifest import write, build
+from ohmymeme.adapters.filesystem.manifest_store import ManifestFiles
+from ohmymeme.adapters.filesystem.journal import atomic_json_write
+from ohmymeme.domain.manifest import ManifestService
 from ohmymeme.application.sync import service as sync
 
 
@@ -49,7 +52,7 @@ def _meme(filename, data, directory, order=0):
 def _manifest(data, directory="A/B"):
     # 同一图片重复引用父子分组，最终仅归最深目录分组
     return {
-        "version": 4,
+        "version": 5,
         "memes": [_meme("a.png", data, directory)],
         "collections": [
             {
@@ -141,8 +144,10 @@ def _sync_service(env, backend):
         env.config,
         env.db,
         lambda: _rebuild(env),
-        lambda value: _write(value, assets=env.assets),
+        lambda value: write(value, ManifestFiles(env.assets, atomic_json_write)),
         env.coordinator,
+        _service(env, lambda projection: env.db.apply_remote_pull_metadata(projection.to_data())),
+        env.assets.locate,
     )
     host = _Host(env, backend)
     service.bind_extensions(host)
@@ -155,7 +160,7 @@ def env(tmp_path):
     config = Config(tmp_path / "config.json", tmp_path / "data")
     database = MemeDB(config.db_path)
     assets = AssetPaths(config.data_dir, config.cache_dir)
-    coordinator = RemoteMutationCoordinator(config.data_dir)
+    coordinator = LibraryWriteGate(config.data_dir)
     try:
         yield SimpleNamespace(
             config=config, db=database, assets=assets, coordinator=coordinator
@@ -184,7 +189,7 @@ def _existing(env, data, directory="old", filename="a.png"):
 
 def _rebuild(env):
     # 显式注入真实数据库，立即重建而不启动 watcher
-    return build(db=env.db, assets=env.assets)
+    return build(env.db, ManifestFiles(env.assets, atomic_json_write))
 
 
 def _service(env, apply):
@@ -192,7 +197,7 @@ def _service(env, apply):
     return PullCommitService(
         env.assets,
         apply,
-        lambda projection: _write(projection.to_data(), assets=env.assets),
+        lambda projection: write(projection.to_data(), ManifestFiles(env.assets, atomic_json_write)),
         lambda: _rebuild(env),
         lambda record: Container._pull_metadata_committed(env, record),
         previous_location=lambda filename: (env.db.get_by_filename(filename) or {}).get(
@@ -213,7 +218,7 @@ def _download(data):
 
 def test_replace_failure_cleans_staging_only_after_source_restored(env, monkeypatch):
     # 回滚成功后清除本轮暂存；清理失败时仍保留 journal 可重试。
-    from ohmymeme.app import pull_commit_service as module
+    from ohmymeme.adapters.filesystem import pull_commit as module
 
     old, new = _png("red"), _png("blue")
     _, source = _existing(env, old)
@@ -274,16 +279,14 @@ def test_production_pull_updates_existing_directory_and_unique_membership(
     assert env.db.search(favorite_only=True)[0]["id"] == meme_id
 
 
-def test_production_pull_derives_deepest_group_and_commits_member_order(
+def test_production_pull_commits_declared_directory_and_member_order(
     env, monkeypatch
 ):
-    # 生产 v4 清单缺目录时补齐，并分别保持全局与组内顺序。
+    # v5 以显式目录落盘，并分别保持全局与组内顺序。
     data = _png("blue")
     other = _png("green")
     remote = _manifest(data)
     remote["memes"].append(_meme("b.png", other, "A/B", 1))
-    for entry in remote["memes"]:
-        del entry["dir"]
     remote["collections"][0]["filenames"].append("b.png")
     remote["collections"][0]["children"][0]["filenames"] = ["b.png", "a.png"]
     backend = _Backend(remote, {"a.png": data, "b.png": other})
@@ -379,7 +382,7 @@ def test_missing_dir_keeps_root_default_and_clears_old_membership(env):
     # 直接旧格式输入缺 dir 时保持根目录默认，不猜测旧 DB 所在目录
     data = _png("red")
     meme_id, _ = _existing(env, data)
-    remote = {"version": 4, "memes": [_meme("a.png", data, "")], "collections": []}
+    remote = {"version": 5, "memes": [_meme("a.png", data, "")], "collections": []}
     del remote["memes"][0]["dir"]
 
     env.db.apply_remote_pull_metadata(remote)
@@ -436,7 +439,7 @@ def test_recovery_expectation_checks_hash_directory_order_and_membership(env, ch
     remote = _manifest(_png("blue"))
     env.db.apply_remote_pull_metadata(remote)
     record = {"version": 2, "metadata": remote}
-    assert PullCommitService.metadata_matches(env.db, record)
+    assert metadata_matches(env.db, record)
     conn = env.db._get_conn()
     statements = {
         "hash": "UPDATE memes SET file_hash='wrong'",
@@ -452,7 +455,7 @@ def test_recovery_expectation_checks_hash_directory_order_and_membership(env, ch
     conn.execute(statements[change])
     conn.commit()
 
-    assert not PullCommitService.metadata_matches(env.db, record)
+    assert not metadata_matches(env.db, record)
     assert not Container._pull_metadata_committed(env, record)
     assert not conn.in_transaction
 

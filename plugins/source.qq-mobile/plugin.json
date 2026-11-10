@@ -1,11 +1,12 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "source.qq-mobile",
   "version": "0.1.0",
   "display_name": "手机版 QQ",
-  "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+  "permissions": {"ui": ["dialog"], "background": {"tasks": 1, "runtime_seconds": 3600}},
+  "engines": {"host_api": ">=3.0,<4"},
   "runtime": {
-    "entry_point": {"group": "ohmymeme.plugins.v2", "name": "source.qq-mobile", "value": "ohmymeme_plugin_qq_mobile:create_plugin"},
+    "entry_point": {"group": "ohmymeme.plugins.v3", "name": "source.qq-mobile", "value": "ohmymeme_plugin_qq_mobile:create_plugin"},
     "payloads": [
       {"tag": "cp312-cp312-win_amd64", "root": "payloads/cp312-cp312-win_amd64"},
       {"tag": "cp312-cp312-linux_x86_64", "root": "payloads/cp312-cp312-linux_x86_64"},
@@ -14,20 +15,20 @@
     ]
   },
   "settings": {"version": 1, "schema": {"type": "object", "additionalProperties": false, "properties": {
-    "adb_path": {"type": "string", "default": "", "title": "用户显式选择的 ADB"},
+    "adb_path": {"type": "string", "default": "", "title": "用户显式选择的 ADB", "x-path-grant": {"kind": "file", "mode": "execute"}},
     "adb_sha256": {"type": "string", "default": "", "title": "工具 SHA-256（如有则校验）"},
     "allow_download": {"type": "boolean", "default": false, "title": "导出时允许从原上游来源下载 ADB（缺摘要不代表发布验证）"}
   }}},
   "actions": [
-    {"id": "inspect", "execution": "request", "uses": [], "input_schema": {"type": "object", "additionalProperties": false, "properties": {}}, "result_schema": {"type": "object"}},
-    {"id": "pick-tool", "execution": "request", "uses": ["dialog@1", "config@1"], "input_schema": {"type": "object", "additionalProperties": false, "properties": {}}, "result_schema": {"type": "object"}},
+    {"id": "inspect", "execution": "request", "uses": ["resource@1"], "input_schema": {"type": "object", "additionalProperties": false, "properties": {}}, "result_schema": {"type": "object"}},
+    {"id": "pick-tool", "execution": "request", "interaction": "dialog", "uses": ["dialog@1", "config@1", "resource@1"], "input_schema": {"type": "object", "additionalProperties": false, "properties": {}}, "result_schema": {"type": "object"}},
     {"id": "save-settings", "execution": "request", "uses": ["config@1"], "input_schema": {"type": "object", "additionalProperties": false, "properties": {"allow_download": {"type": "boolean"}}}, "result_schema": {"type": "object"}},
     {"id": "help", "execution": "request", "uses": ["resource@1"], "input_schema": {"type": "object", "additionalProperties": false, "properties": {}}, "result_schema": {"type": "object"}},
-    {"id": "export", "execution": "task", "uses": ["dialog@1", "resource@1"], "task": {"cancellable": true, "concurrency": "single", "resources": []}, "input_schema": {"type": "object", "additionalProperties": false, "properties": {}}, "result_schema": {"type": "object"}}
+    {"id": "export", "execution": "task", "interaction": "dialog", "uses": ["dialog@1", "resource@1"], "task": {"cancellable": true, "concurrency": "single", "resources": []}, "input_schema": {"type": "object", "additionalProperties": false, "properties": {}}, "result_schema": {"type": "object"}}
   ],
   "resources": [
     {"id": "adb-policy", "path": "src/ohmymeme_plugin_qq_mobile/resources/adb-policy.json"},
     {"id": "adb-help", "path": "src/ohmymeme_plugin_qq_mobile/resources/adb-help.txt"}
   ],
-  "contributes": [{"id": "qq-mobile-export", "slot": "imports", "label": "手机版 QQ（ZIP 导出）", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_qq_mobile/ui/index.html"}, "actions": ["inspect", "pick-tool", "save-settings", "help", "export"]}]
+  "contributes": [{"id": "qq-mobile-export", "point": "import.dialog", "label": "手机版 QQ（ZIP 导出）", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_qq_mobile/ui/index.html", "assets_root": "src/ohmymeme_plugin_qq_mobile/ui"}, "actions": ["inspect", "pick-tool", "save-settings", "help", "export"]}]
 }

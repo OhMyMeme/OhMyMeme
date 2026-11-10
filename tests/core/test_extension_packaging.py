@@ -9,14 +9,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from ohmymeme.core.plugins import package_store
-from ohmymeme.core.plugins.package_store import PackageStore
+from ohmymeme.adapters.plugins import package_store
+from ohmymeme.adapters.plugins.package_store import PackageStore
 
 
 # 加载独立打包工具，不运行 CLI 或任何插件。
 @pytest.fixture
 def packer():
-    path = Path(__file__).resolve().parents[2] / "plugins/tools/plugin_extension_package.py"
+    path = Path(__file__).resolve().parents[2] / "plugins/tools/payload/package.py"
     spec = importlib.util.spec_from_file_location("extension_packer_test", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -37,16 +37,24 @@ def save(path, value):
 # 封存 fixture 的实际文件摘要，测试不伪造发布许可或 wheel 来源。
 def seal(payload):
     files = {
-        path.relative_to(payload).as_posix(): hashlib.sha256(
-            path.read_bytes()).hexdigest()
+        path.relative_to(payload)
+        .as_posix(): hashlib.sha256(path.read_bytes())
+        .hexdigest()
         for path in payload.rglob("*")
         if path.is_file() and path.name != "inventory.json"
     }
-    save(payload / "inventory.json", {
-        "schema_version": 1, "files": files,
-        "provenance": {"kind": "local-installed-inventory", "release_verified": False,
-                       "note": "Synthetic unit fixture; not a wheel/release artifact"},
-    })
+    save(
+        payload / "inventory.json",
+        {
+            "schema_version": 1,
+            "files": files,
+            "provenance": {
+                "kind": "local-installed-inventory",
+                "release_verified": False,
+                "note": "Synthetic unit fixture; not a wheel/release artifact",
+            },
+        },
+    )
 
 
 # 未知插件 ID、外置 payload、多个 schema 和 src 深层 UI 都不依赖官方列表。
@@ -56,24 +64,56 @@ def inputs(tmp_path):
     payload = tmp_path / "materialized"
     ui = "src/arbitrary_extension/ui"
     document = {
-        "schema_version": 2, "id": "vendor.unforeseen", "version": "1.2.3+unit",
+        "schema_version": 3,
+        "id": "vendor.unforeseen",
+        "version": "1.2.3+unit",
         "display_name": "任意扩展",
-        "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+        "engines": {"host_api": ">=3,<4"},
+        "permissions": {},
         "runtime": {
-            "entry_point": {"group": "ohmymeme.plugins.v2", "name": "vendor.unforeseen",
-                            "value": "arbitrary_extension:create_plugin"},
-            "payloads": [{"tag": "py3-none-any", "root": "payloads/portable"},
-                         {"tag": "cp312-cp312-win_amd64", "root": "payloads/windows"}],
+            "entry_point": {
+                "group": "ohmymeme.plugins.v3",
+                "name": "vendor.unforeseen",
+                "value": "arbitrary_extension:create_plugin",
+            },
+            "payloads": [
+                {"tag": "py3-none-any", "root": "payloads/portable"},
+                {"tag": "cp312-cp312-win_amd64", "root": "payloads/windows"},
+            ],
         },
         "settings": {"version": 7, "schema": "schemas/settings.json"},
-        "actions": [{"id": "inspect", "execution": "request", "uses": [],
-                     "input_schema": "schemas/input.json",
-                     "result_schema": "schemas/result.json"}],
-        "services": [{"id": "store", "protocol": "object-store", "version": 1,
-                      "open_schema": "schemas/open.json", "uses": []}],
-        "contributes": [{"id": "configure", "slot": "settings", "label": "设置",
-                         "view": {"kind": "iframe", "entry": ui + "/index.html"},
-                         "actions": ["inspect"], "icon": "icons/plugin.svg"}],
+        "actions": [
+            {
+                "id": "inspect",
+                "execution": "request",
+                "uses": [],
+                "input_schema": "schemas/input.json",
+                "result_schema": "schemas/result.json",
+            }
+        ],
+        "services": [
+            {
+                "id": "store",
+                "protocol": "object-store",
+                "version": 1,
+                "open_schema": "schemas/open.json",
+                "uses": [],
+            }
+        ],
+        "contributes": [
+            {
+                "id": "configure",
+                "point": "settings.section",
+                "label": "设置",
+                "view": {
+                    "kind": "iframe",
+                    "entry": ui + "/pages/index.html",
+                    "assets_root": ui,
+                },
+                "actions": ["inspect"],
+                "icon": "icons/plugin.svg",
+            }
+        ],
         "resources": [{"id": "parameters", "path": "resources/config.json"}],
         "migrations": [],
     }
@@ -81,7 +121,10 @@ def inputs(tmp_path):
     for name in ("settings", "input", "result", "open"):
         save(plugin / f"schemas/{name}.json", {"type": "object", "properties": {}})
     save(plugin / "resources/config.json", {"fixture": True})
-    write(plugin / (ui + "/index.html"), '<script src="assets/controller.js"></script>')
+    write(
+        plugin / (ui + "/pages/index.html"),
+        '<script src="../assets/controller.js"></script>',
+    )
     write(plugin / (ui + "/assets/controller.js"), "/* static unit asset */")
     write(plugin / (ui + "/style.css"), "body { color: red }")
     write(plugin / (ui + "/.venv/private.js"), "must not scan or package")
@@ -91,16 +134,44 @@ def inputs(tmp_path):
     write(plugin / "LICENSE", "Synthetic unit license; not publication evidence")
     write(plugin / "tests/test_source.py", "must not copy tests")
     write(plugin / "pyproject.toml", "# must not copy repository metadata")
-    write(plugin / "src/arbitrary_extension/__init__.py",
-          "raise AssertionError('source import')")
-    write(payload / "site-packages/arbitrary_extension/__init__.py",
-          "raise AssertionError('payload import')")
+    write(
+        plugin / "src/arbitrary_extension/__init__.py",
+        "raise AssertionError('source import')",
+    )
+    write(
+        payload / "site-packages/arbitrary_extension/__init__.py",
+        "raise AssertionError('payload import')",
+    )
+    write(payload / "site-packages/synthetic_dependency/__init__.py", "dependency")
     save(payload / "runtime.env.json", {"schema_version": 1, "dll_dirs": []})
-    save(payload / "dependencies.lock", {"schema_version": 1,
-                                         "target_tag": "py3-none-any",
-                                         "note": "Synthetic unit fixture only"})
+    save(
+        payload / "dependencies.lock",
+        {
+            "schema_version": 1,
+            "target_tag": "py3-none-any",
+            "note": "Synthetic unit fixture only",
+        },
+    )
     seal(payload)
     return plugin, payload, document, tmp_path / "out"
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<script>run()</script>",
+        "<button onclick='run()'>Run</button>",
+        "<p style='display:none'>Hidden</p>",
+    ],
+)
+def test_pack_rejects_ui_incompatible_with_host_csp(packer, inputs, html):
+    # 构建期执行同一静态约束，不生成安装后才失效的 UI 包。
+    plugin, payload, document, out = inputs
+    entry = document["contributes"][0]["view"]["entry"]
+    write(plugin / entry, html)
+    with pytest.raises(ValueError, match="ui_inline_"):
+        packer.pack_extension(plugin, payload, "py3-none-any", out)
+    assert not list(out.glob("*.zip"))
 
 
 # ZIP 通过真实 prepare 解析但从不 commit/安装；路径和 raw schema 引用保持不变。
@@ -125,28 +196,48 @@ def test_unknown_extension_prepare_preserves_assets(
         assert raw["actions"] == original["actions"]
         assert raw["services"] == original["services"]
         assert raw["contributes"] == original["contributes"]
-        assert raw["runtime"]["payloads"] == [{
-            **original["runtime"]["payloads"][0],
-            "lock_sha256": packer.digest(payload / "dependencies.lock"),
-        }]
+        assert raw["runtime"]["payloads"] == [
+            {
+                **original["runtime"]["payloads"][0],
+                "lock_sha256": packer.digest(payload / "dependencies.lock"),
+            }
+        ]
         assert prepared.descriptor["settings"]["schema"]["type"] == "object"
-        for name in ("schemas/input.json", "schemas/result.json", "schemas/open.json",
-                     "schemas/settings.json", "resources/config.json",
-                     "icons/plugin.svg",
-                     "src/arbitrary_extension/ui/index.html",
-                     "src/arbitrary_extension/ui/assets/controller.js",
-                     "README.md", "LICENSE"):
+        for name in (
+            "schemas/input.json",
+            "schemas/result.json",
+            "schemas/open.json",
+            "schemas/settings.json",
+            "resources/config.json",
+            "icons/plugin.svg",
+            "src/arbitrary_extension/ui/pages/index.html",
+            "src/arbitrary_extension/ui/assets/controller.js",
+            "README.md",
+            "LICENSE",
+        ):
             assert (root / name).read_bytes() == (plugin / name).read_bytes()
         module = "payloads/portable/site-packages/arbitrary_extension/__init__.py"
         assert (root / module).is_file()
+        assert (
+            root / "payloads/portable/site-packages/synthetic_dependency/__init__.py"
+        ).is_file()
+        packaged_payload = root / "payloads/portable"
+        inventory = json.loads((packaged_payload / "inventory.json").read_text("utf-8"))
+        assert inventory["files"]
+        for name, expected in inventory["files"].items():
+            assert packer.digest(packaged_payload / name) == expected
         assert not (root / "src/arbitrary_extension/__init__.py").exists()
         assert not (root / "src/arbitrary_extension/ui/.venv").exists()
         assert not (root / "src/arbitrary_extension/ui/algorithm.py").exists()
         assert not (root / "tests").exists()
         assert not (root / "pyproject.toml").exists()
         assert not (root / "payloads/windows").exists()
-        assert json.loads((root / "package-report.json").read_text("utf-8"))[
-            "release_verified"] is False
+        assert (
+            json.loads((root / "package-report.json").read_text("utf-8"))[
+                "release_verified"
+            ]
+            is False
+        )
     assert not root.exists()
     assert not store.root.exists()
     assert "arbitrary_extension" not in sys.modules
@@ -158,19 +249,75 @@ def test_unknown_extension_prepare_preserves_assets(
 def test_declared_lock_digest_matches(packer, inputs):
     plugin, payload, document, out = inputs
     document["runtime"]["payloads"][0]["lock_sha256"] = packer.digest(
-        payload / "dependencies.lock")
+        payload / "dependencies.lock"
+    )
     save(plugin / "plugin.json", document)
     report = packer.pack_extension(plugin, payload, "py3-none-any", out)
     assert report["lock_sha256"] == document["runtime"]["payloads"][0]["lock_sha256"]
 
 
-@pytest.mark.parametrize("failure", [
-    "payload_missing", "inventory_missing", "extra_file", "missing_file", "digest",
-    "lock", "environment", "entry_module", "schema", "resource", "icon", "ui",
-    "unknown_target", "unsafe_payload_root", "unsafe_resource", "ambiguous_ui",
-    "invalid_schema", "resource_digest", "schema_version", "case_collision",
-    "lock_target",
-])
+def test_sdk3_install_time_dependencies_rejected(packer, inputs):
+    plugin, payload, document, out = inputs
+    document["runtime"]["dependencies"] = {"lock": "dependencies.lock"}
+    save(plugin / "plugin.json", document)
+    with pytest.raises(packer.PackagingError, match="payload_build_required"):
+        packer.pack_extension(plugin, payload, "py3-none-any", out)
+    assert not out.exists()
+    assert not hasattr(packer, "pack_dependency_extension")
+
+
+def test_cli_rejects_removed_dependency_mode(inputs, monkeypatch):
+    plugin, payload, _document, out = inputs
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[2] / "plugins/tools")
+    )
+    from build import main
+
+    with pytest.raises(SystemExit) as error:
+        main(
+            [
+                "package",
+                "--plugin-root",
+                str(plugin),
+                "--payload-root",
+                str(payload),
+                "--target",
+                "py3-none-any",
+                "--out",
+                str(out),
+                "--dependencies",
+            ]
+        )
+    assert error.value.code == 2
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        "payload_missing",
+        "inventory_missing",
+        "extra_file",
+        "missing_file",
+        "digest",
+        "lock",
+        "environment",
+        "entry_module",
+        "schema",
+        "resource",
+        "icon",
+        "ui",
+        "unknown_target",
+        "unsafe_payload_root",
+        "unsafe_resource",
+        "ambiguous_ui",
+        "invalid_schema",
+        "resource_digest",
+        "schema_version",
+        "case_collision",
+        "lock_target",
+    ],
+)
 # 缺 payload/哈希/声明资源/schema/平台均不生成 source-only 包。
 def test_extension_packaging_rejects_incomplete_inputs(packer, inputs, failure):
     plugin, payload, document, out = inputs
@@ -188,8 +335,9 @@ def test_extension_packaging_rejects_incomplete_inputs(packer, inputs, failure):
     elif failure == "lock":
         document["runtime"]["payloads"][0]["lock_sha256"] = "0" * 64
     elif failure == "environment":
-        save(payload / "runtime.env.json",
-             {"schema_version": 1, "env": {"PATH": "host"}})
+        save(
+            payload / "runtime.env.json", {"schema_version": 1, "env": {"PATH": "host"}}
+        )
         seal(payload)
     elif failure == "entry_module":
         (payload / "site-packages/arbitrary_extension/__init__.py").unlink()
@@ -204,7 +352,7 @@ def test_extension_packaging_rejects_incomplete_inputs(packer, inputs, failure):
     elif failure == "icon":
         (plugin / "icons/plugin.svg").unlink()
     elif failure == "ui":
-        (plugin / "src/arbitrary_extension/ui/index.html").unlink()
+        (plugin / "src/arbitrary_extension/ui/pages/index.html").unlink()
     elif failure == "unknown_target":
         target = "cp999-cp999-unknown"
     elif failure == "unsafe_payload_root":
@@ -292,10 +440,26 @@ def test_payload_mutation_after_validation_rejected(packer, inputs, monkeypatch)
 
 
 # CLI 输出原型标签及真实 ZIP 摘要，不调用安装器 commit。
-def test_extension_package_cli(packer, inputs, capsys):
+def test_extension_package_cli(packer, inputs, capsys, monkeypatch):
     plugin, payload, _document, out = inputs
-    packer.main(["--plugin-root", str(plugin), "--payload-root", str(payload),
-                 "--target", "py3-none-any", "--out", str(out)])
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[2] / "plugins/tools")
+    )
+    from build import main
+
+    main(
+        [
+            "package",
+            "--plugin-root",
+            str(plugin),
+            "--payload-root",
+            str(payload),
+            "--target",
+            "py3-none-any",
+            "--out",
+            str(out),
+        ]
+    )
     report = json.loads(capsys.readouterr().out)
     assert report["report_tag"] == "prototype-package"
     assert report["release_verified"] is False

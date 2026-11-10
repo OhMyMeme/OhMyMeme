@@ -50,7 +50,7 @@ function patch() {
 
 // 两个动作串行执行，不把凭据带进连接测试请求参数。
 async function submit(test) {
-  if (!initialized || busy) return;
+  if (!initialized || busy || !document.getElementById('form').reportValidity()) return;
   busy = true; fields.disabled = true; status.textContent = '正在保存…';
   try {
     apply(await call('save-settings', patch()));
@@ -62,7 +62,14 @@ async function submit(test) {
   } catch (_) { status.textContent = '操作失败，请检查配置、密钥操作和网络后重试'; }
   finally { busy = false; fields.disabled = !initialized; }
 }
-document.getElementById('form').addEventListener('submit', event => { event.preventDefault(); void submit(false); });
+document.getElementById('form').addEventListener('submit', event => event.preventDefault());
+document.getElementById('save').addEventListener('click', () => void submit(false));
+document.getElementById('form').addEventListener('keydown', event => {
+  const target = event.target;
+  if (event.key !== 'Enter' || event.isComposing || event.repeat || event.ctrlKey || event.altKey || event.shiftKey || event.metaKey ||
+      target.tagName !== 'INPUT' || !['text', 'password', 'number'].includes(target.type)) return;
+  event.preventDefault(); void submit(false);
+});
 document.getElementById('test').addEventListener('click', () => void submit(true));
 for (const select of document.querySelectorAll('[data-secret-op]')) {
   select.addEventListener('change', () => {
@@ -75,7 +82,7 @@ for (const select of document.querySelectorAll('[data-secret-op]')) {
 window.addEventListener('message', event => {
   if (event.source !== parent || !event.data || typeof event.data !== 'object') return;
   const data = event.data;
-  if (data.type === 'init' && data.sdk === 2 && !initialized) {
+  if (data.type === 'init' && data.sdk === 3 && !initialized) {
     initialized = true; apply(data.settings || {}); fields.disabled = false;
     document.documentElement.style.colorScheme = data.theme?.colorScheme === 'light' ? 'light' : 'dark';
     status.textContent = '准备就绪'; return;
@@ -86,4 +93,4 @@ window.addEventListener('message', event => {
   if (data.type === 'result') entry.resolve(data.result);
   else entry.reject(new Error('宿主操作失败'));
 });
-parent.postMessage({ type: 'ready', sdk: 2 }, '*');
+parent.postMessage({ type: 'ready', sdk: 3 }, '*');

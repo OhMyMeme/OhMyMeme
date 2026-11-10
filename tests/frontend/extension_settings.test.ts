@@ -17,10 +17,10 @@ it('generates explicit keep operations for nested and array secrets', async () =
   const values = { profile: { credential: { configured: true } }, accounts: [{ name: 'first', credential: { configured: false } }] }
   const requests: Record<string, unknown>[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
-    if (url === '/api/extensions') return { ok: true, json: async () => ({ api_version: 2, plugins: [{ id, label: 'Custom settings', schema_version: 2, can_use: false, reason: 'runtime_missing' }] }) }
+    if (url === '/api/extensions') return { ok: true, json: async () => ({ ok: true, status: 'success', data: { api_version: 3, plugins: [{ id, label: 'Custom settings', schema_version: 3, can_use: false, reason: 'runtime_missing' }] }, failures: [] }) }
     if (url === endpoint) {
       if (options?.method === 'POST') requests.push(JSON.parse(String(options.body)))
-      return { ok: true, json: async () => ({ ok: true, schema, values }) }
+      return { ok: true, json: async () => ({ ok: true, status: 'success', data: { ok: true, schema, values, migration_required: ['profile.path'] }, failures: [] }) }
     }
     throw new Error('unexpected request')
   }))
@@ -33,6 +33,8 @@ it('generates explicit keep operations for nested and array secrets', async () =
   await wrapper.findAll('button').find(button => button.text() === '查看 / 编辑配置')!.trigger('click')
   await flushPromises()
   const editor = wrapper.get('textarea[aria-label="扩展配置 JSON"]')
+  expect(wrapper.text()).toContain('profile.path')
+  expect(wrapper.text()).toContain('重新选择并授权')
   const expected = { profile: { credential: { operation: 'keep' } }, accounts: [{ name: 'first', credential: { operation: 'keep' } }] }
   expect(JSON.parse((editor.element as HTMLTextAreaElement).value)).toEqual(expected)
   await wrapper.findAll('button').find(button => button.text() === '保存配置')!.trigger('click')

@@ -5,7 +5,7 @@ import binascii
 import json
 import logging
 
-from ohmymeme.core.imports import ImportBytes
+from ohmymeme.domain.imports import ImportBytes
 
 logger = logging.getLogger(__name__)
 

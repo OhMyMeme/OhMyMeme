@@ -1,4 +1,3 @@
-import argparse
 import copy
 import hashlib
 import json
@@ -7,27 +6,34 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import tomllib
+import venv
 import zipfile
+from email.parser import BytesParser
 from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
-import plugin_extension_package  # noqa: E402
-import plugin_inventory  # noqa: E402
-import plugin_payload_build  # noqa: E402
+import inventory as plugin_catalog  # noqa: E402
+from packaging.markers import default_environment  # noqa: E402
 from packaging.requirements import Requirement  # noqa: E402
+from packaging.specifiers import SpecifierSet  # noqa: E402
 from packaging.utils import (  # noqa: E402
     InvalidWheelFilename,
     canonicalize_name,
     parse_wheel_filename,
 )
-
-from ohmymeme.core.plugins.dependency_materializer import (  # noqa: E402
+from payload import package as package_builder  # noqa: E402
+from payload import runtime as runtime_builder  # noqa: E402
+from payload import wheels as wheels_builder  # noqa: E402
+from payload.common import read_build_lock  # noqa: E402
+from payload.wheels import (  # noqa: E402
     DependencyError,
-    read_lock,
+    read_dependency_lock,
+    validate_wheel_archive,
     wheel_matches_tag,
 )
 
@@ -471,7 +477,7 @@ def stage_lock(stage, plugin, run=run, index=DEFAULT_INDEX):
     lock_path = stage / "locks" / (document["id"] + ".lock.json")
     write_json(lock_path, {"schema_version": 1, "wheels": rows})
     try:
-        read_lock(lock_path)
+        read_dependency_lock(lock_path)
     except DependencyError as error:
         raise StageError(error.reason, error.message) from error
     size = sum((wheelhouse / row["filename"]).stat().st_size for row in rows)
@@ -484,8 +490,170 @@ def stage_lock(stage, plugin, run=run, index=DEFAULT_INDEX):
     }
 
 
-# 复制声明的描述符文件到 stage 副本，并只追加锁与 wheel 依赖声明。
-def stage_package(stage, plugin, packer=plugin_extension_package):
+# 在构建阶段展开已锁定的完整 wheel 集合，不把物化工作交给宿主安装器。
+def materialize_payload(lock_path, wheelhouse, target, destination, python_version):
+    lock, raw = read_dependency_lock(lock_path)
+    destination = Path(destination)
+    if destination.exists():
+        raise StageError("stage_conflict", str(destination))
+    paths = []
+    metadata = {}
+    ownership = {}
+    for row in lock["wheels"]:
+        path = wheelhouse / row["filename"]
+        if not path.is_file():
+            raise StageError("wheel_missing", row["filename"])
+        if digest(path) != row["sha256"]:
+            raise StageError("hash_mismatch", row["filename"])
+        if not wheel_matches_tag(path.name, target):
+            raise StageError("tag_mismatch", row["filename"])
+        validate_wheel_archive(path)
+        wheels_builder.claim_wheel_paths(
+            ownership,
+            wheels_builder.wheel_target_paths(path, row["distribution"]),
+            row["distribution"],
+        )
+        with zipfile.ZipFile(path) as archive:
+            names = [
+                name
+                for name in archive.namelist()
+                if name.endswith(".dist-info/METADATA")
+            ]
+            message = BytesParser().parsebytes(archive.read(names[0]))
+        identity = canonicalize_name(message.get("Name", ""))
+        if (
+            identity != canonicalize_name(row["distribution"])
+            or message.get("Version") != row["version"]
+            or identity in metadata
+        ):
+            raise StageError("lock_invalid", "wheel metadata identity")
+        metadata[identity] = message
+        paths.append(path)
+    if not paths:
+        raise StageError("lock_invalid", "empty wheel closure")
+    environment = default_environment()
+    environment.update(
+        {
+            "os_name": "nt",
+            "sys_platform": "win32",
+            "platform_system": "Windows",
+            "platform_machine": "AMD64",
+            "python_version": PYTHON_VERSION,
+            "python_full_version": python_version,
+        }
+    )
+    sdk_version = tomllib.loads(
+        (SDK_ROOT.parents[1] / "pyproject.toml").read_text("utf-8")
+    )["project"]["version"]
+    extras = {name: {""} for name in metadata}
+    changed = True
+    while changed:
+        changed = False
+        for identity, message in metadata.items():
+            if environment["python_full_version"] not in SpecifierSet(
+                message.get("Requires-Python", "")
+            ):
+                raise StageError("tag_mismatch", "Requires-Python " + identity)
+            for value in message.get_all("Requires-Dist", []):
+                requirement = Requirement(value)
+                if requirement.marker and not any(
+                    requirement.marker.evaluate({**environment, "extra": extra})
+                    for extra in tuple(extras[identity])
+                ):
+                    continue
+                name = canonicalize_name(requirement.name)
+                version = (
+                    sdk_version
+                    if name == SDK_DISTRIBUTION
+                    else (metadata[name].get("Version") if name in metadata else None)
+                )
+                if (
+                    requirement.url
+                    or version is None
+                    or version not in requirement.specifier
+                ):
+                    raise StageError("lock_invalid", "incomplete wheel closure " + name)
+                if name in extras:
+                    previous = len(extras[name])
+                    extras[name].update(requirement.extras)
+                    changed |= len(extras[name]) != previous
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as temporary:
+        temporary = Path(temporary)
+        verified = temporary / "wheels"
+        verified.mkdir()
+        inputs = []
+        for path, row in zip(paths, lock["wheels"]):
+            copied = verified / path.name
+            shutil.copyfile(path, copied)
+            if digest(copied) != row["sha256"]:
+                raise StageError("hash_mismatch", path.name)
+            inputs.append(str(copied))
+        installer = temporary / "installer"
+        venv.EnvBuilder(with_pip=True).create(installer)
+        python = installer / (
+            "Scripts/python.exe" if sys.platform == "win32" else "bin/python"
+        )
+        payload = temporary / "payload"
+        site = payload / "site-packages"
+        run(
+            [
+                str(python),
+                "-m",
+                "pip",
+                "--isolated",
+                "install",
+                "--no-index",
+                "--no-deps",
+                "--no-compile",
+                "--disable-pip-version-check",
+                "--python-version",
+                PYTHON_VERSION,
+                "--implementation",
+                "cp",
+                "--abi",
+                PYTHON_ABI,
+                "--platform",
+                WINDOWS_PLATFORM,
+                "--target",
+                str(site),
+                *inputs,
+            ],
+            reason="build_failed",
+        )
+        forbidden = (
+            "ohmymeme",
+            "ohmymeme.py",
+            "ohmymeme_plugin_sdk",
+            "ohmymeme_plugin_sdk.py",
+        )
+        if any((site / name).exists() for name in forbidden):
+            raise StageError("lock_invalid", "host/SDK payload forbidden")
+        if any(path.suffix in (".pth", ".egg-link") for path in site.rglob("*")):
+            raise StageError("lock_invalid", "site injection forbidden")
+        (payload / "dependencies.lock").write_bytes(raw)
+        write_json(payload / "runtime.env.json", {"schema_version": 1, "dll_dirs": []})
+        write_json(
+            payload / "inventory.json",
+            {
+                "schema_version": 1,
+                "files": {
+                    path.relative_to(payload).as_posix(): digest(path)
+                    for path in sorted(payload.rglob("*"))
+                    if path.is_file()
+                },
+                "provenance": {
+                    "kind": "locked-offline-wheels",
+                    "release_verified": False,
+                },
+            },
+        )
+        os.replace(payload, destination)
+    return len(paths), sum(path.stat().st_size for path in paths)
+
+
+# 复制声明资产并附带完整平台 payload，SDK3 安装阶段只校验和换入。
+def stage_package(stage, plugin, packer=package_builder):
     plugin = plugin_directory(plugin)
     try:
         document = copy.deepcopy(packer.load_descriptor(plugin)["raw_document"])
@@ -497,7 +665,7 @@ def stage_package(stage, plugin, packer=plugin_extension_package):
     if not lock_path.is_file():
         raise StageError("lock_invalid", "dependency lock missing: " + str(lock_path))
     try:
-        lock, _raw = read_lock(lock_path)
+        lock, _raw = read_dependency_lock(lock_path)
     except DependencyError as error:
         raise StageError(error.reason, error.message) from error
     wheelhouse = stage / "wheels" / plugin_id
@@ -513,33 +681,27 @@ def stage_package(stage, plugin, packer=plugin_extension_package):
         target = root.joinpath(*name.split("/"))
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, target)
-    document["runtime"]["dependencies"] = {
-        "lock": "dependencies.lock.json",
-        "wheels": "wheels",
-    }
+    document["runtime"].pop("dependencies", None)
+    selected = next(row for row in document["runtime"]["payloads"] if row["tag"] == tag)
+    selected["lock_sha256"] = digest(lock_path)
     write_json(root / "plugin.json", document)
-    shutil.copy2(lock_path, root / "dependencies.lock.json")
-    locked = {row["filename"].casefold() for row in lock["wheels"]}
-    for row in lock["wheels"]:
-        if not (wheelhouse / row["filename"]).is_file():
-            raise StageError("lock_invalid", "locked wheel missing: " + row["filename"])
-    wheels = root / "wheels"
-    wheels.mkdir(parents=True)
-    size = 0
-    copied = 0
-    for path in sorted(wheelhouse.glob("*.whl")):
-        if path.name.casefold() not in locked:
-            continue
-        shutil.copy2(path, wheels / path.name)
-        size += path.stat().st_size
-        copied += 1
-    if copied == 0:
-        raise StageError("lock_invalid", "no locked wheels to package")
+    payload = stage / "payloads" / plugin_id / tag
+    clear_directory(payload, stage)
+    runtime_lock = stage / "runtime.lock.json"
+    if not runtime_lock.is_file():
+        raise StageError("lock_invalid", "explicit runtime.lock.json required")
+    runtime = json.loads(runtime_lock.read_text("utf-8"))
+    python_version = runtime.get("python_version", "")
+    if (
+        runtime.get("target_tag") != WINDOWS_TAG
+        or re.fullmatch(r"3\.12\.\d+", python_version) is None
+    ):
+        raise StageError("tag_mismatch", "runtime target")
+    copied, size = materialize_payload(
+        lock_path, wheelhouse, tag, payload, python_version
+    )
     try:
-        stale = stage / "zips"
-        for old in stale.glob("OhMyMeme-extension-%s-v*-deps.zip" % plugin_id):
-            old.unlink()
-        report = packer.pack_dependency_extension(root, [tag], stage / "zips")
+        report = packer.pack_extension(root, payload, tag, stage / "zips")
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise StageError("package_failed", str(error)) from error
     return {
@@ -570,7 +732,7 @@ def artifact_license(artifact):
         raise StageError("download_failed", str(error)) from error
 
 
-# 显式 artifact 生成 runtime 锁并调用 plugin_payload_build.build_runtime。
+# 显式 artifact 生成 runtime 锁并调用 runtime 构建器。
 def stage_runtime(
     stage, artifact, sdk_root=None, launcher=None, force=False, build=None
 ):
@@ -658,10 +820,10 @@ def stage_runtime(
     lock_path = stage / "runtime.lock.json"
     write_json(lock_path, lock)
     try:
-        plugin_payload_build.read_lock(lock_path)
+        read_build_lock(lock_path)
     except ValueError as error:
         raise StageError("lock_invalid", str(error)) from error
-    builder = build or plugin_payload_build.build_runtime
+    builder = build or runtime_builder.build_runtime
     try:
         document = builder(lock_path, artifact, sdk, target, launcher_path)
     except (OSError, ValueError) as error:
@@ -737,7 +899,7 @@ def stage_all(
 ):
     rows = plugins
     if rows is None:
-        rows = plugin_inventory.inventory(repository)["include"]
+        rows = plugin_catalog.inventory(repository)["include"]
     if only:
         wanted = [value.strip() for value in only.split(",") if value.strip()]
         known = {row["id"] for row in rows}
@@ -781,58 +943,3 @@ def stage_all(
     }
     write_json(stage / "report.json", report)
     return report
-
-
-# CLI 只在本机显式输入下工作，所有产物限定在 stage 目录内。
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Stage Windows runtime, dependency locks and extension ZIPs"
-    )
-    common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--stage", default=str(DEFAULT_STAGE))
-    commands = parser.add_subparsers(dest="command", required=True)
-    runtime = commands.add_parser("runtime", parents=[common])
-    runtime.add_argument("--runtime-artifact", required=True)
-    runtime.add_argument("--sdk-root", default=str(SDK_ROOT))
-    runtime.add_argument("--launcher")
-    runtime.add_argument("--force", action="store_true")
-    launcher = commands.add_parser("launcher", parents=[common])
-    launcher.add_argument("--out")
-    lock = commands.add_parser("lock", parents=[common])
-    lock.add_argument("--plugin", required=True)
-    lock.add_argument("--index", default=DEFAULT_INDEX)
-    package = commands.add_parser("package", parents=[common])
-    package.add_argument("--plugin", required=True)
-    all_plugins = commands.add_parser("all", parents=[common])
-    all_plugins.add_argument("--only", default="")
-    all_plugins.add_argument("--index", default=DEFAULT_INDEX)
-    arguments = parser.parse_args(argv)
-    try:
-        stage = resolve_stage(arguments.stage)
-        stage.mkdir(parents=True, exist_ok=True)
-        if arguments.command == "runtime":
-            result = stage_runtime(
-                stage,
-                arguments.runtime_artifact,
-                arguments.sdk_root,
-                arguments.launcher,
-                arguments.force,
-            )
-        elif arguments.command == "launcher":
-            result = stage_launcher(stage, arguments.out)
-        elif arguments.command == "lock":
-            result = stage_lock(stage, arguments.plugin, index=arguments.index)
-        elif arguments.command == "package":
-            result = stage_package(stage, arguments.plugin)
-        else:
-            result = stage_all(stage, arguments.only, index=arguments.index)
-    except StageError as error:
-        message = error.reason
-        if error.message:
-            message += ": " + error.message
-        parser.exit(2, "stage_failed: " + message + "\n")
-    print(json.dumps(result, ensure_ascii=True, indent=2))
-
-
-if __name__ == "__main__":
-    main()

@@ -20,7 +20,7 @@ class Context(PluginContext):
     def __init__(self, root, cancelled=None, settings=None):
         self.workspace = Path(root)
         self.workspace.mkdir(exist_ok=True)
-        self.settings = {"port": 17852, "secret": "", "hostname": "fixture"}
+        self.settings = {"port": 17852, "secret": "fixture-secret", "hostname": "fixture"}
         self.settings.update(settings or {})
         self.events, self.calls, self.imports = [], [], []
         self.handlers = {}

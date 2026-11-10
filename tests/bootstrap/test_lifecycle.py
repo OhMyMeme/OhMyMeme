@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from ohmymeme.core.domain import TaskState
+from ohmymeme.domain import TaskState
 
 
 class _Events:
@@ -55,6 +55,7 @@ class _Database:
 class _Config:
     def __init__(self, events: _Events) -> None:
         self._events = events
+        self.data_dir = object()
 
     def get(self, key: str, default: str | bool) -> str | bool:
         return default
@@ -114,7 +115,7 @@ class _Container:
 
 
 def test_lifecycle_closes_resources_once_when_close_is_repeated() -> None:
-    from ohmymeme.services.lifecycle import LifecycleResources, LifecycleService
+    from ohmymeme.application.lifecycle import LifecycleResources, LifecycleService
 
     # Given: one fully constructed desktop resource set
     events = _Events()
@@ -138,7 +139,7 @@ def test_lifecycle_closes_resources_once_when_close_is_repeated() -> None:
 
 
 def test_lifecycle_reports_close_failure_after_releasing_remaining_resources() -> None:
-    from ohmymeme.services.lifecycle import LifecycleResources, LifecycleService
+    from ohmymeme.application.lifecycle import LifecycleResources, LifecycleService
 
     # Given: a hotkey that cannot unregister
     events = _Events()
@@ -164,14 +165,13 @@ def test_lifecycle_reports_close_failure_after_releasing_remaining_resources() -
 def test_bootstrap_shutdown_races_with_long_running_window_without_duplicate_close(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from ohmymeme.app import bootstrap
+    from ohmymeme.composition import app as bootstrap
 
     # Given: a startup window that remains active until shutdown stops it
     events = _Events()
     window = _Window(events)
     container = _Container(events, window, _Hotkey(events))
-    app = bootstrap.OhMyMemeApp(container)
-    monkeypatch.setattr(bootstrap, "_ensure_vue_frontend", lambda: None)
+    app = bootstrap.OhMyMemeApp(container, lambda: None)
     monkeypatch.setattr(bootstrap, "cleanup_stale_temp_files", lambda _cfg: None)
     monkeypatch.setattr(bootstrap.platform, "system", lambda: "Linux")
 
@@ -193,13 +193,12 @@ def test_bootstrap_shutdown_races_with_long_running_window_without_duplicate_clo
 def test_bootstrap_failure_releases_constructed_resources(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from ohmymeme.app import bootstrap
+    from ohmymeme.composition import app as bootstrap
 
     # Given: a window whose GUI loop fails after all resources are constructed
     events = _Events()
     container = _Container(events, _Window(events, fail=True), _Hotkey(events))
-    app = bootstrap.OhMyMemeApp(container)
-    monkeypatch.setattr(bootstrap, "_ensure_vue_frontend", lambda: None)
+    app = bootstrap.OhMyMemeApp(container, lambda: None)
     monkeypatch.setattr(bootstrap, "cleanup_stale_temp_files", lambda _cfg: None)
     monkeypatch.setattr(bootstrap.platform, "system", lambda: "Linux")
 
@@ -214,16 +213,13 @@ def test_bootstrap_failure_releases_constructed_resources(
 def test_early_startup_failure_keeps_failed_state_after_cleanup(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from ohmymeme.app import bootstrap
+    from ohmymeme.composition import app as bootstrap
 
     # Given: a startup dependency that fails before the lifecycle starts running
     events = _Events()
     container = _Container(events, _Window(events), _Hotkey(events))
-    app = bootstrap.OhMyMemeApp(container)
-    monkeypatch.setattr(
-        bootstrap,
-        "_ensure_vue_frontend",
-        lambda: (_ for _ in ()).throw(RuntimeError("early startup failure")),
+    app = bootstrap.OhMyMemeApp(
+        container, lambda: (_ for _ in ()).throw(RuntimeError("early startup failure"))
     )
 
     # When: the application starts and the dependency raises
@@ -236,7 +232,7 @@ def test_early_startup_failure_keeps_failed_state_after_cleanup(
 
 
 def test_lifecycle_rejects_late_failure_transition_after_terminal_close() -> None:
-    from ohmymeme.services.lifecycle import LifecycleResources, LifecycleService
+    from ohmymeme.application.lifecycle import LifecycleResources, LifecycleService
 
     # Given: a lifecycle already closed before startup could begin
     events = _Events()
@@ -260,7 +256,7 @@ def test_lifecycle_rejects_late_failure_transition_after_terminal_close() -> Non
 
 
 def test_lifecycle_rejects_late_failure_after_successful_close() -> None:
-    from ohmymeme.services.lifecycle import LifecycleResources, LifecycleService
+    from ohmymeme.application.lifecycle import LifecycleResources, LifecycleService
 
     # Given: a lifecycle that has completed a normal running shutdown
     events = _Events()
@@ -285,7 +281,7 @@ def test_lifecycle_rejects_late_failure_after_successful_close() -> None:
 
 
 def test_compose_app_cleans_container_when_dependency_initialization_fails() -> None:
-    from ohmymeme.app import bootstrap
+    from ohmymeme.composition import app as bootstrap
 
     # Given: a container whose required configuration cannot be read
     events = _Events()
@@ -306,7 +302,7 @@ def test_compose_app_cleans_container_when_dependency_initialization_fails() -> 
 
 
 def test_compose_app_keeps_sequential_object_graphs_isolated() -> None:
-    from ohmymeme.app import bootstrap
+    from ohmymeme.composition import app as bootstrap
 
     # Given: two separately supplied composition-root containers
     first_events = _Events()

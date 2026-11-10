@@ -2,15 +2,51 @@
 
 import os
 
-from ohmymeme.app.folder_moves import (
-    FolderMover,
-    converge_duplicate_names,
-    converge_memberships,
-)
-from ohmymeme.app.library import LibraryService
-from ohmymeme.core.adapters.sqlite.library import MemeDbLibraryPort
-from ohmymeme.core.config import Config
-from ohmymeme.core.database import MemeDB
+from ohmymeme.adapters.filesystem.folder_moves import FolderMover
+from ohmymeme.adapters.filesystem.assets import AssetPaths
+from ohmymeme.application.library import folder_convergence
+from ohmymeme.application.library.service import LibraryService
+from ohmymeme.adapters.sqlite.library import MemeDbLibraryPort
+from ohmymeme.adapters.config_store import Config
+from ohmymeme.adapters.sqlite.store import MemeDB
+
+
+def converge_duplicate_names(cache_dir, db):
+    return folder_convergence.converge_duplicate_names(db, FolderMover(cache_dir, db))
+
+
+def converge_memberships(cache_dir, db):
+    return folder_convergence.converge_memberships(db, FolderMover(cache_dir, db))
+
+
+def test_duplicate_rename_rolls_back_on_database_error(tmp_path, monkeypatch):
+    import sqlite3
+
+    cache_dir, db, mover, _ = _service(tmp_path)
+    source = cache_dir / "original.png"
+    source.write_bytes(b"fixture")
+
+    def fail(*_args, **_kwargs):
+        raise sqlite3.OperationalError("fixture")
+
+    monkeypatch.setattr(db, "update_meme", fail)
+    assert not mover.rename_duplicate("original.png", 7, "", "a" * 64)
+    assert source.read_bytes() == b"fixture"
+    assert sorted(path.name for path in cache_dir.iterdir()) == ["original.png"]
+    db.close()
+
+
+def test_mover_follows_rebound_assets(tmp_path):
+    cache_dir, db, _, _ = _service(tmp_path)
+    assets = AssetPaths(tmp_path / "data", cache_dir)
+    mover = FolderMover(assets, db)
+    new_root = tmp_path / "new-cache"
+    new_root.mkdir()
+    assets.rebind_cache(new_root)
+    assert mover.ensure_dir("group") is None
+    assert (new_root / "group").is_dir()
+    assert not (cache_dir / "group").exists()
+    db.close()
 
 
 def _service(tmp_path):

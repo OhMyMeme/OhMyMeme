@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from ohmymeme.core.adapters.filesystem.journal import atomic_json_write
+from ohmymeme.adapters.filesystem.journal import atomic_json_write
 
 
 def test_json_write_replaces_existing_value(tmp_path):
@@ -28,7 +28,7 @@ def test_failed_publish_preserves_old_value_and_foreign_temporary(
         raise OSError("replace failed")
 
     monkeypatch.setattr(
-        "ohmymeme.core.adapters.filesystem.journal.os.replace", fail_replace
+        "ohmymeme.adapters.filesystem.journal.os.replace", fail_replace
     )
     with pytest.raises(OSError, match="replace failed"):
         atomic_json_write(path, {"phase": "next"})

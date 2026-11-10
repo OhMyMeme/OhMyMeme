@@ -38,7 +38,7 @@ async function poll() {
   } catch (value) { error(value); el('reconnect').hidden = false; }
   finally { polling = false; controls(); }
 }
-el('tool').addEventListener('click', () => configured(async () => { const result = await call('pick-tool'); if (result.path) el('adb').value = result.path; if (result.error) error(result.error); }));
+el('tool').addEventListener('click', () => configured(async () => { const result = await call('pick-tool'); if (result.grant_id) el('adb').value = result.display_path || '已授权'; if (result.error) error(result.error); }));
 el('inspect').addEventListener('click', () => configured(async () => { const result = await call('inspect'); el('status').textContent = result.message; }));
 el('help').addEventListener('click', () => configured(async () => { const result = await call('help'); el('instructions').textContent = result.text || ''; }));
 el('export').addEventListener('click', () => configured(async () => {
@@ -56,12 +56,12 @@ el('reconnect').addEventListener('click', () => { clearTimeout(timer); void poll
 window.addEventListener('message', event => {
   if (event.source !== parent || !event.data || typeof event.data !== 'object') return;
   const data = event.data;
-  if (data.type === 'init' && data.sdk === 2 && !initialized) {
-    initialized = true; el('adb').value = data.settings?.adb_path || ''; el('download').checked = data.settings?.allow_download === true;
+  if (data.type === 'init' && data.sdk === 3 && !initialized) {
+    initialized = true; el('adb').value = data.settings?.adb_path ? '已选择，重新选择可更改' : ''; el('download').checked = data.settings?.allow_download === true;
     document.documentElement.style.colorScheme = data.theme?.colorScheme === 'light' ? 'light' : 'dark'; el('status').textContent = '请选择工具，连接手机后开始导出'; controls(); return;
   }
   const entry = pending.get(data.request_id); if (!entry || !['result', 'error'].includes(data.type)) return;
   pending.delete(data.request_id); clearTimeout(entry.timeout);
   if (data.type === 'result') entry.resolve(data.result); else entry.reject(new Error(data.error || '操作失败'));
 });
-parent.postMessage({ type: 'ready', sdk: 2 }, '*');
+parent.postMessage({ type: 'ready', sdk: 3 }, '*');

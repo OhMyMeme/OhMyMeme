@@ -52,7 +52,7 @@ tools = { python = '3.12' }
 run = 'uv run --locked python -m pytest tests/contracts tests/architecture -q'
 
 [tasks.arch-check]
-description = 'Check Python import boundaries (report-only until W2)'
+description = 'Enforce six-layer Python import boundaries'
 tools = { python = '3.12' }
 run = 'uv run --locked lint-imports'
 
@@ -69,7 +69,7 @@ run = 'uv run --locked python tools/migrate_legacy.py'
 [tasks.generate-schemas]
 description = 'Generate deterministic bridge JSON Schema and TypeScript DTOs'
 tools = { python = '3.12', node = '22', npm = '10.9.8' }
-run = 'uv run --locked python scripts/generate_bridge_schemas.py'
+run = 'uv run --locked python tools/gen_bridge.py'
 
 [tasks.lint]
 description = 'Check Python lint and formatting'

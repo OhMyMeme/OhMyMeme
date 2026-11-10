@@ -4,7 +4,7 @@ import io
 
 import pytest
 
-from ohmymeme.core.plugins.runtime import protocol
+from ohmymeme.adapters.plugins.runtime import protocol
 
 
 def test_frame_round_trip():

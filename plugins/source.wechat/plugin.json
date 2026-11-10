@@ -1,11 +1,12 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "source.wechat",
   "version": "0.1.0",
   "display_name": "微信",
-  "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+  "permissions": {"library": ["write"], "ui": ["dialog"], "background": {"tasks": 1, "runtime_seconds": 3600}},
+  "engines": {"host_api": ">=3.0,<4"},
   "runtime": {
-    "entry_point": {"group": "ohmymeme.plugins.v2", "name": "source.wechat", "value": "ohmymeme_plugin_wechat:create_plugin"},
+    "entry_point": {"group": "ohmymeme.plugins.v3", "name": "source.wechat", "value": "ohmymeme_plugin_wechat:create_plugin"},
     "payloads": [{"tag": "cp312-cp312-win_amd64", "root": "payloads/cp312-cp312-win_amd64"}]
   },
   "settings": {
@@ -13,14 +14,14 @@
     "schema": "schemas/settings.json"
   },
   "actions": [
-    {"id": "inspect", "execution": "request", "uses": [], "input_schema": {"type": "object", "additionalProperties": false, "properties": {"user_root": {"type": "string"}}}, "result_schema": {"type": "object"}},
-    {"id": "pick-path", "execution": "request", "uses": ["dialog@1", "config@1"], "input_schema": {"type": "object", "additionalProperties": false}, "result_schema": {"type": "object"}},
-    {"id": "pick-tool", "execution": "request", "uses": ["dialog@1", "config@1"], "input_schema": {"type": "object", "additionalProperties": false}, "result_schema": {"type": "object"}},
+    {"id": "inspect", "execution": "request", "uses": ["resource@1"], "input_schema": {"type": "object", "additionalProperties": false, "properties": {}}, "result_schema": {"type": "object"}},
+    {"id": "pick-path", "execution": "request", "interaction": "dialog", "uses": ["dialog@1", "config@1", "resource@1"], "input_schema": {"type": "object", "additionalProperties": false}, "result_schema": {"type": "object"}},
+    {"id": "pick-tool", "execution": "request", "interaction": "dialog", "uses": ["dialog@1", "config@1", "resource@1"], "input_schema": {"type": "object", "additionalProperties": false}, "result_schema": {"type": "object"}},
     {"id": "save-settings", "execution": "request", "uses": ["config@1"], "input_schema": "schemas/settings.json", "result_schema": {"type": "object"}},
     {"id": "scan", "execution": "task", "uses": ["resource@1", "storage@1"], "task": {"cancellable": true, "concurrency": "single", "resources": ["config.write"]}, "input_schema": {"type": "object", "additionalProperties": false, "properties": {"account_path": {"type": "string"}}}, "result_schema": "schemas/result.json"},
     {"id": "import", "execution": "task", "uses": ["library.import@1", "resource@1", "storage@1"], "task": {"cancellable": true, "concurrency": "single", "resources": ["library.write", "config.write"]}, "input_schema": {"type": "object", "additionalProperties": false, "properties": {"account_path": {"type": "string"}}}, "result_schema": "schemas/result.json"}
   ],
-  "contributes": [{"id": "wechat-import", "slot": "imports", "label": "微信", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_wechat/ui/index.html"}, "actions": ["inspect", "pick-path", "pick-tool", "save-settings", "scan", "import"]}],
+  "contributes": [{"id": "wechat-import", "point": "import.dialog", "label": "微信", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_wechat/ui/index.html", "assets_root": "src/ohmymeme_plugin_wechat/ui"}, "actions": ["inspect", "pick-path", "pick-tool", "save-settings", "scan", "import"]}],
   "resources": [{"id": "offsets", "path": "src/ohmymeme_plugin_wechat/resources/offsets.json"}],
   "migrations": []
 }

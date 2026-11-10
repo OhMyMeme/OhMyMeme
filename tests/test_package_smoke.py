@@ -33,7 +33,7 @@ def test_package_smoke_reports_frozen_package_layout():
     report = contract_report(target="windows-x64")
 
     assert report["runtime_layout"] == {
-        "entrypoint": "ohmymeme.app.bootstrap",
+        "entrypoint": "ohmymeme.composition.cli",
         "data_targets": [
             "ohmymeme/webui",
             "ohmymeme/resources",
@@ -161,6 +161,7 @@ def test_contract_only_reports_six_release_targets():
         cwd=ROOT,
         capture_output=True,
         text=True,
+        encoding="utf-8",
         check=False,
     )
 
@@ -319,7 +320,7 @@ def test_macos_packaging_copies_bundle_id_build_input(monkeypatch, tmp_path):
 
     monkeypatch.setattr(build, "PROJECT_ROOT", project)
     monkeypatch.setattr(build, "BUILD_DIR", tmp_path / "dist")
-    monkeypatch.setattr(build.subprocess, "run", lambda *args, **kwargs: Result())
+    monkeypatch.setattr(build, "_run_bounded", lambda *args, **kwargs: Result())
     monkeypatch.setattr(build.os, "symlink", lambda *args: None)
 
     build.build_macos_packages("0.6.2", arch="arm64")
@@ -365,25 +366,23 @@ def test_contract_rejects_identity_and_metadata_drift(target, field, value):
         validate_contract(invalid)
 
 
-def test_nightly_release_is_never_selected_as_stable(monkeypatch):
+def test_nightly_release_is_never_selected_as_stable():
     """Given a nightly release, when stable parsing runs, then it is rejected."""
-    from ohmymeme.services import updates as updater
+    from ohmymeme.domain.update import parse_release
 
-    monkeypatch.setattr(updater.platform, "system", lambda: "Windows")
     release = {
         "tag_name": "nightly",
         "prerelease": False,
         "assets": [{"name": "OhMyMeme-nightly-setup.exe", "browser_download_url": "x"}],
     }
 
-    assert updater._parse_release(release) is None
+    assert parse_release(release, "Windows", "x86_64") is None
 
 
-def test_linux_updater_selects_only_appimage(monkeypatch):
+def test_linux_updater_selects_only_appimage():
     """Given Linux release assets, when selection runs, then deb and rpm are ignored."""
-    from ohmymeme.services import updates as updater
+    from ohmymeme.domain.update import parse_release
 
-    monkeypatch.setattr(updater.platform, "system", lambda: "Linux")
     assets = [
         {"name": "OhMyMeme-v0.6.2-amd64.deb", "browser_download_url": "deb"},
         {"name": "OhMyMeme-v0.6.2-x86_64.rpm", "browser_download_url": "rpm"},
@@ -393,7 +392,8 @@ def test_linux_updater_selects_only_appimage(monkeypatch):
         },
     ]
 
-    assert updater._pick_asset_url(assets) == "appimage"
+    parsed = parse_release({"tag_name": "v0.6.2", "assets": assets}, "Linux", "x86_64")
+    assert parsed[2] == "appimage"
 
 
 def test_nightly_contracts_are_not_updater_selectable():

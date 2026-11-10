@@ -1,5 +1,6 @@
 import { reactive } from 'vue'
 import { api, bridgeReady } from '../../shared/bridge'
+import { setReadiness } from '../../../shared/bridge/client'
 import type { Meme } from '../../shared/types'
 import { MEME_PAGE, CACHE_BUDGET, isValidRecord, normalizeItems, expectedLen, pageRange, rangesTouch, pageRangeContains, trimWindow, type CacheDirection } from './cache'
 
@@ -832,7 +833,7 @@ export function useMemes() {
     const gen = state.queryGen
     const snapshot = snapshotQuery()
     for (let attempt = 0; attempt < RETRY_LIMIT; attempt++) {
-      const data = await api('get_init_data')
+      const data = await api('get_init_data').catch(() => null)
       if (disposed || life !== lifeGen) return false
       // 查询已换代/筛选已变：本次初始化响应整体丢弃（不读字段、不写状态、不登记失败）
       if (gen !== state.queryGen || !snapshotMatchesCurrent(snapshot)) return true
@@ -840,7 +841,7 @@ export function useMemes() {
       const initCollections = data?.['collections']
       if (data && Array.isArray(initMemes) && Array.isArray(initCollections)) {
         const seedItems = normalizeItems(initMemes) ?? []
-        const countResult = await api('count_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId)
+        const countResult = await api('count_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId).catch(() => null)
         if (disposed || life !== lifeGen) return false
         // 异步返回后写状态前统一校验上下文：旧初始化不得写入新查询的元数据/窗口
         if (gen !== state.queryGen || !snapshotMatchesCurrent(snapshot)) return true
@@ -863,6 +864,7 @@ export function useMemes() {
         state.loading = false
         state.loadError = false
         state.ready = true
+        setReadiness('data', 'ready')
         windowSnapshot = snapshot
         pageEpoch += 1
         pageWaiters.clear()
@@ -880,6 +882,7 @@ export function useMemes() {
         return true
       }
       if (disposed || life !== lifeGen) return false
+      setReadiness('data', 'error')
       await new Promise(r => setTimeout(r, 500 * (attempt + 1)))
     }
     if (disposed || life !== lifeGen) return false

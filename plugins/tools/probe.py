@@ -1,6 +1,5 @@
 # 本机探针：run 为显式临时原型，device 默认无界面，--gui 使用完整桌面，均不是发布批准。
 
-import argparse
 import json
 import logging
 import os
@@ -211,16 +210,39 @@ def _sink_factory():
 # 只装配 ExtensionHost 需要的依赖，不构造数据库、托盘、热键与同步。
 class ProbeHost:
     def __init__(self, work, stage):
-        from ohmymeme.app.extension_host import ExtensionHost
-        from ohmymeme.app.operation_coordinator import OperationCoordinator
-        from ohmymeme.core.config import Config
-        from ohmymeme.core.plugins.isolated_runtime import IsolatedRuntime, Supervisor
+        from ohmymeme.adapters.config_store import Config
+        from ohmymeme.adapters.plugins.github_source import GithubSource
+        from ohmymeme.adapters.plugins.package_store import PackageStore
+        from ohmymeme.adapters.plugins.permissions import PermissionStore
+        from ohmymeme.adapters.plugins.settings_store import PluginSettingsStore
+        from ohmymeme.adapters.plugins.storage import StorageService
+        from ohmymeme.adapters.plugins.isolated_runtime import (
+            IsolatedRuntime,
+            Supervisor,
+            payload_digest,
+        )
+        from ohmymeme.application.plugin.host import ExtensionHost
+        from ohmymeme.adapters.filesystem.plugin_workspace import FilesystemPluginWorkspaces
+        from ohmymeme.adapters.plugins.service_files import PluginFiles
+        from ohmymeme.application.operations.coordinator import OperationCoordinator
 
         work = Path(work)
         self.config = Config(work / "config.json", work / "data")
         self.config.set("dependency_probe", False)
         self.coordinator = OperationCoordinator()
-        self.host = ExtensionHost(self.config, self.coordinator, _sink_factory)
+        self.host = ExtensionHost(
+            self.config,
+            self.coordinator,
+            _sink_factory,
+            github_source_factory=GithubSource,
+            validate_payload=payload_digest,
+            packages=PackageStore(self.config.data_dir),
+            settings=PluginSettingsStore(self.config.data_dir),
+            permissions=PermissionStore(self.config.data_dir),
+            storage_factory=StorageService,
+            workspace_factory=FilesystemPluginWorkspaces(self.config.data_dir),
+            service_files=PluginFiles(),
+        )
         self.runtime = IsolatedRuntime(Path(stage) / "runtime")
         self.logs = {}
 
@@ -596,12 +618,15 @@ def run_gui(stage, work, cdp_port=0, resume=False, no_cdp=False):
         )
         import webview
 
-        from ohmymeme.app.bootstrap import OhMyMemeApp
-        from ohmymeme.app.container import Container
+        from ohmymeme.composition.app import OhMyMemeApp
+        from ohmymeme.adapters.platform.vite_build import ensure_vue_frontend
+        from ohmymeme.composition.container import Container
 
         webview.settings["REMOTE_DEBUGGING_PORT"] = port
         logging.basicConfig(level=logging.INFO)
-        app = OhMyMemeApp(Container(work, worker_runtime_root=runtime_root))
+        app = OhMyMemeApp(
+            Container(work, worker_runtime_root=runtime_root), ensure_vue_frontend
+        )
         write_gui_session(work, document)
         observer = threading.Thread(
             target=observe_gui,
@@ -632,7 +657,7 @@ def run_gui(stage, work, cdp_port=0, resume=False, no_cdp=False):
 def run_probe(runtime_root, package_root, action, work_root, arguments=None):
     from ohmymeme_plugin_sdk import load_descriptor
 
-    from ohmymeme.core.plugins.isolated_runtime import IsolatedRuntime, Supervisor
+    from ohmymeme.adapters.plugins.isolated_runtime import IsolatedRuntime, Supervisor
 
     work_root = Path(work_root)
     work_root.mkdir(parents=True, exist_ok=True)
@@ -708,8 +733,8 @@ def _process_running(pid):
 def run_lifecycle_probe(runtime_root, package_root, work_root):
     from ohmymeme_plugin_sdk import load_descriptor
 
-    from ohmymeme.core.plugins.isolated_runtime import IsolatedRuntime, Supervisor
-    from ohmymeme.core.plugins.runtime.channel import RpcError
+    from ohmymeme.adapters.plugins.isolated_runtime import IsolatedRuntime, Supervisor
+    from ohmymeme.adapters.plugins.runtime.channel import RpcError
 
     descriptor = load_descriptor(package_root)
     results = {}
@@ -863,40 +888,3 @@ def _run_device(parser, arguments):
     if not arguments.keep:
         shutil.rmtree(work, ignore_errors=True)
     return code
-
-
-# 两个子命令保留原两个探针的 CLI 能力，失败一律非零。
-def main(argv=None):
-    parser = argparse.ArgumentParser(
-        description="Local SDK2 probes (never release approval)"
-    )
-    commands = parser.add_subparsers(dest="command", required=True)
-    prototype = commands.add_parser(
-        "run", help="run one action or lifecycle against an explicit package"
-    )
-    prototype.add_argument("--runtime-root", required=True)
-    prototype.add_argument("--package-root", required=True)
-    prototype.add_argument("--action")
-    prototype.add_argument("--lifecycle", action="store_true")
-    prototype.add_argument("--work-root", required=True)
-    prototype.add_argument("--report", required=True)
-    prototype.add_argument("--arguments", default="{}")
-    device = commands.add_parser(
-        "device", help="install staged SDK2 ZIPs and probe workers in isolation"
-    )
-    device.add_argument("--stage", default=str(DEFAULT_STAGE))
-    device.add_argument("--work")
-    device.add_argument("--only", default="")
-    device.add_argument("--keep", action="store_true")
-    device.add_argument("--gui", action="store_true")
-    device.add_argument("--resume", action="store_true")
-    device.add_argument("--cdp-port", type=int, default=0)
-    device.add_argument("--no-cdp", action="store_true")
-    arguments = parser.parse_args(argv)
-    if arguments.command == "run":
-        return _run_prototype(parser, arguments)
-    return _run_device(parser, arguments)
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())

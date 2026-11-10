@@ -187,8 +187,9 @@ class RpcChannel:
                         )
                         executor.submit(self._handle, message)
                     elif self._on_notification is not None:
-                        self._on_notification(
-                            message["method"], message.get("params") or {}
+                        self._requests.submit(
+                            self._on_notification, message["method"],
+                            message.get("params") or {},
                         )
                 else:
                     with self._lock:

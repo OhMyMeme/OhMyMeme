@@ -2,8 +2,9 @@
 
 import threading
 import time
+from collections.abc import Callable
 
-from ..api.shared import _FETCH_POLICY
+from ._types import Bottle, RouteApp
 
 WHITE_BACKGROUND = '<rect width="100%" height="100%" fill="#ffffff"/>'
 CONTRIBUTORS_URL = "https://contributor.starsfire.top/TNTXZ/OhMyMeme"
@@ -11,7 +12,7 @@ CACHE_TTL = 3600.0
 RETRY_BACKOFF = 60.0
 
 _CONTRIBUTORS_LOCK = threading.Lock()
-_cache_svg = None
+_cache_svg: str | None = None
 _cache_at = 0.0
 _backoff_until = 0.0
 
@@ -30,7 +31,7 @@ def reset_contributor_cache() -> None:
         _backoff_until = 0.0
 
 
-def _load_contributor_svg():
+def _load_contributor_svg(fetch_bytes: Callable[..., bytes]) -> str | None:
     # 锁内单飞：缓存新鲜直接复用，失败退避期内不再抓取，失败时回退旧缓存
     global _cache_svg, _cache_at, _backoff_until
     with _CONTRIBUTORS_LOCK:
@@ -40,7 +41,7 @@ def _load_contributor_svg():
         if now < _backoff_until:
             return _cache_svg
         try:
-            svg = _FETCH_POLICY.fetch_bytes(
+            svg = fetch_bytes(
                 CONTRIBUTORS_URL,
                 headers={"User-Agent": "OhMyMeme"},
                 max_bytes=1024 * 1024,
@@ -54,13 +55,17 @@ def _load_contributor_svg():
         return _cache_svg
 
 
-def register_contributor_routes(owner, app, bottle):
+def register_contributor_routes(
+    _owner: object, app: RouteApp, bottle: Bottle, *, fetch_bytes: Callable[..., bytes]
+) -> None:
     @app.route("/api/contributors")
-    def serve_contributors():
+    def serve_contributors() -> str:
         # 命中缓存或抓取成功返回 SVG，无可用内容时保持原有空 502
-        svg = _load_contributor_svg()
+        svg = _load_contributor_svg(fetch_bytes)
         if svg is None:
             bottle.response.status = 502
             return ""
         bottle.response.content_type = "image/svg+xml; charset=utf-8"
         return svg
+
+    _ = serve_contributors

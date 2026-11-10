@@ -79,7 +79,7 @@ class LanServer:
         validate_port(self.context.settings.get("port", 17852))
         secret = self.context.settings.get("secret", "")
         hostname = self.context.settings.get("hostname", "")
-        if type(secret) is not str or type(hostname) is not str:
+        if type(secret) is not str or not secret or type(hostname) is not str:
             raise ValueError("invalid LAN settings")
         if type(allow_secret_config) is not bool:
             raise ValueError("invalid secret sharing flag")
@@ -283,10 +283,9 @@ class LanServer:
             self._publish()
 
     def _handshake(self, connection):
-        # 空密钥、challenge/proof/no/ok、三次上限保持 LAN v1。
+        # 无密钥时拒绝握手，非空密钥保持 v1 challenge/proof 协议。
         if not self._secret:
-            self._send_plain(connection, {"t": "ok"})
-            return protocol.derive_key("")
+            return None
         nonce = os.urandom(16).hex()
         self._send_plain(connection, {"t": "challenge", "nonce": nonce})
         for _ in range(3):

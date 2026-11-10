@@ -1,11 +1,12 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "transport.lan",
   "version": "0.1.0",
   "display_name": "局域网互联",
-  "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+  "permissions": {"library": ["read", "write"], "ui": ["dialog"], "background": {"tasks": 1, "runtime_seconds": 3600}},
+  "engines": {"host_api": ">=3.0,<4"},
   "runtime": {
-    "entry_point": {"group": "ohmymeme.plugins.v2", "name": "transport.lan", "value": "ohmymeme_plugin_lan:create_plugin"},
+    "entry_point": {"group": "ohmymeme.plugins.v3", "name": "transport.lan", "value": "ohmymeme_plugin_lan:create_plugin"},
     "payloads": [
       {"tag": "cp312-cp312-win_amd64", "root": "payloads/cp312-cp312-win_amd64"},
       {"tag": "cp312-cp312-linux_x86_64", "root": "payloads/cp312-cp312-linux_x86_64"},
@@ -17,9 +18,9 @@
   "actions": [
     {"id": "inspect", "execution": "request", "uses": [], "input_schema": {"type": "object", "additionalProperties": false}, "result_schema": {"type": "object"}},
     {"id": "save-settings", "execution": "request", "uses": ["config@1"], "input_schema": "schemas/patch.json", "result_schema": {"type": "object", "required": ["ok"], "properties": {"ok": {"type": "boolean"}}}},
-    {"id": "serve", "execution": "task", "uses": ["library@1", "library.import@1", "settings.transfer@1", "dialog@1"], "task": {"cancellable": true, "concurrency": "single", "resources": ["library.transaction", "config.write"]}, "input_schema": {"type": "object", "additionalProperties": false, "properties": {"allow_secret_config": {"type": "boolean", "default": false}}}, "result_schema": "schemas/status.json"}
+    {"id": "serve", "execution": "task", "interaction": "dialog", "uses": ["library@1", "library.import@1", "settings.transfer@1", "dialog@1"], "task": {"cancellable": true, "concurrency": "single", "resources": ["library.transaction", "config.write"]}, "input_schema": {"type": "object", "additionalProperties": false, "properties": {"allow_secret_config": {"type": "boolean", "default": false}}}, "result_schema": "schemas/status.json"}
   ],
-  "contributes": [{"id": "lan-settings", "slot": "settings", "label": "局域网互联", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_lan/ui/index.html"}, "actions": ["inspect", "save-settings", "serve"]}],
+  "contributes": [{"id": "lan-settings", "point": "settings.section", "label": "局域网互联", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_lan/ui/index.html", "assets_root": "src/ohmymeme_plugin_lan/ui"}, "actions": ["inspect", "save-settings", "serve"]}],
   "resources": [],
   "migrations": [{"id": "lan-settings-v1", "from": "legacy-flat-config-v1", "rules": [
     {"source": "lan_port", "target": "port", "secret": false},

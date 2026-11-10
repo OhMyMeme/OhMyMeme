@@ -51,9 +51,9 @@ class ReplayCache:
 
 
 def derive_key(secret):
-    # 盐、迭代次数、空密钥与长度逐字保持 LAN v1。
-    if not secret:
-        return b"\x00" * 32
+    # 非空密钥保持 LAN v1 的派生参数，不支持历史零密钥。
+    if not isinstance(secret, str) or not secret:
+        raise ValueError("LAN secret required")
     return hashlib.pbkdf2_hmac(
         "sha256", secret.encode(), b"ohmy-meme-lan", 100000, dklen=32
     )

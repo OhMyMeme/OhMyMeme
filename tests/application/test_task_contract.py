@@ -3,8 +3,8 @@ import threading
 
 import pytest
 
-from ohmymeme.app.container import Container
-from ohmymeme.core.domain import TaskKind, TaskState
+from ohmymeme.composition.container import Container
+from ohmymeme.domain import TaskKind, TaskState
 
 
 class _Child:
@@ -52,7 +52,10 @@ def test_task_kinds_cover_public_host_workflows_only():
 
 
 def test_start_is_idempotent_and_mutex_groups_reject_conflicting_work():
-    from ohmymeme.app.operation_coordinator import OperationBusyError, OperationCoordinator
+    from ohmymeme.application.operations.coordinator import (
+        OperationBusyError,
+        OperationCoordinator,
+    )
 
     coordinator = OperationCoordinator()
     started = threading.Event()
@@ -70,17 +73,21 @@ def test_start_is_idempotent_and_mutex_groups_reject_conflicting_work():
     duplicate = coordinator.start(TaskKind.SYNC_PUSH, worker)
 
     assert duplicate.task_id == first.task_id
-    assert coordinator.query(TaskKind.SYNC_PUSH) == coordinator.query(TaskKind.SYNC_PUSH)
+    assert coordinator.query(TaskKind.SYNC_PUSH) == coordinator.query(
+        TaskKind.SYNC_PUSH
+    )
     with pytest.raises(OperationBusyError, match="operation_busy:sync"):
         coordinator.start(TaskKind.SYNC_PULL, worker)
 
-    assert coordinator.cancel(TaskKind.SYNC_PUSH) == coordinator.cancel(TaskKind.SYNC_PUSH)
+    assert coordinator.cancel(TaskKind.SYNC_PUSH) == coordinator.cancel(
+        TaskKind.SYNC_PUSH
+    )
     release.set()
     assert coordinator.wait(TaskKind.SYNC_PUSH, timeout=1).state is TaskState.CANCELLED
 
 
 def test_context_failure_marks_task_failed():
-    from ohmymeme.app.operation_coordinator import OperationCoordinator
+    from ohmymeme.application.operations.coordinator import OperationCoordinator
 
     coordinator = OperationCoordinator()
     coordinator.start(TaskKind.CACHE_RESCAN, lambda context: context.fail("boom"))
@@ -92,7 +99,7 @@ def test_context_failure_marks_task_failed():
 
 
 def test_start_rejects_unknown_task_names_deterministically():
-    from ohmymeme.app.operation_coordinator import (
+    from ohmymeme.application.operations.coordinator import (
         OperationCoordinator,
         UnsupportedTaskKindError,
     )
@@ -104,7 +111,7 @@ def test_start_rejects_unknown_task_names_deterministically():
 
 
 def test_worker_progress_is_monotonic_and_worker_error_is_a_stable_terminal_snapshot():
-    from ohmymeme.app.operation_coordinator import OperationCoordinator
+    from ohmymeme.application.operations.coordinator import OperationCoordinator
 
     coordinator = OperationCoordinator()
 
@@ -137,9 +144,9 @@ def test_worker_progress_is_monotonic_and_worker_error_is_a_stable_terminal_snap
 
 def test_shutdown_report_blocks_when_a_task_timed_out_without_held_leases():
     # 超时任务本身即构成阻断，即使没有数据库或配置 lease。
-    from ohmymeme.app.operation_shutdown import shutdown_report
-    from ohmymeme.app.operations import ResourceInventory
-    from ohmymeme.core.domain import TaskId
+    from ohmymeme.application.operations.contracts import ResourceInventory
+    from ohmymeme.application.operations.shutdown import shutdown_report
+    from ohmymeme.domain import TaskId
 
     timed_out = (TaskId("00000000-0000-0000-0000-000000000001"),)
     report = shutdown_report((), timed_out, (), ResourceInventory((), (), (), (), 0, 0))
@@ -151,7 +158,7 @@ def test_shutdown_report_blocks_when_a_task_timed_out_without_held_leases():
 
 
 def test_shutdown_reports_noncooperative_threads_and_forcibly_reaps_children():
-    from ohmymeme.app.operation_coordinator import OperationCoordinator
+    from ohmymeme.application.operations.coordinator import OperationCoordinator
 
     coordinator = OperationCoordinator()
     child = _Child()
@@ -178,8 +185,10 @@ def test_shutdown_reports_noncooperative_threads_and_forcibly_reaps_children():
     coordinator.wait(kind, timeout=1)
 
 
-def test_container_shutdown_blocks_database_and_config_close_until_leases_release(tmp_path):
-    from ohmymeme.app.operation_coordinator import ResourceKind
+def test_container_shutdown_blocks_database_and_config_close_until_leases_release(
+    tmp_path,
+):
+    from ohmymeme.application.operations.contracts import ResourceKind
 
     container = Container(tmp_path)
     started = threading.Event()
@@ -248,7 +257,10 @@ def test_container_shutdown_blocks_database_and_config_close_until_leases_releas
 
 
 def test_resource_inventory_is_cleaned_and_close_rejects_new_work(tmp_path):
-    from ohmymeme.app.operation_coordinator import OperationClosedError, ResourceKind
+    from ohmymeme.application.operations.contracts import (
+        OperationClosedError,
+        ResourceKind,
+    )
 
     container = Container(tmp_path)
     socket = _Socket()

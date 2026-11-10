@@ -12,8 +12,6 @@ try:
 except ImportError:
     HAS_PIL = False
 
-from ohmymeme.core.assets import locate_in, resolve_in
-
 from .security import safe_serve_filename
 
 
@@ -43,9 +41,8 @@ def find_meme_file(webui, filename: str, meme_id=None) -> str:
     """在当前 Container 配置的缓存目录中定位媒体。"""
     if not safe_serve_filename(filename):
         return ""
-    cache_dir = webui._cfg.cache_dir
     rel_path = _rel_path_for(webui, filename, meme_id)
-    direct = resolve_in(cache_dir, filename, rel_path)
+    direct = webui._resolve_media(filename, rel_path)
     if direct is not None and direct.is_file():
         return str(direct)
     if not hasattr(webui, "_file_cache"):
@@ -53,7 +50,7 @@ def find_meme_file(webui, filename: str, meme_id=None) -> str:
     cached = webui._file_cache.get((rel_path, filename))
     if cached and os.path.exists(cached):
         return cached
-    found = locate_in(cache_dir, filename, rel_path)
+    found = webui._locate_media(filename, rel_path)
     if found is not None:
         webui._file_cache[(rel_path, filename)] = str(found)
         return str(found)

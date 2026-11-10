@@ -26,14 +26,14 @@ def selection():
 def document():
     # required 和默认值用于证明别名仅校验 partial patch，不创建完整配置。
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "id": "example.selection",
         "version": "1.0.0",
         "display_name": "Selection fixture",
-        "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+        "engines": {"host_api": ">=3.0,<4"},
         "runtime": {
             "entry_point": {
-                "group": "ohmymeme.plugins.v2",
+                "group": "ohmymeme.plugins.v3",
                 "name": "example.selection",
                 "value": "example_selection:create_plugin",
             },

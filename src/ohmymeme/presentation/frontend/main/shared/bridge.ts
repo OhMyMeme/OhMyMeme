@@ -4,7 +4,8 @@ import type {
   JsonValue,
   Meme,
 } from './generated/bridge'
-import { invoke } from '../../shared/bridge/client'
+import { invoke, bridgeReady as ready, setReadiness } from '../../shared/bridge/client'
+import { BridgeError } from '../../shared/bridge/errors'
 
 export { esc, renderMarkdown } from '../../shared/markdown'
 
@@ -54,11 +55,14 @@ function includes<T extends string>(values: readonly T[], value: string): boolea
 }
 
 function decodeMainResult(method: string, value: JsonValue | undefined): JsonValue | null {
-  if (value === undefined) return null
-  if (includes(listMethods, method) && !Array.isArray(value)) return null
-  if (includes(stringMethods, method) && typeof value !== 'string') return null
-  if (includes(booleanMethods, method) && typeof value !== 'boolean') return null
-  if (includes(objectMethods, method) && (value === null || Array.isArray(value) || typeof value !== 'object')) return null
+  if (value === undefined
+    || (includes(listMethods, method) && !Array.isArray(value))
+    || (includes(stringMethods, method) && typeof value !== 'string')
+    || (includes(booleanMethods, method) && typeof value !== 'boolean')
+    || (includes(objectMethods, method) && (value === null || Array.isArray(value) || typeof value !== 'object'))) {
+    if (method === 'get_init_data') setReadiness('data', 'error')
+    throw new BridgeError('contract_violation', 'Invalid bridge result', false)
+  }
   return value
 }
 
@@ -70,9 +74,10 @@ export async function api<M extends keyof MainBridgeResults>(
 ): Promise<MainBridgeResults[M] | null>
 export async function api(method: string, ...args: JsonValue[]): Promise<JsonValue | null>
 export async function api(method: string, ...args: JsonValue[]): Promise<JsonValue | null> {
-  return decodeMainResult(method, await invoke<JsonValue>(method, ...args))
+  const result = await invoke<JsonValue>(method, ...args)
+  return decodeMainResult(method, result)
 }
 
 export function bridgeReady(): boolean {
-  return typeof pywebview !== 'undefined' && !!pywebview.api
+  return ready()
 }

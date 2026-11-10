@@ -2,6 +2,7 @@ import hashlib
 import io
 import json
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -10,14 +11,25 @@ from unittest.mock import Mock
 import pytest
 from PIL import Image
 
-from ohmymeme.app.extension_services import HostServices
-from ohmymeme.app.operation_coordinator import OperationCoordinator
-from ohmymeme.app.operations import ResourceKind
-from ohmymeme.core.assets import AssetPaths
-from ohmymeme.core.database import MemeDB
-from ohmymeme.core.imports import HostImportSink, ImageImportService
-from ohmymeme.core.manifest import build
-from ohmymeme.core.plugins.settings_store import PluginSettingsStore
+from ohmymeme.adapters.filesystem.assets import AssetPaths
+from ohmymeme.adapters.filesystem.import_files import ImportFiles
+from ohmymeme.adapters.filesystem.journal import atomic_json_write
+from ohmymeme.adapters.filesystem.manifest_store import ManifestFiles
+from ohmymeme.adapters.media.import_decoder import ImportDecoder
+from ohmymeme.adapters.plugins.service_files import PluginFiles
+from ohmymeme.adapters.plugins.settings_store import PluginSettingsStore
+from ohmymeme.adapters.plugins.storage import StorageService
+from ohmymeme.adapters.sqlite.imports import ImportMetadata
+from ohmymeme.adapters.sqlite.store import MemeDB
+from ohmymeme.application.imports.service import HostImportSink, ImageImportService
+from ohmymeme.application.library.manifest import build
+from ohmymeme.application.operations.contracts import ResourceKind
+from ohmymeme.application.operations.coordinator import OperationCoordinator
+from ohmymeme.application.plugin.services.host import HostServices as _HostServices
+
+HostServices = partial(
+    _HostServices, storage_factory=StorageService, service_files=PluginFiles()
+)
 
 
 class _Operation:
@@ -87,7 +99,16 @@ def host(tmp_path):
         active=True,
         cancel_requested=lambda: False,
     )
-    service = ImageImportService(db, assets, lambda: build(db, assets))
+    from ohmymeme.application.library.transactions import LibraryWriteGate
+
+    gate = LibraryWriteGate(assets.data_dir)
+    service = ImageImportService(
+        ImportMetadata(db, None),
+        ImportFiles(assets),
+        lambda: build(db, ManifestFiles(assets, atomic_json_write)),
+        ImportDecoder(),
+        mutation_coordinator=gate,
+    )
 
     # 工厂本身也必须在数据库 lease 内执行。
     def sink_factory():
@@ -156,7 +177,7 @@ def test_corrupt_image_rejection_and_decoder_error_belong_to_sink(host):
     (host.scope.workspace / "out" / "carrier.gif").write_bytes(
         carrier.getvalue() + b"STG3"
     )
-    host.service._stego_decoder = fail_decoder
+    host.service._decoder = ImportDecoder(fail_decoder)
     with pytest.raises(RuntimeError, match="decoder data failure"):
         _call(
             host,
@@ -346,6 +367,40 @@ def test_staged_metadata_does_not_reduce_wire_capacity_to_ipc_frame_limit(host):
 
 
 # KV 独立持久化且可在新 adapter 中重用，不污染配置 schema。
+def test_service_files_failures_remove_only_current_output(tmp_path, monkeypatch):
+    # 大小失败和导出失败不残留半成品，也不删除工作区既有文件。
+    from ohmymeme.adapters.plugins import service_files
+
+    files = PluginFiles()
+    keep = tmp_path / "keep.json"
+    keep.write_bytes(b"preserve")
+    monkeypatch.setattr(service_files, "MAX_SHARED_METADATA_BYTES", 2)
+    with pytest.raises(ValueError, match="metadata_too_large"):
+        files.snapshot(tmp_path, {"too": "large"})
+    with pytest.raises(ValueError, match="metadata_too_large"):
+        files.read_metadata(tmp_path, "keep.json")
+
+    def fail(_name, destination):
+        destination.write_bytes(b"partial")
+        raise OSError("export failed")
+
+    with pytest.raises(OSError, match="export failed"):
+        files.export_file(tmp_path, "image.png", fail)
+    assert list(tmp_path.iterdir()) == [keep]
+    assert keep.read_bytes() == b"preserve"
+
+
+def test_snapshot_adapter_preserves_json_and_digest(tmp_path):
+    # 输出仍为 UTF-8 JSON 与原文件 SHA-256，不改变公共 wire 投影。
+    files = PluginFiles()
+    data = {"name": "测试", "values": [1, False]}
+    result = files.snapshot(tmp_path, data)
+    output = tmp_path / result["path"]
+    assert json.loads(output.read_bytes()) == data
+    assert result["size"] == output.stat().st_size
+    assert result["sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
+
+
 def test_storage_persists_json_separately_with_namespace_isolation(host):
     value = {"items": [1, True, None], "nested": {"label": "cached"}}
     assert _call(host, "storage@1", "put", {"key": "cache", "value": value}) == {
@@ -364,6 +419,22 @@ def test_storage_persists_json_separately_with_namespace_isolation(host):
     assert (host.data / "plugin-data/example.unlisted/kv.json").exists()
     assert _call(host, "storage@1", "delete", {"key": "cache"}) == {"deleted": True}
     assert _call(host, "storage@1", "delete", {"key": "cache"}) == {"deleted": False}
+
+
+def test_storage_quota_rejects_without_changing_existing_values(host, monkeypatch):
+    # 超出键数或序列化字节上限时原有内容保持不变。
+    from ohmymeme.adapters.plugins import storage
+
+    monkeypatch.setattr(storage, "MAX_STORAGE_KEYS", 1)
+    monkeypatch.setattr(storage, "MAX_STORAGE_BYTES", 40)
+    _call(host, "storage@1", "put", {"key": "one", "value": "ok"})
+    usage = _call(host, "storage@1", "usage", {})
+    assert usage["keys"] == 1 and usage["bytes"] <= 40
+    with pytest.raises(ValueError, match="storage_quota_exceeded"):
+        _call(host, "storage@1", "put", {"key": "two", "value": "x"})
+    with pytest.raises(ValueError, match="storage_quota_exceeded"):
+        _call(host, "storage@1", "put", {"key": "one", "value": "x" * 100})
+    assert _call(host, "storage@1", "get", {"key": "one"})["value"] == "ok"
 
 
 # 资源解析只返回已声明且摘要匹配的插件安装文件。
@@ -399,6 +470,9 @@ def test_network_resource_is_explicitly_unsupported(host):
 
 # 对话框只转发通用协议，无原生注入时明确不可用。
 def test_dialog_is_injected_and_has_no_source_fields(host):
+    with pytest.raises(ValueError, match="permission_not_declared:dialog"):
+        _call(host, "dialog@1", "confirm", {"message": "Continue?"})
+    host.scope.action["interaction"] = "dialog"
     with pytest.raises(ValueError, match="service_unavailable:dialog@1"):
         _call(host, "dialog@1", "confirm", {"message": "Continue?"})
     calls = []
@@ -428,9 +502,15 @@ def test_real_sink_keeps_database_lease_until_manifest_finishes(host):
     def manifest():
         committing.set()
         release.wait()
-        build(host.db, host.assets)
+        build(host.db, ManifestFiles(host.assets, atomic_json_write))
 
-    service = ImageImportService(host.db, host.assets, manifest)
+    service = ImageImportService(
+        ImportMetadata(host.db, None),
+        ImportFiles(host.assets),
+        manifest,
+        ImportDecoder(),
+        mutation_coordinator=host.service._mutation_coordinator,
+    )
     services = HostServices(lambda: HostImportSink(service), host.store)
 
     # 宿主为任务绑定协调器提供的真实 operation 上下文。

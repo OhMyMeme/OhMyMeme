@@ -6,8 +6,86 @@ from pathlib import Path, PurePosixPath
 
 from .validation import ValidationError, validate_schema, validate_value
 
-SDK_API_VERSION = 2
-ENTRY_POINT_GROUP = "ohmymeme.plugins.v2"
+SDK_API_VERSION = 3
+ENTRY_POINT_GROUP = "ohmymeme.plugins.v3"
+POINT_KINDS = {
+    "import.dialog": frozenset({"view"}),
+    "settings.section": frozenset({"view"}),
+    "menu.item": frozenset({"view", "action"}),
+    "main.toolbar": frozenset({"action"}),
+    "main.panel": frozenset({"view"}),
+    "main.context_menu": frozenset({"action"}),
+    "status.item": frozenset({"action"}),
+}
+# None 表示作用域由宿主按服务规则复核，不等于 OS 沙箱或自动授权。
+SERVICE_PERMISSIONS = {
+    "library.import@1": ("library", "write"),
+    "library@1": ("library", None),
+    "dialog@1": ("ui", "dialog"),
+    "notify@1": ("ui", "notify"),
+    "clipboard@1": ("ui", "clipboard.write"),
+    "config@1": None,
+    "storage@1": None,
+    "resource@1": None,
+    "settings.transfer@1": None,
+}
+LIBRARY_METHOD_PERMISSIONS = {
+    "snapshot": "library.read", "snapshot_file": "library.read",
+    "export_file": "library.read", "describe": "library.read",
+    "apply_metadata": "library.write", "apply_metadata_file": "library.write",
+}
+
+
+# 供宿主与 worker 复用同一公共服务方法权限映射。
+def permission_for_call(service, method):
+    if service == "library@1":
+        return LIBRARY_METHOD_PERMISSIONS.get(method)
+    if service == "library.import@1":
+        return "library.write"
+    rule = SERVICE_PERMISSIONS.get(service)
+    if rule is None:
+        return None
+    group, value = rule
+    return value if group == "ui" else f"{group}.{value}"
+
+
+# 版本约束仅接受明确比较项；版本的缺省分量按零补齐。
+def host_api_matches(expression, version="3.0.0"):
+    def parse(value):
+        match = re.fullmatch(
+            r"(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?(?:\.(0|[1-9][0-9]*))?"
+            r"(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?"
+            r"(?:\+([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?", value,
+        )
+        if match is None:
+            raise ValidationError("descriptor: invalid host API version")
+        major, minor, patch, prerelease, _build = match.groups()
+        identifiers = []
+        for part in (prerelease or "").split(".") if prerelease else ():
+            if part.isdigit():
+                if len(part) > 1 and part.startswith("0"):
+                    raise ValidationError("descriptor: invalid prerelease")
+                identifiers.append((0, int(part)))
+            else:
+                identifiers.append((1, part))
+        return (int(major), int(minor or 0), int(patch or 0),
+                0 if prerelease else 1, tuple(identifiers))
+
+    current = parse(version)
+    terms = expression.split(",")
+    if not terms:
+        raise ValidationError("descriptor: invalid host API range")
+    matches = True
+    for term in terms:
+        match = re.fullmatch(r"\s*(>=|<=|>|<|==)\s*([^\s,]+)\s*", term)
+        if match is None:
+            raise ValidationError("descriptor: invalid host API range")
+        op, raw = match.groups()
+        other = parse(raw)
+        matches &= {">=": current >= other, "<=": current <= other,
+                    ">": current > other, "<": current < other,
+                    "==": current == other}[op]
+    return bool(matches)
 
 
 # 拒绝重复 JSON 键，避免原始声明与解析后的执行含义不同。
@@ -32,6 +110,22 @@ def _read_json(path):
 def descriptor_schema():
     resource = files(__package__).joinpath("plugin.schema.json")
     return json.loads(resource.read_text(encoding="utf-8"))
+
+
+# 本地化仅投影显示名与已声明的设置标题，不修改权威描述符。
+def localize_descriptor(descriptor, locale):
+    if type(locale) is not str or not locale:
+        raise ValidationError("descriptor: invalid locale")
+    result = deepcopy(descriptor)
+    locales = descriptor.get("locales", {})
+    translation = locales.get(locale, locales.get(locale.split("-", 1)[0], {}))
+    if "display_name" in translation:
+        result["display_name"] = translation["display_name"]
+    properties = result.get("settings", {}).get("schema", {}).get("properties", {})
+    for name, title in translation.get("settings", {}).items():
+        if name in properties:
+            properties[name]["title"] = title
+    return result
 
 
 # 所有声明路径采用包内 POSIX 相对路径，拒绝绝对路径与越界符号链接。
@@ -74,6 +168,27 @@ def _uses(values):
     if any(re.fullmatch(r"[a-z][a-z0-9_.-]*@[1-9][0-9]*", item) is None
            for item in values):
         raise ValidationError("descriptor: invalid versioned service name")
+
+
+# 公共回调的可审计能力必须由插件显式声明，授权由宿主单独复核。
+def _uses_permissions(uses, permissions):
+    for service in uses:
+        rule = SERVICE_PERMISSIONS.get(service)
+        if rule is None:
+            continue
+        group, capability = rule
+        values = permissions.get(group, [])
+        missing = not values if capability is None else capability not in values
+        if missing:
+            raise ValidationError("permission_not_declared: " + (capability or group))
+
+
+# 交互声明、对话框使用及授权必须一致。
+def _interaction(spec):
+    dialog = "dialog@1" in spec["uses"]
+    interactive = spec.get("interaction", "none") in ("dialog", "native_confirm")
+    if dialog != interactive:
+        raise ValidationError("descriptor: dialog interaction and uses mismatch")
 
 
 def _partial_settings_schema(schema):
@@ -151,11 +266,24 @@ def normalize_descriptor(document, root=None):
     validate_value(document, structure)
     root = None if root is None else Path(root).resolve()
     result = deepcopy(document)
+    result.setdefault("activation", "on_first_use")
+    result.setdefault("extension_dependencies", [])
+    dependencies = result["extension_dependencies"]
+    _unique([item["id"] for item in dependencies], "extension dependency")
+    if any(
+        re.fullmatch(structure["properties"]["id"]["pattern"], item["id"]) is None
+        for item in dependencies
+    ):
+        raise ValidationError("descriptor: invalid extension dependency")
+    if any(item["id"] == result["id"] for item in dependencies):
+        raise ValidationError("descriptor: self dependency")
+    for item in dependencies:
+        host_api_matches(item["version"], "0.0.0")
+    for key in ("library", "ui", "events", "declared_endpoints"):
+        _unique(result.get("permissions", {}).get(key, []), "permission " + key)
     api = result["engines"]["host_api"]
-    if api["min"] >= api["max_exclusive"]:
-        raise ValidationError("descriptor: empty host API interval")
-    if not api["min"] <= SDK_API_VERSION < api["max_exclusive"]:
-        raise ValidationError("descriptor: SDK2 outside host API interval")
+    if not host_api_matches(api):
+        raise ValidationError("descriptor: SDK3 outside host API interval")
     if result["runtime"]["entry_point"]["name"] != result["id"]:
         raise ValidationError("descriptor: entry point name must equal plugin ID")
     identifiers = [
@@ -175,7 +303,8 @@ def normalize_descriptor(document, root=None):
         result.setdefault(key, [])
     # 可选能力字段在解析结果中补齐声明默认值；raw_document 仍保留原样。
     for action in result["actions"]:
-        action.setdefault("timeout_seconds", 30)
+        action.setdefault("timeout_seconds", 0 if action["execution"] == "task" else 30)
+        action.setdefault("deadline_seconds", 0)
         action.setdefault("interaction", "none")
     for service in result["services"]:
         service.setdefault("mode", "on_demand")
@@ -186,26 +315,18 @@ def normalize_descriptor(document, root=None):
     _unique([item["tag"] for item in payloads], "payload tag")
     for item in payloads:
         _relative(item["root"], root)
-    dependencies = result["runtime"].get("dependencies")
-    if dependencies is not None:
-        _relative(dependencies["lock"], root)
-        if "wheels" in dependencies:
-            _relative(dependencies["wheels"], root)
-        tags = {item["tag"] for item in payloads}
-        builds = dependencies.get("build", [])
-        _unique([item["tag"] for item in builds], "dependency build tag")
-        for item in builds:
-            _relative(item["script"], root)
-            if item["tag"] not in tags:
-                raise ValidationError(
-                    "descriptor: dependency build tag not declared in payloads"
-                )
     if "settings" in result:
         result["settings"]["schema"] = _resolve_schema(
             result["settings"]["schema"], root
         )
         if result["settings"]["schema"].get("type") != "object":
             raise ValidationError("descriptor: settings schema must be object")
+    settings_names = set(result["settings"]["schema"].get("properties", {}))
+    for locale, translations in result.get("locales", {}).items():
+        if re.fullmatch(r"[A-Za-z]{2,8}(?:-[A-Za-z0-9]{1,8})*", locale) is None:
+            raise ValidationError("descriptor: invalid locale")
+        if not set(translations.get("settings", {})) <= settings_names:
+            raise ValidationError("descriptor: locale references unknown setting")
     for key in ("actions", "services", "contributes", "resources", "migrations"):
         _unique([item["id"] for item in result[key]], f"{key} ID")
     for resource in result["resources"]:
@@ -218,31 +339,100 @@ def normalize_descriptor(document, root=None):
         for key in ("input_schema", "result_schema"):
             action[key] = _resolve_schema(action[key], root)
         _uses(action["uses"])
+        _interaction(action)
+        permissions = result.get("permissions", {})
+        _uses_permissions(action["uses"], permissions)
         if action["execution"] == "task":
+            if permissions.get("background", {}).get("tasks", 0) < 1:
+                raise ValidationError("permission_not_declared: background")
             if "task" not in action:
                 raise ValidationError("descriptor: task action requires task policy")
             _unique(action["task"]["resources"], "task resource")
         elif "task" in action:
             raise ValidationError("descriptor: request action cannot declare task")
+        elif action["timeout_seconds"] == 0 or action["deadline_seconds"] != 0:
+            raise ValidationError(
+                "descriptor: request requires timeout and no task deadline"
+            )
         if "library.import@1" in action["uses"] and (
             action["execution"] != "task"
-            or not {"library.write", "library.transaction"}.intersection(action["task"]["resources"])
+            or not {"library.write", "library.transaction"}.intersection(
+                action["task"]["resources"]
+            )
         ):
             raise ValidationError(
-                "descriptor: library import requires library.write task or library.transaction task"
+                "descriptor: library import requires library.write task or "
+                "library.transaction task"
             )
     for service in result["services"]:
         service["open_schema"] = _resolve_schema(service["open_schema"], root)
         _uses(service["uses"])
+        _interaction(service)
+        _uses_permissions(service["uses"], result.get("permissions", {}))
     _migrations(result)
     action_ids = {item["id"] for item in result["actions"]}
+    task_actions = {
+        item["id"] for item in result["actions"]
+        if item["execution"] == "task" and item["interaction"] == "none"
+    }
+    _unique([item["id"] for item in result.get("triggers", [])], "trigger ID")
+    event_topics = []
+    for trigger in result.get("triggers", []):
+        kind = trigger["type"]
+        if trigger["action"] not in task_actions:
+            raise ValidationError("descriptor: trigger requires task action")
+        if kind == "event":
+            if set(trigger) != {"id", "type", "action", "event"}:
+                raise ValidationError("descriptor: invalid event trigger")
+            if trigger["event"] not in result.get("permissions", {}).get("events", []):
+                raise ValidationError("descriptor: event permission not declared")
+            event_topics.append(trigger["event"])
+        elif kind == "interval":
+            if set(trigger) != {"id", "type", "action", "interval_seconds"}:
+                raise ValidationError("descriptor: invalid interval trigger")
+        elif set(trigger) != {"id", "type", "action"}:
+            raise ValidationError("descriptor: invalid startup trigger")
+    _unique(event_topics, "event trigger")
+    all_commands = []
     for contribution in result["contributes"]:
-        _relative(contribution["view"]["entry"], root)
+        point = contribution["point"]
+        if re.fullmatch(r"[a-z][a-z0-9_-]*(?:\.[a-z][a-z0-9_-]*)+", point) is None:
+            raise ValidationError("descriptor: invalid point")
+        kind = "view" if "view" in contribution else "action"
+        if "view" in contribution and "action" in contribution:
+            raise ValidationError("descriptor: contribution must select view or action")
+        if kind not in POINT_KINDS.get(point, {"view", "action"}):
+            raise ValidationError("descriptor: contribution kind unsupported by point")
+        commands = contribution.get("commands", [])
+        all_commands.extend(command["id"] for command in commands)
+        if any(
+            re.fullmatch(r"[a-z][a-z0-9_.-]*", command["id"]) is None
+            for command in commands
+        ):
+            raise ValidationError("descriptor: invalid command")
+        if any(command["action"] not in action_ids for command in commands):
+            raise ValidationError("descriptor: command references unknown action")
         if "icon" in contribution:
             _relative(contribution["icon"], root)
+        if "view" not in contribution:
+            if (contribution.get("action") not in action_ids
+                    or "actions" in contribution):
+                raise ValidationError(
+                    "descriptor: contribution requires view or declared action"
+                )
+            continue
+        if "actions" not in contribution:
+            raise ValidationError("descriptor: view requires actions")
+        _relative(contribution["view"]["entry"], root)
+        _relative(contribution["view"]["assets_root"], root)
+        if not PurePosixPath(contribution["view"]["entry"]).is_relative_to(
+            PurePosixPath(contribution["view"]["assets_root"])
+        ):
+            raise ValidationError("descriptor: view entry outside assets root")
         _unique(contribution["actions"], "contribution action")
         if not set(contribution["actions"]) <= action_ids:
             raise ValidationError("descriptor: contribution references unknown action")
+    _unique(all_commands, "command")
     result["raw_document"] = deepcopy(document)
     return result
 

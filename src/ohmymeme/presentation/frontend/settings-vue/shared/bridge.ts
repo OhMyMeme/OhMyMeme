@@ -1,6 +1,7 @@
 // 设置窗口受控 pywebview 桥接，保持固定返回形状。
 
 export { esc } from '../../shared/markdown'
+import { invoke, bridgeReady as ready } from '../../shared/bridge/client'
 
 declare const pywebview: any
 
@@ -29,7 +30,7 @@ function isPlainObject(value: any): boolean {
 
 // 桥接就绪判定：供单元测试与初始化重试使用（不注册任何额外运行时全局）
 export function bridgeReady(): boolean {
-  return typeof pywebview !== 'undefined' && !!pywebview.api
+  return ready()
 }
 
 // 结果按方法固定形状解码；Promise 在解析后再解码，失败返回 null
@@ -60,13 +61,5 @@ export function decodeBridgeResult(method: string, value: any): any {
 }
 
 export function api(method: string, ...args: any[]): any {
-  if (typeof pywebview === 'undefined' || !pywebview.api || typeof pywebview.api[method] !== 'function') {
-    return null
-  }
-  try {
-    return decodeBridgeResult(method, pywebview.api[method](...args))
-  } catch (e) {
-    console.error('api error', method, e)
-    return null
-  }
+  return invoke(method, ...args)
 }

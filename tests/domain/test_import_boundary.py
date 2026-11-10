@@ -3,13 +3,16 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[2]
-DOMAIN = ROOT / "src" / "ohmymeme" / "core" / "domain"
+DOMAIN = ROOT / "src" / "ohmymeme" / "domain"
 FORBIDDEN_PREFIXES = (
     "PIL",
     "boto3",
     "ohmymeme.app",
     "ohmymeme.core.config",
     "ohmymeme.core.database",
+    "ohmymeme.adapters",
+    "ohmymeme.application",
+    "ohmymeme.ports",
     "ohmymeme.integrations",
     "ohmymeme.presentation",
     "ohmymeme.services",

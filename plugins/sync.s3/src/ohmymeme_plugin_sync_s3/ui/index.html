@@ -12,5 +12,5 @@
 <label>签名版本<select data-setting="signature_version" data-type="string" data-default='"s3"'><option value="s3">s3（SigV2，默认）</option><option value="s3v4">s3v4（SigV4）</option></select></label>
 <label>分片上传阈值（字节）<input data-setting="multipart_threshold" data-type="integer" data-default="8388608" type="number" min="1"></label>
 <label>分片大小（字节，实际至少 5 MiB）<input data-setting="multipart_part_size" data-type="integer" data-default="5242880" type="number" min="1"></label>
-<button type="submit">保存设置</button> <button id="test" type="button">保存并测试连接</button>
+<button id="save" type="button">保存设置</button> <button id="test" type="button">保存并测试连接</button>
 </fieldset></form><p id="status" role="status" aria-live="polite">等待宿主初始化…</p><p>连接测试只检查存储桶访问，不上传文件。分片失败会中止未完成上传；密码只显示是否已配置。</p><script src="settings.js"></script></html>

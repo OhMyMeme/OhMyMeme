@@ -22,11 +22,13 @@ def _declarations(items):
 
 class Registrar:
     # 仅接受描述符已声明的动作和服务，不加载插件或查找对象属性。
-    def __init__(self, actions, services=()):
+    def __init__(self, actions, services=(), events=()):
         self._declared_actions = _declarations(actions)
         self._declared_services = _declarations(services)
         self._actions = {}
         self._services = {}
+        self._declared_events = _declarations(events)
+        self._events = {}
         self._frozen = False
 
     # 登记声明过的动作处理器。
@@ -36,6 +38,10 @@ class Registrar:
     # 登记声明过的服务工厂。
     def service(self, service_id, factory):
         self._register(self._declared_services, self._services, service_id, factory)
+
+    # 只允许声明过的事件主题注册处理器。
+    def event(self, event_id, handler):
+        self._register(self._declared_events, self._events, event_id, handler)
 
     # 拒绝重复、未知及冻结后的注册。
     def _register(self, declarations, bindings, key, handler):
@@ -51,8 +57,11 @@ class Registrar:
             raise ValueError("registrar: action registration incomplete")
         if set(self._services) != set(self._declared_services):
             raise ValueError("registrar: service registration incomplete")
+        if set(self._events) != set(self._declared_events):
+            raise ValueError("registrar: event registration incomplete")
         self._actions = MappingProxyType(dict(self._actions))
         self._services = MappingProxyType(dict(self._services))
+        self._events = MappingProxyType(dict(self._events))
         self._frozen = True
         return self
 
@@ -76,6 +85,10 @@ class Registrar:
         if "open_schema" in spec:
             validate_value(arguments, spec["open_schema"])
         return factory(context, deepcopy(arguments))
+
+    def deliver_event(self, event_id, event):
+        handler, _ = self._resolve(self._events, self._declared_events, event_id)
+        return handler(deepcopy(event))
 
     # 未冻结或未知 ID 都拒绝，不回退任意 getattr。
     def _resolve(self, bindings, declarations, key):

@@ -1,24 +1,27 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "OhMyMeme SDK2 描述符结构；解析器另校验路径、schema 子集及交叉引用",
+  "title": "OhMyMeme SDK3 描述符结构；解析器另校验路径、schema 子集及交叉引用",
   "type": "object",
-  "additionalProperties": false,
+  "additionalProperties": true,
   "required": ["schema_version", "id", "version", "display_name", "engines", "runtime", "actions"],
   "properties": {
-    "schema_version": {"type": "integer", "enum": [2]},
+    "schema_version": {"type": "integer", "enum": [3]},
     "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z0-9][a-z0-9_-]*)*$"},
     "version": {"type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[A-Za-z0-9][A-Za-z0-9._+-]*$"},
     "display_name": {"type": "string", "minLength": 1, "maxLength": 120},
+    "activation": {"type": "string", "enum": ["on_startup", "on_first_use"]},
+    "extension_dependencies": {"type": "array", "items": {
+      "type": "object", "additionalProperties": false, "required": ["id", "version"],
+      "properties": {"id": {"type": "string", "minLength": 1},
+                     "version": {"type": "string", "minLength": 1}}
+    }},
+    "locales": {"type": "object", "additionalProperties": {"type": "object", "additionalProperties": false,
+      "properties": {"display_name": {"type": "string", "minLength": 1, "maxLength": 120},
+        "settings": {"type": "object", "additionalProperties": {"type": "string", "minLength": 1, "maxLength": 120}}}}},
     "engines": {
       "type": "object", "additionalProperties": false, "required": ["host_api"],
       "properties": {
-        "host_api": {
-          "type": "object", "additionalProperties": false, "required": ["min", "max_exclusive"],
-          "properties": {
-            "min": {"type": "integer", "minimum": 1},
-            "max_exclusive": {"type": "integer", "minimum": 2}
-          }
-        }
+        "host_api": {"type": "string", "minLength": 1}
       }
     },
     "runtime": {
@@ -27,7 +30,7 @@
         "entry_point": {
           "type": "object", "additionalProperties": false, "required": ["group", "name", "value"],
           "properties": {
-            "group": {"type": "string", "enum": ["ohmymeme.plugins.v2"]},
+            "group": {"type": "string", "enum": ["ohmymeme.plugins.v3"]},
             "name": {"type": "string", "minLength": 1},
             "value": {"type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)*:create_plugin$"}
           }
@@ -40,28 +43,6 @@
               "tag": {"type": "string", "pattern": "^[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+$"},
               "root": {"type": "string", "minLength": 1},
               "lock_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
-            }
-          }
-        },
-        "dependencies": {
-          "type": "object", "additionalProperties": false, "required": ["lock"],
-          "properties": {
-            "lock": {"type": "string", "minLength": 1},
-            "wheels": {"type": "string", "minLength": 1},
-            "build": {
-              "type": "array",
-              "items": {
-                "type": "object", "additionalProperties": false,
-                "required": ["tag", "script", "output", "timeout_seconds"],
-                "properties": {
-                  "tag": {"type": "string", "pattern": "^[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+$"},
-                  "script": {"type": "string", "minLength": 1},
-                  "output": {"type": "string", "pattern": "^[A-Za-z0-9_.]+-[A-Za-z0-9_.]+(-[A-Za-z0-9_.]+)*\\.whl$"},
-                  "output_sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
-                  "timeout_seconds": {"type": "integer", "minimum": 1, "maximum": 3600},
-                  "requires_toolchain": {"type": "boolean"}
-                }
-              }
             }
           }
         }
@@ -87,18 +68,19 @@
           "result_schema": {"type": ["object", "string"]},
           "uses": {"type": "array", "items": {"type": "string", "minLength": 1}},
           "timeout_seconds": {
-            "type": "integer", "minimum": 1, "maximum": 86400, "default": 30
+            "type": "integer", "minimum": 0, "maximum": 86400
           },
           "interaction": {
             "type": "string", "enum": ["none", "dialog", "native_confirm"],
             "default": "none"
           },
+          "deadline_seconds": {"type": "integer", "minimum": 0, "maximum": 86400},
           "task": {
             "type": "object", "additionalProperties": false,
             "required": ["cancellable", "concurrency", "resources"],
             "properties": {
               "cancellable": {"type": "boolean"},
-              "concurrency": {"type": "string", "enum": ["single", "parallel"]},
+              "concurrency": {"type": "string", "enum": ["single"]},
               "resources": {"type": "array", "items": {"type": "string", "enum": ["library.read", "library.write", "library.transaction", "config.write"]}}
             }
           }
@@ -116,6 +98,7 @@
           "version": {"type": "integer", "enum": [1]},
           "open_schema": {"type": ["object", "string"]},
           "uses": {"type": "array", "items": {"type": "string", "minLength": 1}},
+          "interaction": {"type": "string", "enum": ["none", "dialog", "native_confirm"]},
           "mode": {
             "type": "string", "enum": ["on_demand", "serve"],
             "default": "on_demand"
@@ -127,17 +110,30 @@
       "type": "array",
       "items": {
         "type": "object", "additionalProperties": false,
-        "required": ["id", "slot", "label", "view", "actions"],
+        "required": ["id", "point", "label"],
         "properties": {
           "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z][a-z0-9_.-]*$"},
-          "slot": {"type": "string", "enum": ["imports", "settings", "menus"]},
+          "point": {"type": "string", "minLength": 1, "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z][a-z0-9_-]*)+$"},
           "label": {"type": "string", "minLength": 1, "maxLength": 120},
           "icon": {"type": "string", "minLength": 1},
+          "order": {"type": "integer"},
+          "action": {"type": "string", "minLength": 1},
+          "commands": {"type": "array", "items": {"type": "object", "additionalProperties": false,
+            "required": ["id", "action"], "properties": {
+              "id": {"type": "string", "minLength": 1, "pattern": "^[a-z][a-z0-9_.-]*$"},
+              "action": {"type": "string", "minLength": 1}
+            }}},
+          "when": {"type": "object", "additionalProperties": false, "properties": {
+            "view": {"type": "string", "enum": ["all", "uncategorized", "collection", "recent", "favorites"]},
+            "has_selection": {"type": "boolean"}, "selection_count_gt": {"type": "integer", "minimum": 0},
+            "search_active": {"type": "boolean"}, "plugin_enabled": {"type": "boolean"}
+          }},
           "view": {
-            "type": "object", "additionalProperties": false, "required": ["kind", "entry"],
+            "type": "object", "additionalProperties": false, "required": ["kind", "entry", "assets_root"],
             "properties": {
               "kind": {"type": "string", "enum": ["iframe"]},
-              "entry": {"type": "string", "minLength": 1}
+              "entry": {"type": "string", "minLength": 1},
+              "assets_root": {"type": "string", "minLength": 1}
             }
           },
           "actions": {"type": "array", "items": {"type": "string", "minLength": 1}}
@@ -211,16 +207,19 @@
             "runtime_seconds": {"type": "integer", "minimum": 0}
           }
         },
-        "events": {"type": "array", "items": {"type": "string", "minLength": 1}}
+        "events": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        "declared_endpoints": {"type": "array", "items": {"type": "string", "minLength": 1}}
       }
     },
     "triggers": {
       "type": "array",
       "items": {
         "type": "object", "additionalProperties": false,
-        "required": ["type"],
+        "required": ["id", "type", "action"],
         "properties": {
+          "id": {"type": "string", "minLength": 1, "pattern": "^[a-z][a-z0-9_.-]*$"},
           "type": {"type": "string", "enum": ["startup", "interval", "event"]},
+          "action": {"type": "string", "minLength": 1},
           "interval_seconds": {"type": "integer", "minimum": 1},
           "event": {"type": "string", "minLength": 1}
         }

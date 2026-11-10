@@ -1,4 +1,6 @@
-# 手机版 QQ SDK2 插件
+# 手机版 QQ SDK3 插件
+
+本包使用 SDK3 描述符及 `ohmymeme.plugins.v3` 入口；公共协议与能力协商见 [SDK 文档](../../packages/plugin-sdk/README.md)。
 
 自包含迁入原宿主 `integrations/imports/adb_qq.py` 的实际用途：检查工具、等待手机授权、主存储/sdcard/TF 卡探测、pull、魔数识别、ZIP 导出。没有额外增加库内导入，不需要宿主 `save_qq_zip`、帮助、版本或专属下载 Bridge。
 
@@ -10,6 +12,8 @@
 - `export`：用户本次选择 ZIP 保存位置；任务检查 ADB 版本，使用独立本地端口启动 ADB，拒绝多设备，等待/命令均可取消，清理子进程和独立 ADB server 后再提交 ZIP。
 
 设置为 `adb_path`、`adb_sha256`、`allow_download`。原流程没有持久化的 ADB 配置字段，故没有捏造旧键映射；原宿主 `.adb` 不隐式读取、移动或删除，也不读取宿主 PATH。旧工具需显式重新选择。
+
+显式 ADB 使用持久 file/execute grant；ZIP 使用本次 operation 的 save/write grant，允许同父目录临时文件与 replace。实际访问前经 `resource@1.path.resolve`，设置保存引用而非路径；旧路径先备份再重选。grant 不是 OS 沙箱，撤权只影响后续 resolve。公共契约见 [SDK 文档](../../packages/plugin-sdk/README.md)。
 
 `resources/adb-policy.json` 保存原上游下载来源（googledownloads.cn 的 Android Platform Tools 国内镜像）、平台 URL、版本状态与已有归档/二进制摘要槽。默认不下载；只有用户显式勾选 `allow_download` 并开始 `export`，且没有可用的显式工具时才获取 ZIP。配置的非空摘要必须核对；缺摘要仍允许用户授权的下载，不伪造摘要、不声称正式 verified release。UI 和进度明确提示原来源及缺完整发布摘要证明。
 

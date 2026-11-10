@@ -15,23 +15,232 @@ from ohmymeme_plugin_sdk import (
     apply_defaults,
     descriptor_schema,
     load_descriptor,
+    localize_descriptor,
     normalize_descriptor,
+    permission_for_call,
     validate_schema,
     validate_value,
 )
+from ohmymeme_plugin_sdk.descriptor import host_api_matches
+from ohmymeme_plugin_sdk.worker import PluginWorker, WorkerContext
+
+
+@pytest.mark.parametrize("expression,version,expected", [
+    (">=3.0,<4", "3.1.0", True),
+    (">=3.0,<4", "4.0", False),
+    (">=3.1,<4", "3.0", False),
+    ("==3", "3.0.0", True),
+    (">=3.0.0,<4", "3.0.0-rc.1", False),
+    (">=3.0.0-rc.1,<4", "3.0.0-rc.2+build.1", True),
+])
+def test_host_api_range(expression, version, expected):
+    assert host_api_matches(expression, version) is expected
+
+
+def test_extension_dependencies_have_valid_version_ranges():
+    value = document()
+    value["extension_dependencies"] = [{"id": "vendor.other", "version": ">=1.2,<2"}]
+    assert normalize_descriptor(value)["extension_dependencies"] == value["extension_dependencies"]
+    for dependencies in (["vendor.other"], [{"id": "vendor.other", "version": "*"}],
+                         [{"id": value["id"], "version": ">=1"}],
+                         [{"id": "vendor.other", "version": ">=1"}] * 2):
+        changed = deepcopy(value)
+        changed["extension_dependencies"] = dependencies
+        with pytest.raises(ValidationError):
+            normalize_descriptor(changed)
+
+
+def test_context_host_snapshot_and_command_are_copied():
+    host = {"host_api": "3.0", "features": ["events@1", "x-commands"]}
+    ctx = PluginContext("t", lambda *a, **k: {}, host=host,
+                        command=lambda name, args: {"name": name, "args": args})
+    host["features"].clear()
+    assert ctx.supports("events@1")
+    ctx.host["features"].clear()
+    assert ctx.supports("events@1")
+    assert ctx.command("other.run", {"x": 1}) == {"name": "other.run", "args": {"x": 1}}
+
+
+def test_v3_declarations_resolve_and_reject_bad_cross_references():
+    raw = document()
+    raw["locales"] = {"zh-CN": {"display_name": "来源", "settings": {"folder": "目录"}}}
+    raw["contributes"][0]["commands"] = [{"id": "example.run", "action": "import"}]
+    result = normalize_descriptor(raw)
+    assert result["locales"]["zh-CN"]["settings"]["folder"] == "目录"
+    localized = localize_descriptor(result, "zh-CN")
+    assert localized["display_name"] == "来源"
+    assert localized["settings"]["schema"]["properties"]["folder"]["title"] == "目录"
+    assert result["contributes"][0]["commands"][0]["action"] == "import"
+    for change in (
+        lambda value: value["locales"]["zh-CN"]["settings"].update(missing="错误"),
+        lambda value: value["contributes"][0]["commands"][0].update(action="missing"),
+        lambda value: value["contributes"][0]["view"].update(assets_root="other"),
+        lambda value: value.update(permissions={}),
+        lambda value: value["services"][0].update(uses=["dialog@1"]),
+    ):
+        value = deepcopy(raw)
+        change(value)
+        with pytest.raises(ValidationError):
+            normalize_descriptor(value)
+
+
+@pytest.mark.parametrize("service,permission", [
+    ("library.import@1", {"library": ["write"]}),
+    ("library@1", {"library": ["read"]}),
+    ("dialog@1", {"ui": ["dialog"]}),
+    ("notify@1", {"ui": ["notify"]}),
+    ("clipboard@1", {"ui": ["clipboard.write"]}),
+])
+def test_service_uses_require_corresponding_declared_permission(service, permission):
+    value = document()
+    value["actions"] = []
+    value["contributes"] = []
+    value["services"][0]["uses"] = [service]
+    if service == "dialog@1":
+        value["services"][0]["interaction"] = "dialog"
+    value["permissions"] = permission
+    normalize_descriptor(value)
+    value["permissions"] = {}
+    with pytest.raises(ValidationError, match="permission_not_declared"):
+        normalize_descriptor(value)
+
+
+def test_worker_context_checks_library_method_permission(tmp_path):
+    import threading
+
+    class Channel:
+        def call(self, method, params, timeout=None):
+            return {"method": params["method"]}
+
+    ctx = WorkerContext(
+        "task", Channel(), threading.Event(), ["library@1"],
+        {"workspace": str(tmp_path)}, permissions={"library": ["read"]},
+    )
+    assert ctx.call("library@1", "snapshot", {}) == {"method": "snapshot"}
+    with pytest.raises(ValueError, match="permission_not_declared"):
+        ctx.call("library@1", "apply_metadata", {})
+    assert permission_for_call("library.import@1", "import_batch") == "library.write"
+    assert permission_for_call("library@1", "snapshot") == "library.read"
+    assert permission_for_call("library@1", "apply_metadata") == "library.write"
+    assert permission_for_call("storage@1", "get") is None
+
+
+def test_path_grant_schema_and_callback(tmp_path):
+    schema = {"type": "string", "default": "", "x-path-grant": {
+        "kind": "directory", "mode": "read"}}
+    validate_schema(schema)
+    with pytest.raises(ValidationError):
+        validate_schema({**schema, "default": "/legacy"})
+    calls = []
+    def callback(service, method, args, timeout=None):
+        calls.append((service, method, args))
+        return {"path": str(tmp_path)}
+    ctx = PluginContext("task", callback, uses=["resource@1"])
+    assert ctx.resolve_path("opaque-token", "read") == str(tmp_path)
+    assert calls == [("resource@1", "path.resolve", {
+        "grant_id": "opaque-token", "mode": "read"})]
+    with pytest.raises(ValueError, match="migration_required"):
+        ctx.resolve_path(str(tmp_path), "read")
+    with pytest.raises(ValueError, match="migration_required"):
+        ctx.resolve_path("C:\\legacy\\path", "read")
+
+
+def test_dialog_interaction_and_scheduled_tasks_are_consistent():
+    value = document()
+    value["permissions"]["ui"] = ["dialog"]
+    value["actions"][0]["uses"].append("dialog@1")
+    with pytest.raises(ValidationError, match="interaction"):
+        normalize_descriptor(value)
+    value["actions"][0]["interaction"] = "dialog"
+    normalize_descriptor(value)
+    value["triggers"] = [{"id": "start", "type": "startup", "action": "import"}]
+    with pytest.raises(ValidationError, match="trigger requires task"):
+        normalize_descriptor(value)
+
+
+def test_unknown_point_is_validated_but_does_not_imply_host_support():
+    value = document()
+    value["contributes"][0]["point"] = "vendor.custom"
+    assert normalize_descriptor(value)["contributes"][0]["point"] == "vendor.custom"
+    value["contributes"][0]["action"] = "import"
+    with pytest.raises(ValidationError, match="view or action"):
+        normalize_descriptor(value)
+
+
+def test_event_ack_only_after_success(tmp_path):
+    worker = PluginWorker("example", tmp_path, tmp_path, "1")
+    events = []
+    registrar = Registrar([], [], ["library.changed"])
+    registrar.event("library.changed", lambda value: events.append(value))
+    worker._registrar = registrar.freeze()
+    class Channel:
+        def call(self, method, value):
+            events.append((method, value))
+    worker.channel = Channel()
+    worker.handle_notification("event.deliver", {"event_id": "e1", "token": "t1", "topic": "library.changed", "payload": {}})
+    assert events[-1] == ("event.ack", {"event_id": "e1", "token": "t1"})
+    worker.handle_notification("event.deliver", {"event_id": "e2", "token": "t2", "topic": "unknown", "payload": {}})
+    assert len(events) == 2
+    worker.handle_notification("event.deliver", {"event_id": "e1", "topic": "library.changed", "payload": {}})
+    assert len(events) == 2
+    worker.handle_notification("event.deliver", {"event_id": "e1", "token": "t3", "topic": "library.changed", "payload": {}})
+    assert events[-1] == ("event.ack", {"event_id": "e1", "token": "t3"})
+
+
+def test_failed_event_handler_never_acknowledges(tmp_path):
+    worker = PluginWorker("example", tmp_path, tmp_path, "1")
+    registrar = Registrar([], [], ["library.changed"])
+    def fail(event):
+        raise ValueError("handler failed")
+    registrar.event("library.changed", fail)
+    worker._registrar = registrar.freeze()
+    class Channel:
+        def call(self, method, value):
+            pytest.fail("failed handler must not acknowledge")
+    worker.channel = Channel()
+    worker.handle_notification("event.deliver", {"event_id": "e", "token": "t", "topic": "library.changed", "payload": {}})
+
+
+def test_worker_negotiates_protocol_and_host_before_loading_plugin(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from ohmymeme_plugin_sdk.rpc import RpcError
+    from ohmymeme_plugin_sdk import worker as worker_module
+
+    raw = document()
+    payload = tmp_path / "payload/python"
+    (payload / "site-packages").mkdir(parents=True)
+    (tmp_path / "plugin.json").write_text(json.dumps(raw), encoding="utf-8")
+    class Plugin:
+        def register(self, registrar):
+            registrar.action("import", lambda ctx, args: {})
+            registrar.service("storage", lambda ctx, args: None)
+    original_import = worker_module.importlib.import_module
+    monkeypatch.setattr(worker_module.importlib, "import_module", lambda name: SimpleNamespace(
+        __file__=str(payload / "site-packages" / "entry.py"), create_plugin=Plugin,
+    ) if name == "example_unknown" else original_import(name))
+    params = {"plugin_id": raw["id"], "generation": "1", "protocol_version": 3,
+              "host": {"host_api": "3.0", "features": ["events@1"]}}
+    worker = PluginWorker(raw["id"], tmp_path, payload, "1")
+    with pytest.raises(RpcError, match="protocol_mismatch"):
+        worker.initialize({**params, "protocol_version": 2})
+    with pytest.raises(RpcError, match="protocol_mismatch"):
+        worker.initialize({**params, "host": {"host_api": "4.0", "features": []}})
+    assert worker.initialize(params)["protocol_version"] == 3
+    assert worker._host == params["host"] and worker._host is not params["host"]
 
 
 # 构造没有任何宿主已知品牌或实现包的声明。
 def document():
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "id": "example.unknown",
         "version": "1.0.0",
         "display_name": "未知本地来源",
-        "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+        "permissions": {"library": ["write"], "background": {"tasks": 1}},
+        "engines": {"host_api": ">=3.0,<4"},
         "runtime": {
             "entry_point": {
-                "group": "ohmymeme.plugins.v2",
+                "group": "ohmymeme.plugins.v3",
                 "name": "example.unknown",
                 "value": "example_unknown:create_plugin",
             },
@@ -69,9 +278,9 @@ def document():
             "open_schema": {"type": "object"}, "uses": [],
         }],
         "contributes": [{
-            "id": "entry", "slot": "imports", "label": "导入",
+            "id": "entry", "point": "import.dialog", "label": "导入",
             "icon": "ui/icon.png",
-            "view": {"kind": "iframe", "entry": "ui/index.html"},
+            "view": {"kind": "iframe", "entry": "ui/index.html", "assets_root": "ui"},
             "actions": ["import"],
         }],
         "resources": [], "migrations": [],
@@ -218,15 +427,14 @@ def test_schema_files(tmp_path):
 
 # 不支持的扩展、重复 ID、错引用和错任务策略均拒绝。
 @pytest.mark.parametrize("change", [
-    lambda d: d.update(api_version=1),
     lambda d: d.update(schema_version=True),
     lambda d: d.update(resources=[{"id": "helper"}]),
     lambda d: d.update(migrations=[{"from": "old"}]),
     lambda d: d["runtime"].update(command="run"),
     lambda d: d["runtime"]["entry_point"].update(name="other"),
     lambda d: d["runtime"]["entry_point"].update(value="pkg:other"),
-    lambda d: d["engines"]["host_api"].update(min=3),
-    lambda d: d["engines"]["host_api"].update(min=3, max_exclusive=4),
+    lambda d: d["engines"].update(host_api=">=4,<5"),
+    lambda d: d["engines"].update(host_api="not a range"),
     lambda d: d["actions"].append(deepcopy(d["actions"][0])),
     lambda d: d["services"].append(deepcopy(d["services"][0])),
     lambda d: d["contributes"].append(deepcopy(d["contributes"][0])),
@@ -491,10 +699,10 @@ def test_import_requires_write_task_policy(execution, resources):
 def test_capability_fields_defaults_keep_old_manifests_valid():
     raw = document()
     normalized = normalize_descriptor(raw)
-    assert normalized["actions"][0]["timeout_seconds"] == 30
+    assert normalized["actions"][0]["timeout_seconds"] == 0
     assert normalized["actions"][0]["interaction"] == "none"
     assert normalized["services"][0]["mode"] == "on_demand"
-    assert "permissions" not in normalized and "triggers" not in normalized
+    assert normalized["permissions"] == raw["permissions"] and "triggers" not in normalized
     assert "timeout_seconds" not in raw["actions"][0]
     assert "mode" not in raw["services"][0]
 
@@ -502,7 +710,7 @@ def test_capability_fields_defaults_keep_old_manifests_valid():
 # 声明式能力字段只扩展结构，不改变既有字段约束。
 def test_capability_fields_accepted():
     raw = document()
-    raw["actions"][0].update(timeout_seconds=120, interaction="dialog")
+    raw["actions"][0].update(timeout_seconds=120, interaction="none")
     raw["services"][0]["mode"] = "serve"
     raw["permissions"] = {
         "library": ["read", "write"],
@@ -512,14 +720,14 @@ def test_capability_fields_accepted():
         "events": ["library.changed", "import.completed"],
     }
     raw["triggers"] = [
-        {"type": "startup"},
-        {"type": "interval", "interval_seconds": 900},
-        {"type": "event", "event": "library.changed"},
+        {"id": "start", "type": "startup", "action": "import"},
+        {"id": "interval", "type": "interval", "action": "import", "interval_seconds": 900},
+        {"id": "event", "type": "event", "action": "import", "event": "library.changed"},
     ]
     assert validate_value(raw, descriptor_schema()) is raw
     result = normalize_descriptor(raw)
     assert result["actions"][0]["timeout_seconds"] == 120
-    assert result["actions"][0]["interaction"] == "dialog"
+    assert result["actions"][0]["interaction"] == "none"
     assert result["services"][0]["mode"] == "serve"
     assert result["permissions"] == raw["permissions"]
     assert result["triggers"] == raw["triggers"]
@@ -528,7 +736,7 @@ def test_capability_fields_accepted():
 
 # 能力字段边界、未知枚举与未知键均拒绝。
 @pytest.mark.parametrize("change", [
-    lambda d: d["actions"][0].update(timeout_seconds=0),
+    lambda d: d["actions"][0].update(timeout_seconds=-1),
     lambda d: d["actions"][0].update(timeout_seconds=86401),
     lambda d: d["actions"][0].update(timeout_seconds=1.5),
     lambda d: d["actions"][0].update(interaction="prompt"),

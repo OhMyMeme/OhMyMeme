@@ -2,10 +2,10 @@ import io
 
 from PIL import Image
 
-from ohmymeme.app.container import Container
-from ohmymeme.core.config import Config
-from ohmymeme.core.domain import TaskKind, TaskState
-from ohmymeme.core.imports import ImportBytes
+from ohmymeme.composition.container import Container
+from ohmymeme.adapters.config_store import Config
+from ohmymeme.domain import TaskKind, TaskState
+from ohmymeme.domain.imports import ImportBytes
 
 
 def _png_bytes():

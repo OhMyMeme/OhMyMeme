@@ -21,11 +21,17 @@ from ohmymeme_plugin_sdk.worker import (  # noqa: E402
 
 # 构造无具体来源知识的动作声明。
 def action(execution="request"):
-    value = {"id": "echo", "execution": execution, "input_schema": {"type": "object"},
-             "result_schema": {"type": "integer"}, "uses": ["test.echo@1"]}
+    value = {
+        "id": "echo",
+        "execution": execution,
+        "input_schema": {"type": "object"},
+        "result_schema": {"type": "integer"},
+        "uses": ["test.echo@1"],
+    }
     if execution == "task":
         value["task"] = {
-            "cancellable": True, "concurrency": "single",
+            "cancellable": True,
+            "concurrency": "single",
             "resources": ["library.write"],
         }
     return value
@@ -52,10 +58,17 @@ def test_worker_dispatch_declared_action(tmp_path):
     worker = prepared(
         tmp_path, lambda context, args: context.call("test.echo@1", "echo", args)
     )
-    assert worker.invoke({
-        "action": "echo", "task_id": "request-1", "arguments": {},
-        "workspace": str(tmp_path),
-    }) == 3
+    assert (
+        worker.invoke(
+            {
+                "action": "echo",
+                "task_id": "request-1",
+                "arguments": {},
+                "workspace": str(tmp_path),
+            }
+        )
+        == 3
+    )
     with pytest.raises(RpcError, match="action_unknown"):
         worker.invoke({"action": "not-declared", "task_id": "request-2"})
     assert worker._tasks == {}
@@ -88,9 +101,13 @@ def test_worker_task_cancel_and_concurrency(tmp_path):
     # 捕获任务取消结果。
     def invoke():
         try:
-            worker.invoke({
-                "action": "echo", "task_id": "active", "workspace": str(tmp_path),
-            })
+            worker.invoke(
+                {
+                    "action": "echo",
+                    "task_id": "active",
+                    "workspace": str(tmp_path),
+                }
+            )
         except RpcError as error:
             outcomes.append(error.code)
 
@@ -99,9 +116,13 @@ def test_worker_task_cancel_and_concurrency(tmp_path):
     try:
         assert started.wait(1)
         with pytest.raises(RpcError, match="task_busy"):
-            worker.invoke({
-                "action": "echo", "task_id": "second", "workspace": str(tmp_path),
-            })
+            worker.invoke(
+                {
+                    "action": "echo",
+                    "task_id": "second",
+                    "workspace": str(tmp_path),
+                }
+            )
         assert worker.cancel({"task_id": "missing"})["cancelled"] is False
         assert worker.cancel({"task_id": "active"}) == {"cancelled": True}
     finally:
@@ -120,14 +141,21 @@ def test_worker_context_scopes_callbacks(tmp_path):
         notify=lambda *args: calls.append(args),
     )
     context = WorkerContext(
-        "task-1", channel, threading.Event(), ["test.echo@1"],
-        {"workspace": str(tmp_path), "settings": {"a": 1},
-         "secrets": {"key": "value"}},
+        "task-1",
+        channel,
+        threading.Event(),
+        ["test.echo@1"],
+        {"workspace": str(tmp_path), "settings": {"a": 1}, "secrets": {"key": "value"}},
     )
     context.call("test.echo@1", "read", {"x": 1}, timeout=2)
     assert calls[0][0] == (
-        "callback.call", {"task_id": "task-1", "service": "test.echo@1",
-                          "method": "read", "arguments": {"x": 1}},
+        "callback.call",
+        {
+            "task_id": "task-1",
+            "service": "test.echo@1",
+            "method": "read",
+            "arguments": {"x": 1},
+        },
     )
     with pytest.raises(ValueError, match="not declared"):
         context.call("other.service@1", "read", {})
@@ -161,7 +189,10 @@ def test_worker_initialize_with_fake_factory(tmp_path, monkeypatch):
     module_path.write_text("", "utf-8")
     spec = action()
     descriptor = {
-        "id": "unknown.demo", "actions": [spec], "services": [],
+        "id": "unknown.demo",
+        "actions": [spec],
+        "services": [],
+        "engines": {"host_api": ">=3.0,<4"},
         "runtime": {
             "entry_point": {"value": "fake_entry:create_plugin"},
             "payloads": [{"root": "payload"}],
@@ -181,10 +212,16 @@ def test_worker_initialize_with_fake_factory(tmp_path, monkeypatch):
         "ohmymeme_plugin_sdk.worker.importlib.import_module", lambda _name: module
     )
     worker = PluginWorker("unknown.demo", tmp_path, payload, 7)
-    result = worker.initialize({"plugin_id": "unknown.demo", "generation": "7"})
+    params = {
+        "plugin_id": "unknown.demo",
+        "generation": "7",
+        "protocol_version": 3,
+        "host": {"host_api": "3.0", "features": []},
+    }
+    result = worker.initialize(params)
     assert result["actions"] == ["echo"]
     with pytest.raises(RpcError, match="invalid_state"):
-        worker.initialize({"plugin_id": "unknown.demo", "generation": "7"})
+        worker.initialize(params)
 
 
 # bootstrap 不允许通过普通解释器调用来加载 site。
@@ -192,8 +229,9 @@ def test_worker_bootstrap_requires_isolation(tmp_path):
     from ohmymeme_plugin_sdk.bootstrap import configure
 
     (tmp_path / "runtime.json").write_text(
-        json.dumps({"schema_version": 1,
-                    "python_version": "%d.%d" % sys.version_info[:2]}),
+        json.dumps(
+            {"schema_version": 1, "python_version": "%d.%d" % sys.version_info[:2]}
+        ),
         "utf-8",
     )
     with pytest.raises(ValueError, match="requires -I -S"):
@@ -229,9 +267,22 @@ def test_worker_stdout_protocol_separation_without_real_fds(monkeypatch):
 def test_worker_initialize_rejects_parallel_before_import(tmp_path, monkeypatch):
     spec = action("task")
     spec["task"]["concurrency"] = "parallel"
-    monkeypatch.setattr(sdk, "load_descriptor", lambda _root: {
-        "id": "unknown.demo", "actions": [spec],
-    })
+    monkeypatch.setattr(
+        sdk,
+        "load_descriptor",
+        lambda _root: {
+            "id": "unknown.demo",
+            "actions": [spec],
+            "engines": {"host_api": ">=3.0,<4"},
+        },
+    )
     worker = PluginWorker("unknown.demo", tmp_path, tmp_path, 1)
     with pytest.raises(RpcError, match="parallel_not_supported"):
-        worker.initialize({"plugin_id": "unknown.demo", "generation": "1"})
+        worker.initialize(
+            {
+                "plugin_id": "unknown.demo",
+                "generation": "1",
+                "protocol_version": 3,
+                "host": {"host_api": "3.0", "features": []},
+            }
+        )

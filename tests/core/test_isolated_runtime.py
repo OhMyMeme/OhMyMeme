@@ -9,12 +9,12 @@ from unittest.mock import Mock, call
 
 import pytest
 
-from ohmymeme.core.plugins.isolated_runtime import (
+from ohmymeme.adapters.plugins.isolated_runtime import (
     IsolatedRuntime,
     IsolatedRuntimeError,
     Supervisor,
 )
-from ohmymeme.core.plugins.runtime import process_tree
+from ohmymeme.adapters.plugins.runtime import process_tree
 
 
 # 写入最小结构化 fixture。
@@ -114,7 +114,7 @@ def supervisor_fixture(tmp_path, monkeypatch):
         def call(method, params, timeout=None):
             if method == "runtime.initialize":
                 return {
-                    "protocol_version": 2,
+                    "protocol_version": 3,
                     "plugin_id": params["plugin_id"],
                     "generation": params["generation"],
                 }
@@ -174,7 +174,7 @@ def test_isolated_runtime_resolves_without_spawn(tmp_path, monkeypatch):
     monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "must-not-inherit")
     spawn = Mock(side_effect=AssertionError("must not spawn"))
     monkeypatch.setattr(
-        "ohmymeme.core.plugins.isolated_runtime.process_tree.spawn_worker", spawn
+        "ohmymeme.adapters.plugins.isolated_runtime.process_tree.spawn_worker", spawn
     )
     spec = runtime.resolve_descriptor(descriptor, package)
     assert spec.pythonargv[1:5] == ("-I", "-S", "-u", "-B")
@@ -247,7 +247,7 @@ def test_isolated_supervisor_mock_transport(tmp_path, monkeypatch):
     channel = Mock()
     channel.is_closed.return_value = False
     channel.call.return_value = {
-        "protocol_version": 2,
+        "protocol_version": 3,
         "plugin_id": "unknown.demo",
         "generation": "4",
     }
@@ -255,10 +255,10 @@ def test_isolated_supervisor_mock_transport(tmp_path, monkeypatch):
     spawn = Mock(return_value=process)
     kill = Mock(side_effect=finish_fake_process)
     monkeypatch.setattr(
-        "ohmymeme.core.plugins.isolated_runtime.process_tree.kill_tree", kill
+        "ohmymeme.adapters.plugins.isolated_runtime.process_tree.kill_tree", kill
     )
     monkeypatch.setattr(
-        "ohmymeme.core.plugins.isolated_runtime.sys.frozen", False, raising=False
+        "ohmymeme.adapters.plugins.isolated_runtime.sys.frozen", False, raising=False
     )
     request = Mock(return_value={"ok": True})
     supervisor = Supervisor(
@@ -291,7 +291,7 @@ def test_isolated_supervisor_reaps_failed_initialize(tmp_path, monkeypatch):
     channel.call.return_value = {"protocol_version": 1}
     kill = Mock(side_effect=finish_fake_process)
     monkeypatch.setattr(
-        "ohmymeme.core.plugins.isolated_runtime.process_tree.kill_tree", kill
+        "ohmymeme.adapters.plugins.isolated_runtime.process_tree.kill_tree", kill
     )
     supervisor = Supervisor(
         runtime,
@@ -306,10 +306,7 @@ def test_isolated_supervisor_reaps_failed_initialize(tmp_path, monkeypatch):
 
 # 本地库存脚本只复制明确模块，保留非发布来源标记。
 def test_isolated_materialize_explicit_local_inventory(tmp_path):
-    script = (
-        Path(__file__).resolve().parents[2]
-        / "plugins/tools/plugin_runtime_materialize.py"
-    )
+    script = Path(__file__).resolve().parents[2] / "plugins/tools/payload/prototype.py"
     spec = importlib.util.spec_from_file_location("materializer_fixture", script)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -329,10 +326,7 @@ def test_isolated_materialize_explicit_local_inventory(tmp_path):
 
 # 通用解释器物化剔除 site 与 editable，不执行输入解释器。
 def test_isolated_materialize_base_runtime_without_site(tmp_path):
-    script = (
-        Path(__file__).resolve().parents[2]
-        / "plugins/tools/plugin_runtime_materialize.py"
-    )
+    script = Path(__file__).resolve().parents[2] / "plugins/tools/payload/prototype.py"
     spec = importlib.util.spec_from_file_location(
         "runtime_materializer_fixture", script
     )

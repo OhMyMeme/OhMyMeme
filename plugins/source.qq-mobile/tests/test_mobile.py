@@ -53,6 +53,7 @@ class Context(PluginContext):
         self.workspace.mkdir(exist_ok=True)
         self.settings, self.calls, self.events = {}, [], []
         self.paths = []
+        self.grants = {}
         self.cancel = False
         self.resource = None
         super().__init__(
@@ -65,10 +66,18 @@ class Context(PluginContext):
     def dispatch(self, service, method, arguments, timeout=None):
         self.calls.append((service, method, arguments))
         if service == "dialog@1":
-            return {"paths": self.paths}
+            if not self.paths:
+                return {"grants": []}
+            token = "selected-" + str(len(self.grants))
+            self.grants[token] = (self.paths[0], arguments["mode"])
+            return {"grants": [{"grant_id": token, "display_path": self.paths[0]}]}
         if service == "config@1":
             self.settings.update(arguments["patch"])
             return self.settings
+        if method == "path.resolve":
+            path, mode = self.grants[arguments["grant_id"]]
+            assert arguments["mode"] == mode
+            return {"path": path}
         resources = {
             item["id"]: item["path"] for item in load_descriptor(ROOT)["resources"]
         }
@@ -80,9 +89,10 @@ def tool(ctx, tmp_path):
     path = tmp_path / "adb.exe"
     path.write_bytes(b"not-executable-test-fixture")
     ctx.settings = {
-        "adb_path": str(path),
+        "adb_path": "fixture-adb",
         "adb_sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
     }
+    ctx.grants["fixture-adb"] = (str(path), "execute")
     return str(path)
 
 
@@ -122,10 +132,24 @@ def test_pick_tool_records_digest_and_changed_tool_is_refused(tmp_path):
     ctx.settings = {}
     ctx.paths = [path]
     provider = mobile.create_plugin()
-    assert provider.pick_tool(ctx, {}) == {"path": path}
+    chosen = provider.pick_tool(ctx, {})
+    assert chosen["display_path"] == path
+    assert ctx.settings["adb_path"] == chosen["grant_id"] != path
     assert provider.inspect(ctx, {})["ready"] is True
     Path(path).write_bytes(b"changed")
     assert provider.inspect(ctx, {})["ready"] is False
+
+
+def test_old_or_revoked_tool_never_runs(tmp_path):
+    ctx = Context(tmp_path)
+    path = tool(ctx, tmp_path)
+    ctx.settings["adb_path"] = path
+    with pytest.raises(ValueError, match="migration_required"):
+        mobile.create_plugin().inspect(ctx, {})
+    ctx.settings["adb_path"] = "fixture-adb"
+    del ctx.grants["fixture-adb"]
+    with pytest.raises(KeyError):
+        mobile.create_plugin().inspect(ctx, {})
 
 
 @pytest.mark.parametrize("extension,data", [
@@ -267,7 +291,7 @@ def test_fake_pull_magic_zip_and_private_server_cleanup(tmp_path, monkeypatch):
     assert calls[-1][0] == ["kill-server"] and calls[-1][1] is True
     assert all(port for _, _, port in calls)
     assert provider._context is None and provider._port is None
-    assert all(service == "dialog@1" for service, _, _ in ctx.calls)
+    assert all(service in ("dialog@1", "resource@1") for service, _, _ in ctx.calls)
 
 
 def test_cancel_after_start_always_kills_server_without_zip(tmp_path, monkeypatch):

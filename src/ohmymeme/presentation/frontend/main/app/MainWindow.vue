@@ -19,6 +19,7 @@ import { useSyncOverlay } from '../features/sync/useSyncOverlay'
 import TagEditor from '../features/tags/TagEditor.vue'
 import UpdateDialog from '../features/updates/UpdateDialog.vue'
 import StartupOverlay from '../components/StartupOverlay.vue'
+import ExtensionToolbar from '../components/ExtensionToolbar.vue'
 import type { Meme } from '../shared/types'
 import { api } from '../shared/bridge'
 import { useConnectionState } from '../../shared/extension-state'
@@ -1976,6 +1977,7 @@ watch(folderCards, () => {
       </div>
       <span class="spacer"></span>
       <div class="titlebar__actions">
+        <ExtensionToolbar :view="state.activeCollection === -4 ? 'uncategorized' : state.activeCollection === -3 ? 'recent' : state.activeCollection === -2 ? 'favorites' : state.activeCollection ? 'collection' : 'all'" :selection-count="state.selectedIds.size" :search-active="!!state.searchQuery" />
         <NButton class="icon-btn" :class="{ on: sortEnabled }" quaternary :type="sortEnabled ? 'primary' : 'default'" title="整理模式" aria-label="整理模式" :aria-pressed="sortEnabled" @click="toggleSort">
           <template #icon>
             <ArrowUpDown :size="16" />

@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+// 组件库在收集阶段加载；用例仍重置业务模块，不将首次编译算作交互耗时。
+import 'naive-ui'
 
 const wrappers = []
 const reference = { plugin_id: 'community.remote', service_id: 'objects', arguments: {} }
@@ -10,12 +12,12 @@ function mockConnections(overrides = {}) {
   const state = { usable: true, selected: reference, installed: true, ...overrides }
   const fetcher = vi.fn(async (url, options) => {
     let body
-    if (url === '/api/extensions') body = { api_version: 2, plugins: state.installed ? [{ id: reference.plugin_id, schema_version: 2, can_use: state.usable, descriptor: { actions: [], contributes: [], services: [{ id: reference.service_id, protocol: 'object-store', version: 1 }] } }] : [] }
+    if (url === '/api/extensions') body = { api_version: 3, plugins: state.installed ? [{ id: reference.plugin_id, schema_version: 3, can_use: state.usable, descriptor: { actions: [], contributes: [], services: [{ id: reference.service_id, protocol: 'object-store', version: 1 }] } }] : [] }
     else if (url === '/api/extensions/connections') {
       if (options?.method === 'POST') state.selected = JSON.parse(options.body).connection
       body = { ok: true, selected: state.selected, connections: state.installed ? [{ ...reference, label: 'Opaque store', can_use: state.usable, reason: state.usable ? '' : 'unavailable' }] : [] }
     } else throw new Error('unexpected endpoint: ' + url)
-    return { ok: true, json: async () => body }
+    return { ok: true, json: async () => ({ ok: true, status: 'success', data: body, failures: [] }) }
   })
   globalThis.fetch = fetcher
   return { state, fetcher }
@@ -26,10 +28,9 @@ function bridgeStub(results = {}) {
   const calls = []
   globalThis.pywebview = { api: new Proxy({}, { get: (_, method) => (...args) => {
     calls.push({ method, args })
-    if (Object.hasOwn(results, method)) return typeof results[method] === 'function' ? results[method](...args) : results[method]
-    if (method === 'save_settings') return null
-    if (method === 'get_settings' || method === 'reset_settings') return { hotkey: 'Ctrl+Alt+N', sync_connection: {} }
-    return { ok: true }
+    const data = Object.hasOwn(results, method) ? (typeof results[method] === 'function' ? results[method](...args) : results[method])
+      : method === 'save_settings' ? true : method === 'get_settings' || method === 'reset_settings' ? { hotkey: 'Ctrl+Alt+N', sync_connection: {} } : { ok: true }
+    return Promise.resolve(data).then(value => ({ ok: true, status: 'success', data: value, failures: [] }))
   } }) }
   return calls
 }

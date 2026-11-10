@@ -2,6 +2,6 @@
 
 from .backends import SyncError
 from .ports import RemoteBackendPort
-from .service import SyncService, cleanup_stale_temp_files
+from .service import SyncService
 
-__all__ = ["SyncService", "SyncError", "RemoteBackendPort", "cleanup_stale_temp_files"]
+__all__ = ["SyncService", "SyncError", "RemoteBackendPort"]

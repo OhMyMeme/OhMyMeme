@@ -22,7 +22,7 @@ async function configured(action) {
   try { await action(); } catch (value) { error(value); }
   finally { busy = false; controls(); }
 }
-function settings() { return { ini_path: el('ini').value, userdata_path: el('userdata').value }; }
+function settings() { return {}; }
 async function inspect() {
   await call('save-settings', settings());
   const result = await call('inspect', { fetch_nicknames: el('nicknames').checked });
@@ -55,7 +55,7 @@ async function poll() {
 for (const [button, field, input] of [['pick-ini', 'ini_path', 'ini'], ['pick-userdata', 'userdata_path', 'userdata']]) {
   el(button).addEventListener('click', () => configured(async () => {
     const result = await call('pick-path', { field });
-    if (result.path) { el(input).value = result.path; el('account').replaceChildren(); }
+    if (result.grant_id) { el(input).value = result.display_path || '已授权'; el('account').replaceChildren(); }
     if (result.error) error(result.error);
   }));
 }
@@ -81,8 +81,8 @@ el('reconnect').addEventListener('click', () => { clearTimeout(timer); void poll
 window.addEventListener('message', event => {
   if (event.source !== parent || !event.data || typeof event.data !== 'object') return;
   const data = event.data;
-  if (data.type === 'init' && data.sdk === 2 && !initialized) {
-    initialized = true; el('ini').value = data.settings?.ini_path || ''; el('userdata').value = data.settings?.userdata_path || '';
+  if (data.type === 'init' && data.sdk === 3 && !initialized) {
+    initialized = true; el('ini').value = data.settings?.ini_path ? '已选择，重新选择可更改' : ''; el('userdata').value = data.settings?.userdata_path ? '已选择，重新选择可更改' : '';
     document.documentElement.style.colorScheme = data.theme?.colorScheme === 'light' ? 'light' : 'dark';
     el('status').textContent = '准备就绪，请检测环境'; controls(); return;
   }
@@ -91,4 +91,4 @@ window.addEventListener('message', event => {
   pending.delete(data.request_id); clearTimeout(entry.timeout);
   if (data.type === 'result') entry.resolve(data.result); else entry.reject(new Error(data.error || '操作失败'));
 });
-parent.postMessage({ type: 'ready', sdk: 2 }, '*');
+parent.postMessage({ type: 'ready', sdk: 3 }, '*');

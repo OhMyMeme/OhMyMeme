@@ -190,10 +190,9 @@ def contributor_cache():
 
 def _register_contributors(env, monkeypatch, fetch):
     # 注入假抓取并返回已注册的回调，不访问网络
-    monkeypatch.setattr(
-        contributors, "_FETCH_POLICY", SimpleNamespace(fetch_bytes=fetch)
+    contributors.register_contributor_routes(
+        env.owner, env.app, env.bottle, fetch_bytes=fetch
     )
-    contributors.register_contributor_routes(env.owner, env.app, env.bottle)
     return env.app.routes[("/api/contributors", "GET")]
 
 
@@ -277,6 +276,25 @@ def test_contributors_cache_refreshes_once_for_concurrent_requests(
 
     assert results == ["<svg/>", "<svg/>"]
     assert len(calls) == 1
+
+
+def test_media_locator_uses_injected_paths_and_preserves_fallback(tmp_path):
+    # 先使用数据库目录中的直连，缺失时使用注入的递归查找。
+    direct = tmp_path / "group" / "image.png"
+    fallback = tmp_path / "fallback.png"
+    fallback.write_bytes(b"fallback")
+    resolver = Mock(return_value=direct)
+    locator = Mock(return_value=fallback)
+    db = SimpleNamespace(get_by_filename=lambda _: {"rel_path": "group"})
+    webui = SimpleNamespace(
+        _container=SimpleNamespace(db=db), _resolve_media=resolver,
+        _locate_media=locator,
+    )
+    assert desktop_media.find_meme_file(webui, "image.png") == str(fallback)
+    locator.assert_called_once_with("image.png", "group")
+    direct.parent.mkdir()
+    direct.write_bytes(b"direct")
+    assert desktop_media.find_meme_file(webui, "image.png") == str(direct)
 
 
 def test_thumbnail_path_writes_atomically_without_residue(tmp_path, monkeypatch):

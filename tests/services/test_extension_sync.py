@@ -8,10 +8,10 @@ from unittest.mock import Mock
 
 import pytest
 
-from ohmymeme.app.operation_coordinator import OperationCoordinator
-from ohmymeme.app.pull_commit_service import PullCommitError
-from ohmymeme.app.remote_mutation_coordinator import RemoteMutationCoordinator
-from ohmymeme.app.remote_mutation_errors import RemoteMutationBusyError
+from ohmymeme.application.operations.coordinator import OperationCoordinator
+from ohmymeme.ports.pull_commit import PullCommitError
+from ohmymeme.application.library.transactions import LibraryWriteGate
+from ohmymeme.application.library.errors import RemoteMutationBusyError
 from ohmymeme.application.sync import plan, pull, service
 from ohmymeme.application.sync.backends import (
     ObjectStoreBackend,
@@ -19,13 +19,13 @@ from ohmymeme.application.sync.backends import (
     connection,
     get_backend,
 )
-from ohmymeme.core.domain import TaskKind, TaskState
+from ohmymeme.domain import TaskKind, TaskState
 
 
 # 清单 fixture 使用真实哈希，但不导入图片、数据库或插件。
 def manifest(files):
     return {
-        "version": 4,
+        "version": 5,
         "memes": [
             {
                 "filename": name,
@@ -191,9 +191,9 @@ def harness(tmp_path, monkeypatch):
         (data / plan.REMOTE_INDEX).write_text(json.dumps(document), encoding="utf-8")
 
     write(manifest({}))
-    mutations = RemoteMutationCoordinator(data)
+    mutations = LibraryWriteGate(data)
     host = FakeHost(data)
-    sync = service.SyncService(cfg, db, Mock(), write, mutations)
+    sync = service.SyncService(cfg, db, Mock(), write, mutations, Mock(), lambda name, directory: cache / directory / name)
     sync.bind_extensions(host)
     yield SimpleNamespace(
         sync=sync,
@@ -424,27 +424,17 @@ def test_pull_keeps_commit_callbacks_and_operation_cancel_hook(harness, monkeypa
 
     # 假 commit 仅验证接线，不执行 DB、真实图片解码或 journal 集成。
     class Commit:
-        def __init__(self, assets, apply, write, build, matches, previous_location):
-            # 接收既有回调，保留宿主持久提交的所有权。
-            self.apply, self.write = apply, write
-            assert assets.cache_dir == harness.cfg.cache_dir
-
-        @staticmethod
-        def metadata_matches(_database, _record):
-            # 此 mock 不模拟数据库事务。
-            return True
-
         def commit(self, projection, download, cancelled=None):
             # 此时真实 operation 未取消，下载仍须走窄 staging 适配器。
             assert cancelled is not None and not cancelled()
             destination = harness.cfg.cache_dir / "host-journal-staging"
             assert download(projection.memes[0], destination)
             received.append(destination.read_bytes())
-            self.apply(projection)
-            self.write(projection)
+            harness.db.apply_remote_pull_metadata(projection.to_data())
+            harness.write(projection.to_data())
             return {"skipped": [], "cleanup_pending": False}
 
-    monkeypatch.setattr(pull, "PullCommitService", Commit)
+    harness.sync._pull_commit = Commit()
     result = harness.sync.pull()
     assert result["downloaded"] == 1
     assert received == [b"remote-image"]
@@ -467,7 +457,7 @@ def test_pull_coordinator_cancellation_preserves_result(harness, monkeypatch):
         raise PullCommitError("cancelled")
 
     commit.commit.side_effect = cancelled
-    monkeypatch.setattr(pull, "PullCommitService", Mock(return_value=commit))
+    harness.sync._pull_commit = commit
     result = harness.sync.pull()
     assert result["cancelled"] is True
     assert harness.sync.get_sync_progress()["status"] == "cancelled"
@@ -502,7 +492,7 @@ def test_pull_cancel_during_download_cleans_unjournaled_stage(harness, monkeypat
 
     harness.host.on_call = on_call
     commit.commit.side_effect = perform
-    monkeypatch.setattr(pull, "PullCommitService", Mock(return_value=commit))
+    harness.sync._pull_commit = commit
     assert harness.sync.pull()["cancelled"] is True
     assert harness.mutations.generation == 0
     assert_drained(harness)

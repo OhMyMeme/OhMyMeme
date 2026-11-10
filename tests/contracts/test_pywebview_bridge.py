@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from ohmymeme.core.schemas.bridge import (
+from ohmymeme.presentation.contracts.bridge import (
     BRIDGE_CONTRACT,
     MAIN_BRIDGE_CONTRACT,
     SETTINGS_BRIDGE_CONTRACT,
@@ -20,20 +20,32 @@ ROOT = Path(__file__).resolve().parents[2]
 def test_connection_dto_keeps_none_empty_and_opaque_reference_distinct():
     # 根 Bridge 仅展示连接引用，选择变更必须走专用 HTTP 事务。
     from pydantic import TypeAdapter
-    from ohmymeme.core.schemas.bridge import NoSyncConnection, SettingsPatch, SyncConnection
+
+    from ohmymeme.presentation.contracts.bridge import (
+        NoSyncConnection,
+        SettingsPatch,
+        SyncConnection,
+    )
 
     adapter = TypeAdapter(SyncConnection | NoSyncConnection | None)
     assert adapter.validate_python(None) is None
     assert adapter.validate_python({}).model_dump() == {}
-    reference = {"plugin_id": "arbitrary.remote", "service_id": "objects", "arguments": {"opaque": [1, "value"]}}
+    reference = {
+        "plugin_id": "arbitrary.remote",
+        "service_id": "objects",
+        "arguments": {"opaque": [1, "value"]},
+    }
     assert adapter.validate_python(reference).model_dump() == reference
-    for value in ({"plugin_id": "", "service_id": "objects", "arguments": {}},
-                  {"plugin_id": "x", "service_id": "y", "arguments": []},
-                  {"plugin_id": "x", "service_id": "y"}):
+    for value in (
+        {"plugin_id": "", "service_id": "objects", "arguments": {}},
+        {"plugin_id": "x", "service_id": "y", "arguments": []},
+        {"plugin_id": "x", "service_id": "y"},
+    ):
         with pytest.raises(ValueError):
             adapter.validate_python(value)
     with pytest.raises(ValueError):
         SettingsPatch.model_validate({"sync_connection": reference})
+
 
 PLUGIN_METHODS = (
     "plugin_list",
@@ -158,7 +170,9 @@ def test_backup_methods_stay_on_settings_surface():
     }
     assert backup <= set(SETTINGS_METHODS)
     assert backup <= set(SETTINGS_BRIDGE_CONTRACT.methods)
-    assert not {name for name in MAIN_BRIDGE_CONTRACT.methods if name.startswith("backup_")}
+    assert not {
+        name for name in MAIN_BRIDGE_CONTRACT.methods if name.startswith("backup_")
+    }
 
 
 def test_bridge_baseline_freezes_public_method_names_and_defaults():
@@ -214,9 +228,7 @@ def test_bridge_schema_and_generated_files_are_present_and_deterministic():
     attributes = (ROOT / ".gitattributes").read_text(encoding="utf-8")
     assert b"\r\n" not in main_dto.read_bytes()
     assert f"{main_dto.relative_to(ROOT).as_posix()} text eol=lf" in attributes
-    assert (
-        f"{settings_dto.relative_to(ROOT).as_posix()} text eol=lf" not in attributes
-    )
+    assert f"{settings_dto.relative_to(ROOT).as_posix()} text eol=lf" not in attributes
     result = subprocess.run(
         ["mise", "run", "generate-schemas", "--", "--check"],
         cwd=ROOT,
@@ -228,6 +240,9 @@ def test_bridge_schema_and_generated_files_are_present_and_deterministic():
 
 
 def test_bridge_runtime_rejects_malformed_payload_without_calling_inner_service():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
     from ohmymeme.presentation.desktop.api.facades import MainBridgeFacade
 
     calls = []
@@ -241,38 +256,64 @@ def test_bridge_runtime_rejects_malformed_payload_without_calling_inner_service(
             return self.result
 
     inner = Inner()
-    facade = MainBridgeFacade.__new__(MainBridgeFacade)
-    facade._legacy = inner
-    assert facade.get_tags() == ["tag"]
+    container = SimpleNamespace(
+        sync=None,
+        create_media_controller=Mock(),
+        create_import_controller=Mock(),
+        create_settings_controller=Mock(),
+        create_sync_controller=Mock(),
+        create_system_controller=Mock(),
+        create_window_controller=Mock(),
+    )
+    webui = SimpleNamespace(_cfg=Mock(), _container=container, schedule_hide=Mock())
+    facade = MainBridgeFacade(webui, inner, Mock())
+    assert facade.get_tags()["data"] == ["tag"]
     inner.result = {"unexpected": True}
-    assert facade.get_tags() == []
+    assert facade.get_tags()["error"]["code"] == "contract_violation"
     assert calls == ["get_tags", "get_tags"]
 
     class TagInner:
         def get_meme_tags(self, _meme_id):
             raise AssertionError("malformed input crossed bridge boundary")
 
-    facade._legacy = TagInner()
-    assert facade.get_meme_tags(True) == []
+    facade = MainBridgeFacade(webui, TagInner(), Mock())
+    assert facade.get_meme_tags(True)["error"]["code"] == "contract_violation"
 
 
-def test_main_import_memes_projects_the_historical_result_object():
+def test_main_import_memes_projects_the_historical_result_object(monkeypatch):
     # Given: the main facade and an established successful import payload
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from ohmymeme.composition.container import Container
     from ohmymeme.presentation.desktop.api.facades import MainBridgeFacade
 
-    class Inner:
-        def import_memes(self):
-            return {"ok": True, "imported": 1, "rejected": 0}
-
-    facade = MainBridgeFacade.__new__(MainBridgeFacade)
-    facade._legacy = Inner()
-    facade._contract = MAIN_BRIDGE_CONTRACT
+    container = SimpleNamespace(
+        sync=None,
+        config=Mock(),
+        create_media_controller=Mock(),
+        create_settings_controller=Mock(),
+        create_sync_controller=Mock(),
+        create_system_controller=Mock(),
+        create_window_controller=Mock(),
+    )
+    container.create_import_controller = (
+        lambda *args: Container.create_import_controller(container, *args)
+    )
+    webui = SimpleNamespace(
+        _cfg=Mock(),
+        _container=container,
+        schedule_hide=Mock(),
+        _pywebview=SimpleNamespace(file_dialog=lambda *a, **k: ["x"]),
+        _do_import=Mock(return_value={"ids": [1], "rejected": 0}),
+    )
+    facade = MainBridgeFacade(webui, Mock(), Mock())
 
     # When: the main bridge dispatches the import action
     result = facade.import_memes()
 
     # Then: callers receive the legacy result object rather than a boolean sentinel
-    assert result == {"ok": True, "imported": 1, "rejected": 0}
+    assert result["data"] == {"ok": True, "imported": 1, "rejected": 0}
 
 
 def test_bridge_not_ready_and_missing_method_fail_closed():
@@ -355,7 +396,10 @@ def test_default_file_dialog_arguments_are_pywebview_compatible(kind):
 
 
 def test_bridge_contract_errors_are_structured_and_fail_closed():
-    from ohmymeme.core.schemas.bridge import BRIDGE_CONTRACT, BridgeContractError
+    from ohmymeme.presentation.contracts.bridge import (
+        BRIDGE_CONTRACT,
+        BridgeContractError,
+    )
 
     with pytest.raises(BridgeContractError) as error:
         BRIDGE_CONTRACT.validate_input("missing_method", ())
@@ -370,7 +414,7 @@ def test_facades_do_not_access_raw_pywebview_runtime():
 
 
 def test_save_settings_parses_a_closed_pydantic_patch_before_legacy_projection():
-    from ohmymeme.core.schemas.bridge import SettingsPatch
+    from ohmymeme.presentation.contracts.bridge import SettingsPatch
 
     checked = BRIDGE_CONTRACT.validate_input(
         "save_settings", ({"hotkey": "Ctrl+Shift+X"},)
@@ -393,44 +437,73 @@ def test_method_specific_boolean_and_void_results_preserve_legacy_semantics():
 
 
 def test_facade_maps_expected_runtime_error_to_legacy_sync_envelope():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from ohmymeme.application.sync.desktop import DesktopSync
+    from ohmymeme.presentation.desktop.api.controllers.sync import SyncController
     from ohmymeme.presentation.desktop.api.main_facade import MainBridgeFacade
 
-    class Inner:
-        def sync_push(self):
-            raise RuntimeError("transport down")
-
-    facade = MainBridgeFacade.__new__(MainBridgeFacade)
-    facade._legacy = Inner()
-    assert facade.sync_push() == {
-        "ok": False,
-        "error": "sync failed",
-        "failed_files": [],
-    }
+    sync = Mock()
+    sync.push.side_effect = RuntimeError("transport down")
+    sync.get_sync_progress.return_value = {}
+    container = SimpleNamespace(
+        sync=sync,
+        create_media_controller=Mock(),
+        create_import_controller=Mock(),
+        create_settings_controller=Mock(),
+        create_sync_controller=Mock(
+            return_value=SyncController(DesktopSync(sync, {}, Mock(), Mock()))
+        ),
+        create_system_controller=Mock(),
+        create_window_controller=Mock(),
+    )
+    owner = SimpleNamespace(_cfg=Mock(), _container=container, schedule_hide=Mock())
+    facade = MainBridgeFacade(owner, Mock(), Mock())
+    result = facade.sync_push()
+    assert result["error"]["code"] == "operation_failed"
+    assert "transport down" not in repr(result)
 
 
 def test_facade_projects_typed_settings_patch_and_rejects_unknown_fields():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from ohmymeme.presentation.desktop.api.controllers.settings import (
+        SettingsController,
+    )
     from ohmymeme.presentation.desktop.api.settings_facade import SettingsBridgeFacade
 
-    calls = []
-
-    class Inner:
-        def save_settings(self, settings):
-            calls.append(settings)
-            return None
-
-    facade = SettingsBridgeFacade.__new__(SettingsBridgeFacade)
-    facade._legacy = Inner()
-    assert facade.save_settings({"hotkey": "Ctrl+Shift+X"}) is None
-    assert calls == [{"hotkey": "Ctrl+Shift+X"}]
-    assert facade.save_settings({"unknown": True}) is None
-    assert calls == [{"hotkey": "Ctrl+Shift+X"}]
-    assert facade.save_settings(None) is None
+    settings = Mock()
+    settings.save_settings.return_value = None
+    controller = SettingsController(settings, Mock(), Mock(), Mock(), Mock())
+    container = SimpleNamespace(
+        sync=None,
+        create_media_controller=Mock(),
+        create_import_controller=Mock(),
+        create_settings_controller=Mock(return_value=controller),
+        create_sync_controller=Mock(),
+        create_system_controller=Mock(),
+        create_window_controller=Mock(),
+    )
+    facade = SettingsBridgeFacade(
+        SimpleNamespace(_cfg=Mock(), _library=Mock(), _container=container), settings
+    )
+    assert facade.save_settings({"hotkey": "Ctrl+Shift+X"})["data"] is True
+    settings.save_settings.assert_called_once_with({"hotkey": "Ctrl+Shift+X"})
+    assert (
+        facade.save_settings({"unknown": True})["error"]["code"] == "contract_violation"
+    )
+    assert facade.save_settings(None)["error"]["code"] == "contract_violation"
+    settings.save_settings.assert_called_once()
+    settings.save_settings.side_effect = ValueError("private")
+    result = facade.save_settings({"hotkey": "Ctrl+Alt+N"})
+    assert result["error"]["code"] == "operation_failed"
+    assert "private" not in repr(result)
 
 
 def test_settings_decoder_source_is_owned_and_declares_fail_closed_decoder():
-    decoder = (
-        ROOT / "src/ohmymeme/presentation/frontend/settings-vue/shared/bridge.ts"
-    )
+    decoder = ROOT / "src/ohmymeme/presentation/frontend/settings-vue/shared/bridge.ts"
     source = decoder.read_text(encoding="utf-8")
     assert "decodeBridgeResult" in source
     assert "BridgeDecodeError" in source

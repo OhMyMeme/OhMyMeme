@@ -6,20 +6,27 @@ from unittest.mock import Mock
 import pytest
 from PIL import Image
 
-from ohmymeme.app.container import Container
-from ohmymeme.app.folder_moves import FolderMover
-from ohmymeme.app.folder_sync import FolderSyncService
-from ohmymeme.app.folder_watch import FolderWatch
-from ohmymeme.app.remote_mutation_coordinator import (
-    RemoteMutationCoordinator,
+from ohmymeme.composition.container import Container
+from ohmymeme.adapters.filesystem.folder_moves import FolderMover
+from ohmymeme.application.library.folder_convergence import (
+    converge_duplicate_names,
+    converge_memberships,
+)
+from ohmymeme.application.library.folders import FolderSyncService
+from ohmymeme.adapters.filesystem.folder_scan import FolderScanner
+from ohmymeme.adapters.sqlite.folders import FolderPersistence
+from ohmymeme.application.library.watch import FolderWatch
+from ohmymeme.application.library.transactions import (
+    LibraryWriteGate,
     RemoteMutationReentrantError,
 )
-from ohmymeme.core.assets import AssetPaths
-from ohmymeme.core.config import Config
-from ohmymeme.core.database import MemeDB
-from ohmymeme.core.imports import ImportBytes
-from ohmymeme.core.recovery import StorageRecovery
-from ohmymeme.presentation.desktop.window_manager import WebUI, _LegacySettingsApi
+from ohmymeme.adapters.sqlite.events import EventStore
+from ohmymeme.adapters.filesystem.assets import AssetPaths
+from ohmymeme.adapters.config_store import Config
+from ohmymeme.adapters.sqlite.store import MemeDB
+from ohmymeme.domain.imports import ImportBytes
+from ohmymeme.adapters.filesystem.storage_recovery import StorageRecovery
+from ohmymeme.presentation.desktop.window_manager import WebUI
 
 
 @pytest.fixture
@@ -29,7 +36,8 @@ def storage(tmp_path):
     container.config = Config(tmp_path / "config.json", tmp_path / "data")
     container.assets = AssetPaths(container.config.data_dir, container.config.cache_dir)
     container.db = MemeDB(container.config.db_path)
-    container.remote_mutations = RemoteMutationCoordinator(container.config.data_dir)
+    container.remote_mutations = LibraryWriteGate(container.config.data_dir)
+    container.events = EventStore(container.db, lambda _topic: [])
     container.build_manifest = Mock()
     webui = SimpleNamespace(
         _container=container,
@@ -39,7 +47,7 @@ def storage(tmp_path):
         _folder_watch=None,
         _file_cache={"old": "path"},
     )
-    api = _LegacySettingsApi(webui, Mock())
+    api = container.create_settings_controller(webui, Mock())
     yield container, webui, api
     container.db.close()
     container.remote_mutations.close()
@@ -62,9 +70,9 @@ def test_existing_sink_and_mover_follow_shared_assets(storage, tmp_path):
     target = tmp_path / "external"
     assert api.apply_storage_dir(str(target))["ok"]
     assert container.assets is assets
-    assert sink._service._assets is assets
-    assert sink._service._files.assets is assets
-    assert sink._service._cache_dir == target
+    assert sink._service._files._assets is assets
+    assert sink._service._files._repository.assets is assets
+    assert sink._service._files.cache_dir == target
     result = sink.import_bytes(ImportBytes(_png(), "one.png"))
     row = container.db.get_by_id(result.imported_ids[0])
     assert (target / row["filename"]).is_file()
@@ -91,7 +99,7 @@ def test_rebind_requires_existing_owned_lease(storage, tmp_path):
 def test_storage_switch_waits_for_existing_raw_import(storage, tmp_path, monkeypatch):
     # 非协调导入由既有导入锁排空，迁移不会把临时文件和终态拆到两个根。
     container, webui, api = storage
-    service = container.create_raw_import_service()
+    service = container.create_import_service()
     entered, release, switching = (threading.Event() for _ in range(3))
     validate = service._validate
     results, switches = [], []
@@ -164,7 +172,7 @@ def test_undrained_watch_rejects_switch(storage, tmp_path):
 
 
 def test_busy_storage_admission_restores_watch_at_old_root(storage, tmp_path):
-    # 其他写操作占用 mutation 时，拒绝切换并恢复原根监听，不持 lease 等待。
+    # 其他写操作未排空时，切换等待同一写门并保留旧根。
     container, webui, api = storage
     entered, release = threading.Event(), threading.Event()
 
@@ -176,17 +184,27 @@ def test_busy_storage_admission_restores_watch_at_old_root(storage, tmp_path):
 
     worker = threading.Thread(target=mutation)
     worker.start()
+    switches = []
+    stopped = threading.Event()
+    switcher = None
     try:
         assert entered.wait(1)
-        webui._folder_watch = Mock(stop=Mock(return_value=True))
+        webui._folder_watch = Mock(stop=Mock(side_effect=lambda: stopped.set() or True))
         old = container.assets.cache_dir
-        assert not api.apply_storage_dir(str(tmp_path / "new"))["ok"]
+        switcher = threading.Thread(
+            target=lambda: switches.append(api.apply_storage_dir(str(tmp_path / "new")))
+        )
+        switcher.start()
+        assert stopped.wait(1)
         assert container.assets.cache_dir == old
-        webui._folder_watch.rebind.assert_called_once_with(old)
-        webui._folder_watch.start.assert_called_once()
     finally:
         release.set()
         worker.join(2)
+        if switcher is not None:
+            switcher.join(2)
+    assert switches[0]["ok"]
+    webui._folder_watch.rebind.assert_called_once_with(tmp_path / "new")
+    webui._folder_watch.start.assert_called_once()
 
 
 def test_concurrent_storage_switch_rejected_before_watch_stop(storage, tmp_path):
@@ -281,7 +299,8 @@ def test_folder_pipeline_has_one_admission_and_fixed_root(storage):
     roots = []
     folders = FolderSyncService(
         container.config,
-        container.db,
+        FolderPersistence(container.db),
+        FolderScanner(),
         container.build_manifest,
         assets=container.assets,
         mutation_coordinator=container.remote_mutations,
@@ -310,10 +329,18 @@ def test_webui_scan_and_rebuild_use_raw_import_inside_single_admission(storage):
     source.write_bytes(_png())
     container.folders = FolderSyncService(
         container.config,
-        container.db,
+        FolderPersistence(container.db),
+        FolderScanner(),
         container.build_manifest,
         assets=container.assets,
         mutation_coordinator=container.remote_mutations,
+        import_service_factory=container.create_import_service,
+        converge_names=lambda _root: converge_duplicate_names(
+            container.db, FolderMover(container.assets, container.db)
+        ),
+        converge_members=lambda _root: converge_memberships(
+            container.db, FolderMover(container.assets, container.db)
+        ),
     )
     webui = object.__new__(WebUI)
     webui._container = container
@@ -333,7 +360,7 @@ def test_watch_rebind_refuses_live_worker(tmp_path, monkeypatch):
     watch = FolderWatch(tmp_path / "old", Mock(), watcher_factory=Mock())
     worker = Mock(is_alive=Mock(return_value=True))
     watch._thread = worker
-    monkeypatch.setattr("ohmymeme.app.folder_watch._JOIN_TIMEOUT", 0)
+    monkeypatch.setattr("ohmymeme.application.library.watch._JOIN_TIMEOUT", 0)
     assert not watch.stop()
     assert watch._thread is worker
     with pytest.raises(RuntimeError, match="尚未排空"):

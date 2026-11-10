@@ -447,11 +447,14 @@ class QQNTProvider:
         registrar.action("import", self.run_import)
         registrar.action("export", self.run_export)
 
-    # 配置默认路径由插件解释，空数据根才回退 INI。
+    # 数据目录必须由用户单独授权，INI 中的路径不能自动扩大授权。
     def _source(self, context):
+        grant = context.settings.get("userdata_path", "")
+        if not grant:
+            raise ValueError("migration_required: 请重新选择 QQ 用户数据目录")
         return {
-            "ini_path": context.settings.get("ini_path") or DEFAULT_INI_PATH,
-            "userdata_save_path": context.settings.get("userdata_path") or None,
+            "ini_path": "",
+            "userdata_save_path": context.resolve_path(grant, "read"),
         }
 
     # 探测只读取来源目录，昵称查询可显式关闭以离线使用。
@@ -471,23 +474,26 @@ class QQNTProvider:
             "pick_path",
             {
                 "kind": "file" if key == "ini_path" else "directory",
+                "mode": "read",
+                "setting": key,
                 "title": (
                     "选择 QQNT INI" if key == "ini_path" else "选择 QQNT 用户数据目录"
                 ),
             },
         )
-        paths = result.get("paths", [])
-        if not paths:
+        grants = result.get("grants", [])
+        if not grants:
             return {"cancelled": True}
-        path = Path(paths[0])
+        grant = grants[0]["grant_id"]
+        path = Path(context.resolve_path(grant, "read"))
         if (
             not path.is_absolute()
             or (key == "ini_path" and not get_userdata_save_path(str(path)))
             or (key == "userdata_path" and not path.is_dir())
         ):
             return {"error": "所选配置文件或数据目录无效"}
-        context.call("config@1", "patch", {"patch": {key: str(path)}})
-        return {"path": str(path), "field": key}
+        context.call("config@1", "patch", {"patch": {key: grant}})
+        return {"grant_id": grant, "display_path": grants[0]["display_path"], "field": key}
 
     # 手动编辑配置保留空根回退 INI 的语义。
     def save_settings(self, context, arguments):
@@ -609,11 +615,12 @@ class QQNTProvider:
         selected = context.call(
             "dialog@1",
             "pick_path",
-            {"kind": "directory", "title": "选择 QQNT 导出的父目录"},
-        ).get("paths", [])
+            {"kind": "directory", "mode": "write", "lifetime": "operation",
+             "title": "选择 QQNT 导出的父目录"},
+        ).get("grants", [])
         if not selected:
             return {"status": "cancelled", "message": "未选择导出位置"}
-        base = Path(selected[0])
+        base = Path(context.resolve_path(selected[0]["grant_id"], "write"))
         if not base.is_absolute() or not base.is_dir():
             raise ValueError("导出父目录无效")
         name = (

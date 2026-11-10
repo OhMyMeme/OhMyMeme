@@ -2,6 +2,7 @@ import { reactive, ref } from 'vue'
 import type { MessageApi } from 'naive-ui'
 import type { SettingsData, SettingsPatch } from '../../main/shared/generated/bridge'
 import { api, bridgeReady } from './bridge'
+import { setReadiness } from '../../shared/bridge/client'
 import { notifyExtensionsChanged } from '../../shared/extension-state'
 
 // 可编辑设置表单：以生成的 SettingsData 为唯一键集合，允许空值以便编辑期过渡
@@ -72,13 +73,11 @@ export async function save(): Promise<void> {
     record_recent_use: s.record_recent_use !== false,
     show_startup_animation: s.show_startup_animation !== false,
     ...sync,
-    // 依赖镜像属于公共设置：空列表回落默认镜像，自动测速开关默认开启。
-    dependency_indexes: Array.isArray(s.dependency_indexes) ? s.dependency_indexes : null,
-    dependency_probe: s.dependency_probe !== false,
   }
-  const saved = await api('save_settings', patch)
-  if (saved === false) {
-    showToast('保存失败：开机自启未生效')
+  try {
+    await api('save_settings', patch)
+  } catch {
+    showToast('保存失败，请重试')
     return
   }
   notifyExtensionsChanged()
@@ -101,7 +100,7 @@ export async function reset(): Promise<void> {
 // 拉取后端设置并填充共享状态
 export async function loadSettings(): Promise<boolean> {
   const resolved = await api('get_settings')
-  if (!resolved || typeof resolved.hotkey !== 'string') return false
+  if (!resolved || typeof resolved.hotkey !== 'string') { setReadiness('data', 'error'); return false }
   replaceSettings(resolved as SettingsData)
   dirty.value = false
   return true

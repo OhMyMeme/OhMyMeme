@@ -1,7 +1,7 @@
 import pytest
 
 from ohmymeme.application.settings import Settings
-from ohmymeme.core.config import Config
+from ohmymeme.adapters.config_store import Config
 
 
 def test_settings_when_saved_then_known_values_persist_and_unknown_input_is_ignored(tmp_path):

@@ -7,14 +7,14 @@ name = "ohmymeme-plugin-qqnt"
 version = "0.1.0"
 description = "OhMyMeme QQNT source plugin"
 requires-python = ">=3.12"
-dependencies = ["ohmymeme-plugin-sdk>=2,<3"]
+dependencies = ["ohmymeme-plugin-sdk>=3,<4"]
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 
 [project.optional-dependencies]
 qa = ["pytest>=8"]
 
-[project.entry-points."ohmymeme.plugins.v2"]
+[project.entry-points."ohmymeme.plugins.v3"]
 "source.qqnt" = "ohmymeme_plugin_qqnt:create_plugin"
 
 [tool.setuptools.packages.find]

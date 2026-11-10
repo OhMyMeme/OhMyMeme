@@ -2,15 +2,17 @@ import sqlite3
 import threading
 
 import pytest
+from tools.migrate_legacy import main
 
-from ohmymeme.core.adapters.sqlite.repository import (
+from ohmymeme.adapters.sqlite.connection import register_collation
+from ohmymeme.adapters.sqlite.repository import (
     APPLICATION_ID,
     SCHEMA_FINGERPRINT,
     SCHEMA_VERSION,
     SqliteMemeRepository,
     UnknownDatabaseSchema,
 )
-from ohmymeme.core.database import MemeDB
+from ohmymeme.adapters.sqlite.store import MemeDB
 
 
 def _legacy_database(path):
@@ -19,7 +21,8 @@ def _legacy_database(path):
         "CREATE TABLE memes ("
         "id INTEGER PRIMARY KEY, filename TEXT NOT NULL, "
         "file_hash TEXT NOT NULL DEFAULT '', original_name TEXT NOT NULL DEFAULT '', "
-        "width INTEGER DEFAULT 0, height INTEGER DEFAULT 0, file_size INTEGER DEFAULT 0, "
+        "width INTEGER DEFAULT 0, height INTEGER DEFAULT 0, "
+        "file_size INTEGER DEFAULT 0, "
         "mime_type TEXT DEFAULT 'image/png', created_at TEXT NOT NULL DEFAULT "
         "(datetime('now','localtime')), updated_at TEXT NOT NULL DEFAULT "
         "(datetime('now','localtime')))"
@@ -37,6 +40,7 @@ def test_historical_database_when_opened_twice_then_final_schema_and_data_are_pr
     _legacy_database(database_path)
 
     # When: two current readers open the persisted database
+    assert main(["--data-dir", str(tmp_path), "--apply"]) == 0
     first = MemeDB(database_path)
     first.close()
     second = MemeDB(database_path)
@@ -82,6 +86,7 @@ def test_foreign_key_corruption_when_opened_then_adapter_fails_closed(tmp_path):
     database.close()
     connection = sqlite3.connect(database_path)
     connection.execute("PRAGMA foreign_keys=OFF")
+    register_collation(connection)
     connection.execute("DELETE FROM memes WHERE id=?", (meme_id,))
     connection.commit()
     connection.close()
@@ -91,12 +96,13 @@ def test_foreign_key_corruption_when_opened_then_adapter_fails_closed(tmp_path):
         SqliteMemeRepository(database_path).open()
 
 
-def test_concurrent_open_when_upgrading_one_legacy_file_then_every_reader_observes_final_schema(
+def test_concurrent_open_after_offline_upgrade(
     tmp_path,
 ):
     # Given: simultaneous readers racing to open one historical database
-    database_path = tmp_path / "concurrent.db"
+    database_path = tmp_path / "memes.db"
     _legacy_database(database_path)
+    assert main(["--data-dir", str(tmp_path), "--apply"]) == 0
     barrier = threading.Barrier(2)
     errors = []
 
@@ -105,7 +111,7 @@ def test_concurrent_open_when_upgrading_one_legacy_file_then_every_reader_observ
         try:
             database = MemeDB(database_path)
             database.close()
-        except sqlite3.Error as error:
+        except (sqlite3.Error, RuntimeError) as error:
             errors.append(error)
 
     # When: both connections perform startup migration concurrently
@@ -119,7 +125,7 @@ def test_concurrent_open_when_upgrading_one_legacy_file_then_every_reader_observ
         thread.join()
 
     # Then: neither reader sees a partial schema or reports a misleading success
-    assert errors == []
+    assert all("database_in_use" in str(error) for error in errors)
     database = MemeDB(database_path)
     assert database.get_by_filename("legacy.png")["filename"] == "legacy.png"
     database.close()

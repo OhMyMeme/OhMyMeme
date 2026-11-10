@@ -19,7 +19,7 @@ const stubs = {
 // 每次返回独立 JSON 快照，模拟 fetch.json 而非共享可变的服务对象。
 function response(data: unknown) {
   const snapshot: unknown = JSON.parse(JSON.stringify(data))
-  return { ok: true, status: 200, json: async () => snapshot }
+  return { ok: true, status: 200, json: async () => ({ ok: true, status: 'success', data: snapshot, failures: [] }) }
 }
 type Reply = ReturnType<typeof response>
 function deferred<T>() {
@@ -29,16 +29,19 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 function plugin(patch: Partial<ExtensionPlugin> = {}): ExtensionPlugin {
-  return {
+  const result: ExtensionPlugin = {
     id, label: 'Example', version: '1.0', active: 'active-one', generation: 7,
-    schema_version: 2, can_use: true, effective_enabled: true, configured_enabled: true,
+    schema_version: 3, can_use: true, effective_enabled: true, configured_enabled: true,
     available: true, environment_compatible: true, runtime_health: 'untested', pending_restart: false,
     descriptor: {
       actions: [{ id: 'pick', execution: 'request' }, { id: 'listen', execution: 'task' }],
-      contributes: [{ id: 'view', slot: 'settings', label: 'Example view', view: { kind: 'iframe', entry: 'ui/index.html' }, actions: ['pick', 'listen'] }],
+      contributes: [{ id: 'view', point: 'settings.section', label: 'Example view', view: { kind: 'iframe', entry: 'ui/index.html', assets_root: 'ui' }, actions: ['pick', 'listen'] }],
       services: [{ id: 'store', protocol: 'object-store', version: 1 }],
     }, ...patch,
   }
+  const renderers: Record<string, string> = { 'import.dialog': 'imports', 'settings.section': 'settings', 'menu.item': 'menus', 'main.toolbar': 'toolbar' }
+  if (!patch.point_projection) result.point_projection = { points: result.can_use ? (result.descriptor?.contributes || []).filter(c => !!renderers[c.point]).map(c => ({ ...c, renderer: renderers[c.point]! })) : [], diagnostics: [] }
+  return result
 }
 function task() { return { task_id: taskId, plugin_id: id, action_id: 'listen', generation: 7, state: 'running', cancellable: true, cancel_requested: false } }
 function api() {
@@ -48,8 +51,8 @@ function api() {
     invoke?: (body: Record<string, unknown>) => Promise<Reply>
   } = { snapshot: plugin() }
   const fetcher = vi.fn(async (url: string, options?: RequestInit): Promise<Reply> => {
-    if (url === '/api/extensions') return values.read ? values.read() : response({ api_version: 2, plugins: [values.snapshot] })
-    if (url === base + '/settings') return response({ ok: true, values: {} })
+    if (url === '/api/extensions') return values.read ? values.read() : response({ api_version: 3, plugins: [values.snapshot] })
+    if (url === base + '/settings') return response({ ok: true, values: {}, migration_required: ['profile.path'] })
     if (url === base + '/invoke') {
       const body = JSON.parse(String(options?.body)) as Record<string, unknown>
       return values.invoke ? values.invoke(body) : response({ ok: true, result: body['action'] === 'listen' ? task() : { path: 'chosen-file' } })
@@ -82,7 +85,7 @@ async function opened(wrapper: VueWrapper, ready = true) {
   const iframe = wrapper.get('iframe').element as HTMLIFrameElement
   const source = { postMessage: vi.fn() } as unknown as Window
   Object.defineProperty(iframe, 'contentWindow', { configurable: true, value: source })
-  if (ready) { send(source, { type: 'ready', sdk: 2 }); await flushPromises() }
+  if (ready) { send(source, { type: 'ready', sdk: 3 }); await flushPromises() }
   const post = vi.mocked(source.postMessage)
   return { iframe, source, post }
 }
@@ -133,7 +136,7 @@ describe('只读快照与显式撤销的区别', () => {
     await state.refresh()
     await waiting
     expect(state.canUse(before)).toBe(true)
-    old.resolve(response({ api_version: 2, plugins: [plugin({ generation: 99 })] }))
+    old.resolve(response({ api_version: 3, plugins: [plugin({ generation: 99 })] }))
     await stale
     expect(state.plugins.value[0]).toBe(before)
     expect(before.generation).toBe(7)
@@ -154,7 +157,7 @@ describe('只读快照与显式撤销的区别', () => {
     expect(state.loading.value).toBe(true)
     expect(state.canUse(state.plugins.value[0]!)).toBe(false)
     expect(state.revision.value).toBe(revision + 1)
-    old.resolve(response({ api_version: 2, plugins: [plugin()] }))
+    old.resolve(response({ api_version: 3, plugins: [plugin()] }))
     await stale
     expect(state.loading.value).toBe(true)
   })
@@ -178,7 +181,7 @@ describe('原生对话框返回与 Frame focus', () => {
     await flushPromises()
     expect(replies(frame.post, 'pick-one')).toHaveLength(0)
     expect(wrapper.get('iframe').element).toBe(frame.iframe)
-    read.resolve(response({ api_version: 2, plugins: [plugin({ runtime_health: 'ready' })] }))
+    read.resolve(response({ api_version: 3, plugins: [plugin({ runtime_health: 'ready' })] }))
     await flushPromises()
     expect(wrapper.get('iframe').element).toBe(frame.iframe)
     expect(frame.post).toHaveBeenLastCalledWith({ type: 'result', request_id: 'pick-one', result: { path: 'chosen-file' } }, '*')
@@ -208,18 +211,20 @@ describe('原生对话框返回与 Frame focus', () => {
     const f = api()
     const { wrapper } = mounted()
     const frame = await opened(wrapper, false)
+    expect(wrapper.text()).toContain('profile.path')
+    expect(wrapper.text()).toContain('重新选择并授权')
     const read = deferred<Reply>()
     f.values.read = () => read.promise
     window.dispatchEvent(new Event('focus'))
-    send(frame.source, { type: 'ready', sdk: 2 })
+    send(frame.source, { type: 'ready', sdk: 3 })
     send(frame.source, { type: 'call', request_id: 'queued', name: 'pick' })
     send(frame.source, { type: 'call', request_id: 'queued', name: 'pick' })
     await flushPromises()
     expect(frame.post).not.toHaveBeenCalled()
     expect(f.fetcher.mock.calls.some(([url]) => url.endsWith('/invoke'))).toBe(false)
-    read.resolve(response({ api_version: 2, plugins: [plugin()] }))
+    read.resolve(response({ api_version: 3, plugins: [plugin()] }))
     await flushPromises()
-    expect(frame.post.mock.calls[0]?.[0]).toMatchObject({ type: 'init', sdk: 2 })
+    expect(frame.post.mock.calls[0]?.[0]).toMatchObject({ type: 'init', sdk: 3, migration_required: ['profile.path'] })
     expect(replies(frame.post, 'queued')).toHaveLength(1)
     expect(f.fetcher.mock.calls.filter(([url]) => url.endsWith('/invoke'))).toHaveLength(1)
   })
@@ -235,7 +240,7 @@ describe('原生对话框返回与 Frame focus', () => {
     send(frame.source, { type: 'task.get', request_id: 'queued-get', task_id: taskId })
     await flushPromises()
     expect(f.fetcher.mock.calls.some(([url]) => url === taskPath)).toBe(false)
-    read.resolve(response({ api_version: 2, plugins: [plugin()] }))
+    read.resolve(response({ api_version: 3, plugins: [plugin()] }))
     await flushPromises()
     expect(frame.post).toHaveBeenLastCalledWith({ type: 'result', request_id: 'queued-get', result: task() }, '*')
   })
@@ -328,7 +333,7 @@ describe('原生对话框返回与 Frame focus', () => {
     await nextTick()
     expect(wrapper.find('iframe').exists()).toBe(false)
     expect(f.fetcher.mock.calls.some(([url]) => url === taskPath + '/cancel')).toBe(true)
-    read.resolve(response({ api_version: 2, plugins: [plugin()] }))
+    read.resolve(response({ api_version: 3, plugins: [plugin()] }))
     await flushPromises()
   })
 

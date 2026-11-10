@@ -5,7 +5,7 @@ import sqlite3
 from collections.abc import Callable, Sequence
 from typing import Protocol, TypedDict
 
-from ohmymeme.core.ports.library import LibraryMemeRow, LibraryPersistencePort
+from ohmymeme.ports.library import LibraryMemeRow, LibraryPersistencePort
 
 
 class LibraryPreferencesPort(Protocol):

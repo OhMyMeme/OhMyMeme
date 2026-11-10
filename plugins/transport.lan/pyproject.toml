@@ -7,14 +7,14 @@ name = "ohmymeme-plugin-lan"
 version = "0.1.0"
 description = "OhMyMeme LAN transport plugin"
 requires-python = ">=3.12"
-dependencies = ["ohmymeme-plugin-sdk==2.0.0", "cryptography>=41.0.0", "Pillow>=10.0.0"]
+dependencies = ["ohmymeme-plugin-sdk>=3,<4", "cryptography>=41.0.0", "Pillow>=10.0.0"]
 license = "GPL-3.0-only"
 license-files = ["LICENSE"]
 
 [project.optional-dependencies]
 qa = ["pytest>=8"]
 
-[project.entry-points."ohmymeme.plugins.v2"]
+[project.entry-points."ohmymeme.plugins.v3"]
 "transport.lan" = "ohmymeme_plugin_lan:create_plugin"
 
 [tool.setuptools.packages.find]

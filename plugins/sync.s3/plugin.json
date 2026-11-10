@@ -1,8 +1,9 @@
 {
-  "schema_version": 2, "id": "sync.s3", "version": "0.1.0", "display_name": "S3 / OSS",
-  "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+  "schema_version": 3, "id": "sync.s3", "version": "0.1.0", "display_name": "S3 / OSS",
+  "permissions": {},
+  "engines": {"host_api": ">=3.0,<4"},
   "runtime": {
-    "entry_point": {"group": "ohmymeme.plugins.v2", "name": "sync.s3", "value": "ohmymeme_plugin_sync_s3:create_plugin"},
+    "entry_point": {"group": "ohmymeme.plugins.v3", "name": "sync.s3", "value": "ohmymeme_plugin_sync_s3:create_plugin"},
     "payloads": [
       {"tag": "cp312-cp312-win_amd64", "root": "payloads/cp312-cp312-win_amd64"},
       {"tag": "cp312-cp312-linux_x86_64", "root": "payloads/cp312-cp312-linux_x86_64"},
@@ -16,7 +17,7 @@
     {"id": "save-settings", "execution": "request", "uses": ["config@1"], "input_schema": "src/ohmymeme_plugin_sync_s3/patch.schema.json", "result_schema": {"type": "object"}},
     {"id": "test", "execution": "request", "uses": [], "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "result_schema": {"type": "object", "additionalProperties": false, "required": ["ok", "error"], "properties": {"ok": {"type": "boolean"}, "error": {"type": "string"}}}}
   ],
-  "contributes": [{"id": "connection", "slot": "settings", "label": "S3 / OSS 连接", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_sync_s3/ui/index.html"}, "actions": ["save-settings", "test"]}],
+  "contributes": [{"id": "connection", "point": "settings.section", "label": "S3 / OSS 连接", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_sync_s3/ui/index.html", "assets_root": "src/ohmymeme_plugin_sync_s3/ui"}, "actions": ["save-settings", "test"]}],
   "migrations": [{"id": "s3-settings-v1", "from": "legacy-flat-config-v1", "rules": [
     {"source": "s3_endpoint", "target": "endpoint", "secret": false},
     {"source": "s3_region", "target": "region", "secret": false},

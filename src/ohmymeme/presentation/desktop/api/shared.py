@@ -1,17 +1,19 @@
 import logging
 import threading
-import time
-
-from ohmymeme.core.adapters.fetch_policy import FetchError, FetchPolicy
 
 from ..security import storage_dir_validation
 from .pywebview_adapter import PyWebViewAdapter
 
-_FETCH_POLICY = FetchPolicy()
 _LOG_BUFFER = []
 _LOG_LOCK = threading.Lock()
 _LOG_MAX = 5000
 _STARTUP_BG_COLOR = "#000000"
+
+
+def log_snapshot():
+    # 导出时读取唯一的内存日志快照。
+    with _LOG_LOCK:
+        return list(_LOG_BUFFER)
 
 
 class _LogBufferHandler(logging.Handler):
@@ -70,20 +72,6 @@ def _strip_url_modifiers(url: str) -> str:
             parsed.fragment,
         )
     )
-
-
-def _check_connectivity() -> dict:
-    # 探测固定站点，保留连接状态与延时返回形状。
-    hosts = ("https://baidu.com/", "https://www.baidu.com/")
-    for url in hosts:
-        try:
-            t0 = time.time()
-            _FETCH_POLICY.probe(url)
-            latency = int((time.time() - t0) * 1000)
-            return {"ok": True, "latency": f"{latency}ms"}
-        except (FetchError, OSError):
-            continue
-    return {"ok": False, "latency": ""}
 
 
 def _storage_dir_validation(new_dir, old_dir, protected=()):

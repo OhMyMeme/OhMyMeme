@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from ohmymeme.core.config import Config
+from ohmymeme.adapters.config_store import Config
 
 ROOT = Path(__file__).resolve().parents[2]
 PLUGINS = ROOT / "plugins"
@@ -19,19 +19,19 @@ _ALLOWED_PLUGIN_IDENTITY = {
         "s3",
     ): "S3 拖拽是内部阶段命名，不识别 S3 后端。",
     (
-        "src/ohmymeme/integrations/platform/clipboard.py",
+        "src/ohmymeme/adapters/platform/clipboard.py",
         "qqnt",
     ): "公共兼容说明，不是 QQNT 插件分支。",
     (
-        "src/ohmymeme/integrations/platform/clipboard.py",
+        "src/ohmymeme/adapters/platform/clipboard.py",
         "wechat",
     ): "公共兼容说明，不是微信插件身份。",
     (
-        "src/ohmymeme/integrations/platform/native_drag.py",
+        "src/ohmymeme/adapters/platform/native_drag.py",
         "qqnt",
     ): "公共兼容说明，不是 QQNT 插件分支。",
     (
-        "src/ohmymeme/integrations/platform/native_drag.py",
+        "src/ohmymeme/adapters/platform/native_drag.py",
         "wechat",
     ): "公共兼容说明，不是微信插件身份。",
     (
@@ -39,11 +39,7 @@ _ALLOWED_PLUGIN_IDENTITY = {
         "lan",
     ): "LANCZOS 仅以 LAN 开头，单词边界不会命中。",
     (
-        "src/ohmymeme/core/plugins/dependency_build.py",
-        "lan",
-    ): "LANG 仅以 LAN 开头，单词边界不会命中。",
-    (
-        "src/ohmymeme/core/plugins/isolated_runtime.py",
+        "src/ohmymeme/adapters/plugins/isolated_runtime.py",
         "lan",
     ): "LANG 仅以 LAN 开头，单词边界不会命中。",
 }

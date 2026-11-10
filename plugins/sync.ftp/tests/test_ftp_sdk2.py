@@ -65,7 +65,7 @@ def test_ftp_descriptor_settings_ui_and_missing_payload(plugin):
     assert descriptor["services"] == [{"id": "store", "protocol": "object-store",
                                       "version": 1, "open_schema": {
                                           "type": "object", "properties": {},
-                                          "additionalProperties": False}, "uses": []}]
+                                          "additionalProperties": False}, "uses": [], "mode": "on_demand"}]
     properties = descriptor["settings"]["schema"]["properties"]
     assert all("default" in value for value in properties.values())
     rules = descriptor["migrations"][0]["rules"]
@@ -75,8 +75,8 @@ def test_ftp_descriptor_settings_ui_and_missing_payload(plugin):
     assert all(not (ROOT / item["root"]).exists()
                for item in descriptor["runtime"]["payloads"])
     project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]
-    assert "ohmymeme-plugin-sdk>=2,<3" in project["dependencies"]
-    assert "ohmymeme.plugins.v2" in project["entry-points"]
+    assert "ohmymeme-plugin-sdk>=3,<4" in project["dependencies"]
+    assert "ohmymeme.plugins.v3" in project["entry-points"]
     fields = {}
 
     # 仅静态解析表单字段，不启动浏览器或执行 UI。
@@ -96,7 +96,7 @@ def test_ftp_descriptor_settings_ui_and_missing_payload(plugin):
             assert json.loads(fields[key]["data-default"]) == value["default"]
     script = entry.with_name("settings.js").read_text("utf-8")
     assert "configured" in script and "operation === 'set'" in script
-    assert "event.source !== parent" in script and "data.sdk === 2" in script
+    assert "event.source !== parent" in script and "data.sdk === 3" in script
     assert "pywebview" not in script and "fetch(" not in script
 
 

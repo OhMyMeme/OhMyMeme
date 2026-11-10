@@ -4,13 +4,13 @@
 
 当前用户已批准实施严格插件化，执行记录见 [宿主零专属插件内容](docs/plugin-neutral-host-implementation.md)。插件专属 UI、配置、动作、任务、协议、依赖、工具与专属测试归插件；宿主只保留通用能力。不得恢复固定品牌白名单、专属 Wizard/Bridge、兼容算法代理或宿主供应插件专属依赖。按批准阶段复核和提交，未满足完成条件不得勾选。
 
-2026-10-18 实施快照：R0–R6 代码迁移已完成，来源、后端及完整 LAN 均归 SDK2 插件，宿主 SDK1/专属接线已移除。Telegram 生产解密导入与未知对象存储往返经真实隔离 worker 假数据原型通过；前端已构建，源码及两个 bundle 的声明派生边界检查通过。R7 代码/CI/文档清理完成并已勾选（许可矩阵与 NOTICE 工具链已移除，安装期依赖物化 D1–D5 已实现），但缺最终 runtime/wheel/payload，发布证据未重建；R8 仅完成静态负向验收与 `Temp/opencode` 内的有限联网联调（真实 wheel 物化通过，tgcrypto 无 cp312 预编译 wheel，已用本机 MSVC Build Tools 在隔离目录构建出 win_amd64 wheel 并验证，linux/macOS 目标仍未做），真实冻结、安装、浏览器与设备验收未授权未执行，不能宣称整轮或发布验收完成。历史有限解耦记录已删除，追溯用 git 历史；现行方案见 [架构重构方案](docs/architecture-redesign-2026-11.md)。
+2026-11-10 当前授权：连续完成 W1–W8，按 [架构重构方案 §25](docs/architecture-redesign-2026-11.md#25-w1w8-全量实施2026-11-10) 规划、实施、验证与阶段提交；不推送或发布。目标为 domain/ports/application/adapters/composition/presentation 六层，不能仅搬目录、增加过渡基线或完成局部切片就勾选整阶段。
 
-用户允许必要的通用平台、DB/manifest/协议/存储变更，但每项须有消费方、迁移/恢复说明和测试，不因授权而全面重写。当前保留 DB 身份、manifest v4、远端扁平布局和 LAN v1。仅授权 `Temp/opencode` 隔离假数据原型及最小单元；R8 真实冻结、安装、浏览器与设备验收未授权，不执行。源码原型、native 原语、静态库存与 CI 定义都不是发布批准，当前报告 `release_verified: false`。
+用户允许必要的公共平台、DB、协议、存储及十包自身实现变更，每项须有实际消费方、恢复说明和测试。当前 SDK3、数据库 schema v4、manifest 运行期 v5-only；远端扁平布局及 LAN v1 保持。旧数据通过写前备份的独立离线工具单向迁移，不恢复兼容代理；SDK2 包须升级。
 
-2026-10-19 补充授权：用户已批准 Windows 源码 GUI 验收方案 G1–G4，允许在临时目录以合成数据运行真实双窗口、Bridge、插件安装与 Windows 原生交互。真实账号、外部设备/服务、系统设置、冻结包与安装器仍不在该授权内；不据此宣称发布验收。`Container(root, worker_runtime_root=...)` 只显式注入独立 sidecar，默认资源定位不变。`plugins/tools/probe.py device --gui` 使用完整对象图，隔离 WebView2 profile，默认仅验收进程开启 CDP，保留 `gui-session.json` 现场；重开须 `--resume`，无调试复核用 `--no-cdp`。
+本轮只运行合成单元、隔离 QA 和测试 worker 子进程，不启动真实应用、GUI、浏览器、设备或业务服务。历史 G1–G4 GUI 授权与旧验证只作追溯，不沿用为本轮运行授权。源码原型、native 原语、静态库存和 CI 定义都不是发布批准，保持 `release_verified: false`。
 
-同日真实 GUI 首轮未通过；随后用户授权修复的 >1MiB ZIP 上传损坏、iframe init 的 Vue 对象不可克隆、原生文件框 directory=None 三项已修复并通过定向 GUI 复验。上传只获取一次 request.body，损坏 ZIP 返回 JSON invalid_package；iframe 初始化按 JSON 协议做纯数据快照，不放宽 source/session 校验和 sandbox；原生文件框使用空字符串默认参数。新发现 FTP 保存按钮的原生 form 提交被 allow-scripts 沙箱阻断，另行记录，不能为此给宿主增加 allow-forms。W4 保持未通过；证据与边界见实施记录末尾。设置保存含自启 setter 等系统副作用，目录隔离不等于 OS 沙箱；不得据此宣称系统配置零写入。
+宿主只做基本隔离与准入，不增加签名市场或 OS 沙箱。iframe 保持 `allow-scripts`，不增加 `allow-forms` 或 `allow-same-origin`；四同步插件保存已改显式 click/Enter，只有内存 DOM 证据，未进行本轮 WebView 验收。目录隔离不等于系统副作用隔离。
 
 ## 项目概述
 轻量化跨平台表情包管理系统，突破表情包数量限制，支持全局快捷键呼出、搜索复制、FTP/S3/R2 同步、局域网互联。
@@ -23,7 +23,7 @@ WebView 窗口 (pywebview) → Bottle HTTP 服务器 (localhost)
         ↓ JS API 桥 (pywebview.api.method)
 通用 JsApi / SettingsApi → 图库应用服务 → SQLite (WAL) + 本地缓存
 通用扩展 HTTP / iframe → ExtensionHost / HostServices / ServiceOwner
-        ↓ SDK2 action / service / callback（stdio JSON-RPC）
+        ↓ SDK3 action / service / callback（stdio JSON-RPC）
 独立 sidecar CPython + SDK（stdlib）+ 当前插件完整 payload
         ↓ workspace 相对产物 / 通用图库及受控配置回调
 宿主事务、去重、manifest 与恢复（不将持久路径/DB/Config 交给插件）
@@ -46,9 +46,9 @@ WebView 窗口 (pywebview) → Bottle HTTP 服务器 (localhost)
 
 ## 核心原则
 
-- SDK2 公共契约归 `packages/plugin-sdk`，`app/extension_host.py`、`extension_services.py` 与 `core/plugins/{package_store,settings_store,isolated_runtime}.py` 只实现通用扩展边界；不得新增具体来源分支。独立运行时/payload 缺失必须 fail-closed，不能借宿主 Python/依赖；本机原型不是发布制品证据。
-- SDK2 离线构建输入由 `plugins/tools/plugin_payload_build.py` 校验/物化，`packages/plugin-sdk/src/ohmymeme_plugin_sdk/runtime_bundle.py` 负责宿主打包前的通用库存检查；`--worker-runtime` 不代表发布批准。Nuitka 携 runtime 的 onefile/macOS app 未支持，必须明确拒绝而非漏装原生文件。
-- SDK2 平台 ZIP 使用 `plugins/tools/plugin_extension_package.py` 从描述符及完整 payload 组装，不能把旧 SDK1 canonical 打包器或源码工厂导入当作依赖交付证明。Telegram 专属测试/夹具归 `plugins/source.telegram/tests`。
+- SDK3 公共契约归 `packages/plugin-sdk`，宿主只实现通用扩展边界，不新增来源分支；独立运行时/payload 缺失必须 fail-closed，不能借宿主 Python/依赖。本机原型不是发布制品证据。
+- `plugins/tools/build.py` 是离线构建唯一 CLI，实际实现归 `payload/{runtime,wheels,package}.py`；SDK 的 `runtime_bundle.py` 校验宿主构建前库存。`--worker-runtime` 不代表发布批准；不支持的 Nuitka onefile/macOS 携 runtime 模式须明确拒绝。
+- SDK3 平台 ZIP 必须含完整 payload，安装期和运行期均不物化依赖、不 pip 或执行编译脚本。不能把源码工厂或旧 canonical ZIP 当作依赖交付证明。Telegram 专属测试/夹具归 `plugins/source.telegram/tests`。
 - 来源算法、iframe、字段迁移、辅助工具与专属测试归 `plugins/source.*`；手机版 QQ 使用 `source.qq-mobile`。微信 C++/CMake 归 `plugins/source.wechat/tools`，偏移归该包资源；不能恢复宿主 helper/昵称/ADB 专用 callback 或为原 ADB 下载功能凭空增加阻断性摘要要求。
 - **不做无关重构** — 严格插件化授权内完成必要调用方与迁移，授权外保持现有架构、设计模式和代码组织
 - **尽量不创建新文件** — 优先修改现有文件
@@ -78,38 +78,42 @@ WebView 窗口 (pywebview) → Bottle HTTP 服务器 (localhost)
 ```
 src/              # 源码根与固定运行时静态资产
   ohmymeme/       # 唯一 Python 业务包
-    app/          # CLI 入口、Container、Catalog 与 Settings
-      folder_moves.py  # 应用内分组操作 → 文件/目录移动、唯一命名、回滚与旧多对多收敛
-      folder_sync.py   # 目录重建器：扫描 cache_dir 对齐 derived 分组与 rel_path
-      folder_watch.py  # 文件系统事件去抖/串行/兜底协调器
-      manifest_service.py # 兼容导出 core/manifest_format.py，不保留第二份格式实现
-      pull_commit_service.py # pull 文件替换、journal v2、完整元数据期望与恢复
-      operation_coordinator.py # 任务准入、取消和资源排空
-      remote_mutation_coordinator.py # 持久变更 lease 与互斥
-      extension_host.py # 描述符、动作/任务、状态、迁移、版本变更门禁与安装期依赖物化/构建确认
-      extension_services.py # 图库/配置/存储/对话框/资源等公共 callback
-      extension_sessions.py # ServiceOwner/ServiceSession、共享 worker 租约和独立连接
-      extension_transfer.py # 受控配置分享投影，不输出完整 Config
-    core/         # 纯领域值/规则、Config、Crypto、SQLite、资产、导入和 Manifest
-      domain/     # 纯领域模型；import_policy.py 为图片魔数/字节/像素准入门禁的唯一来源
-      ports/      # 领域端口（含 fs_watch.py：FsWatcherPort 抽象）
-      plugins/    # SDK2 package_store/settings_store/isolated_runtime/github_source
-        dependency_materializer.py # 依赖锁/平台标签/归档校验、wheel 获取与原子换入
-        dependency_index.py # 镜像探测与逐源下载回退，官方 PyPI 始终最后回退
-        dependency_install.py # 安装暂存阶段物化依赖并重算暂存指纹
-        dependency_build.py # 受限构建脚本：白名单环境、超时/取消、产物复核，须原生确认
-      manifest_format.py # 唯一 manifest 格式解析/投影；格式切换进展见重构方案 §25
-      adapters/filesystem/journal.py # JSON 原子发布原语，各恢复阶段机仍归各用例
-      ports/atomic_write.py # JSON 原子发布端口，manifest 消费
-      recovery.py # 存储切换 marker、文件及空目录迁移/回滚
+    composition/  # 对象图、平台能力与桌面生命周期装配
+      container.py # 共享 DB/assets、图库回调、扩展/同步与控制器装配
+      app.py      # 桌面启动及生命周期装配
+      cli.py      # 参数、日志、单实例与唯一 main 入口
+    domain/       # 纯规则、路径、配置默认值、v5 manifest 与图片准入
+    ports/        # 图库、文件、pull、备份、插件存储与桌面生命周期能力
+    adapters/     # SQLite、配置、文件系统、媒体、平台、网络和密钥实现
+      sqlite/events.py # outbox、投递 token、receipt 及恢复的事务存取
+      sqlite/triggers.py # 调度定义、退避状态及投递核验；经 ports/triggers.py 注入
+      filesystem/journal.py # JSON 原子发布原语；不合并不同用例阶段机
+      filesystem/pull_commit.py # journal v2 文件替换、精确恢复及本地删除
+      filesystem/backup_archive.py # ZIP、目录探测、列表和恢复落盘
+      filesystem/folder_moves.py # 物理移动、目录维护与回滚，经 FolderMoverPort 注入
+      filesystem/folder_scan.py # 目录遍历与实际路径检查，经 FolderScanPort 注入
+      filesystem/plugin_workspace.py # 插件任务与服务临时工作区，按注入端口创建和回收
+      plugins/    # 插件包、设置、权限、路径授权、KV 和隔离运行时适配器
+    application/plugin/transfer.py # 受控配置分享投影，不输出完整 Config
+    application/plugin/services/host.py # 公共 callback 协调，文件与资源 I/O 经 PluginFilesPort 注入
+    application/plugin/host.py # 描述符、准入、动作/任务与版本变更门禁
+    application/plugin/sessions.py # ServiceOwner/ServiceSession、共享 worker 租约和独立连接
+    application/plugin/callbacks.py # worker 回调执行、排空计数与有界日志
+    application/plugin/tasks.py # 已准入任务的 worker、工作区及资源排空
+    application/library/ # manifest、共享写门、媒体与删除用例
+      service.py  # 图库写入与排序，仅依赖持久化和文件移动端口
+      watch.py    # 注入监听器工厂的去抖、串行与兜底重建
+      folders.py  # 目录派生分组重建与扫描管线，复用单一写门租约
+      folder_convergence.py # 重名与旧多对多收敛编排，不直接执行文件 I/O
+    application/backup.py # 备份准入、进度、错误与归档端口协调
     application/sync/ # 通用对象存储同步用例；不含插件网络协议
-    services/     # 更新与通用生命周期
-    integrations/ # 平台能力与通用本地导入，不恢复来源专属代理
-      platform/fs_watch.py # watchdog 适配器，实现 FsWatcherPort
+    application/operations/ # 任务准入、资源清单、协作取消和关闭排空
+    application/lifecycle.py # 桌面资源释放；依赖 ports/lifecycle.py
     presentation/ # pywebview、Bottle 与前端源码
-      desktop/api/legacy.py # 既有 Bridge 业务执行体；窗口模块保留兼容名称
+      contracts/ # Pydantic Bridge/HTTP 唯一契约真源
+      desktop/api/controllers/ # 两窗口显式绑定的公共控制器
       desktop/api/shared.py # Bridge 与窗口共用的辅助能力和日志状态
-      desktop/routes/extensions.py # SDK2 通用管理、动作/任务、设置与 iframe 路由
+      desktop/routes/extensions.py # SDK3 通用管理、动作/任务、设置与 iframe 路由
   ohmymeme/presentation/frontend/ # 两窗口前端源码（Vue 3 + Naive UI）
     shared/      # 两窗口共用主题、token、Markdown 与 extension-state.ts
     main/        # 主窗口（Vite 构建，产物到 src/webui/dist/ohmymeme.js）
@@ -123,9 +127,9 @@ src/              # 源码根与固定运行时静态资产
   webui/          # 前端静态文件
     vue.html      # 主窗口唯一入口（Vue）
     vue-settings.html # 设置窗口入口（Vue）
-    # 旧 import-frame.js/plugin-ui.json 如仍存在，仅属 R7 过渡，不能用于新 SDK2 包
+    # 旧 import-frame.js/plugin-ui.json 不能用于 SDK3 包
     dist/         # [generated] Vite 构建产物（gitignored）：ohmymeme.js + settings-vue.js
-packages/plugin-sdk/ # 独立纯 stdlib SDK2：descriptor/Registrar/context/worker/object_store/runtime_bundle
+packages/plugin-sdk/ # 独立纯 stdlib SDK3：descriptor/Registrar/context/worker/object_store/runtime_bundle
 plugins/          # 各包自有 plugin.json、schema、UI、依赖/工具与 tests；不以固定数量限制运行时
   source.qqnt/    # QQNT 源插件
   source.qq-mobile/ # 手机版 QQ/ADB 导出插件
@@ -141,10 +145,9 @@ plugins/          # 各包自有 plugin.json、schema、UI、依赖/工具与 te
   mise.toml       # 插件侧 mise 任务（plugins-pack/plugins-inventory/plugins-test）
   tools/          # 插件侧唯一工具入口 build.py 与迁移后的插件构建/探针模块
     build.py      # 子命令 runtime/payload/package/inventory/checks/probe
-    plugin_payload_build.py # 显式离线锁 + wheelhouse/runtime artifact 物化
-    plugin_extension_package.py # 按 descriptor 与完整平台 payload 组装 SDK2 ZIP
-    plugin_inventory.py / plugin_checks.py # 动态枚举、逐插件隔离 QA 与平台 ZIP 聚合
-    plugin_stage_windows.py # 开发期本机组装（runtime/依赖锁/依赖 ZIP），产物不入库、不是发布证据
+    payload/      # common/runtime/wheels/package，构建期完整物化与平台 ZIP
+    inventory.py / checks.py # 动态枚举、逐插件隔离 QA 与平台 ZIP 聚合
+    plugin_stage_windows.py # 开发期完整 payload 组装，产物不入库、不是发布证据
     probe.py      # run/device 子命令：无界面探针与 --gui 完整隔离桌面入口，产物不入库、不是发布证据
 scripts/
   build.py        # PyInstaller + InnoSetup 构建脚本 (i18n zh/en)
@@ -176,34 +179,40 @@ tests/
 
 ## js_api 桥接规范
 - 两窗口的通用图库/窗口功能仍经受控 Bridge 调用 `JsApi` / `SettingsApi`，参数与结果限 JSON；缩略图走 `/api/thumb/{id}`，不塞入 Bridge JSON。不得为新来源增加专属方法、动态 Bridge 或任意 execute。
-- `plugin.json` 是 SDK2 的唯一声明源：`schema_version: 2`、引擎范围、`ohmymeme.plugins.v2` 入口、平台 payload、settings/schema、actions、services、contributes、resources、migrations。`create_plugin()` 返回独立实例并显式 `register(registrar)`；注册集合与声明一致，不按前端传来的名称做任意 `getattr`。
-- `ExtensionHost` 负责已安装描述符、资格、动作/任务、配置快照和 generation；`PackageStore` 负责静态安装/活动版本，`PluginSettingsStore` 负责命名空间/归档/加密。新 SDK2 包不依赖旧固定 provider registry、旧 action 矩阵或来源枚举；旧 SDK1 项只列出需升级，不能由新 worker 执行。
-- SDK2 HTTP 入口位于 `presentation/desktop/routes/extensions.py`，统一 `/api/extensions` 的目录、安装、连接、设置、invoke、tasks 与 UI 资源。窗口只装配路由；`api/shared.py` 仍是共用日志/辅助状态的唯一归属。旧 SDK1 路由、专属方法及固定投影已移除，不恢复兼容 shim。
-- 插件 UI 声明 `imports/settings/menus` 槽位和 `iframe` 包内入口。`ExtensionSlot.vue` 显式打开后加载 `<iframe sandbox="allow-scripts">`；仅接受当前 contentWindow、当前会话的 SDK2 `ready/init/call/task.get/task.cancel`，以 `request_id` 匹配结果、按插件/动作/任务/generation 复核。iframe 不直连 pywebview、不联网、不向宿主 DOM 注入脚本，复杂表单/图标/错误文案归插件。
+- `plugin.json` 是 SDK3 唯一声明源：`schema_version: 3`、引擎范围、`ohmymeme.plugins.v3` 入口、完整平台 payload、settings/schema、actions、services、contributes、resources、migrations、permissions、triggers 与版本依赖。`create_plugin()` 返回独立实例并显式 `register(registrar)`；注册集合与声明一致，不按前端传来的名称做任意 `getattr`。
+- `ExtensionHost` 负责已安装描述符、资格、动作/任务、配置快照和 generation；`PackageStore` 负责静态安装/活动版本，`PluginSettingsStore` 负责命名空间/归档/加密。SDK3 不依赖旧固定 provider registry、旧 action 矩阵或来源枚举；旧 SDK1/2 项只列出需升级，不能由新 worker 执行。
+- SDK3 HTTP 入口位于 `presentation/desktop/routes/extensions.py`，统一 `/api/extensions` 的目录、安装、连接、设置、invoke、tasks 与 UI 资源。窗口只装配路由；`api/shared.py` 仍是共用日志/辅助状态的唯一归属。旧路由、专属方法及固定投影已移除，不恢复兼容 shim。
+- 插件 UI 声明扩展点及 `iframe` 包内 entry/assets_root；既有三槽和工具栏均消费宿主稳定点投影，未知/proposed/无资格不渲染。`ExtensionSlot.vue` 显式打开后加载 `<iframe sandbox="allow-scripts">`；仅接受当前 contentWindow、当前会话的 SDK3 `ready/init/call/task.get/task.cancel`，以 `request_id` 匹配结果、按插件/动作/任务/generation 复核。iframe 不直连 pywebview、不联网、不向宿主 DOM 注入脚本，复杂表单/图标/错误文案归插件。
 - 动作分 request/task；长任务使用命名空间 task key 与通用效果/资源组，不新增来源 TaskKind。context 只含本次 `workspace/settings` 及 `call/report/log/cancelled/check_cancelled`；只调用声明的 `uses`。`progress` 通知为 `{task_id,value}`，宿主任务快照的 `progress` 才是插件进度对象；不能通过动作名字后缀推断业务。
 - `HostServices` 真实消费 `library.import@1/import_batch`、`library@1` 的 snapshot/export_file/apply_metadata/describe、`config@1`、`storage@1`、`dialog@1`、`resource@1`、`settings.transfer@1`。图库提交仍经 Container 的 sink、DB/资产/manifest/恢复；只传 workspace 相对文件、对象引用与有限投影，不传完整 Config、WebUI、DB、宿主持久缓存根。
-- 长寿命服务的 `library.transaction` 表示公共回调内的短事务准入，不得在整个监听/网络等待期间持有 `library.write` 或数据库写锁；通用图库/SQLite 端口归 `core/ports`，不能为某个来源或 LAN 复制一套私有宿主 API。
-- `extension_transfer.py::ConfigurationTransfer` 只分享公共基础设置和描述符声明的投影。默认不含密钥；secret export/apply 必须由宿主原生确认授予当前作用域，不接受插件传 `approved` 绕过，不承诺多配置文件全局事务。LAN wire 名称、认证/审批、加密和命令归 LAN 插件，宿主只消费公共图库、受控配置和原生对话框回调。
+- 长寿命服务的 `library.transaction` 表示公共回调内的短事务准入，不得在整个监听/网络等待期间持有 `library.write` 或数据库写锁；通用图库/SQLite 端口归 `ports`，不能为某个来源或 LAN 复制一套私有宿主 API。
+- `application/plugin/transfer.py::ConfigurationTransfer` 只分享公共基础设置和描述符声明的投影。默认不含密钥；secret export/apply 必须由宿主原生确认授予当前作用域，不接受插件传 `approved` 绕过，不承诺多配置文件全局事务。LAN wire 名称、认证/审批、加密和命令归 LAN 插件，宿主只消费公共图库、受控配置和原生对话框回调。
 - settings 的 secret 由 `x-secret` 标注，持久修改显式 `operation: set/clear/keep`，通用 UI 不回显；瞬时密码/Cookie 仅是动作 `x-secret` 参数，不保存到设置或日志。迁移先保留旧原始字节；`legacy-flat-config-v1` 声明字段映射，`legacy-service-selection-v1` 声明旧值精确别名及非 secret partial patch。按 `from` 分流，不对后一类型读取 `rules`；不得在宿主认识品牌或猜旧字段含义。
 - 普通同步保存 `sync_connection = {plugin_id, service_id, arguments}`，选择已声明的 `object-store` v1 精确服务，不从插件 ID/顺序猜后端，不在宿主保存后端专属设置。未知、卸载、禁用的旧选择不能静默换成其他连接；已存在的新选择不能被旧归档覆盖，迁移冲突明确失败。
 - `ServiceOwner` 持有同一宿主操作的 worker 租约及 workspace，多个 `ServiceSession` 为独立远端连接；SDK `object_store.py` 固定分派 `service.open/call/close`，每连接串行、不同连接可并行，不接受任意实例方法或 socket/LAN 专用 RPC。宿主 `ObjectStoreBackend` 保留 staging、真实布尔检查、列表过滤；diff/hash/排序/pull commit 仍归宿主同步算法。
 - 取消只请求停止，不能当作已排空。先登记 worker/临时资源，再允许阻塞；任务、工厂、会话、回调和子进程退出后才释放 lease/workspace。关闭失败保留可回收记录，超时由通用进程树 deadline 兜底，不能清理仍被使用的目录。
 - `can_use` 为已安装、有效启用、兼容且 runtime/payload 完整的静态资格，不等于 worker 已启动或网络已通过；`configured_enabled/effective_enabled/pending_restart` 区分意图与本进程状态，`runtime_health` 单列实际启动健康。查询不 import 插件、不启动 worker、不访问远端；前端初始/失败不放行，重试与聚焦/可见刷新通过 `extension-state.ts`，不做状态高频轮询。
-- 公开边界与线路细节见 [SDK 文档](packages/plugin-sdk/README.md) 和 [worker 协议](docs/plugin-worker-protocol.md)。旧矩阵 JSON 已删除；其历史兼容证据不替代 SDK2 描述符或实际调用链。
+- 公开边界与线路细节见 [SDK 文档](packages/plugin-sdk/README.md) 和 [worker 协议](docs/plugin-worker-protocol.md)。旧矩阵 JSON 已删除；其历史兼容证据不替代 SDK3 描述符或实际调用链。
 
 ## 插件实现与交付边界
 
-- `plugins/index.json` 为官方发行项目索引，不作为 SDK2 运行时品牌白名单，也不编进宿主。执行身份、动作、服务和 UI 来自活动安装版本的描述符，不扫描宿主环境 entry point。
+- 插件交互通过 Container 注入的通用原生确认；托盘就绪并支持通知时才绑定通知，桌面窗口创建且文本剪贴板后端可用时才绑定剪贴板，关闭时解除绑定。插件文本不可进入拼接命令的剪贴板回退；模拟测试不代表真实 GUI/设备验收。
+- SDK3 iframe 的 HTML 静态约束与样式 CSP 摘要由 `packages/plugin-sdk/src/ohmymeme_plugin_sdk/ui_policy.py` 单处实现，构建器和宿主复用同一原语；不允许 `unsafe-inline`、事件属性或放宽 sandbox，实际 WebView 行为仍需另行授权验证。
+- `plugins/index.json` 为官方发行项目索引，不作为运行时品牌白名单，也不编进宿主。执行身份、动作、服务和 UI 来自活动安装版本的描述符，不扫描宿主环境 entry point。
 - 算法、字段/校验、工具/资源、iframe 和专属回归均在各插件。详细实现与依赖见各包 README： [QQNT](plugins/source.qqnt/README.md)、[手机版 QQ](plugins/source.qq-mobile/README.md)、[Telegram](plugins/source.telegram/README.md)、[抖音](plugins/source.douyin/README.md)、[微信](plugins/source.wechat/README.md)、[FTP](plugins/sync.ftp/README.md)、[S3](plugins/sync.s3/README.md)、[R2](plugins/sync.r2/README.md)、[WebDAV](plugins/sync.webdav/README.md)、[LAN](plugins/transport.lan/README.md)。不得在根指南维护第二份专属算法或来源参数矩阵。
 - 基础图库不依赖安装任何业务插件。独立 sidecar CPython 保持 stdlib/动态扩展布局，`-I -S -u -B` 启动；只加载 sidecar stdlib/SDK 与当前包已物化 payload。缺 runtime、匹配 payload，或目标环境要求但缺原生 launcher 时必须 fail-closed，不能借宿主冻结 EXE、venv/site-packages、PATH 工具或其他插件依赖补齐。
-- `plugins/tools/plugin_payload_build.py` 用显式锁、离线 wheelhouse 和 runtime artifact 构建完整库存；SDK 的 `runtime_bundle.py` 在宿主构建前校验库存，`plugins/tools/plugin_extension_package.py` 生成包含 descriptor/schema/UI 和完整平台 payload 的 SDK2 ZIP。单纯源码目录、工厂 import、旧 editable/SDK1 canonical ZIP 都不是依赖交付证明；运行期不 pip；仅安装阶段可按带哈希锁、仅 wheel、不执行 setup.py 的规则物化依赖（见 [架构重构方案](docs/architecture-redesign-2026-11.md) 的安装期依赖章节），自定义构建脚本须原生确认。安装期物化已实现（D1–D5）：`core/plugins/dependency_materializer.py` 负责锁/标签/归档校验与原子换入，`dependency_index.py` 负责镜像探测与逐源回退（官方 PyPI 最后回退），`dependency_install.py` 在暂存阶段物化并重算指纹，`dependency_build.py` 以受限脚本构建且须原生确认。运行期仍不 pip、不联网；缺 wheel 且无可用来源仍 fail-closed；报告仍为 `release_verified: false`，真实联网下载与真实编译验收未执行。
+- `plugins/tools/build.py` 消费显式锁、离线 wheelhouse、runtime artifact 和 SDK 输入，在构建期生成完整库存及平台 ZIP；SDK 的 `runtime_bundle.py` 在宿主构建前校验库存。旧宿主安装期依赖物化、镜像测速和编译链已删除，不能恢复。源码目录、工厂 import、editable 或旧 canonical ZIP 都不是交付证明；缺少 payload 必须 fail-closed，报告保持 `release_verified: false`。
 - `--worker-runtime` 是宿主构建的可选显式输入；缺省不包含可执行扩展环境，但基础图库可用。Nuitka 携 runtime 的 onefile/macOS app 未实现，必须明确拒绝。原生 launcher 当前只有源码及假数据证据、未编译；不保证任意平台 native payload 已实际运行，库存/ZIP 报告不是发布批准。
-- 官方包不随应用启动种子或自动安装。SDK2 管理消费完整平台 ZIP；GitHub 入口只接受应用发行仓库的匹配 Release ZIP，第三方仍用本地 ZIP。缺制品明确 `payload_build_required`，不下载源码替代或运行时 pip；安装期仅按前述带哈希锁、仅 wheel 规则物化（D1–D5 已实现；缺 wheel 且无可用来源仍 fail-closed）；匹配 ABI 读取 sidecar 而非宿主 Python。安装来源独立记录，不代表发布/许可批准。卸载不删图库，启用意图与本进程有效状态分离。
-- `plugin.json` 的 `runtime.dependencies` 只声明安装期物化输入：`lock`（必需，锁格式 `{schema_version: 1, wheels: [{distribution, version, filename, sha256, tag}]}`）、可选 `wheels` 包内目录与可选 `build` 受限构建声明。宿主设置 `dependency_indexes`/`dependency_probe` 提供自定义镜像与安装时自动测速，只读列表与显式测速走 `/api/extensions/dependency-indexes` 及其 `/probe`，本地 ZIP 以 `install?allow_build=1` 显式请求构建。稳定错误码为 `lock_invalid`、`wheel_missing`、`hash_mismatch`、`tag_mismatch`、`wheel_unsafe`、`network_failed`、`build_required`、`cancelled`、`target_exists`。构建脚本以用户权限运行、无沙箱，只接受通过校验的 wheel；GitHub 安装路由暂未接 `allow_build`；安装为同步调用，取消尚无前端入口。
+- 官方包不随应用启动种子或自动安装。SDK3 管理只消费完整平台 ZIP；GitHub 入口只接受应用发行仓库的匹配 Release ZIP，第三方仍用本地 ZIP。缺制品报 `payload_build_required`，不下载源码替代；匹配 ABI 读取 sidecar 而非宿主 Python。卸载不删图库，启用意图与本进程有效状态分离，安装来源不代表发布批准。
+- SDK3 描述符拒绝旧 `runtime.dependencies`；宿主不提供安装期镜像、`allow_build`、pip 或编译脚本入口。wheel 校验、闭包物化与离线打包归插件构建工作区，不回到宿主。
 - 第三方许可矩阵与 NOTICE 打包工具链已移除，仅保留项目根 `LICENSE`（GPL-3.0）。缺失 payload/runtime 仍须 fail-closed，不得以历史证据冒充新发布批准。微信插件内 C++/CMake/offsets 源码不证明外部 helper EXE 可复现。
-- 不提供 marketplace、签名背书或不受信任 Python 沙箱。iframe 的 DOM/网络隔离不等于 OS 权限隔离；插件进程仍以用户权限运行。SDK2 以声明发现业务，不新增任意 Bridge、宿主代码反射或脚本/条件 DSL。
+- 不提供 marketplace、签名背书或不受信任 Python 沙箱。iframe 的 DOM/网络隔离不等于 OS 权限隔离；插件进程仍以用户权限运行。SDK3 以声明发现业务，不新增任意 Bridge、宿主代码反射或脚本/条件 DSL。
 
 ## 关键实现细节
+
+图片导入用例位于 `application/imports/service.py`，媒体准入与 STG3 还原由 `adapters/media/import_decoder.py` 提供，文件与 journal I/O 由 `adapters/filesystem/import_files.py` 提供，元数据、receipt 和 outbox 的 SQLite 事务由 `adapters/sqlite/imports.py` 提供；组合根显式注入这些能力，journal 阶段机仍由用例协调。
+
+桌面媒体定位使用组合根注入的共享 `AssetPaths.resolve/locate`，保留直连优先和递归回退；桌面隐写解码由媒体适配器注入。Windows WebView2 的核显配置在组合根加载窗口模块前执行。
 
 ### 系统托盘
 - `TrayManager` 在 daemon 线程运行
@@ -246,11 +255,11 @@ tests/
 ### 配置
 - `%APPDATA%/OhMyMeme/config.json` (Win), JSON 格式
 - 插件密钥按各 settings schema 的 `x-secret` 在 `plugin-data/<id>/settings.json` 中加密存储；旧平铺字段只从原始归档按声明迁移，不能恢复到宿主 DEFAULTS/SECRET_KEYS
-- `get_config()`/`get_db()` 仍是兼容入口；生产对象图使用 `Container` 持有的 Config/DB，不应在显式注入路径中混用全局 getter
+- 配置与数据库均不提供全局 getter，生产对象图显式注入 `Container` 持有的 Config/DB；配置默认值归 `domain/config_defaults.py`，持久化归 `adapters/config_store.py`。
 - `hotkey_show_at_mouse` 默认 `false`，控制 Windows 上全局热键显示隐藏主面板时是否按鼠标位置放置
 - `cache_dir` 可自定义：非空配置覆盖默认 `data_dir/cache`；自定义目录不可创建（盘符消失、外接盘未挂载、无权限、路径被文件占用）时 `Config.cache_dir` 回退 `data_dir/cache` 并记 warning，配置原值保留、进程内根稳定，避免存储盘缺席导致启动失败，恢复挂载后重启即回到原目录；`presentation/desktop/window_manager.py` 的 `SettingsApi.apply_storage_dir` 保留路径保护校验，DB/缩略图/manifest 仍在 `data_dir`，未迁移的旧文件不再可见，重置配置保留存储根。切换先取共享 `AssetPaths.storage_switch_lock`、停止并排空 `FolderWatch`，未排空则拒绝；再在单次 mutation lease 与 `_IMPORT_LOCK` 内迁移，Config 持久化成功后由 `Container.rebind_storage(lease)` 原位更新共享 assets，不重新准入，既有 sink/mover/文件仓储跟随新根并清媒体缓存，最后 watcher rebind/start。独立创建的 AssetPaths 或固定 Path 不会自动跟随，新增消费者应复用 Container 工厂。
 - 存储目标校验仍拒绝相对路径、相同/互为上下级目录，以及 `data_dir`/`thumbnail_dir` 及其上下级；原图迁移跳过 `thumbnails` 与 marker。未迁移时需保证新根已有目标文件，不能把共享路径 rebind 当作文件复制。
-- `core/recovery.py::StorageRecovery` 使用 `data_dir/.ohmymeme-storage-recovery.json` 与 `.ohmymeme-storage-recovery.lock`。文件按相对路径迁移、跨卷副本做哈希校验；marker v1 新增可选 `dirs`，合法空目录也纳入迁移，只回收本事务创建的空目录，旧 marker 无 dirs 仍兼容。阶段为 `prepared → files_copied → metadata_committing → db_committed`：Container 初始化 DB 前同步恢复，未提交阶段回滚，Config 已指向新根时前滚，DB 初始化后补 manifest；不是后台无条件续跑。存在未完成 storage/import marker 时拒绝新切换，避免覆盖恢复现场；不据此承诺断电/真实跨盘场景已验收。
+- `adapters/filesystem/storage_recovery.py::StorageRecovery` 使用 `data_dir/.ohmymeme-storage-recovery.json` 与 `.ohmymeme-storage-recovery.lock`。文件按相对路径迁移、跨卷副本做哈希校验；marker v1 新增可选 `dirs`，合法空目录也纳入迁移，只回收本事务创建的空目录，旧 marker 无 dirs 仍兼容。阶段为 `prepared → files_copied → metadata_committing → db_committed`：Container 初始化 DB 前同步恢复，未提交阶段回滚，Config 已指向新根时前滚，DB 初始化后补 manifest；不是后台无条件续跑。存在未完成 storage/import marker 时拒绝新切换，避免覆盖恢复现场；不据此承诺断电/真实跨盘场景已验收。
 
 ### 同步
 - manifest 文件: `meme-index.json`
@@ -263,14 +272,14 @@ tests/
 - **同步分层**：`application/sync/service.py` 负责准入、owner/lease 与排空；`push.py`、`pull.py` 是算法主体，`transfer.py` 负责独立连接、push worker 屏障和心跳；`plan.py` 负责计划，`status.py` 管实例进度，`cancellation.py` 管协作取消
 - 并发数: 配置项 `sync_threads`（默认 3，范围 1-8），通过 `config.json` 或 `SettingsApi` 修改
 - **传输并发与取消**：push 使用显式上下文和独立连接，线程退出后才允许释放租约；pull 经 `PullCommitService` 暂存/提交，不使用旧下载 worker。共享 `CancellationToken` 派生相位预算，只能缩短上层 deadline；它不能强制打断阻塞 I/O，也不代表资源已排空
-- **预算与收敛**：同步操作预算 2400s，计划/提交前预算 300s、传输预算 1800s，按单调时钟协作检查。已发生远端上传/删除时，取消后仍尝试收敛确认项清单；持久提交窗口不强制中断。pull 可选本地清理先换出原图，数据库删除失败即恢复；意外进程终止留下的 `.pull-remove-*.bak` 不自动清理，不承诺这段可选清理已具崩溃自动恢复能力
+- **预算与收敛**：同步操作预算 2400s，计划/提交前预算 300s、传输预算 1800s，按单调时钟协作检查。已发生远端上传/删除时，取消后仍尝试收敛确认项清单；持久提交窗口不强制中断。pull 可选本地清理经 `PullCommitService.remove_local` 写 journal 后换出原图，按数据库记录身份前滚删除或回滚原图，恢复失败保留现场。部分成功结果区分 `committed/partial/cancelled/final_manifest_committed`，不得把取消请求或部分提交当作全部成功。
 - **后端目录缓存**：通用连接每轮调用 `clear_directory_cache`，不在宿主按协议分支维护缓存；具体建目录/网络去重归相应插件，回归说明见 [WebDAV README](plugins/sync.webdav/README.md)。
 - `SyncStatus.increment()` 在实例锁内累加，向当前 operation 上报进度，不存在未绑定全局状态回退
 - `_chunk_list(lst, n)` 将文件列表均匀切分给各线程
 - **push 动态 manifest 维护**：工作批次返回后按 5s 心跳间隔发布「远端已有 + 本次已确认上传」快照（`transfer.heartbeat_data/publish_heartbeat`），失败只告警；上传失败时也尝试发布该快照。正常结束重建本地索引并保留未删除的远端独有项；快照不会声明尚未确认上传成功的本地文件
 - **孤儿清理互斥与结果**：实例删除入口经 `RemoteMutationCoordinator` 获取 mutation lease，与 push/pull 等写操作协调；扫描（delete=False）不申请写 lease。当前删除循环仅返回 orphans/removed/failed 结果，尚未接入独立的 deleting 进度，不能把历史 direction="delete" 文案当作已实现。
 - **远端文件名校验**：计划和 manifest 解析拒绝路径穿越、绝对路径与隐藏名；pull 提交服务在暂存与定位时再次检查目录和文件名
-- **manifest 与 pull 提交**：`core/manifest_format.py` 唯一实现解析/投影；当前写 5、读 4/5，拒绝 2/3，v5 必须含 `dir` 和唯一 `sort_order`。每个表情带 POSIX 相对目录，同名未收敛时 manifest 防御性只声明最深目录/最小 id 一条。生产 pull 经 `app/pull_commit_service.py` 暂存校验、备份旧位置并替换，再由 `MemeDB.apply_remote_pull_metadata` 单事务提交内容哈希、名称/大小、rel_path、顺序和唯一目录分组；不依赖 watcher 事后补元数据。仅写 v5 不等于完整 W4 的 v5-only 与跨版本验收已完成。
+- **manifest 与 pull 提交**：`domain/manifest.py` 唯一实现运行期 v5 解析/投影；拒绝旧版，push 的独立旧 v4 远端升级路径不放宽 pull 或本地解析。v5 必须含 `dir` 和唯一 `sort_order`。每个表情带 POSIX 相对目录，同名未收敛时 manifest 防御性只声明最深目录/最小 id 一条。生产 pull 消费 `ports/pull_commit.py`，由 Container 注入的 `adapters/filesystem/pull_commit.py` 暂存校验、备份旧位置并替换；元数据通过注入回调交给 `MemeDB.apply_remote_pull_metadata` 单事务提交内容哈希、名称/大小、rel_path、顺序和唯一目录分组，不依赖 watcher 补元数据。合成单元证据不替代真实远端或发布验收。
 - **pull journal v2**：`.ohmymeme-pull-recovery.json` 记录 cache_root、阶段、文件/原位置备份和完整 metadata 期望；`metadata_committing` 恢复使用 `pull_metadata_matches` 对照，不以“basename 已存在”推断提交成功。当前只接受 journal v2，旧日志保留现场并拒绝自动恢复。远端仍为扁平布局，LAN v1 不变；旧客户端不保证能读取 v5，回滚需恢复备份而非只回退代码。
 - **pull 取消边界**：下载异常时回收本次全部暂存文件；提交前可取消且不发布文件，开始替换后完成持久提交或按 journal 恢复，不能把取消请求等同于无变更。`tests/application/test_pull_commit_service.py` 覆盖下载中断清理与发布后取消。
 - **后端专属配置**：连接字段、签名、寻址、协议差异与验证只在插件 schema/实现及 README 中维护，不在宿主或根指南复制字段表。
@@ -278,7 +287,7 @@ tests/
 ### 更新
 - GitHub API 查询: `/releases/latest` → `/releases?per_page=5` 回退
 - **仅检查稳定版**：`_parse_release` 跳过 prerelease 与含 `nightly` 的 tag（保证软件更新绝不指向非正式版）；`_parse_version` 跳过非数字段（如 `0.6.0-nightly`）
-- **非阻塞检查**：`services/updates.py::check_latest_cached(force=False)` 是唯一入口——**`_ensure_check_started` 先查 `_check_running`（在跑则一律返回 `pending`，含 force 刷新未完成时，绝不命中旧 `_check_result`），再对非 force + 新鲜缓存（`_CHECK_TTL`=24h）直接返回**；无缓存/过期/force 触发单个后台 daemon 线程填缓存（`_check_lock` 保护），立即返回 pending，不阻塞启动。`reset_check_cache()` 推进 `_check_generation`，仅匹配代次的后台结果可回写。`presentation/desktop/window_manager.py` 的 `JsApi.check_update`/`SettingsApi.check_update` 及 `api/main_facade.py`/`settings_facade.py` 支持 `(debug, force)` 透传；`MainWindow.vue` 的启动/24h 检测与设置 `AboutGroup.vue` 首发 force、后续 pending 轮询非 force，避免完成后反复 force 永久 pending。不得退回启动期同步网络检查或取消缓存失效逻辑
+- **非阻塞检查**：两窗口共享 Container 注入的 `application/update/service.py::UpdateService`，版本规则归 `domain/update.py`、网络归 `adapters/network/releases.py`、安装器归平台适配器。检查正在运行时一律返回 `pending`，含 force 刷新；非 force 新鲜缓存 TTL 为 24h。无缓存/过期/force 只触发单后台检查，立即返回 pending，不阻塞启动；重置缓存推进代次，旧结果不能回写。Bridge 保留 `(debug, force)`，关于页只首发 force、pending 轮询不用 force；关闭请求取消并等待实际线程排空。不得恢复模块级更新服务或启动期同步联网。
 - 镜像并发: `_urlopen_mirror` / `_urlretrieve_mirror` 用 `ThreadPoolExecutor` + `as_completed`
 - 镜像列表: `github.dpik.top` → `gh.dpik.top` → `gh-proxy.org` → 自建镜像（仅用于版本查询）→ 直连 GitHub
 - 下载进度: `start_download()` → 后台线程 → JS 每 500ms 轮询 `get_download_progress()`
@@ -287,7 +296,7 @@ tests/
 
 ### LAN 插件边界
 - 完整 socket/发现、LAN v1 帧/加密、设备审批、命令、配置 wire 映射与 UI 归 [transport.lan](plugins/transport.lan/README.md)，不只迁出字节 I/O。公共图库导入/导出/描述和受控配置分享仍由 HostServices 消费，不向插件交持久图库路径。
-- SDK2 的 `serve` 为可取消任务，审批经通用原生 `dialog@1`，秘密分享经 `settings.transfer@1` 当前作用域确认；不能恢复无 UI 自动批准或 LAN 专属 callback。
+- LAN 的 `serve` 动作仍是可取消任务，审批经通用原生 `dialog@1`，秘密分享经 `settings.transfer@1` 当前作用域确认；不等于支持 SDK3 service 的 `mode: serve`（当前明确拒绝），不能恢复无 UI 自动批准或 LAN 专属 callback。
 - 旧宿主 `services/lan`、专属 Bridge/UI/任务/字段均已移除。清单通过公共工作区文件回调传递，不能因 IPC 的 16MiB 限额降低原协议 64MiB 清单容量；入库后真实名称按 ID 查询。不据单元或假数据原型声称手机/真实 socket 已验收。
 
 ### 本地 HTTP 安全加固
@@ -309,7 +318,7 @@ tests/
 
 ### 启动流程 (关键时序)
 - **单实例互斥（防多开）**：`main()` 在 logging 配置后、`OhMyMemeApp()` 创建前调 `platform_util.acquire_single_instance()`——Windows 用 `CreateMutexW("OhMyMeme_SingleInstance")`（`GetLastError()==ERROR_ALREADY_EXISTS` 即已有实例，句柄存模块级 `_single_instance_handle` 防 GC，进程退出内核自动释放，崩溃安全），POSIX（Linux/macOS/WSL）对 `tempdir/ohmymeme-<uid>.lock` `fcntl.flock(LOCK_EX|LOCK_NB)`（fd 保持打开）；已有实例运行时 Windows 弹 MessageBoxW「OhMyMeme 已在运行」后 `sys.exit(0)`，其余平台仅日志退出；互斥机制自身异常一律返回 True 不阻塞正常启动。Bottle 端口随机分配不构成冲突防线，故必须显式互斥
-- **源码运行自动编译前端**：`app/bootstrap.py` 启动时 `_ensure_vue_frontend()` 检查 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`，按缺失项分别跑 `vite build` 与 `vite build --config vite.settings.config.ts`（冻结运行跳过），失败仅告警不阻断启动；对应产物缺失时页面返回 503 构建提示
+- **源码运行自动编译前端**：`composition/app.py` 注入 `adapters/platform/vite_build.py::ensure_vue_frontend()` 检查 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`，按缺失项分别跑 `vite build` 与 `vite build --config vite.settings.config.ts`（冻结运行跳过），失败仅告警不阻断启动；对应产物缺失时页面返回 503 构建提示。唯一 CLI 入口为 `composition/cli.py`。
 - **启动动画**：`MainWindow.vue` 挂载播放 `src/resources/OhMyMeme.mp4`；`presentation/desktop/window_manager.py` 注册 `/resources/<filepath:path>` 并持有 `RESOURCES_DIR`/`_STARTUP_BG_COLOR="#000000"`，保持路径校验及资源路由在兜底前注册。冻结资源目标为 `ohmymeme/resources`。遮罩 6s 兜底或视频 ended 消失，保留 0.4s 淡出；快捷键/托盘只切显隐不重播。`show_startup_animation` 默认开并由 init/settings/reset 透传：开启时 loadInitData 后立即挂视频并并行后台工作；关闭时 dismiss 后延迟 300ms。纯黑背景经 startup_bg_color 应用至遮罩及 html/body，不增加运行时 ffmpeg 采样；点击遮罩或系统减少动态效果可跳过，后者走 300ms 降级路径
 - Vue `MainWindow.vue` 挂载后:
   1. 立即: `loadInitData()` → `get_init_data()` 加载数据库数据 → 秒开
@@ -327,15 +336,16 @@ tests/
   3. 按哈希查 DB (`get_by_hash`) 跳过重复内容
 - **双重去重** — `(rel_path, filename)` 去重防止每次启动重复注册（同目录同名才算重复，不同分组下同名文件互不顶掉），哈希去重防止同图不同名重复。扫描负责登记新文件（含 `rel_path`）；`rescan_cache` 在扫描后追加「收敛旧多对多 → 重建目录派生分组」
 - `_do_import`（拖入/导入对话框）同样有哈希去重，且文件重命名为 `{hash[:16]}{ext}`
-- **导入去重的当前证据**：`core/imports.py::ImageImportService` 通过共享 `_IMPORT_LOCK`、哈希查询、原子文件仓储和导入 journal 协调写入；`tests/application/test_import_service.py` 有并发同图单条记录用例。DB 仍保留 `perceptual_hash` 列/访问方法，但当前源码没有旧文档所述 `_perceptual_hash`、相似候选回填与 `SimilarImportDialog` 完整交互接线，不把历史 pHash 功能或已不存在的测试文件当作现行保证
+- **导入去重的当前证据**：`application/imports/service.py::ImageImportService` 通过共享 `LibraryWriteGate` 租约、哈希查询、原子文件仓储和导入 journal 协调写入；`tests/application/test_import_service.py` 有并发同图单条记录用例。DB 仍保留 `perceptual_hash` 列/访问方法，但当前源码没有旧文档所述 `_perceptual_hash`、相似候选回填与 `SimilarImportDialog` 完整交互接线，不把历史 pHash 功能或已不存在的测试文件当作现行保证。
 - **导入限制**：最长边 2560px / 20MiB 的公共图库准入不能因插件迁移绕过；本地导入、扫描、同步接收和扩展 `library.import@1` 最终仍经宿主校验/去重。插件可以有更窄的来源格式策略，但不替代 sink 校验；跳过超限文件并返回计数/原因。
-- **文件夹导入**：`window_manager.py::JsApi.import_folder` 选择目录、递归收集图片后调用 `_do_import`，`make_collection` 时通过 `LibraryService.add_imported_to_collection` 加入同名分组；当前不是旧文档中的 `start_import_job`/`ImportProgressOverlay` 后台进度与取消实现，不能从已移除的名字推断功能。`_do_import` 由 `app/legacy_imports.py::import_paths` 适配到 Container 的导入服务
+- **文件夹导入**：受控 facade 经 `ImportController` 和 `application/imports/desktop.py` 选择目录并收集图片；桌面 `_do_import` 经 `presentation/desktop/imports.py::import_paths` 适配到当前 Container 的 sink，按需通过图库用例加入同名分组。不是旧文档中的 `start_import_job`/`ImportProgressOverlay` 后台进度与取消实现，不能从已移除的名字推断功能。
 - **插件分组与导出的证据边界**：来源产物经公共 sink 入库，是否分组/导出以实际请求与消费方为准，不能从品牌名或历史向导推断。文件夹导入可选同名建组不等于所有扩展自动按渠道建组；插件的库内导入与外部导出职责见包内 README。
 
-### 本地备份与恢复 (`app/backup.py`)
+### 本地备份与恢复
+- **分层**：`application/backup.py` 负责任务、进度、共享写门与错误码；`adapters/filesystem/backup_archive.py` 负责归档和目录 I/O，通过 `ports/backup.py` 注入。
 - **定位**: 仅 PC 间整库迁移（导出 ZIP → 拷贝 → 恢复），手动触发，不做增量/自动清理/加密包；不碰手机 LAN 端
 - **备份** (`create_backup`): 打包 cache_dir 全部原图（跳过 thumbnails，文件名即 hash 前缀跨机稳定）+ memes.db（`MemeDB.backup_to`，sqlite backup API 保证 WAL 一致快照）+ meme-index.json + backup.json 清单（app 版本/导出时间/文件数）；ZIP_STORED 不压缩（图片已是压缩格式）；先写 .tmp 再 os.replace 原子落盘。同名守卫按相对路径去重（目录化后相对路径才是唯一身份，重复视为防御性异常）。包结构：`db/memes.db`、`files/<rel_path>/<filename>`（POSIX 相对路径，保留分组目录结构；根目录文件为 `files/<filename>`）、`meme-index.json`、`backup.json`
-- **恢复** (`restore_backup`): 仅允许空库（`has_any_data()`——memes/collections/tags/favorites 任一有数据即非空，含 stego 载体行与空分组；SettingsApi 前置校验，落库前 `restore_from` 锁内复查）；恢复 worker 全程持有 `_IMPORT_LOCK`（与 `_do_import`/同步 pull 同锁），恢复期间导入请求阻塞等待；`create_backup` 与 `apply_storage_dir` 均校验备份目录与 cache_dir 不得相同/互为嵌套（防备份递归自包含）；ZIP 安全限制（成员数 ≤100k 且不得重名、单成员解压 ≤64MB、总解压 ≤20GB、仅 STORED/DEFLATED）；解包到 `data_dir` 下临时 staging，成员名逐段安全校验（`is_safe_dir`+`is_safe_filename`，防路径穿越；旧扁平包 `files/x.png` 的相对目录视为根）+ 文件数与 backup.json 核对（防不完整包）→ **候选库先在隔离连接上 `MemeDB.prepare_restore_source`（integrity_check + 必需表存在性 + `_migrate` 预迁移），通过后才移动缓存文件**（按相对路径落盘并逐级建目录，新建目录失败回滚；记录本次新增文件与目录，`restore_from` 失败即删文件并回收空目录；同名覆盖文件内容一致无需还原）→ `MemeDB.restore_from` 经 backup API 原子替换库内容 + `_migrate` 补齐旧版本缺失列 + 重设 WAL → `build_manifest()`；staging 任一步失败自动清理，不留半成品
+- **恢复** (`restore_backup`): 仅允许空库（`has_any_data()`——memes/collections/tags/favorites 任一有数据即非空，含 stego 载体行与空分组；SettingsApi 前置校验，落库前 `restore_from` 锁内复查）；恢复 worker 全程持有共享 `LibraryWriteGate` 租约；`create_backup` 与 `apply_storage_dir` 均校验备份目录与 cache_dir 不得相同/互为嵌套（防备份递归自包含）；ZIP 安全限制（成员数 ≤100k 且不得重名、单成员解压 ≤64MB、总解压 ≤20GB、仅 STORED/DEFLATED）；解包到 `data_dir` 下临时 staging，成员名逐段安全校验（`is_safe_dir`+`is_safe_filename`，防路径穿越；旧扁平包 `files/x.png` 的相对目录视为根）+ 文件数与 backup.json 核对（防不完整包）→ **候选库先在隔离连接上 `MemeDB.prepare_restore_source`（integrity_check + 必需表存在性 + `_migrate` 预迁移），通过后才移动缓存文件**（按相对路径落盘并逐级建目录，新建目录失败回滚；记录本次新增文件与目录，`restore_from` 失败即删文件并回收空目录；同名覆盖文件内容一致无需还原）→ `MemeDB.restore_from` 经 backup API 原子替换库内容 + `_migrate` 补齐旧版本缺失列 + 重设 WAL → `build_manifest()`；staging 任一步失败自动清理，不留半成品
 - **备份目录**: config `backup_dir`（空=默认 data_dir/backups），设置页选择立即生效（校验可创建/可写）
 - **SettingsApi**: `backup_get_info`/`backup_pick_dir`/`backup_create`/`backup_delete`（文件名白名单校验防穿越）/`backup_pick_zip`/`backup_restore`/`backup_progress`；任务经 `OperationCoordinator` 执行（`TaskKind.BACKUP_CREATE/BACKUP_RESTORE`，与 `library` 组互斥），前端 300ms 轮询进度；worker 失败只回传稳定 `error_code`（`invalid_package`/`io_error`/`operation_failed`/`cancelled`）与通用文案，原始异常写日志，恢复成功后自动 build_manifest
 - **设置页 UI**: 独立「备份与恢复」导航分组（日志与关于之间）：备份目录选择、立即备份、备份列表（文件名/大小/删除，删除走 showConfirm 危险确认）、从 ZIP 恢复（pick_zip → showConfirm → 恢复）；`backup-progress-overlay` 进度弹窗（运行中不可关闭，完成后"关闭"按钮 + Esc）；列入 _SETTINGS_OVERLAY_IDS 做 Tab 焦点陷阱
@@ -353,12 +363,12 @@ tests/
 - `_copy_png_windows` — 带透明的 PNG 走此路径保留 alpha（CF_HDROP 指向 `.png` 文件 + 自定义 `"PNG"` 格式 + CF_DIB 回退）；不透明 PNG/JPG 仍走 CF_DIB（BMP）路径
 - **移除 CF_HDROP 会导致 QQ/微信粘贴 GIF 变静态图**
 - **复制处理模式** — config `copy_resize_mode`（0不处理；1webp缩放，默认；2转gif；3转gif隐写原图），仅设置页「复制处理」下拉选择（无主窗口开关）。复制超过 `copy_resize_max`（默认 200px）的静态图时按模式处理（动图 GIF/动画 WebP 不受影响）：`convert_image_mode_1` → `_resize_static_to_webp` 转 WebP 并**缩放到限制内**（唯一缩放原图的模式）；`convert_image_mode_2` → `_static_to_gif` 按**原分辨率**转普通 GIF（不隐写、不缩放）；`convert_image_mode_3` → `_make_stego_gif` 按原分辨率转隐写 GIF（失败原样复制原图，不回退缩放）。处理结果存系统临时目录（**不删除**，CF_HDROP 需在 QQ 粘贴时仍可读取）：`ohmm_resize_<md5>_<max>_q<质量>_v<版本>.webp` / `ohmm_gif_<md5>_v<版本>.gif` / `ohmm_stego_<md5>_v1.gif`；缓存键含编码参数与版本号，改编码逻辑后旧缓存自动失效，命中时校验完整性，同一表情重复复制复用。旧配置迁移：`experimental_stego=true` → mode 3，`copy_resize_enabled=false` → mode 0（仅当旧配置无 `copy_resize_mode` 键时）
-- **GIF 隐写（复制模式 3 + 导入自动解码）** — ①复制输出：`copy_resize_mode=3` 时 `_make_stego_gif` **懒加载** `gif_stego.make_stego_gif` 生成携带无损原图的隐写 GIF（与原图同分辨率）再复制，失败原样复制原图；缓存 `ohmm_stego_<md5>_v1.gif`（不删除，CF_HDROP 需存在）。②导入含 `STG3` 的 GIF 时**无论模式与否**都会自动解码，且**只入库还原的原图**（`_try_decode_stego` 解码到临时文件 → 原图正常入库，`from_stego=1`，载体 GIF 不入库、不进缓存目录）。③隐写缓存：复制原图时通过临时缓存 `ohmm_stego_<md5>_v1.gif` 复用（命中即校验，不再重新编码）；`memes.stego_of_hash` 字段与 `get_by_stego_of` 保留用于兼容旧库中已入库的载体行。④前端展示：隐写载体在查询层隐藏（`search`/`count`/`get_recent` 统一加 `stego_of_hash IS NULL` 过滤，仅对旧库残留载体行生效），网格只显示还原后的原图；原图行 `from_stego=1`（`memes.from_stego` 列），卡片正常渲染图像并叠加琥珀色「隐写导入」徽标。⑤本地生成（复制路径）的隐写文件不写入 DB/不同步。`ohmymeme.core.gif_stego` 支持 `encode`/`decode`/`make_stego_gif`/CLI，`quiet=True` 供应用调用
+- **GIF 隐写（复制模式 3 + 导入自动解码）** — ①复制输出：`copy_resize_mode=3` 时 `_make_stego_gif` **懒加载** `gif_stego.make_stego_gif` 生成携带无损原图的隐写 GIF（与原图同分辨率）再复制，失败原样复制原图；缓存 `ohmm_stego_<md5>_v1.gif`（不删除，CF_HDROP 需存在）。②导入含 `STG3` 的 GIF 时**无论模式与否**都会自动解码，且**只入库还原的原图**（`_try_decode_stego` 解码到临时文件 → 原图正常入库，`from_stego=1`，载体 GIF 不入库、不进缓存目录）。③隐写缓存：复制原图时通过临时缓存 `ohmm_stego_<md5>_v1.gif` 复用（命中即校验，不再重新编码）；`memes.stego_of_hash` 字段与 `get_by_stego_of` 保留用于兼容旧库中已入库的载体行。④前端展示：隐写载体在查询层隐藏（`search`/`count`/`get_recent` 统一加 `stego_of_hash IS NULL` 过滤，仅对旧库残留载体行生效），网格只显示还原后的原图；原图行 `from_stego=1`（`memes.from_stego` 列），卡片正常渲染图像并叠加琥珀色「隐写导入」徽标。⑤本地生成（复制路径）的隐写文件不写入 DB/不同步。`ohmymeme.adapters.media.gif_stego` 支持 `encode`/`decode`/`make_stego_gif`/CLI，`quiet=True` 供应用调用
 
-### 加密降级 (`core/crypto.py`)
-- 优先 `cryptography.fernet.Fernet` (AES-128-CBC + HMAC)
-- 降级: `hashlib.pbkdf2_hmac` 派生密钥 + XOR + base64（防意外泄露，不防专业破解）
-- **不能移除 XOR 降级** — 无 `cryptography` 时系统崩溃
+### 密钥存储 (`adapters/security/secret_box.py`)
+- 运行期只使用必需依赖 `cryptography.fernet.Fernet`；不再写入或读取 XOR 降级密文。
+- 合法旧密文要求运行独立离线迁移工具；工具先备份，再解旧数据并重加密，运行期不保留兼容算法。
+- 缺少必需加密依赖明确失败，不静默转为无认证加密；这不是 OS 沙箱或插件信任背书。
 
 ### Sync pull 集合合并
 - `_apply_remote_collections` 是兼容/LAN 的并集辅助入口；生产 `_pull_with_commit` 改由 `MemeDB.apply_remote_pull_metadata` 单事务更新本次表情的目录/排序和唯一归属，无关本地表情与分组保留，不再把两条路径混称为同一个提交实现
@@ -371,10 +381,10 @@ tests/
 - pull：`_apply_remote_order` 按云端 manifest 顺序回写本地 `sort_order`，实现双向闭环
 
 ### Manifest
-- `Container` 用实例 `_manifest_lock`（RLock）序列化 build/写入回调；`core.manifest.build(db, assets)` 显式依赖必须成对给出，只有全缺省旧入口才使用全局 getter。写入使用目标目录独占临时文件 + fsync + replace，失败只清本次临时文件；格式实现只在 `core/manifest_format.py`
+- `Container` 用实例 `_manifest_lock`（RLock）序列化数据库投影与发布；`application/library/manifest.py` 消费显式注入的图库和 `ports/manifest.py` 文件能力，`adapters/filesystem/manifest_store.py` 接收原子写实现。写入使用目标目录独占临时文件 + fsync + replace，失败只清本次临时文件；格式实现位于 `domain/manifest.py`。
 - `build()` 递归遍历嵌套分组树，空手工分组自动 `delete_collection`；`derived=1` 的空派生分组豁免保留（用户目录不因空而被删）
 - 空派生叶子仅豁免 DB 删除，仍跳过 manifest 序列化；本地迁移保留空目录不代表远端同步支持空目录
-- manifest 当前写 `version: 5`：每个表情带 `dir`（POSIX 相对路径，根 `""`）和唯一 `sort_order`，同 `filename` 只声明一次（最深 `rel_path`、并列取最小 id）；`parse_data` 当前读 4/5，v5 缺 `dir` 拒绝，未知字段宽容
+- manifest 当前只读写 `version: 5`：每个表情带 `dir`（POSIX 相对路径，根 `""`）和唯一 `sort_order`，同 `filename` 只声明一次（最深 `rel_path`、并列取最小 id）；缺 `dir` 拒绝，未知字段宽容。旧数据仅走离线工具；push 对旧 v4 远端有独立转换，不作为通用解析兼容。
 - 远端 manifest 中的 `collections` 以嵌套格式存储（`name`/`filenames`/`children`）；v2/v3 不在运行期自动转换，非法 `dir` 报 `unsafe_dir` 拒绝整份 manifest。旧客户端不能保证读 v5，不据格式代码声称发布验收完成
 
 ### 自定义排序
@@ -413,11 +423,11 @@ tests/
 
 ### 目录分组（文件系统作为分组真源）
 - **真源**：`cache_dir` 下的子目录即分组，文件的所在目录即归属分组；`memes.rel_path`（POSIX 相对路径，根 `""`）是唯一归属记录，目录派生分组以 `collections.derived=1` 标记。虚拟分组 -2/-3/-4 不落盘
-- **解析入口**：`core/assets.py` 的 `is_safe_dir`（允许多层目录，段长 ≤64、总长 ≤255、拒绝非法字符/点开头绝对路径）、`AssetPaths.resolve/locate`；渲染侧保留「先直连、失败递归」兜底。目录信息只从 DB 取，不从 URL/请求参数取（`_safe_serve_filename`/`_safe_fname`/`_safe_remote_fname` 仍只接受 basename）
-- **重建器** `app/folder_sync.py::FolderRebuilder`：扫描 `cache_dir` 目录树（跳过 `thumbnails`/符号链接/非法目录）→ 按 `name+parent` 对齐既有分组（缺则新建 `derived=1`；同名手工分组就地标记为派生）→ 目录层级按深度镜像（不 clamp 3 层）→ 成员 = 磁盘上直接位于该目录的文件（覆盖式；目录为空不删分组）→ `rel_path` 按磁盘实际位置自愈（外部搬家）→ 目录消失时清幽灵成员但保留分组。只读磁盘、只写 DB，幂等，容忍占用/重名（记账 `stale_skipped`）
-- **监控** `app/folder_watch.py::FolderWatch` + `core/ports/fs_watch.py::FsWatcherPort` + `integrations/platform/fs_watch.py`（watchdog）：去抖 1.5s 合并事件、单工作线程串行执行、job 运行期事件在本轮结束后补跑一轮；watcher 不可用时按 60s 低频兜底重扫。`WebUI.start/stop` 接线，`rescan_cache`（启动/手动重扫）触发「扫描 → 收敛 → 重建」，**扫描新增数或重建变更任一非零即刷新前端**（同步/远程收到的文件即使落在根目录也会即时显示）
-- **收敛** `app/folder_moves.py::converge_memberships`：旧多对多成员一次性按「最早加入」（最小 rowid）收敛为唯一归属并移动文件，其余关系丢弃
-- **重名收敛** `app/folder_moves.py::converge_duplicate_names`：不同目录的重复 basename 保留最小 id 的行，其余在磁盘上追加内容哈希后缀改名并同步 DB（只改名不删除）；`FolderSyncService` 在每次重建前先收敛，重建器/manifest 不再按 filename 丢弃重名文件
+- **解析入口**：`domain/paths.py` 的 `is_safe_dir`（允许多层目录，段长 ≤64、总长 ≤255、拒绝非法字符/点开头绝对路径）、`adapters/filesystem/assets.py` 的 `AssetPaths.resolve/locate`；渲染侧保留「先直连、失败递归」兜底。目录信息只从 DB 取，不从 URL/请求参数取（`_safe_serve_filename`/`_safe_fname`/`_safe_remote_fname` 仍只接受 basename）
+- **重建器** `application/library/folders.py::FolderRebuilder`：经 `FolderScanPort` 扫描 `cache_dir`（跳过 `thumbnails`/符号链接/非法目录），按 `name+parent` 对齐分组与完整目录层级，按磁盘直接成员维护 `rel_path`；空目录保留，目录消失清成员不删分组。重建本身只读磁盘、写 DB，幂等，歧义记账 `stale_skipped`。
+- **监控** `application/library/watch.py::FolderWatch` 通过 `ports/fs_watch.py::FsWatcherPort` 消费监听器，`Container.create_folder_watch` 注入 `adapters/platform/fs_watch.py` 工厂；去抖 1.5s 合并事件、单工作线程串行执行、运行期事件结束后补跑一轮；不可用时 60s 兜底重扫。`WebUI.start/stop` 接线，重扫按「扫描 → 收敛 → 重建」执行，扫描新增或重建变更任一非零即刷新前端。
+- **收敛** `application/library/folder_convergence.py::converge_memberships`：旧多对多成员按最早加入保留唯一归属，通过注入的文件移动端口移动文件，其余关系丢弃。
+- **重名收敛** 同模块 `converge_duplicate_names`：不同目录重复 basename 保留最小 id，其余通过移动端口追加内容哈希后缀并同步 DB（只改名不删除）；每次重建前执行，不按 filename 丢弃文件。
 - **安全边界**：只移动不删除用户文件（删除仅回收空目录，含子目录则拒绝）；所有目标路径经 `is_safe_dir`/`is_safe_filename` 校验并确认位于 `cache_dir` 内；`build_manifest()` 跳过空派生分组
 
 ### 主窗口 UI/UX
@@ -478,9 +488,9 @@ mise exec -- python scripts/build.py --worker-runtime "PATH_TO_LOCKED_RUNTIME"
   - `build-windows`: InnoSetup 安装包 `dist/OhMyMeme-*-setup.exe`
   - `build-linux`: AppImage/deb/rpm（`--linux`）
   - `build-macos`: `.app` + `.dmg`（`--macos`，PyInstaller `--windowed` + iconutil 生成 icns）；矩阵双架构 `arm64`（macos-latest）+ `x86_64`（macos-15-intel），产物 `OhMyMeme-v*-{arch}.dmg`
-- **nightly.yml**: Windows + Linux + macOS 三平台每日定时（UTC 20:00）+ `workflow_dispatch`，从 `dev` 分支构建非正式版（`--nightly`，版本号为 `nightly`）并发布为 `nightly` prerelease；`ohmymeme.services.updates` 的 `_parse_release` 跳过 prerelease 与含 `nightly` 的 tag，**软件更新绝不会指向 nightly**
+- **nightly.yml**: Windows + Linux + macOS 三平台每日定时（UTC 20:00）+ `workflow_dispatch`，从 `dev` 分支构建非正式版（`--nightly`，版本号为 `nightly`）并发布为 `nightly` prerelease；`ohmymeme.domain.update` 的发布解析规则跳过 prerelease 与含 `nightly` 的 tag，**软件更新绝不会指向 nightly**
 - 上传 `dist/OhMyMeme-*-setup.exe` / `dist/OhMyMeme-v*-x86_64.AppImage` 等作为 artifact
-- SDK2 ZIP 枚举/离线输入接线已实现，但本轮未触发 CI。正式 build artifact 与 nightly prerelease 不是同一发布渠道，artifact 上传不是正式 Release 附件；真实冻结/安装/浏览器/设备验收未授权，不由 CI 定义、旧 smoke 或历史报告代替。
+- SDK3 ZIP 枚举/离线输入接线已实现，但本轮未触发 CI。正式 build artifact 与 nightly prerelease 不是同一发布渠道，artifact 上传不是正式 Release 附件；真实冻结/安装/浏览器/设备验收未授权，不由 CI 定义、旧 smoke 或历史报告代替。
 
 ## 版本管理
 - 版本号唯一来源: `src/ohmymeme/__init__.py` → `__version__ = "*.*.*"`

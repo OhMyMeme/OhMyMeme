@@ -46,9 +46,9 @@ def test_python_gate_uses_strict_scoped_configuration() -> None:
         "src/ohmymeme/presentation/desktop/routes/contributors.py",
         "src/ohmymeme/presentation/desktop/routes/media.py",
         "src/ohmymeme/presentation/desktop/routes/pages.py",
-        "src/ohmymeme/app/ports.py",
-        "src/ohmymeme/services/ports.py",
-        "src/ohmymeme/services/lifecycle.py",
+        "src/ohmymeme/ports/desktop.py",
+        "src/ohmymeme/ports/lifecycle.py",
+        "src/ohmymeme/application/lifecycle.py",
         "tests/architecture/test_package_boundaries.py",
         "tests/architecture/test_import_boundaries.py",
         "tests/architecture/test_quality_gates.py",
@@ -57,11 +57,11 @@ def test_python_gate_uses_strict_scoped_configuration() -> None:
     exclusions = pyproject.split("exclude = [", maxsplit=1)[1]
     assert "Existing untyped core modules" not in exclusions
     for platform_exception in (
-        "src/ohmymeme/integrations/platform/clipboard.py",
-        "src/ohmymeme/integrations/platform/hotkey.py",
-        "src/ohmymeme/integrations/platform/native_drag.py",
-        "src/ohmymeme/integrations/platform/system.py",
-        "src/ohmymeme/integrations/platform/tray.py",
+        "src/ohmymeme/adapters/platform/clipboard.py",
+        "src/ohmymeme/adapters/platform/hotkey.py",
+        "src/ohmymeme/adapters/platform/native_drag.py",
+        "src/ohmymeme/adapters/platform/system.py",
+        "src/ohmymeme/adapters/platform/tray.py",
         "src/ohmymeme/presentation/desktop/window_manager.py",
     ):
         assert f'"{platform_exception}"' in pyproject
@@ -129,7 +129,7 @@ def test_check_runs_package_smoke_and_browser_tests() -> None:
 
 
 def test_build_workflows_pin_actions_and_limit_permissions() -> None:
-    """Given build CI, when Actions runs it, then images are pinned and tokens are read-only."""
+    """构建 CI 固定镜像引用，并按工作流职责限制 token 权限。"""
     for name in ("build.yml", "nightly.yml"):
         workflow = _source(f".github/workflows/{name}")
 
@@ -159,7 +159,10 @@ def test_ci_uses_immutable_quality_gate_actions() -> None:
 def test_all_workflow_actions_are_commit_pinned() -> None:
     """所有第三方 action 使用可复现引用，新增工作流也受此约束。"""
     for path in (ROOT / ".github/workflows").glob("*.yml"):
-        for action in re.findall(r"uses:\s+([^\s#]+)", path.read_text(encoding="utf-8")):
+        for match in re.finditer(
+            r"uses:\s+([^\s#]+)", path.read_text(encoding="utf-8")
+        ):
+            action = match.group(1)
             if not action.startswith("./"):
                 assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", action), (path, action)
     owners = _source(".github/CODEOWNERS")

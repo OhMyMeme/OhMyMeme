@@ -1,34 +1,65 @@
+import hashlib
 import io
 import json
 import threading
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from ohmymeme_plugin_sdk import PluginContext, Registrar
 from PIL import Image
 
-from ohmymeme.app.extension_host import ExtensionHost
-from ohmymeme.app.operation_coordinator import OperationCoordinator
-from ohmymeme.core.assets import AssetPaths
-from ohmymeme.core.config import Config
-from ohmymeme.core.database import MemeDB
-from ohmymeme.core.imports import HostImportSink, ImageImportService
-from ohmymeme.core.manifest import build
+from ohmymeme.adapters.config_store import Config
+from ohmymeme.adapters.filesystem.assets import AssetPaths
+from ohmymeme.adapters.filesystem.import_files import ImportFiles
+from ohmymeme.adapters.filesystem.journal import atomic_json_write
+from ohmymeme.adapters.filesystem.manifest_store import ManifestFiles
+from ohmymeme.adapters.filesystem.plugin_workspace import FilesystemPluginWorkspaces
+from ohmymeme.adapters.media.import_decoder import ImportDecoder
+from ohmymeme.adapters.plugins.github_source import GithubSource
+from ohmymeme.adapters.plugins.isolated_runtime import payload_digest
+from ohmymeme.adapters.plugins.package_store import PackageStore
+from ohmymeme.adapters.plugins.path_grants import PathGrantStore
+from ohmymeme.adapters.plugins.permissions import PermissionStore
+from ohmymeme.adapters.plugins.service_files import PluginFiles
+from ohmymeme.adapters.plugins.settings_store import PluginSettingsStore
+from ohmymeme.adapters.plugins.storage import StorageService
+from ohmymeme.adapters.sqlite.imports import ImportMetadata
+from ohmymeme.adapters.sqlite.store import MemeDB
+from ohmymeme.application.imports.service import HostImportSink, ImageImportService
+from ohmymeme.application.library.manifest import build
+from ohmymeme.application.operations.coordinator import OperationCoordinator
+from ohmymeme.application.plugin.host import ExtensionHost
+
+
+def _host(config, *args, **kwargs):
+    return ExtensionHost(
+        config,
+        *args,
+        packages=PackageStore(config.data_dir),
+        settings=PluginSettingsStore(config.data_dir),
+        permissions=PermissionStore(config.data_dir),
+        storage_factory=StorageService,
+        workspace_factory=FilesystemPluginWorkspaces(config.data_dir),
+        service_files=PluginFiles(),
+        **kwargs,
+    )
 
 
 def descriptor():
     # 合成此前未知来源，不借用任何官方 provider 或设置字段。
     empty = {"type": "object", "properties": {}, "additionalProperties": False}
     return {
-        "schema_version": 2,
+        "schema_version": 3,
         "id": "future.unlisted",
         "version": "1.0.0",
         "display_name": "未预置的图片来源",
-        "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+        "engines": {"host_api": ">=3.0,<4"},
+        "permissions": {"library": ["write"], "background": {"tasks": 1}},
         "runtime": {
             "entry_point": {
-                "group": "ohmymeme.plugins.v2",
+                "group": "ohmymeme.plugins.v3",
                 "name": "future.unlisted",
                 "value": "future_source:create_plugin",
             },
@@ -70,7 +101,17 @@ class Executor:
         self.image = image
         self.starts = []
 
-    def start(self, plugin_id, root, declaration, generation, register_process=None):
+    def start(
+        self,
+        plugin_id,
+        root,
+        declaration,
+        generation,
+        register_process=None,
+        grants=None,
+        points=None,
+        features=None,
+    ):
         # 不启动进程；模拟 worker 内声明匹配后的冻结注册表。
         self.starts.append((plugin_id, generation))
         registrar = Registrar(declaration["actions"])
@@ -165,29 +206,57 @@ def host(tmp_path):
     config = Config(tmp_path / "config.json", tmp_path / "data")
     database = MemeDB(config.db_path)
     assets = AssetPaths(config.data_dir, config.cache_dir)
+    from ohmymeme.application.library.transactions import LibraryWriteGate
+
+    gate = LibraryWriteGate(config.data_dir)
     coordinator = OperationCoordinator()
     image = io.BytesIO()
     Image.new("RGB", (2, 2), "blue").save(image, "PNG")
     executor = Executor(image.getvalue())
-    value = ExtensionHost(
+    value = _host(
         config,
         coordinator,
         lambda: HostImportSink(
-            ImageImportService(database, assets, lambda: build(database, assets))
+            ImageImportService(
+                ImportMetadata(database, None),
+                ImportFiles(assets),
+                lambda: build(database, ManifestFiles(assets, atomic_json_write)),
+                ImportDecoder(),
+                mutation_coordinator=gate,
+            )
         ),
         executor,
         Runtime(),
+        github_source_factory=GithubSource,
+        validate_payload=payload_digest,
     )
     executor.host = value
+    value.bind_confirm_permissions(lambda *_: True)
     package = tmp_path / "unknown.zip"
     with zipfile.ZipFile(package, "w") as archive:
         archive.writestr("plugin.json", json.dumps(descriptor()))
-        archive.writestr("payload/future_source.py", "# plugin implementation\n")
+        add_payload(archive)
     value.install_zip(package)
     yield value, database, assets
     coordinator.shutdown()
     value.shutdown()
     database.close()
+
+
+def add_payload(archive):
+    data = b"# plugin implementation\n"
+    archive.writestr("payload/site-packages/future_source.py", data)
+    archive.writestr(
+        "payload/inventory.json",
+        json.dumps(
+            {
+                "schema_version": 1,
+                "files": {
+                    "site-packages/future_source.py": hashlib.sha256(data).hexdigest()
+                },
+            }
+        ),
+    )
 
 
 def test_unknown_plugin_reaches_real_library_commit(host):
@@ -209,6 +278,179 @@ def test_unknown_plugin_reaches_real_library_commit(host):
     assert not value._tasks[ref["task_id"]].workspace.exists()
 
 
+@pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
+def test_task_workspace_retained_until_failed_lease_release_retries(host, monkeypatch):
+    value, _, _ = host
+    allowed = threading.Event()
+
+    class Lease:
+        def poll(self):
+            return 0
+
+        def release(self):
+            if not allowed.is_set():
+                raise RuntimeError("lease_busy")
+
+        def terminate(self):
+            pass
+
+        def kill(self):
+            pass
+
+        def wait(self, timeout=None):
+            return 0
+
+    def start(*args, register_process, **kwargs):
+        register_process(Lease())
+        return SimpleNamespace(call=lambda *_args, **_kwargs: {})
+
+    monkeypatch.setattr(value.executor, "start", start)
+    ref = value.start_task("future.unlisted", "submit", {})
+    value.coordinator.wait(ref["task_id"], 5)
+    scope = value._tasks[ref["task_id"]]
+    assert scope.workspace.is_dir()
+    assert value.get_task(ref["task_id"])["error"] == "resource_cleanup_failed"
+    allowed.set()
+    assert value.coordinator.retry_cleanup(ref["task_id"])
+    assert not scope.workspace.exists()
+
+
+def test_trigger_pin_remains_until_scheduler_releases(host, monkeypatch):
+    value, _, _ = host
+    original = value.descriptor
+
+    def with_trigger(plugin_id):
+        spec, root, declaration = original(plugin_id)
+        declaration["triggers"] = [
+            {"id": "start", "type": "startup", "action": "submit"}
+        ]
+        return spec, root, declaration
+
+    monkeypatch.setattr(value, "descriptor", with_trigger)
+    generation = value.catalog_state("future.unlisted")["generation"]
+    task = value.start_trigger("future.unlisted", "submit", {}, generation)
+    value.coordinator.wait(task["task_id"], 5)
+    assert value.coordinator.prune_plugin_records(retain=0) == ()
+    assert value.task_settled_state(task["task_id"]) == "completed"
+    assert value.release_trigger_task(task["task_id"])
+    assert task["task_id"] in value.coordinator.prune_plugin_records(retain=0)
+
+
+def test_host_cleans_operation_path_grants(host, monkeypatch, tmp_path):
+    value, _, _ = host
+    original = value.descriptor
+    path_store = PathGrantStore(tmp_path)
+    value.bind_path_grants(path_store)
+    value.services.bind_dialog(lambda *_: {"selected_paths": [str(tmp_path)]})
+
+    def declaration(plugin_id):
+        spec, root, descriptor = original(plugin_id)
+        descriptor["permissions"]["ui"] = ["dialog"]
+        descriptor["actions"][0]["uses"] = ["dialog@1"]
+        descriptor["actions"][0]["interaction"] = "dialog"
+        descriptor["actions"][0]["task"]["resources"] = []
+        return spec, root, descriptor
+
+    spec, _, descriptor = declaration("future.unlisted")
+    value.permissions.authorize("future.unlisted", spec["active"], descriptor)
+    monkeypatch.setattr(value, "descriptor", declaration)
+    with pytest.raises(ValueError, match="user_gesture_required"):
+        value.start_task("future.unlisted", "submit", {})
+    value.bind_user_gesture_check(lambda *_: True)
+
+    def start(plugin_id, root, descriptor, generation, **kwargs):
+        class Handle:
+            def call(self, method, params, timeout=None):
+                return value.worker_call(
+                    plugin_id,
+                    "callback.call",
+                    {
+                        "task_id": params["task_id"],
+                        "service": "dialog@1",
+                        "method": "pick_path",
+                        "arguments": {
+                            "kind": "directory",
+                            "mode": "read",
+                            "lifetime": "operation",
+                        },
+                    },
+                    generation,
+                )
+
+        return Handle()
+
+    monkeypatch.setattr(value.executor, "start", start)
+    task = value.start_task("future.unlisted", "submit", {})
+    value.coordinator.wait(task["task_id"], 5)
+    result = value.get_task(task["task_id"])
+    assert result["state"] == "completed"
+    grant = result["result"]["grants"][0]["grant_id"]
+    with pytest.raises(ValueError, match="path_grant_denied"):
+        path_store.resolve(
+            "future.unlisted",
+            spec["active"],
+            task["task_id"],
+            result["generation"],
+            grant,
+            "read",
+            active=True,
+            authorized=True,
+        )
+
+
+def test_task_deadline_requests_cancel_and_waits_for_cleanup(host, monkeypatch):
+    value, _, _ = host
+    original = value.descriptor
+    cancelled = threading.Event()
+    release = threading.Event()
+
+    def declaration(plugin_id):
+        spec, root, descriptor = original(plugin_id)
+        descriptor["actions"][0]["deadline_seconds"] = 1
+        return spec, root, descriptor
+
+    class Handle:
+        def call(self, method, params, timeout=None):
+            if method == "task.cancel":
+                cancelled.set()
+                return {"cancelled": True}
+            assert cancelled.wait(5)
+            assert release.wait(5)
+            return {"imported_ids": [], "rejected": 0}
+
+    monkeypatch.setattr(value, "descriptor", declaration)
+    monkeypatch.setattr(value.executor, "start", lambda *args, **kwargs: Handle())
+    task = value.start_task("future.unlisted", "submit", {})
+    try:
+        assert cancelled.wait(5)
+        assert value.task_settled_state(task["task_id"]) is None
+    finally:
+        release.set()
+        value.coordinator.wait(task["task_id"], 8)
+    assert value.task_settled_state(task["task_id"]) == "cancelled"
+
+
+def test_startup_activation_only_after_executor_attached_and_granted(host, monkeypatch):
+    value, _, _ = host
+    original = value.descriptor
+    started = threading.Event()
+
+    def declaration(plugin_id):
+        spec, root, descriptor = original(plugin_id)
+        descriptor["activation"] = "on_startup"
+        return spec, root, descriptor
+
+    monkeypatch.setattr(value, "descriptor", declaration)
+    monkeypatch.setattr(value.executor, "start", lambda *args, **kwargs: started.set())
+    value.revoke_permissions("future.unlisted")
+    value._activate_startup()
+    assert not started.is_set()
+    spec, _, descriptor = declaration("future.unlisted")
+    value.permissions.authorize("future.unlisted", spec["active"], descriptor)
+    value.attach_executor(value.executor, value.runtime)
+    assert started.wait(5)
+
+
 def test_requests_use_declared_action_and_reject_unknown_before_execution(host):
     # request/task 执行方式不可互换，也不执行任意名称。
     value, _, _ = host
@@ -224,7 +466,7 @@ def test_cancel_before_worker_start_never_activates_plugin(host, monkeypatch):
     # 已准入但尚未启动的任务仍属于取消/变更清单。
     value, database, _ = host
     entered, release = threading.Event(), threading.Event()
-    run = value._run
+    run = value.task_runner.run
 
     def delayed(scope, context):
         # 在真正准备 workspace/worker 前暂停。
@@ -232,7 +474,7 @@ def test_cancel_before_worker_start_never_activates_plugin(host, monkeypatch):
         assert release.wait(5)
         run(scope, context)
 
-    monkeypatch.setattr(value, "_run", delayed)
+    monkeypatch.setattr(value.task_runner, "run", delayed)
     ref = value.start_task("future.unlisted", "submit", {})
     try:
         assert entered.wait(5)
@@ -289,7 +531,16 @@ def test_completed_worker_does_not_delete_workspace_during_callback(host, monkey
         assert args[2].workspace.is_dir()
         return {"imported_ids": [], "rejected": 0}
 
-    def start(plugin_id, root, declaration, generation, register_process=None):
+    def start(
+        plugin_id,
+        root,
+        declaration,
+        generation,
+        register_process=None,
+        grants=None,
+        points=None,
+        features=None,
+    ):
         class Handle:
             def call(self, method, params, timeout=None):
                 # 故意让运输先返回而回调线程尚未结束。
@@ -322,12 +573,14 @@ def test_completed_worker_does_not_delete_workspace_during_callback(host, monkey
         scope = value._tasks[task["task_id"]]
         assert scope.active and scope.workspace.is_dir()
         assert value.get_task(task["task_id"])["state"] == "running"
+        assert value.task_settled_state(task["task_id"]) is None
     finally:
         release.set()
         value.coordinator.wait(task["task_id"], 5)
         for thread in callback_threads:
             thread.join(5)
     assert value.get_task(task["task_id"])["state"] == "completed"
+    assert value.task_settled_state(task["task_id"]) == "completed"
     assert not scope.workspace.exists()
 
 
@@ -348,7 +601,15 @@ def test_legacy_archive_and_plugin_owned_migration(tmp_path):
     config_path.write_bytes(original)
     config = Config(config_path, tmp_path / "data")
     coordinator = OperationCoordinator()
-    value = ExtensionHost(config, coordinator, lambda: None, runtime=Runtime())
+    value = _host(
+        config,
+        coordinator,
+        lambda: None,
+        runtime=Runtime(),
+        github_source_factory=GithubSource,
+        validate_payload=payload_digest,
+    )
+    value.bind_confirm_permissions(lambda *_: True)
     declaration = descriptor()
     declaration["settings"]["schema"] = {
         "type": "object",
@@ -365,12 +626,19 @@ def test_legacy_archive_and_plugin_owned_migration(tmp_path):
     package = tmp_path / "migration.zip"
     with zipfile.ZipFile(package, "w") as archive:
         archive.writestr("plugin.json", json.dumps(declaration))
+        add_payload(archive)
     value.install_zip(package)
     assert value.migrate_settings("future.unlisted") == {"path": "fixture-path"}
     assert value.migrate_settings("future.unlisted") == {"path": "fixture-path"}
     config.set("hotkey", "ctrl+shift+y")
     config.save()
-    restarted = ExtensionHost(config, coordinator, lambda: None)
+    restarted = _host(
+        config,
+        coordinator,
+        lambda: None,
+        github_source_factory=GithubSource,
+        validate_payload=payload_digest,
+    )
     assert restarted.settings.has_legacy()
     archive = config.data_dir / "plugin-data/legacy/config.v1.json"
     assert archive.read_bytes() == original
@@ -383,7 +651,14 @@ def test_service_selection_migration_uses_unknown_plugin_alias_and_patch(tmp_pat
     source.write_text(json.dumps({"retired_choice": "old-strong"}), encoding="utf-8")
     config = Config(source, tmp_path / "data")
     coordinator = OperationCoordinator()
-    value = ExtensionHost(config, coordinator, lambda: None)
+    value = _host(
+        config,
+        coordinator,
+        lambda: None,
+        github_source_factory=GithubSource,
+        validate_payload=payload_digest,
+    )
+    value.bind_confirm_permissions(lambda *_: True)
     declaration = descriptor()
     declaration["settings"]["schema"] = {
         "type": "object",
@@ -411,6 +686,7 @@ def test_service_selection_migration_uses_unknown_plugin_alias_and_patch(tmp_pat
     package = tmp_path / "selection.zip"
     with zipfile.ZipFile(package, "w") as archive:
         archive.writestr("plugin.json", json.dumps(declaration))
+        add_payload(archive)
     value.install_zip(package)
     assert value.resolve_connection() == {
         "plugin_id": "future.unlisted",
@@ -482,7 +758,7 @@ def test_legacy_records_have_explicit_schema_for_mixed_management_lists(host):
     rows = {row["id"]: row for row in value.list_plugins()}
     assert rows["old.extension"]["schema_version"] == 1
     assert not rows["old.extension"]["can_use"]
-    assert rows["future.unlisted"]["schema_version"] == 2
+    assert rows["future.unlisted"]["schema_version"] == 3
     assert rows["future.unlisted"]["can_use"]
 
 
@@ -541,11 +817,10 @@ def test_github_authorization_precedes_network_and_uses_sidecar_tags(host, monke
     from unittest.mock import Mock
 
     from ohmymeme import __repository__, __version__
-    from ohmymeme.app import extension_host
 
     value, _, _ = host
     factory = Mock()
-    monkeypatch.setattr(extension_host, "GithubSource", factory)
+    monkeypatch.setattr(value.installer, "github_source_factory", factory)
     with pytest.raises(ValueError, match="github_source_not_authorized"):
         value.inspect_github("other/repository", "v1", "unknown.remote")
     factory.assert_not_called()
@@ -560,7 +835,7 @@ def test_github_authorization_precedes_network_and_uses_sidecar_tags(host, monke
         "assets": []
     }
     factory.assert_called_once_with(
-        value.config.data_dir, target_tags=("cp314-cp314-win_amd64", "py3-none-any")
+        value.config.data_dir, ("cp314-cp314-win_amd64", "py3-none-any")
     )
     factory.return_value.inspect.assert_called_once_with(
         __repository__, "v" + __version__, "unknown.remote"

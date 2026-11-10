@@ -3,7 +3,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
-from ohmymeme.core.assets import ResourceLocator
+from ohmymeme.adapters.filesystem.assets import ResourceLocator
 
 
 def test_source_locator_resolves_fixed_resources_without_creating_user_data(
@@ -52,6 +52,18 @@ def test_source_runtime_locator_keeps_checkout_sidecar_root(tmp_path):
         locator.worker_runtime_dir
         == Path(__file__).resolve().parents[2] / "src/worker-runtime"
     )
+
+
+def test_compiled_runtime_uses_bundle_root_after_module_move(tmp_path, monkeypatch):
+    from ohmymeme.adapters.filesystem import assets
+
+    bundle = tmp_path / "bundle"
+    path = bundle / "ohmymeme" / "adapters" / "filesystem" / "assets.py"
+    monkeypatch.delattr(sys, "_MEIPASS", raising=False)
+    monkeypatch.setattr(assets, "__compiled__", True, raising=False)
+    monkeypatch.setattr(assets, "__file__", str(path))
+    locator = ResourceLocator.for_runtime(tmp_path / "data")
+    assert locator.webui_dir == bundle / "ohmymeme" / "webui"
 
 
 def test_frozen_locator_resolves_simulated_package_resources_without_user_data_io(

@@ -1,7 +1,7 @@
-from ohmymeme.app.library import LibraryService
-from ohmymeme.core.adapters.sqlite.library import MemeDbLibraryPort
-from ohmymeme.core.config import Config
-from ohmymeme.core.database import MemeDB
+from ohmymeme.application.library.service import LibraryService
+from ohmymeme.adapters.sqlite.library import MemeDbLibraryPort
+from ohmymeme.adapters.config_store import Config
+from ohmymeme.adapters.sqlite.store import MemeDB
 
 
 def _service(tmp_path):

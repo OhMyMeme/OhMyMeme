@@ -1,14 +1,12 @@
-# 插件 worker 协议（SDK2）
+# 插件 worker 协议（SDK3）
 
 本文描述当前独立 SDK 的通用线路，不再把历史 SDK1 的 `hello/operation.start`、
 `sync.*`、`lan.*`、来源 helper/昵称 callback 当作新接口。权威实现位于
 `packages/plugin-sdk/src/ohmymeme_plugin_sdk/{bootstrap,rpc,worker,object_store}.py`；
 公共字段/schema 子集、工厂和迁移见 [SDK README](../packages/plugin-sdk/README.md)。
 
-这是 2026-10-18 源码协议说明，不是整轮或发布验收：旧宿主接线已删除，发布证据待输入，
-R3 生产源码 worker 的 TDF$/TDEF 两图假数据原型不等于真实账号或冻结运行。
-R8 freeze/install/browser/device 未授权、不执行，launcher 源码未编译，报告仍
-`release_verified: false`。
+这是源码协议说明，不是完整联调、真实设备、平台 payload、冻结安装或发布验收；
+`release_verified: false`。具体能力以实际宿主协商结果为准。
 
 ## 执行与传输边界
 
@@ -29,15 +27,15 @@ R8 freeze/install/browser/device 未授权、不执行，launcher 源码未编�
 ## 初始化、动作与任务
 
 宿主启动前已固定插件 ID、活动版本、payload 与 generation；worker 收到
-`runtime.initialize {plugin_id,generation}` 后重新读取包内 plugin.json，核对身份、
+`runtime.initialize {plugin_id,generation,protocol_version:3,host:{host_api,features}}` 后重新读取包内 plugin.json，核对身份、
 API/平台与入口，加载 `module:create_plugin` 并执行显式注册/冻结。
-描述符 `runtime.dependencies` 仅声明安装期物化输入，worker 不读取、不下载、不执行其中任何内容。
-成功返回协议版本 `2`、plugin_id、generation 和声明动作列表。
-SDK1 条目只能被管理目录标为需升级，不能送入这条新执行链。
+SDK3 不接受 `runtime.dependencies`；安装和运行期不物化依赖，须提供完整 payload。
+成功返回协议版本 `3`、plugin_id、generation 和声明动作列表。旧 SDK 条目不能作为 SDK3 执行，
+升级前须备份并按离线迁移流程处理；不提供运行期别名。
 
 | 方法 | params | 结果/作用 |
 | --- | --- | --- |
-| `runtime.initialize` | `{plugin_id,generation}` | 读取描述符、核验入口与注册；不认识官方品牌 |
+| `runtime.initialize` | `{plugin_id,generation,protocol_version,host}` | 核验身份、宿主 API 范围与注册，保存能力快照 |
 | `action.invoke` | `{task_id,action,arguments,workspace,settings,...}` | 同步执行已声明 handler；schema 校验后返回 JSON 结果 |
 | `task.cancel` | `{task_id}` | 通知任务或服务 owner 的取消事件，不等于已排空 |
 | `runtime.shutdown` | `{}` | 停止准入、通知取消并回复，随后主循环关闭真实资源 |
@@ -45,7 +43,17 @@ SDK1 条目只能被管理目录标为需升级，不能送入这条新执行链
 `action.invoke` 的配置来自本次宿主校验过的快照，工作区为临时 owner 根。
 request 和 task 都有受控上下文；宿主 UI 对长 task 先返回 task_id，查询同一任务，
 不把插件 handler 变成额外 StartThread 或固定来源 `start/get/cancel` Bridge。
-当前执行器明确采用 single 普通动作策略，不因描述符能表达 parallel 就声称已支持。
+描述符及当前执行器仅支持 single 普通动作策略。
+
+插件通过 `ctx.host` / `ctx.supports(feature)` 查询快照，不推测宿主特性。
+`ctx.command(id,arguments)` 需协商 `x-commands`，并由宿主验证命令、权限、目标和
+`extension_dependencies` 的 `{id,version}` 版本范围。实验命令默认关闭；显式启用后重启才协商，
+运行期关闭即时拒绝新调用。命令能力仍须以实际协商和宿主接线为准。
+贡献使用 `point` 与 iframe `entry/assets_root`；`locales` 是显示文案，不授予权限。
+
+宿主以 `event.deliver` 通知 `{event_id,token,topic,...}`；handler 成功后 worker 发送
+请求 `event.ack({event_id,token})`。缺 token、未知主题或处理异常不确认；重投再次执行 handler，
+不提供恰好一次语义。
 
 工厂返回独立实例，通过 `register(registrar)` 绑定 `handler(context,arguments)` 与
 服务工厂。注册恰好覆盖声明，不能按来自 UI 的任意名称对实例/宿主做 getattr。
@@ -116,6 +124,22 @@ HostServices 从当前 worker 通道/owner/generation 绑定身份，复核 scop
 | --- | --- | --- |
 | `progress` | `{task_id,value}` | value 为插件自有 JSON 进度对象，宿主放入 task.progress |
 | `log` | `{task_id,level,message}` | 有限级别日志，不写入瞬时密钥 |
+
+`log` 是 worker 发出的协议通知；宿主日志消费、通知和剪贴板能力以各自实现及协商为准，
+此处不将其视为已完成的宿主服务。
+
+## 路径授权
+
+持久路径通过 `dialog@1.pick_path({kind,mode,setting})` 选择并绑定声明了
+`x-path-grant` 的设置字段；单次导出使用 `{kind,mode,lifetime:"operation"}`。
+返回 `{"grants":[{"grant_id":"…","display_path":"…"}]}`，取消时数组为空；不接受旧 `paths`。
+设置只保存 grant 引用，显示路径仅供展示。使用前以 `ctx.resolve_path(grant_id, mode)` 调用
+`resource@1.path.resolve({grant_id,mode})`，宿主返回 `{path}` 并校验身份、作用域及授权。
+动作须声明 `resource@1`；选择动作还须声明 `dialog@1` 与 dialog interaction。
+
+旧绝对路径不是授权：先备份旧配置和路径信息，由用户重新选择；`migration_required` 不会
+自动签发 grant。撤权只约束后续 resolve，不能收回已返回的路径或中断已有文件句柄。
+插件仍以用户 OS 权限运行，此机制不是 OS 沙箱。
 
 瞬时密码仅为动作 x-secret 参数，不持久化；后端持久密钥按插件 settings schema 加密，
 每次执行只取得本次所需快照。旧字段与旧服务选择迁移仅来自插件数据声明，不在 Host

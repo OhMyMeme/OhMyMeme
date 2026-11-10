@@ -1,0 +1,112 @@
+import copy
+
+from ohmymeme_plugin_sdk import validate_value
+
+
+class PluginConnections:
+    # 精确服务引用与旧选择迁移均由声明驱动。
+    def __init__(self, config, packages, settings, catalog, atomic, disabled, migrate):
+        self.config = config
+        self.packages = packages
+        self.settings = settings
+        self.catalog = catalog
+        self.atomic = atomic
+        self.disabled = disabled
+        self.migrate = migrate
+
+    def object_stores(self):
+        # 只投影已声明的 object-store v1 服务。
+        rows = []
+        for plugin in self.packages.list():
+            if plugin.get("schema_version") != 3:
+                continue
+            status = self.catalog.status(plugin["id"])
+            descriptor = status.get("descriptor", {})
+            for service in descriptor.get("services", []):
+                if service["protocol"] == "object-store" and service["version"] == 1:
+                    rows.append(
+                        {
+                            "plugin_id": plugin["id"],
+                            "service_id": service["id"],
+                            "label": descriptor["display_name"],
+                            "can_use": status["can_use"],
+                            "reason": status["reason"],
+                        }
+                    )
+        return rows
+
+    def reference(self, reference):
+        # 校验完整身份与声明的参数 schema。
+        if reference == {}:
+            return {}
+        if (
+            not isinstance(reference, dict)
+            or set(reference) != {"plugin_id", "service_id", "arguments"}
+            or not isinstance(reference["plugin_id"], str)
+            or not isinstance(reference["service_id"], str)
+        ):
+            raise ValueError("sync_connection_invalid")
+        _, _, descriptor = self.catalog.descriptor(reference["plugin_id"])
+        service = next(
+            (
+                row
+                for row in descriptor["services"]
+                if row["id"] == reference["service_id"]
+                and row["protocol"] == "object-store"
+            ),
+            None,
+        )
+        if service is None:
+            raise ValueError("service_not_declared")
+        validate_value(reference["arguments"], service["open_schema"])
+        return copy.deepcopy(reference)
+
+    def select(self, reference):
+        # 与旧值迁移共享宿主原子变更边界。
+        def commit():
+            selected = self.reference(reference)
+            self.config.set("sync_connection", selected)
+            self.config.save()
+            self.settings.migration_complete("service-selection-v1", mark=True)
+            return selected
+
+        return self.atomic(commit)
+
+    def resolve(self):
+        # 不按插件身份猜测旧配置的含义。
+        def resolve_locked():
+            current = self.config.get("sync_connection")
+            if current is not None:
+                return self.reference(current)
+            if self.settings.migration_complete("service-selection-v1"):
+                return {}
+            candidates = []
+            for plugin in self.packages.list():
+                plugin_id = plugin["id"]
+                if plugin.get("schema_version") != 3 or self.disabled(plugin_id):
+                    continue
+                _, _, descriptor = self.catalog.descriptor(plugin_id)
+                for migration in descriptor.get("migrations", []):
+                    if migration["from"] != "legacy-service-selection-v1":
+                        continue
+                    previous = self.settings.legacy_value(migration["source"])
+                    if isinstance(previous, str) and previous in migration["aliases"]:
+                        candidates.append((plugin_id, descriptor, migration, previous))
+            if len(candidates) > 1:
+                raise ValueError("legacy_selection_ambiguous")
+            if not candidates:
+                return {}
+            plugin_id, descriptor, migration, previous = candidates[0]
+            self.migrate(plugin_id)
+            patch = migration["aliases"][previous]
+            if patch:
+                self.settings.write(plugin_id, descriptor["settings"]["schema"], patch)
+            return self.select(
+                {
+                    "plugin_id": plugin_id,
+                    "service_id": migration["service"],
+                    "arguments": {},
+                }
+            )
+
+        return self.atomic(resolve_locked)

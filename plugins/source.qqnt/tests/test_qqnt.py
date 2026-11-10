@@ -37,14 +37,20 @@ class Context(PluginContext):
     def __init__(self, root, settings=None, uses=None):
         self.workspace = root / "workspace"
         self.workspace.mkdir(exist_ok=True)
-        self.settings = settings or {}
+        self.settings = dict(settings or {})
+        self.grants = {}
+        for key in ("ini_path", "userdata_path"):
+            if self.settings.get(key) and Path(self.settings[key]).is_absolute():
+                token = "fixture-" + key
+                self.grants[token] = (self.settings[key], "read")
+                self.settings[key] = token
         self.paths, self.calls, self.events, self.kv = [], [], [], {}
         self.cancel = False
         self.import_result = {"imported_ids": [101], "rejected": 2}
         super().__init__(
             "qqnt-fixture", self.dispatch,
             report=self.events.append, cancelled=lambda: self.cancel,
-            uses=uses or ["library.import@1", "dialog@1", "config@1", "storage@1"],
+            uses=uses or ["library.import@1", "dialog@1", "config@1", "storage@1", "resource@1"],
         )
 
     # KV、路径和导入结果均为内存桩。
@@ -59,7 +65,15 @@ class Context(PluginContext):
             self.settings.update(arguments["patch"])
             return self.settings
         if service == "dialog@1":
-            return {"paths": self.paths}
+            if not self.paths:
+                return {"grants": []}
+            token = "selected-" + str(len(self.grants))
+            self.grants[token] = (self.paths[0], arguments["mode"])
+            return {"grants": [{"grant_id": token, "display_path": self.paths[0]}]}
+        if service == "resource@1":
+            path, mode = self.grants[arguments["grant_id"]]
+            assert method == "path.resolve" and mode == arguments["mode"]
+            return {"path": path}
         for item in arguments["items"]:
             assert not Path(item["path"]).is_absolute()
             assert (self.workspace / item["path"]).is_file()
@@ -89,7 +103,7 @@ def test_descriptor_registration_and_closed_arguments(tmp_path):
         )
     with pytest.raises(ValidationError):
         registrar.dispatch("export", ctx, {"qq_number": "../escape"})
-    assert descriptor["runtime"]["entry_point"]["group"] == "ohmymeme.plugins.v2"
+    assert descriptor["runtime"]["entry_point"]["group"] == "ohmymeme.plugins.v3"
     assert not (ROOT / "payloads").exists()
 
 
@@ -103,8 +117,20 @@ def test_config_migrations_and_selection(tmp_path):
     assert provider.pick_path(ctx, {"field": "ini_path"}) == {"cancelled": True}
     root, _ = source(tmp_path)
     ctx.paths = [str(root)]
-    assert provider.pick_path(ctx, {"field": "userdata_path"})["path"] == str(root)
-    assert ctx.settings["userdata_path"] == str(root)
+    selected = provider.pick_path(ctx, {"field": "userdata_path"})
+    assert selected["display_path"] == str(root)
+    assert ctx.settings["userdata_path"] == selected["grant_id"] != str(root)
+
+
+def test_legacy_and_revoked_root_never_fall_back_to_ini(tmp_path):
+    root, _ = source(tmp_path)
+    ctx = Context(tmp_path)
+    ctx.settings["userdata_path"] = str(root)
+    with pytest.raises(ValueError, match="migration_required"):
+        qq.create_plugin().inspect(ctx, {"fetch_nicknames": False})
+    ctx.settings["userdata_path"] = "revoked-root"
+    with pytest.raises(KeyError):
+        qq.create_plugin().inspect(ctx, {"fetch_nicknames": False})
 
 
 @pytest.mark.parametrize("encoding", ["gb18030", "utf-8-sig", "utf-16"])
@@ -128,7 +154,7 @@ def test_environment_three_states_and_explicit_root_precedence(tmp_path):
     ctx = Context(tmp_path, {"ini_path": "missing.ini", "userdata_path": str(root)})
     result = qq.create_plugin().inspect(ctx, {"fetch_nicknames": False})
     assert result["accounts"] == [{"qq": "10001", "nickname": "", "count": 3}]
-    assert not ctx.calls
+    assert [call[0] for call in ctx.calls] == ["resource@1"]
 
 
 def test_nickname_network_and_one_hour_plugin_storage(tmp_path, monkeypatch):
@@ -157,8 +183,8 @@ def test_workspace_import_result_rejection_and_no_external_output(tmp_path):
     result = qq.create_plugin().run_import(ctx, {"qq_number": "10001"})
     assert result["imported_ids"] == [101]
     assert result["copied"] == 1 and result["skipped"] == 2
-    assert all(service == "library.import@1" for service, _, _ in ctx.calls)
-    items = ctx.calls[0][2]["items"]
+    assert [call[0] for call in ctx.calls] == ["resource@1", "library.import@1"]
+    items = ctx.calls[1][2]["items"]
     assert {item["path"] for item in items} == {
         "qqnt/valid.png", "qqnt/corrupt.png", "qqnt/oversize.png"
     }
@@ -186,7 +212,7 @@ def test_cancel_before_import_never_calls_library(tmp_path):
     ctx.cancel = True
     with pytest.raises(TaskCancelled):
         qq.create_plugin().run_import(ctx, {"qq_number": "10001"})
-    assert not ctx.calls
+    assert all(call[0] != "library.import@1" for call in ctx.calls)
     assert not (ctx.workspace / "qqnt").exists()
 
 
@@ -200,7 +226,7 @@ def test_cancel_during_copy_never_submits(tmp_path, monkeypatch):
     monkeypatch.setattr(qq.shutil, "copy2", copy)
     with pytest.raises(TaskCancelled):
         qq.create_plugin().run_import(ctx, {"qq_number": "10001"})
-    assert not ctx.calls
+    assert all(call[0] != "library.import@1" for call in ctx.calls)
 
 
 def test_external_export_requires_current_dialog_and_preserves_non_images(tmp_path):
@@ -217,7 +243,7 @@ def test_external_export_requires_current_dialog_and_preserves_non_images(tmp_pa
     assert (output / "valid.png").exists()
     assert (output / "corrupt.png").read_bytes() == b"not-image"
     assert (original / "valid").exists()
-    assert all(service == "dialog@1" for service, _, _ in ctx.calls)
+    assert all(service in ("dialog@1", "resource@1") for service, _, _ in ctx.calls)
 
 
 @pytest.mark.parametrize("relative", ["", "nested", "..", "../.."])
@@ -307,10 +333,16 @@ def test_real_worker_context_and_registrar_import_protocol(tmp_path):
     descriptor = load_descriptor(ROOT)
     action = next(item for item in descriptor["actions"] if item["id"] == "import")
     channel = Mock()
-    channel.call.return_value = {"imported_ids": [9], "rejected": 2}
+    def callback(method, params, timeout=None):
+        if params["service"] == "resource@1":
+            assert params["arguments"] == {"grant_id": "opaque-root", "mode": "read"}
+            return {"path": str(root)}
+        return {"imported_ids": [9], "rejected": 2}
+    channel.call.side_effect = callback
     context = WorkerContext(
         "owned-task", channel, Event(), action["uses"],
-        {"workspace": str(workspace), "settings": {"userdata_path": str(root)}},
+        {"workspace": str(workspace), "settings": {"userdata_path": "opaque-root"}},
+        permissions=descriptor["permissions"],
     )
     registrar = Registrar(descriptor["actions"], descriptor["services"])
     qq.create_plugin().register(registrar)

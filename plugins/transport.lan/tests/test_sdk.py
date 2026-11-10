@@ -18,8 +18,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def test_sdk2_descriptor_and_exact_registration():
     descriptor = load_descriptor(ROOT)
-    assert descriptor["schema_version"] == 2
-    assert descriptor["runtime"]["entry_point"]["group"] == "ohmymeme.plugins.v2"
+    assert descriptor["schema_version"] == 3
+    assert descriptor["runtime"]["entry_point"]["group"] == "ohmymeme.plugins.v3"
     registrar = Registrar(descriptor["actions"], descriptor["services"])
     lan.create_plugin().register(registrar)
     registrar.freeze()
@@ -106,4 +106,4 @@ def test_production_imports_are_package_or_sdk_only():
                 assert node.module != "ohmymeme"
                 assert not (node.module or "").startswith("ohmymeme.")
                 if (node.module or "").startswith("ohmymeme_plugin_"):
-                    assert node.module == "ohmymeme_plugin_sdk"
+                    assert node.module == "ohmymeme_plugin_sdk" or node.module.startswith("ohmymeme_plugin_sdk.")

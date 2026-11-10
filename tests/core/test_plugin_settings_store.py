@@ -5,8 +5,8 @@ from unittest.mock import Mock
 
 import pytest
 
-from ohmymeme.core.plugins import settings_store
-from ohmymeme.core.plugins.settings_store import PluginSettingsStore
+from ohmymeme.adapters.plugins import settings_store
+from ohmymeme.adapters.plugins.settings_store import PluginSettingsStore
 
 
 # 使用纯内存加密替身，测试不访问机器身份或真实配置。

@@ -1,11 +1,12 @@
 {
-  "schema_version": 2,
+  "schema_version": 3,
   "id": "source.telegram",
   "version": "0.1.0",
   "display_name": "Telegram Desktop",
-  "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+  "permissions": {"library": ["write"], "ui": ["dialog"], "background": {"tasks": 1, "runtime_seconds": 3600}},
+  "engines": {"host_api": ">=3.0,<4"},
   "runtime": {
-    "entry_point": {"group": "ohmymeme.plugins.v2", "name": "source.telegram", "value": "ohmymeme_plugin_telegram:create_plugin"},
+    "entry_point": {"group": "ohmymeme.plugins.v3", "name": "source.telegram", "value": "ohmymeme_plugin_telegram:create_plugin"},
     "payloads": [
       {"tag": "cp312-cp312-win_amd64", "root": "payloads/cp312-cp312-win_amd64"},
       {"tag": "cp312-cp312-linux_x86_64", "root": "payloads/cp312-cp312-linux_x86_64"},
@@ -18,27 +19,27 @@
     "schema": {
       "type": "object", "additionalProperties": false,
       "properties": {
-        "tdata_path": {"type": "string", "default": "", "title": "tdata 目录"},
+        "tdata_path": {"type": "string", "default": "", "title": "tdata 目录", "x-path-grant": {"kind": "directory", "mode": "read"}},
         "convert_webm": {"type": "boolean", "default": true, "title": "WebM 转 WebP"},
-        "ffmpeg_path": {"type": "string", "default": "", "title": "显式选择的 ffmpeg 文件"}
+        "ffmpeg_path": {"type": "string", "default": "", "title": "显式选择的 ffmpeg 文件", "x-path-grant": {"kind": "file", "mode": "execute"}}
       }
     }
   },
   "actions": [
     {
-      "id": "inspect", "execution": "request", "uses": [],
-      "input_schema": {"type": "object", "additionalProperties": false, "properties": {"tdata_path": {"type": "string"}}},
+      "id": "inspect", "execution": "request", "uses": ["resource@1"],
+      "input_schema": {"type": "object", "additionalProperties": false, "properties": {}},
       "result_schema": {"type": "object", "additionalProperties": false, "required": ["path", "valid", "error_code", "error"], "properties": {"path": {"type": "string"}, "valid": {"type": "boolean"}, "error_code": {"type": "string"}, "error": {"type": "string"}}}
     },
     {
-      "id": "pick-path", "execution": "request", "uses": ["dialog@1", "config@1"],
+      "id": "pick-path", "execution": "request", "interaction": "dialog", "uses": ["dialog@1", "config@1", "resource@1"],
       "input_schema": {"type": "object", "additionalProperties": false, "properties": {}},
-      "result_schema": {"type": "object", "additionalProperties": false, "properties": {"cancelled": {"type": "boolean"}, "path": {"type": "string"}, "valid": {"type": "boolean"}, "error_code": {"type": "string"}, "error": {"type": "string"}}}
+      "result_schema": {"type": "object", "additionalProperties": false, "properties": {"cancelled": {"type": "boolean"}, "grant_id": {"type": "string"}, "display_path": {"type": "string"}, "valid": {"type": "boolean"}, "error_code": {"type": "string"}, "error": {"type": "string"}}}
     },
     {
-      "id": "pick-tool", "execution": "request", "uses": ["dialog@1", "config@1"],
+      "id": "pick-tool", "execution": "request", "interaction": "dialog", "uses": ["dialog@1", "config@1", "resource@1"],
       "input_schema": {"type": "object", "additionalProperties": false, "properties": {}},
-      "result_schema": {"type": "object", "additionalProperties": false, "properties": {"cancelled": {"type": "boolean"}, "path": {"type": "string"}, "error": {"type": "string"}, "error_code": {"type": "string"}}}
+      "result_schema": {"type": "object", "additionalProperties": false, "properties": {"cancelled": {"type": "boolean"}, "grant_id": {"type": "string"}, "display_path": {"type": "string"}, "error": {"type": "string"}, "error_code": {"type": "string"}}}
     },
     {
       "id": "save-settings", "execution": "request", "uses": ["config@1"],
@@ -46,12 +47,12 @@
       "result_schema": {"type": "object"}
     },
     {
-      "id": "import", "execution": "task", "uses": ["library.import@1"],
+      "id": "import", "execution": "task", "uses": ["library.import@1", "resource@1"],
       "task": {"cancellable": true, "concurrency": "single", "resources": ["library.write"]},
       "input_schema": {"type": "object", "additionalProperties": false, "properties": {"passcode": {"type": "string", "x-secret": true}}},
       "result_schema": "schemas/import-result.json"
     }
   ],
-  "contributes": [{"id": "telegram-import", "slot": "imports", "label": "Telegram Desktop", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_telegram/ui/index.html"}, "actions": ["inspect", "pick-path", "pick-tool", "save-settings", "import"]}],
+  "contributes": [{"id": "telegram-import", "point": "import.dialog", "label": "Telegram Desktop", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_telegram/ui/index.html", "assets_root": "src/ohmymeme_plugin_telegram/ui"}, "actions": ["inspect", "pick-path", "pick-tool", "save-settings", "import"]}],
   "migrations": [{"id": "telegram-settings-v1", "from": "legacy-flat-config-v1", "rules": [{"source": "tg_tdata_path", "target": "tdata_path", "secret": false}]}]
 }

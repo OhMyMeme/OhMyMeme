@@ -1,3 +1,4 @@
+import hashlib
 import json
 import threading
 import zipfile
@@ -6,9 +7,31 @@ from unittest.mock import Mock
 
 import pytest
 
-from ohmymeme.app.extension_host import ExtensionHost
-from ohmymeme.app.operation_coordinator import OperationCoordinator
-from ohmymeme.core.config import Config
+from ohmymeme.adapters.config_store import Config
+from ohmymeme.adapters.filesystem.plugin_workspace import FilesystemPluginWorkspaces
+from ohmymeme.adapters.plugins.github_source import GithubSource
+from ohmymeme.adapters.plugins.isolated_runtime import payload_digest
+from ohmymeme.adapters.plugins.package_store import PackageStore
+from ohmymeme.adapters.plugins.permissions import PermissionStore
+from ohmymeme.adapters.plugins.service_files import PluginFiles
+from ohmymeme.adapters.plugins.settings_store import PluginSettingsStore
+from ohmymeme.adapters.plugins.storage import StorageService
+from ohmymeme.application.plugin.host import ExtensionHost
+from ohmymeme.application.operations.coordinator import OperationCoordinator
+
+
+def _host(config, *args, **kwargs):
+    return ExtensionHost(
+        config,
+        *args,
+        packages=PackageStore(config.data_dir),
+        settings=PluginSettingsStore(config.data_dir),
+        permissions=PermissionStore(config.data_dir),
+        storage_factory=StorageService,
+        workspace_factory=FilesystemPluginWorkspaces(config.data_dir),
+        service_files=PluginFiles(),
+        **kwargs,
+    )
 
 
 @pytest.fixture
@@ -20,8 +43,11 @@ def host(tmp_path):
     executor = Mock()
     leases = []
 
-    def start(*args, register_process=None):
+    def start(*args, register_process=None, grants=None, points=None, features=None):
         # 真实操作协调器持有可排空的假进程租约。
+        assert grants == []
+        assert isinstance(points, list)
+        assert features == []
         lease = SimpleNamespace(done=False)
         lease.poll = lambda: 0 if lease.done else None
         lease.release = lambda: setattr(lease, "done", True)
@@ -48,16 +74,25 @@ def host(tmp_path):
         return handle
 
     executor.start.side_effect = start
-    value = ExtensionHost(config, coordinator, lambda: None, executor, runtime)
+    value = _host(
+        config,
+        coordinator,
+        lambda: None,
+        executor,
+        runtime,
+        github_source_factory=GithubSource,
+        validate_payload=payload_digest,
+    )
+    value.bind_confirm_permissions(lambda *_: True)
     descriptor = {
-        "schema_version": 2,
+        "schema_version": 3,
         "id": "future.store",
         "version": "1.0.0",
         "display_name": "未预置对象存储",
-        "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+        "engines": {"host_api": ">=3.0,<4"},
         "runtime": {
             "entry_point": {
-                "group": "ohmymeme.plugins.v2",
+                "group": "ohmymeme.plugins.v3",
                 "name": "future.store",
                 "value": "future_store:create_plugin",
             },
@@ -77,6 +112,21 @@ def host(tmp_path):
     archive = tmp_path / "store.zip"
     with zipfile.ZipFile(archive, "w") as package:
         package.writestr("plugin.json", json.dumps(descriptor))
+        source = b"# synthetic service; execution is supplied by the transport stub\n"
+        package.writestr("payload/site-packages/future_store.py", source)
+        package.writestr(
+            "payload/inventory.json",
+            json.dumps(
+                {
+                    "schema_version": 1,
+                    "files": {
+                        "site-packages/future_store.py": hashlib.sha256(
+                            source
+                        ).hexdigest()
+                    },
+                }
+            ),
+        )
     value.install_zip(archive)
     yield value, leases
     coordinator.shutdown()
@@ -179,7 +229,8 @@ def test_remote_automatic_cleanup_does_not_mask_original_call_failure(host):
     def work(context):
         with value.service_owner("future.store", "objects", context) as owner:
             owner.open()
-            original = owner._handle.call.side_effect
+            transport = owner._handle.handle
+            original = transport.call.side_effect
 
             def call(method, params, timeout=None):
                 if method == "service.close":
@@ -188,9 +239,52 @@ def test_remote_automatic_cleanup_does_not_mask_original_call_failure(host):
                     raise error
                 return original(method, params, timeout=timeout)
 
-            owner._handle.call.side_effect = call
+            transport.call.side_effect = call
             raise RuntimeError("original transport failure")
 
     with pytest.raises(RuntimeError, match="original transport failure"):
         run_operation(value, work)
     assert leases[0].done and not value._service_owners
+
+
+def test_owner_release_failure_preserves_scope_for_retry(host):
+    # 租约释放失败时保持版本门禁，成功重试后才移除 owner。
+    value, leases = host
+
+    def work(context):
+        owner = value.service_owner("future.store", "objects", context)
+        original = leases[0].release
+        attempts = []
+
+        def release():
+            attempts.append(True)
+            if len(attempts) == 1:
+                raise RuntimeError("release failed")
+            original()
+
+        leases[0].release = release
+        with pytest.raises(RuntimeError, match="release failed"):
+            owner.close()
+        assert owner.scope.active
+        assert owner.scope.workspace.exists()
+        with pytest.raises(ValueError, match="plugin_busy"):
+            value.service_owner("future.store", "objects", context)
+        owner.close()
+        assert not owner.scope.active
+        assert not owner.scope.workspace.exists()
+
+    run_operation(value, work)
+    assert leases[0].done
+
+
+def test_registered_cleanup_closes_forgotten_owner(host):
+    value, leases = host
+    owners = []
+
+    def work(context):
+        owners.append(value.service_owner("future.store", "objects", context))
+
+    run_operation(value, work)
+    assert leases[0].done
+    assert not owners[0].scope.workspace.exists()
+    assert not owners[0].scope.active

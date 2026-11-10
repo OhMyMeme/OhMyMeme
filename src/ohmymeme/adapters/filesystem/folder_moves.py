@@ -1,0 +1,250 @@
+"""目录即分组：应用内成员变更对应的文件移动与目录维护。"""
+
+import logging
+import os
+import sqlite3
+from pathlib import Path
+
+from ohmymeme.adapters.filesystem.assets import (
+    AssetPaths,
+    is_safe_dir,
+    is_safe_filename,
+    locate_in,
+    resolve_in,
+)
+from ohmymeme.domain.paths import collection_rel_path
+
+logger = logging.getLogger(__name__)
+
+# 目标重名时依次尝试的哈希前缀长度
+_HASH_PREFIX_LENGTHS = (24, 32)
+
+
+def _target_dir(cache_dir, rel):
+    # 相对目录对应的绝对路径，非法相对路径返回 None
+    if not is_safe_dir(rel):
+        return None
+    root = Path(cache_dir)
+    return root / rel if rel else root
+
+
+def _inside(root: Path, path: Path) -> bool:
+    # 候选路径必须位于缓存根内，防止越界写入
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def _same_file(first: Path, second: Path) -> bool:
+    # 两个路径是否指向同一文件
+    try:
+        return os.path.samefile(first, second)
+    except OSError:
+        return False
+
+
+def _unique_name(directory: Path, filename: str, file_hash: str) -> str:
+    # 目标重名时依次用更长的哈希前缀，仍冲突则追加递增后缀
+    stem, ext = os.path.splitext(filename)
+    if file_hash:
+        lengths = (*_HASH_PREFIX_LENGTHS, len(file_hash))
+        for length in lengths:
+            candidate = f"{file_hash[:length]}{ext}"
+            if candidate == filename or not is_safe_filename(candidate):
+                continue
+            if not (directory / candidate).exists():
+                return candidate
+    index = 1
+    while True:
+        candidate = f"{stem}-{index}{ext}"
+        if not (directory / candidate).exists():
+            return candidate
+        index += 1
+
+
+def _duplicate_target_name(directory, filename, file_hash, meme_id) -> str:
+    # 同目录唯一名：有哈希走 24/32/全量前缀，无哈希用 id，仍冲突追加递增后缀
+    if file_hash:
+        return _unique_name(directory, filename, file_hash)
+    stem, ext = os.path.splitext(filename)
+    base = f"{stem}-{meme_id}"
+    index = 0
+    while True:
+        candidate = f"{base}{ext}" if index == 0 else f"{base}-{index}{ext}"
+        if not (directory / candidate).exists():
+            return candidate
+        index += 1
+
+
+def move_meme_file(cache_dir, db, meme_id, target_rel) -> str | None:
+    # 把单个表情文件移动到目标目录并同步 DB，成功返回 None，失败返回中文错误
+    directory = _target_dir(cache_dir, target_rel)
+    if directory is None:
+        return "目录名不合法"
+    row = db.get_by_id(meme_id)
+    if row is None:
+        return "表情不存在"
+    filename = row.get("filename") or ""
+    if not is_safe_filename(filename):
+        return "文件名不安全"
+    current_rel = row.get("rel_path") or ""
+    root = Path(cache_dir)
+    source = locate_in(cache_dir, filename, current_rel)
+    if source is None:
+        return "源文件不存在"
+    if not _inside(root, source):
+        return "源文件越出存储目录"
+    if current_rel == target_rel:
+        return None
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        return "无法创建分组目录"
+    if not _inside(root, directory):
+        return "目录越出存储目录"
+    target_name = filename
+    destination = directory / target_name
+    if destination.exists() and not _same_file(destination, source):
+        target_name = _unique_name(directory, filename, row.get("file_hash") or "")
+        destination = directory / target_name
+    if _same_file(destination, source):
+        return None
+    try:
+        os.replace(source, destination)
+    except OSError:
+        return "文件移动失败"
+    try:
+        db.update_meme(meme_id, filename=target_name, rel_path=target_rel)
+    except (OSError, sqlite3.Error):
+        try:
+            os.replace(destination, source)
+        except OSError:
+            logger.warning("移动回滚失败: %s -> %s", destination, source)
+        return "数据库写入失败"
+    return None
+
+
+def move_memes(cache_dir, db, meme_ids, target_rel) -> dict:
+    # 批量把多个文件移动到同一目录，单个失败不中断，返回 {moved, failed}
+    moved = 0
+    failed = []
+    for meme_id in meme_ids:
+        if move_meme_file(cache_dir, db, meme_id, target_rel) is None:
+            moved += 1
+        else:
+            failed.append(meme_id)
+    return {"moved": moved, "failed": failed}
+
+
+class FolderMover:
+    """把分组操作映射为 cache_dir 内的文件与目录移动。"""
+
+    def __init__(self, cache_dir, db) -> None:
+        self._assets = cache_dir if isinstance(cache_dir, AssetPaths) else None
+        self._root = None if self._assets is not None else Path(cache_dir)
+        self._db = db
+
+    @property
+    def _cache_dir(self):
+        # 应用实例共享 assets；独立调用仍支持显式固定根。
+        return self._assets.cache_dir if self._assets is not None else self._root
+
+    def collection_rel_path(self, collection_id) -> str:
+        return collection_rel_path(self._db.get_collections(), collection_id)
+
+    def rename_duplicate(self, filename, meme_id, rel_path, file_hash) -> bool:
+        # 原位改名和数据库更新成对执行，失败尽力回滚。
+        source = resolve_in(self._cache_dir, filename, rel_path)
+        if source is None or not source.is_file():
+            return False
+        try:
+            target_name = _duplicate_target_name(
+                source.parent, filename, file_hash, meme_id
+            )
+            destination = source.parent / target_name
+            os.replace(source, destination)
+        except OSError:
+            return False
+        try:
+            self._db.update_meme(meme_id, filename=target_name)
+        except (OSError, sqlite3.Error):
+            try:
+                os.replace(destination, source)
+            except OSError:
+                logger.warning("重名收敛回滚失败: %s", destination)
+            return False
+        return True
+
+    def parent_rel_path(self, collection_id) -> str:
+        # 分组的父目录相对路径（顶层分组为根）
+        rel = self.collection_rel_path(collection_id)
+        return rel.rsplit("/", 1)[0] if "/" in rel else ""
+
+    def dir_exists(self, rel) -> bool:
+        directory = _target_dir(self._cache_dir, rel)
+        return directory is not None and directory.is_dir()
+
+    def ensure_dir(self, rel) -> str | None:
+        # 确保目录存在（含父路径），返回错误信息或 None
+        directory = _target_dir(self._cache_dir, rel)
+        if directory is None:
+            return "目录名不合法"
+        try:
+            directory.mkdir(parents=True, exist_ok=True)
+        except OSError:
+            return "无法创建分组目录"
+        if not _inside(self._cache_dir, directory):
+            return "目录越出存储目录"
+        return None
+
+    def move_meme(self, meme_id, rel) -> str | None:
+        return move_meme_file(self._cache_dir, self._db, meme_id, rel)
+
+    def move_memes(self, meme_ids, rel) -> dict:
+        return move_memes(self._cache_dir, self._db, meme_ids, rel)
+
+    def rename_dir(self, old_rel, new_rel) -> str | None:
+        # 目录原子改名（目录内文件随之移动）
+        old_dir = _target_dir(self._cache_dir, old_rel)
+        new_dir = _target_dir(self._cache_dir, new_rel)
+        if old_dir is None or new_dir is None:
+            return "目录名不合法"
+        if not _inside(self._cache_dir, new_dir):
+            return "目录越出存储目录"
+        if not old_dir.is_dir():
+            return "源目录不存在"
+        if new_dir.exists():
+            return "目标目录已存在"
+        try:
+            new_dir.parent.mkdir(parents=True, exist_ok=True)
+            os.replace(old_dir, new_dir)
+        except OSError:
+            return "目录改名失败"
+        return None
+
+    def remove_dir(self, rel) -> str | None:
+        # 仅在目录为空时删除（含子目录或非空则失败）
+        directory = _target_dir(self._cache_dir, rel)
+        if directory is None:
+            return "目录名不合法"
+        if not directory.is_dir():
+            return None
+        try:
+            directory.rmdir()
+        except OSError:
+            return "目录非空或无法删除"
+        return None
+
+    def other_collections(self, meme_id, keep_id) -> list:
+        # 该表情关联的其它分组 id，供唯一归属收敛
+        return [
+            collection_id
+            for collection_id in self._db.meme_collection_ids(meme_id)
+            if collection_id != keep_id
+        ]
+
+    def update_rel_path_prefix(self, old_prefix, new_prefix) -> None:
+        # 目录改名后同步该子树全部 rel_path 前缀
+        self._db.update_rel_path_prefix(old_prefix, new_prefix)

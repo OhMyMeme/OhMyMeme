@@ -2,7 +2,7 @@
 
 import pytest
 
-from ohmymeme.app.container import Container
+from ohmymeme.composition.container import Container
 
 
 @pytest.fixture

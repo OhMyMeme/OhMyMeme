@@ -1,4 +1,5 @@
 import json
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -7,10 +8,31 @@ import pytest
 
 from ohmymeme.application.sync.backends import SyncError
 from ohmymeme.application.sync.cancellation import CancellationToken
+from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
+from ohmymeme.ports.pull_commit import metadata_matches
 from ohmymeme.application.sync.push import push
-from ohmymeme.application.sync.pull import _remove_local_asset
 from ohmymeme.application.sync.transfer import push_worker
-from ohmymeme.core.assets import AssetPaths
+from ohmymeme.application.sync.service import SyncService
+from ohmymeme.adapters.filesystem.assets import AssetPaths
+
+
+def test_sync_requires_explicit_pull_and_locator(tmp_path):
+    with pytest.raises(ValueError, match="pull_commit_port_required"):
+        SyncService(None, None, None, None, None, None, lambda *_: None)
+    with pytest.raises(ValueError, match="locate_file_required"):
+        SyncService(None, None, None, None, None, Mock(), None)
+
+
+def test_bound_locator_follows_storage_rebind(tmp_path):
+    old, new = tmp_path / "old", tmp_path / "new"
+    old.mkdir()
+    new.mkdir()
+    (new / "asset.png").write_bytes(b"fixture")
+    assets = AssetPaths(tmp_path / "data", old)
+    sync = SyncService(None, None, None, None, None, Mock(), assets.locate)
+    assets.rebind_cache(new)
+    with sync._bind(None):
+        assert sync._context().locate_file("asset.png", "") == new / "asset.png"
 
 
 def test_cancelled_transfer_reports_worker_done_without_opening_connection():
@@ -24,14 +46,23 @@ def test_cancelled_transfer_reports_worker_done_without_opening_connection():
     )
 
     with pytest.raises(SyncError, match="取消"):
-        push_worker(context, token, [], "/", None, {}, {})
+        push_worker(context, token, [], "/", {}, {})
 
     context.backend_factory.assert_not_called()
     context.lease.worker_done.assert_called_once_with()
 
 
 @pytest.mark.parametrize(
-    "mode", ["normal", "cancel", "connect_failure", "delete_cancel"]
+    "mode",
+    [
+        "normal",
+        "cancel",
+        "connect_failure",
+        "delete_cancel",
+        "startup_failure",
+        "close_failure",
+        "post_commit_failure",
+    ],
 )
 def test_push_publishes_manifest_and_drains_all_workers(tmp_path, monkeypatch, mode):
     # 拆出的算法通过显式上下文执行，不借用模块级配置或状态。
@@ -71,11 +102,24 @@ def test_push_publishes_manifest_and_drains_all_workers(tmp_path, monkeypatch, m
     monkeypatch.setattr(
         "ohmymeme.application.sync.plan._fetch_remote_memes", lambda *_: remote
     )
+    if mode == "startup_failure":
+        class FailingExecutor(ThreadPoolExecutor):
+            def submit(self, *args, **kwargs):
+                if getattr(self, "submitted", False):
+                    raise RuntimeError("worker startup failed")
+                self.submitted = True
+                return super().submit(*args, **kwargs)
+
+        monkeypatch.setattr(
+            "ohmymeme.application.sync.push.ThreadPoolExecutor", FailingExecutor
+        )
 
     def backend_factory():
         # 每个工作线程拥有独立连接。
         backend = Mock()
         backend.file_exists.return_value = False
+        if mode == "close_failure" and not connections:
+            backend.close.side_effect = SyncError("close failed")
         if mode == "connect_failure" and len(connections) == 2:
             backend.connect.side_effect = SyncError("connect failed")
 
@@ -126,17 +170,34 @@ def test_push_publishes_manifest_and_drains_all_workers(tmp_path, monkeypatch, m
         coordinator=Mock(spec=["assert_generation", "validate_lease"]),
         load_manifest=lambda: manifest,
         build_manifest=lambda: None,
+        locate_file=AssetPaths(tmp_path, cache).locate,
     )
+    if mode == "post_commit_failure":
+        def fail_done(**kwargs):
+            if kwargs.get("status") == "done":
+                raise RuntimeError("status publication failed")
 
-    if mode in {"cancel", "connect_failure"}:
-        with pytest.raises(SyncError):
-            push(context)
+        context.status.update.side_effect = fail_done
+
+    if mode in {"cancel", "connect_failure", "startup_failure", "post_commit_failure"}:
+        result = push(context)
+        assert result["committed"] is True
+        assert result["partial"] is True
+        assert result["errors"] > 0
+        assert result["failed_files"]
+        assert result["cancelled"] is (mode == "cancel")
+        assert result["final_manifest_committed"] is (mode == "post_commit_failure")
         assert published
         assert {entry["filename"] for entry in published[-1]["memes"]} == set(uploaded)
     else:
         result = push(context, delete_remote=mode == "delete_cancel")
         assert result["uploaded"] == 2
         assert result["committed"] is True
+        if mode == "close_failure":
+            assert result["partial"] is True
+            assert result["final_manifest_committed"] is True
+            assert result["errors"] == 1
+            assert result["failed_files"][0]["error"] == "连接关闭失败"
         if mode == "delete_cancel":
             assert result["deleted"] == 1
             assert result["removal_interrupted"] is True
@@ -160,10 +221,11 @@ def test_local_removal_restores_file_when_database_delete_fails(tmp_path):
     database.delete_meme.side_effect = RuntimeError("database failed")
 
     with pytest.raises(RuntimeError, match="database failed"):
-        _remove_local_asset(database, assets, "local.png")
+        PullCommitService(assets, None, None, lambda: None,
+                          lambda record: metadata_matches(database, record)).remove_local(database, "local.png")
 
     assert original.read_bytes() == b"original"
-    assert not list(assets.cache_dir.glob(".pull-remove-*.bak"))
+    assert not list(assets.cache_dir.glob(".local.png.pull-*.bak"))
 
 
 def test_connect_failure_closes_connection_before_worker_done():
@@ -181,7 +243,7 @@ def test_connect_failure_closes_connection_before_worker_done():
     )
 
     with pytest.raises(SyncError, match="connect failed"):
-        push_worker(context, CancellationToken(), [], "/", None, {}, {})
+        push_worker(context, CancellationToken(), [], "/", {}, {})
 
     assert events == ["closed", "drained"]
 
@@ -197,6 +259,6 @@ def test_connection_close_failure_still_reports_worker_done():
     )
 
     with pytest.raises(SyncError, match="close failed"):
-        push_worker(context, CancellationToken(), [], "/", None, {}, {})
+        push_worker(context, CancellationToken(), [], "/", {}, {})
 
     context.lease.worker_done.assert_called_once_with()

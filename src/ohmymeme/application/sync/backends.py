@@ -1,11 +1,26 @@
 import copy
+import logging
 import shutil
+import sys
 import tempfile
 import threading
 import uuid
 from pathlib import Path
 
-from ohmymeme.core.assets import is_safe_filename
+from ohmymeme.domain.paths import is_safe_filename
+
+logger = logging.getLogger(__name__)
+
+
+def close_backend(backend):
+    # 已有异常时保留首个错误；未排空的 staging 由 owner 回收。
+    active_error = sys.exc_info()[0] is not None
+    try:
+        backend.close()
+    except Exception:
+        if not active_error:
+            raise
+        logger.warning("对象存储关闭失败，保留原异常", exc_info=True)
 
 
 class SyncError(RuntimeError):
@@ -76,7 +91,10 @@ class ObjectStoreBackend:
                 self._call("clear_directory_cache")
                 return result
             except Exception:
-                self.close()
+                try:
+                    self.close()
+                except Exception:
+                    logger.warning("对象存储连接失败后的关闭也失败", exc_info=True)
                 raise
 
     # RPC 返回前保留文件；超时等异常交给 owner 排空进程后统一回收。

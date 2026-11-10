@@ -1,8 +1,9 @@
-# 插件 SDK 2
+# 插件 SDK 3
 
-独立分发包 `ohmymeme-plugin-sdk==2.0.0`，Python ≥3.12，仅标准库。
+独立分发包 `ohmymeme-plugin-sdk==3.0.0`，Python ≥3.12，仅标准库。
 本包提供契约与纯标准库 worker 协议实现，不提供解释器或宿主业务实现，不加载任何具体来源。
 worker、RPC 和 bootstrap 由独立 runtime 实现消费这些契约。
+wheel 包含 PEP 561 的 `py.typed` 标记，类型检查器可读取公开接口的内联类型声明。
 
 bootstrap 按 runtime.json 构造封闭 `sys.path`：stdlib 路径、解释器目录（可执行文件
 所在目录，embeddable 的 `_socket.pyd`/`_ssl.pyd` 等原生标准库扩展在此）、SDK、
@@ -21,36 +22,37 @@ bootstrap 按 runtime.json 构造封闭 `sys.path`：stdlib 路径、解释器�
 `descriptor_schema()` 返回随包 `plugin.schema.json` 的结构约束；解析器额外
 检查 schema 子集、task 条件、唯一 ID、包内路径及贡献动作引用。
 `runtime.payloads` 只描述已构建 payload，不下载/安装依赖，也不探测可运行性。
-`runtime.dependencies` 为可选块，只声明安装期物化输入（`lock`、可选 `wheels` 与
-`build`），描述符解析不下载、不执行任何内容；存在该字段时 `payloads[].root`
-表示安装期物化目标目录，`build[].tag` 必须唯一且出现在 `payloads` 中。
-`build` 条目声明受限构建入口（`script`、`output`、`timeout_seconds`，可选
-`output_sha256` 与 `requires_toolchain`）。宿主以
-`python -I -B -u <script> --output-dir <dir> --tag <tag> --wheel <文件名>` 运行脚本，
-工作目录为临时工作区，环境变量只保留白名单键并把 TEMP/TMP/HOME 指向工作区；
-脚本必须在 `<dir>` 中仅输出该文件名的 wheel，退出码 0 表示成功，宿主随后复核
-归档结构、平台标签与 SHA-256（必须等于锁中摘要），超时或取消会回收进程树。
-脚本以用户权限运行、无沙箱，只接受通过校验的 wheel，且须经原生确认才开始执行。
-引擎区间必须包含 API2。入口 group 为 `ohmymeme.plugins.v2`，name 等于插件
+SDK3 拒绝 `runtime.dependencies`；依赖须在构建时组成完整平台 payload，安装和运行期不物化依赖。
+描述符 `schema_version` 为 3，`engines.host_api` 为兼容宿主 API 的范围字符串。
+入口 group 为 `ohmymeme.plugins.v3`，name 等于插件
 ID，value 为 `module:create_plugin`。所有声明路径为包内 POSIX 相对路径。
 
 动作 execution 为 request 或 task。task 必须声明 cancellable、concurrency
-（single/parallel）及 resources；资源包含 library.read/library.write/config.write。
+（single）及 resources；资源包含 library.read/library.write/library.transaction/config.write。
 长驻任务使用 library.transaction，仅在公共图库回调中取得短事务，不在整个
 监听生命周期持有图库互斥；该标记不能绕过宿主的 mutation、DB lease 或导入校验。
 uses 是 `service-name@positive-version` 列表，不是可直接执行的 Python 名称。
 服务暂只声明 object-store 协议版本 1：id/protocol/version/open_schema/uses。
-可选能力字段只做结构声明：`actions[].timeout_seconds`（1..86400，缺省 30）用于
-请求型动作的单次调用预算，task 仍由协调器与取消控制生命周期；`actions[].interaction`
+可选能力字段包括 `actions[].timeout_seconds`（0..86400）用于
+请求型动作的调用预算；`actions[].interaction`
 （none/dialog/native_confirm，缺省 none）、`services[].mode`（on_demand/serve，缺省
 on_demand）、顶层 `permissions`（library/filesystem/ui/background/events）与
-`triggers`（startup/interval/event）解析时保留，宿主当前不据此强制或调度。
-贡献槽位只支持 imports/settings/menus，view 只支持 iframe；actions 引用本插件
+`triggers`（startup/interval/event）受宿主资格和作用域限制，不等于任意能力均已可用。
+贡献以 `point` 标识，iframe view 声明 `entry` 与 `assets_root`，入口须位于资源根内；actions 引用本插件
 的已声明动作。resources 支持本地 id/path/sha256 声明，migrations 支持
 legacy-flat-config-v1 的 source/target/secret 映射规则及
 legacy-service-selection-v1 的精确值别名到本插件服务/设置补丁声明；解析不执行迁移或下载。
-未知格式、字段和服务协议明确拒绝。当前独立执行器只提供 single，parallel
-虽能表达于契约但执行器明确拒绝，不能假装并发执行已受支持。
+未知可选描述符字段可保留；已知字段和引用仍严格校验，任务并发仅支持 single。
+
+HTML 使用 UTF-8 和外置可执行脚本，不使用 `on*` 事件属性或 `style` 属性；样式可置于
+`<style>` 或包内 CSS。构建器与宿主共用纯 stdlib 的 `ui_policy.validate_ui_html(bytes)`，
+对实际返回字节生成样式 CSP 摘要，不启用 `unsafe-inline`，也不放宽 iframe sandbox。
+该校验不是 HTML 净化器，不提供 OS 沙箱，也不替代实际 WebView 的运行验证。
+
+`extension_dependencies` 为 `[{"id":"vendor.plugin","version":">=1.0,<2"}]`，版本范围使用公开的
+`host_api_matches` 同一解析器；无效范围、旧字符串数组、重复及自依赖拒绝。宿主按实际安装版本判断资格。
+`locales` 可声明显示名和设置字段文案；SDK 的 `localize_descriptor` 只做本地化投影，不改变身份或授权。
+`permissions` 与 action/service 的 `uses` 均须按实际能力声明，宿主仍复核作用域和权限。
 
 ## 字段 schema
 
@@ -61,11 +63,15 @@ legacy-service-selection-v1 的精确值别名到本插件服务/设置补丁声
 支持 type（含 nullable 类型列表）、enum、properties、required、
 additionalProperties（boolean 或 schema）、items、min/maxLength、pattern、
 min/maxItems、min/maxProperties、minimum/maximum、exclusiveMinimum/Maximum、
-default、title、description、x-secret。`$schema` 只允许 2020-12 URI 作为标记，
+default、title、description、x-secret、x-path-grant。`$schema` 只允许 2020-12 URI 作为标记，
 不表示支持其全部词汇。`pattern` 使用 Python re.search，不承诺完整 ECMA 正则。
 所有 `$ref`（包括本地）、组合词汇、format、未知关键词和非有限 JSON 值拒绝。
 boolean 不作为 integer/number；enum 递归按具体类型比较（1、1.0、true 不同）。
 x-secret 仅为声明标记，SDK 不承担宿主的加密存储和传输脱敏。
+
+`x-path-grant` 仅用于默认值为空字符串的 string，声明 `{kind,mode}`：kind 为
+`file`、`directory`、`save`，mode 为 `read`、`write`、`execute`。路径选择与撤权边界见
+[worker 协议](../../docs/plugin-worker-protocol.md#路径授权)。
 
 ## 旧服务选择声明
 
@@ -119,6 +125,12 @@ result = registrar.dispatch("import", context, arguments)
 注册必须恰好覆盖声明，无遗漏/重复/额外项，不使用任意 getattr 分发。
 描述符声明带 schema 时校验输入/结果；也可用纯 ID 集合注册，由调用方校验。
 服务实例的方法契约及其关闭由运行时负责，SDK 不做任意方法反射执行。
+
+`context.host` 返回宿主能力快照副本，`context.supports(feature)` 查询协商结果。
+`context.command(id, arguments)` 仅在协商 `x-commands` 后可用，宿主仍复核目标、依赖、
+权限和状态。实验命令默认关闭；启用需显式配置并重启，运行期关闭即时拒绝新调用。
+事件 handler 成功后 worker 才以请求 `event.ack({event_id,token})` 确认；缺 token、未知主题或
+处理失败不确认，重投会再次执行 handler，应按业务需要保证幂等。
 
 ## object-store v1 会话 RPC
 

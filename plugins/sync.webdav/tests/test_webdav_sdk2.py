@@ -80,8 +80,8 @@ def test_webdav_descriptor_schema_ui_and_migrations(plugin):
     assert all(not (ROOT / row["root"]).exists()
                for row in descriptor["runtime"]["payloads"])
     project = tomllib.loads((ROOT / "pyproject.toml").read_text("utf-8"))["project"]
-    assert "ohmymeme.plugins.v2" in project["entry-points"]
-    assert project["dependencies"] == ["ohmymeme-plugin-sdk>=2,<3"]
+    assert "ohmymeme.plugins.v3" in project["entry-points"]
+    assert project["dependencies"] == ["ohmymeme-plugin-sdk>=3,<4"]
     fields = {}
 
     # 静态表单对齐 schema；不启动浏览器。

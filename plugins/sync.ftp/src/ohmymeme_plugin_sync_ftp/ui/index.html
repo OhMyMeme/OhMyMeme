@@ -10,6 +10,6 @@
 <label><input data-setting="tls" data-type="boolean" data-default="false" type="checkbox">启用显式 FTPS</label>
 <label>CA 文件（插件运行时可访问的路径）<input data-setting="tls_ca" data-type="string" data-default='""'></label>
 <label><input data-setting="tls_protect_data" data-type="boolean" data-default="true" type="checkbox">FTPS 保护数据通道（建议保持开启）</label>
-<button type="submit">保存设置</button> <button id="test" type="button">保存并测试连接</button>
+<button id="save" type="button">保存设置</button> <button id="test" type="button">保存并测试连接</button>
 </fieldset></form><p id="status" role="status" aria-live="polite">等待宿主初始化…</p>
 <p>密码只显示是否已配置。旧 FTPS 选择关系仍需宿主通用连接迁移确认，请核对 TLS 开关；保存不会上传或删除图库。</p><script src="settings.js"></script></html>

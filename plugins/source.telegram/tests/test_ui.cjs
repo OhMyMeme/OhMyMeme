@@ -33,7 +33,7 @@ function harness() {
   const reply = (request, result, source = parent) => deliver({ type: 'result', request_id: request.request_id, result }, source);
   const reject = (request, error) => deliver({ type: 'error', request_id: request.request_id, error });
   const click = id => elements.get(id).listeners.get('click')();
-  const initialize = (settings = {}) => deliver({ type: 'init', sdk: 2, settings });
+  const initialize = (settings = {}) => deliver({ type: 'init', sdk: 3, settings });
   const pollTick = () => {
     const entry = [...timers.entries()].find(([, timer]) => timer.delay === 300);
     assert.ok(entry, '应仅为活动任务安排后续轮询');
@@ -72,17 +72,17 @@ async function start(h, id = 'task-one', password = 'once') {
 
 test('SDK2 ready/init 仅接受当前父窗口，错误版本不初始化', () => {
   const h = harness();
-  assert.deepEqual(h.messages, [{ type: 'ready', sdk: 2 }]);
-  h.deliver({ type: 'init', sdk: 2, settings: { tdata_path: 'forged' } }, {});
+  assert.deepEqual(h.messages, [{ type: 'ready', sdk: 3 }]);
+  h.deliver({ type: 'init', sdk: 3, settings: { tdata_path: 'forged' } }, {});
   h.deliver({ type: 'init', sdk: 1, settings: { tdata_path: 'old' } });
   assert.equal(h.elements.get('tdata').value, '');
   h.initialize({ tdata_path: 'fixture-tdata', convert_webm: false, ffmpeg_path: 'chosen-tool' });
-  assert.equal(h.elements.get('tdata').value, 'fixture-tdata');
+  assert.equal(h.elements.get('tdata').value, '已选择，重新选择可更改');
   assert.equal(h.elements.get('convert').checked, false);
-  assert.equal(h.elements.get('ffmpeg').value, 'chosen-tool');
+  assert.equal(h.elements.get('ffmpeg').value, '已选择，重新选择可更改');
   assert.equal(h.elements.get('config').disabled, false);
   h.initialize({ tdata_path: 'duplicate' });
-  assert.equal(h.elements.get('tdata').value, 'fixture-tdata');
+  assert.equal(h.elements.get('tdata').value, '已选择，重新选择可更改');
 });
 
 test('仅匹配父窗口 request_id，读取 task.progress 的数字和中文 message', async () => {
@@ -128,8 +128,7 @@ test('连续保存/开始使用当前选项，任务密码及时清空且不复�
   h.elements.get('ffmpeg').value = 'chosen-file';
   const second = await start(h, 'task-two', '');
   const saved = h.latest('call', 'save-settings');
-  assert.deepEqual(saved.arguments, { tdata_path: 'second', convert_webm: false,
-    ffmpeg_path: 'chosen-file' });
+  assert.deepEqual(saved.arguments, { convert_webm: false });
   assert.equal(second.task_id, 'task-two');
   assert.equal(h.elements.get('passcode').value, '');
   const ids = h.messages.filter(m => m.request_id).map(m => m.request_id);

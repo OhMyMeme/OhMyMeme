@@ -2,11 +2,38 @@
 
 from collections.abc import Sequence
 
-from ohmymeme.core.schemas.bridge import (
+from ohmymeme.presentation.contracts.bridge import (
     BRIDGE_CONTRACT,
     BridgeError,
     JsonValue,
     SettingsPatch,
+)
+
+_FALSE_IS_FAILURE = frozenset(
+    {
+        "save_settings",
+        "set_meme_tags",
+        "rename_meme",
+        "delete_meme",
+        "add_to_collection",
+        "add_to_existing_collection",
+        "set_collection_members",
+        "reorder_memes",
+        "reorder_collections",
+        "reorder_collection_members",
+        "delete_collection",
+        "rename_collection",
+        "record_meme_use",
+        "remove_from_recent",
+        "clear_recent",
+        "remove_from_collection",
+        "rescan_cache",
+        "start_download",
+        "run_downloaded_installer",
+        "start_window_drag",
+        "start_native_drag",
+        "open_settings",
+    }
 )
 
 
@@ -26,7 +53,7 @@ class FacadeBase:
         except Exception:
             return self._extension_failure(contract, method, "extension_error")
         try:
-            return contract.validate_output(method, result)
+            return self._success(contract.validate_output(method, result))
         except (TypeError, ValueError):
             return self._extension_failure(contract, method, "contract_violation")
 
@@ -37,14 +64,31 @@ class FacadeBase:
             message="extension bridge call rejected",
             details={"method": method},
         )
-        return contract.validate_output(method, {"ok": False, "error": code})
+        return self._error(code)
+
+    @staticmethod
+    def _success(data):
+        return {"ok": True, "status": "success", "data": data, "failures": []}
+
+    @staticmethod
+    def _error(code):
+        return {
+            "ok": False,
+            "status": "error",
+            "error": {
+                "code": code,
+                "message": "Bridge call failed",
+                "retryable": code in {"busy", "internal_error", "extension_error"},
+                "details": {},
+            },
+        }
 
     # 两个窗口均可发现当前通用插件目录。
     def plugin_list(self):
         return self._extension_call(
             "plugin_list",
             (),
-            lambda host: {"api_version": 2, "plugins": host.list_plugins()},
+            lambda host: {"api_version": 3, "plugins": host.list_plugins()},
         )
 
     # 请求型动作由宿主依声明准入，不按 provider 分支。
@@ -115,7 +159,6 @@ class FacadeBase:
         self, method: str, args: Sequence[JsonValue], failure: JsonValue
     ) -> JsonValue:
         try:
-            self._ensure_legacy()
             contract = getattr(self, "_contract", BRIDGE_CONTRACT)
             checked = contract.validate_input(method, args)
             legacy_args = tuple(
@@ -126,19 +169,20 @@ class FacadeBase:
                 )
                 for value in checked
             )
-            result = getattr(self._legacy, method)(*legacy_args)
-            return contract.validate_output(method, result)
-        except RuntimeError as error:
-            self._last_bridge_error = BridgeError(
-                code="internal_runtime_error",
-                message=str(error),
-                details={"method": method},
-            )
-            return failure
+            result = self._bindings[method](*legacy_args)
+            if method in _FALSE_IS_FAILURE and result is False:
+                return self._error("operation_failed")
+            if isinstance(result, dict) and result.get("ok") is False:
+                return self._error("operation_failed")
+            return self._success(contract.validate_output(method, result))
+        except RuntimeError:
+            return self._error("internal_error")
         except (TypeError, ValueError):
             self._last_bridge_error = BridgeError(
                 code="contract_violation",
                 message="bridge payload rejected",
                 details={"method": method},
             )
-            return failure
+            return self._error("contract_violation")
+        except Exception:
+            return self._error("internal_error")

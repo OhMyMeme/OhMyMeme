@@ -7,9 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from ohmymeme.core.plugins.dependency_install import prepare_dependencies
-from ohmymeme.core.plugins.isolated_runtime import payload_digest
-from ohmymeme.core.plugins.package_store import PackageStore
+from ohmymeme.adapters.plugins.isolated_runtime import payload_digest
+from ohmymeme.adapters.plugins.package_store import PackageStore
 
 
 # 加载本机组装脚本，不执行 CLI、pip 或编译器。
@@ -62,14 +61,14 @@ def write_plugin(
 ):
     path.mkdir(parents=True, exist_ok=True)
     document = {
-        "schema_version": 2,
+        "schema_version": 3,
         "id": plugin_id,
         "version": version,
         "display_name": "合成插件",
-        "engines": {"host_api": {"min": 2, "max_exclusive": 3}},
+        "engines": {"host_api": ">=3,<4"},
         "runtime": {
             "entry_point": {
-                "group": "ohmymeme.plugins.v2",
+                "group": "ohmymeme.plugins.v3",
                 "name": plugin_id,
                 "value": "acme_plugin:create_plugin",
             },
@@ -80,9 +79,13 @@ def write_plugin(
         "contributes": [
             {
                 "id": "settings",
-                "slot": "settings",
+                "point": "settings.section",
                 "label": "设置",
-                "view": {"kind": "iframe", "entry": "ui/index.html"},
+                "view": {
+                    "kind": "iframe",
+                    "entry": "ui/index.html",
+                    "assets_root": "ui",
+                },
                 "actions": [],
             }
         ],
@@ -96,7 +99,9 @@ def write_plugin(
     )
     (path / "ui").mkdir(exist_ok=True)
     (path / "ui/index.html").write_text("<p>settings</p>", "utf-8")
-    declared = dependencies if dependencies is not None else ["ohmymeme-plugin-sdk>=2"]
+    declared = (
+        dependencies if dependencies is not None else ["ohmymeme-plugin-sdk>=3,<4"]
+    )
     (path / "pyproject.toml").write_text(
         "[project]\n"
         'name = "acme-plugin"\n'
@@ -241,7 +246,7 @@ def test_lock_sdist_fallback_only_for_failed_package(stager, tmp_path):
     assert len(bulk) == 1
 
 
-# package 复制声明文件与锁、不改动仓库插件，并产出可物化的 ZIP。
+# package 在构建期物化完整 payload，安装不再下载或执行安装器。
 def test_package_produces_materializable_zip(stager, tmp_path):
     plugin_id = "acme.plugins"
     plugin = write_plugin(tmp_path / "plugin", plugin_id=plugin_id)
@@ -261,6 +266,10 @@ def test_package_produces_materializable_zip(stager, tmp_path):
         "utf-8",
     )
     before = (plugin / "plugin.json").read_bytes()
+    (stage / "runtime.lock.json").write_text(
+        json.dumps({"python_version": "3.12.10", "target_tag": stager.WINDOWS_TAG}),
+        "utf-8",
+    )
     result = stager.stage_package(stage, plugin)
     assert (plugin / "plugin.json").read_bytes() == before
     archive = Path(result["zip"])
@@ -268,29 +277,68 @@ def test_package_produces_materializable_zip(stager, tmp_path):
     assert result["sha256"] == digest(archive)
     with zipfile.ZipFile(archive) as handle:
         names = set(handle.namelist())
-        assert "dependencies.lock.json" in names
-        assert "wheels/demo_dep-1.0-py3-none-any.whl" in names
-        assert not any(name.startswith("payloads/") for name in names)
+        assert "payloads/" + stager.WINDOWS_TAG + "/dependencies.lock" in names
+        assert not any(name.startswith("wheels/") for name in names)
+        assert (
+            "payloads/" + stager.WINDOWS_TAG + "/site-packages/demo_dep/__init__.py"
+            in names
+        )
         descriptor = json.loads(handle.read("plugin.json"))
-    assert descriptor["runtime"]["dependencies"] == {
-        "lock": "dependencies.lock.json",
-        "wheels": "wheels",
-    }
+    assert "dependencies" not in descriptor["runtime"]
 
     store = PackageStore(tmp_path / "data")
     with store.prepare_zip(archive) as prepared:
-        installed = prepare_dependencies(prepared, (stager.WINDOWS_TAG,), lambda: [])
-        assert installed["status"] == "installed"
-        assert installed["used"] == ["bundled"]
         spec = store.commit(prepared)
     payload = Path(spec["package_dir"]) / "payloads" / stager.WINDOWS_TAG
     assert payload_digest(payload) == digest(payload / "inventory.json")
     assert (payload / "site-packages/demo_dep/__init__.py").is_file()
 
     lock_path.write_text(lock_path.read_text("utf-8") + "\n", "utf-8")
-    again = stager.stage_package(stage, plugin)
-    assert Path(again["zip"]).is_file()
-    assert again["sha256"] != result["sha256"]
+    with pytest.raises(stager.StageError, match="different archive already exists"):
+        stager.stage_package(stage, plugin)
+    assert digest(archive) == result["sha256"]
+
+
+@pytest.mark.parametrize("fault", ["digest", "dependency", "overlap"])
+def test_payload_rejects_invalid_inputs_before_installer(
+    stager, tmp_path, monkeypatch, fault
+):
+    # 摘要、依赖闭包或目标所有权异常必须在安装器运行前失败。
+    wheelhouse = tmp_path / "wheels"
+    first = write_wheel(wheelhouse, "demo", "1.0")
+    paths = [first]
+    if fault == "dependency":
+        replacement = tmp_path / "replacement.whl"
+        with (
+            zipfile.ZipFile(first) as source,
+            zipfile.ZipFile(replacement, "w") as output,
+        ):
+            for member in source.infolist():
+                value = source.read(member.filename)
+                if member.filename.endswith(".dist-info/METADATA"):
+                    value += b"Requires-Dist: missing-package>=1\n"
+                output.writestr(member, value)
+        replacement.replace(first)
+    elif fault == "overlap":
+        second = write_wheel(wheelhouse, "other", "1.0")
+        with zipfile.ZipFile(second, "a") as output:
+            output.writestr("demo/__init__.py", "VALUE = 2\n")
+        paths.append(second)
+    rows = [lock_row(path) for path in paths]
+    if fault == "digest":
+        rows[0]["sha256"] = "0" * 64
+    lock = tmp_path / "lock.json"
+    lock.write_text(json.dumps({"schema_version": 1, "wheels": rows}), "utf-8")
+
+    def forbidden_installer(*_args, **_kwargs):
+        pytest.fail("invalid inputs reached installer")
+
+    monkeypatch.setattr(stager.venv.EnvBuilder, "create", forbidden_installer)
+    with pytest.raises((stager.StageError, ValueError)):
+        stager.materialize_payload(
+            lock, wheelhouse, stager.WINDOWS_TAG, tmp_path / "payload", "3.12.10"
+        )
+    assert not (tmp_path / "payload").exists()
 
 
 # 单插件失败只记录错误，其余插件继续并写出汇总报告。
@@ -355,9 +403,7 @@ def test_runtime_lock_fields(stager, tmp_path, monkeypatch):
         )
         return {"schema_version": 1}
 
-    monkeypatch.setattr(
-        stager.plugin_payload_build, "build_runtime", fake_build_runtime
-    )
+    monkeypatch.setattr(stager.runtime_builder, "build_runtime", fake_build_runtime)
     result = stager.stage_runtime(stage, artifact, sdk)
     lock = recorded["lock"]
     assert lock["schema_version"] == 1

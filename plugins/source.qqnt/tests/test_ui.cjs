@@ -21,7 +21,7 @@ function harness() {
   });
   const send = (data, source = parent) => receive({ data, source });
   return { elements, messages, timers, send,
-    initialize: settings => send({ type: 'init', sdk: 2, settings }),
+    initialize: settings => send({ type: 'init', sdk: 3, settings }),
     click: id => elements.get(id).listeners.get('click')(),
     latest: (type, name) => messages.findLast(value => value.type === type && (!name || value.name === name)),
     reply: (request, result, source = parent) => send({ type: 'result', request_id: request.request_id, result }, source),
@@ -38,13 +38,13 @@ async function start(h, action = 'import') {
 }
 
 test('SDK2 init 仅接受父窗口，旧协议与重复初始化拒绝', async () => {
-  const h = harness(); assert.deepEqual(h.messages, [{ type: 'ready', sdk: 2 }]);
-  h.send({ type: 'init', sdk: 2, settings: { ini_path: 'forged' } }, {});
+  const h = harness(); assert.deepEqual(h.messages, [{ type: 'ready', sdk: 3 }]);
+  h.send({ type: 'init', sdk: 3, settings: { ini_path: 'forged' } }, {});
   h.send({ type: 'init', sdk: 1, settings: { ini_path: 'old' } });
   assert.equal(h.elements.get('ini').value, '');
   await h.click('inspect'); assert.equal(h.messages.length, 1);
   h.initialize({ ini_path: 'fixture', userdata_path: 'data-root' });
-  h.initialize({ ini_path: 'duplicate' }); assert.equal(h.elements.get('ini').value, 'fixture');
+  h.initialize({ ini_path: 'duplicate' }); assert.equal(h.elements.get('ini').value, '已选择，重新选择可更改');
 });
 test('检测账号完整消费、安全文本与保存失败不启动', async () => {
   const h = harness(); h.initialize({});

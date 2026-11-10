@@ -6,7 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from ohmymeme.core.schemas.bridge import (
+from ohmymeme.presentation.contracts.bridge import (
     MAIN_BRIDGE_CONTRACT,
     PLUGIN_BRIDGE_SPECS,
     SETTINGS_BRIDGE_CONTRACT,
@@ -19,9 +19,10 @@ from ohmymeme.presentation.desktop.api.settings_facade import SettingsBridgeFaca
 
 # 仅装配假宿主，不创建窗口、worker、网络或真实用户目录。
 @pytest.fixture(params=[MainBridgeFacade, SettingsBridgeFacade])
-def bridge(request):
+def bridge(request, tmp_path):
+    from ohmymeme.composition.container import Container
+
     facade_type = request.param
-    facade = facade_type.__new__(facade_type)
     host = Mock()
     schema = {
         "type": "object",
@@ -41,15 +42,23 @@ def bridge(request):
     host.start_task.return_value = task
     host.get_task.return_value = task
     host.cancel_task.return_value = dict(task, cancel_requested=True)
-    facade._webui = SimpleNamespace(_container=SimpleNamespace(extensions=host))
-    facade._contract = (
-        MAIN_BRIDGE_CONTRACT
-        if facade_type is MainBridgeFacade
-        else SETTINGS_BRIDGE_CONTRACT
+    container = Container(tmp_path)
+    container.extensions = host
+    webui = SimpleNamespace(
+        _container=container,
+        _cfg=container.config,
+        _library=Mock(),
+        schedule_hide=Mock(),
+        _do_import=Mock(),
+        _on_hotkey_change=Mock(),
     )
-    facade._ensure_legacy = Mock(side_effect=AssertionError("legacy must not be used"))
-    facade._legacy = Mock(side_effect=AssertionError("legacy must not be used"))
-    return facade, host, schema
+    facade = (
+        facade_type(webui, Mock(), Mock())
+        if facade_type is MainBridgeFacade
+        else facade_type(webui, Mock())
+    )
+    yield facade, host, schema
+    container.close()
 
 
 # 两个 Facade 的继承方法均能被桌面公开方法 introspection 发现。
@@ -64,45 +73,51 @@ def test_inherited_public_surface_exposes_plugin_bridge_methods(bridge):
 # 每个通用方法都消费同一真实宿主 API，不能落回旧 API。
 def test_generic_methods_delegate_to_extension_host(bridge):
     facade, host, schema = bridge
-    assert facade.plugin_list() == {
-        "api_version": 2,
+    assert facade.plugin_list()["data"] == {
+        "api_version": 3,
         "plugins": [{"id": "example.alpha", "can_use": True}],
     }
-    assert facade.plugin_invoke("example.alpha", "perform", {"custom": "value"}) == {
+    assert facade.plugin_invoke("example.alpha", "perform", {"custom": "value"})[
+        "data"
+    ] == {
         "ok": True,
         "result": {"custom": [None, True]},
     }
     host.invoke.assert_called_once_with("example.alpha", "perform", {"custom": "value"})
-    assert facade.plugin_task_start("example.alpha", "run", {}) == {
+    assert facade.plugin_task_start("example.alpha", "run", {})["data"] == {
         "ok": True,
         "task": host.start_task.return_value,
     }
     host.start_task.assert_called_once_with("example.alpha", "run", {})
-    assert facade.plugin_task_get("task:example")["task"] == host.get_task.return_value
+    assert (
+        facade.plugin_task_get("task:example")["data"]["task"]
+        == host.get_task.return_value
+    )
     host.get_task.assert_called_once_with("task:example")
-    assert facade.plugin_task_cancel("task:example")["task"]["cancel_requested"] is True
+    assert (
+        facade.plugin_task_cancel("task:example")["data"]["task"]["cancel_requested"]
+        is True
+    )
     host.cancel_task.assert_called_once_with("task:example")
-    assert facade.plugin_config_get("example.alpha") == {
+    assert facade.plugin_config_get("example.alpha")["data"] == {
         "ok": True,
         "schema": schema,
         "values": {"custom": {"configured": True}},
     }
     host.migrate_settings.assert_called_once_with("example.alpha")
     patch = {"custom": {"operation": "clear"}}
-    assert facade.plugin_config_patch("example.alpha", patch) == {
+    assert facade.plugin_config_patch("example.alpha", patch)["data"] == {
         "ok": True,
         "values": {"custom": {"configured": False}},
     }
     host.settings.write.assert_called_once_with("example.alpha", schema, patch)
-    facade._ensure_legacy.assert_not_called()
-    assert facade._legacy.mock_calls == []
 
 
 # 合法 JSON null 请求结果不能被 DTO 的 exclude_none 丢掉。
 def test_null_result_is_preserved(bridge):
     facade, host, _ = bridge
     host.invoke.return_value = None
-    assert facade.plugin_invoke("example.alpha", "perform", {}) == {
+    assert facade.plugin_invoke("example.alpha", "perform", {})["data"] == {
         "ok": True,
         "result": None,
     }
@@ -127,10 +142,9 @@ def test_null_result_is_preserved(bridge):
 )
 def test_input_rejected_before_host_access(bridge, method, arguments):
     facade, host, _ = bridge
-    assert getattr(facade, method)(*arguments) == {
-        "ok": False,
-        "error": "contract_violation",
-    }
+    result = getattr(facade, method)(*arguments)
+    assert result["ok"] is False and result["status"] == "error"
+    assert result["error"]["code"] == "contract_violation"
     assert host.mock_calls == []
     assert "private" not in repr(facade._last_bridge_error)
 
@@ -143,7 +157,8 @@ def test_host_errors_do_not_expose_secret_values(bridge, error):
     result = facade.plugin_invoke(
         "example.alpha", "perform", {"custom": "private-secret"}
     )
-    assert result == {"ok": False, "error": "extension_error"}
+    assert result["ok"] is False and result["status"] == "error"
+    assert result["error"]["code"] == "extension_error"
     assert "private-secret" not in repr(facade._last_bridge_error)
 
 
@@ -166,10 +181,9 @@ def test_output_contract_is_enforced(bridge, method, host_method, arguments, inv
     for part in host_method.split("."):
         inner = getattr(inner, part)
     inner.return_value = invalid
-    assert getattr(facade, method)(*arguments) == {
-        "ok": False,
-        "error": "contract_violation",
-    }
+    result = getattr(facade, method)(*arguments)
+    assert result["ok"] is False and result["status"] == "error"
+    assert result["error"]["code"] == "contract_violation"
 
 
 # 根 SettingsPatch 不接纳插件字段，插件专属 schema 留在插件边界。
@@ -200,4 +214,4 @@ def test_generated_sdk2_surface_matches_public_methods():
         ]
         assert [argument["name"] for argument in declaration["arguments"]] == expected
         assert f"{name}(" in content
-        assert f"Promise<{declaration['result']}>" in content
+        assert f"Promise<BridgeResult<{declaration['result']}>>" in content

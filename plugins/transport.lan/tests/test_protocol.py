@@ -82,7 +82,8 @@ def test_encrypted_roundtrip_and_tamper(monkeypatch):
 
 
 def test_key_and_proof_match_independent_v1_client():
-    assert protocol.derive_key("") == bytes(32)
+    with pytest.raises(ValueError):
+        protocol.derive_key("")
     expected = hashlib.pbkdf2_hmac(
         "sha256", b"secret", b"ohmy-meme-lan", 100000, dklen=32
     )
@@ -94,7 +95,7 @@ def test_key_and_proof_match_independent_v1_client():
 
 
 @pytest.mark.parametrize("mode", ["empty", "good", "wrong", "malformed"])
-def test_handshake_success_empty_secret_and_retry_limit(tmp_path, monkeypatch, mode):
+def test_handshake_requires_secret_and_enforces_retry_limit(tmp_path, monkeypatch, mode):
     server = LanServer(Context(tmp_path), "0.1.0")
     server._secret = "" if mode == "empty" else "secret"
     monkeypatch.setattr(protocol.os, "urandom", lambda size: b"n" * size)
@@ -108,7 +109,7 @@ def test_handshake_success_empty_secret_and_retry_limit(tmp_path, monkeypatch, m
     result = server._handshake(wire)
     responses = [decode(frame) for frame in wire.sent]
     if mode == "empty":
-        assert responses == [{"t": "ok"}] and result == bytes(32)
+        assert responses == [] and result is None
     elif mode == "good":
         assert responses[0] == {"t": "challenge", "nonce": nonce}
         assert responses[1] == {"t": "ok"}
@@ -153,5 +154,12 @@ def test_missing_crypto_is_fail_closed_without_socket(tmp_path, monkeypatch):
             else:
                 module.decode_frame(lambda size: pytest.fail("no read"), bytes(32))
     monkeypatch.setattr(protocol, "AESGCM", None)
+    context = Context(tmp_path)
+    context.settings["secret"] = "secret"
     with pytest.raises(RuntimeError, match="缺少 cryptography"):
-        LanServer(Context(tmp_path), "0.1.0").serve()
+        LanServer(context, "0.1.0").serve()
+
+
+def test_serve_rejects_empty_secret_before_opening_transport(tmp_path):
+    with pytest.raises(ValueError, match="invalid LAN settings"):
+        LanServer(Context(tmp_path, settings={"secret": ""}), "0.1.0").serve()

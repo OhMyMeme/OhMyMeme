@@ -5,9 +5,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 PACKAGE = ROOT / "src" / "ohmymeme"
-PORTS = PACKAGE / "app" / "ports.py"
-LIFECYCLE = PACKAGE / "services" / "lifecycle.py"
-SERVICE_PORTS = PACKAGE / "services" / "ports.py"
+PORTS = PACKAGE / "ports" / "desktop.py"
+LIFECYCLE = PACKAGE / "application" / "lifecycle.py"
+SERVICE_PORTS = PACKAGE / "ports" / "lifecycle.py"
 
 
 def _imported_modules(path: Path) -> set[str]:
@@ -32,6 +32,9 @@ def _imported_modules(path: Path) -> set[str]:
                 name = f"{base}.{node.module}" if node.module else base
             if name:
                 modules.add(name)
+                modules.update(
+                    f"{name}.{alias.name}" for alias in node.names if alias.name != "*"
+                )
         elif isinstance(node, ast.Import):
             modules.update(alias.name for alias in node.names)
     return modules
@@ -44,7 +47,10 @@ def test_lifecycle_services_depend_only_on_inner_domain_and_ports():
     forbidden = (
         "ohmymeme.app",
         "ohmymeme.integrations",
+        "ohmymeme.adapters",
         "ohmymeme.presentation",
+        "ohmymeme.composition",
+        "ohmymeme.core",
     )
     offenders = [
         (path.relative_to(ROOT), module)
@@ -61,9 +67,12 @@ def test_application_ports_do_not_leak_legacy_config_or_adapters():
     # When: their imports and syntax are inspected
     # Then: concrete persistence, platform, and presentation dependencies stay out
     forbidden = (
-        "ohmymeme.core.config",
-        "ohmymeme.core.database",
+        "ohmymeme.core",
+        "ohmymeme.app",
+        "ohmymeme.application",
+        "ohmymeme.composition",
         "ohmymeme.integrations",
+        "ohmymeme.adapters",
         "ohmymeme.presentation",
     )
     modules = _imported_modules(PORTS)
@@ -83,4 +92,4 @@ def test_lifecycle_service_uses_the_todo_seven_task_state_value():
     # Given: the lifecycle application service
     # When: its dependency boundary is inspected
     # Then: lifecycle state is represented by the pure Todo 7 domain value
-    assert "ohmymeme.core.domain" in _imported_modules(LIFECYCLE)
+    assert "ohmymeme.domain" in _imported_modules(LIFECYCLE)
