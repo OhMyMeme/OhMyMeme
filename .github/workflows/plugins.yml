@@ -68,7 +68,7 @@ jobs:
           PLUGIN_PAYLOAD_STAGING: ${{ vars.PLUGIN_PAYLOAD_STAGING }}
         run: mise exec -- python plugins/tools/build.py checks pack --staging-root "$PLUGIN_PAYLOAD_STAGING" --out dist/plugins
       - name: Upload unverified SDK2 payload packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: OhMyMeme-Extensions-Unverified
           path: dist/plugins/*.zip
@@ -90,9 +90,8 @@ jobs:
           PLUGIN_PAYLOAD_STAGING: ${{ vars.PLUGIN_PAYLOAD_STAGING }}
         run: mise exec -- python plugins/tools/build.py checks pack --staging-root "$PLUGIN_PAYLOAD_STAGING" --out dist/plugins
       - name: Upload unverified SDK2 payload packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nightly-plugins
           path: dist/plugins/*.zip
           if-no-files-found: error
-

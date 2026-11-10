@@ -154,3 +154,13 @@ def test_ci_uses_immutable_quality_gate_actions() -> None:
         assert re.search(rf"uses: {re.escape(action)}@[0-9a-f]{{40}}", workflow)
     assert "mise run check" in workflow
     assert "npm exec playwright install --with-deps chromium" in workflow
+
+
+def test_all_workflow_actions_are_commit_pinned() -> None:
+    """所有第三方 action 使用可复现引用，新增工作流也受此约束。"""
+    for path in (ROOT / ".github/workflows").glob("*.yml"):
+        for action in re.findall(r"uses:\s+([^\s#]+)", path.read_text(encoding="utf-8")):
+            if not action.startswith("./"):
+                assert re.fullmatch(r"[^@]+@[0-9a-f]{40}", action), (path, action)
+    owners = _source(".github/CODEOWNERS")
+    assert any(line.startswith("* @") for line in owners.splitlines())

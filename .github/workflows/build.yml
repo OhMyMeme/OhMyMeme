@@ -41,7 +41,7 @@ jobs:
       - name: Package contract smoke
         run: python -m scripts.package_smoke --contract-only --target windows-x64
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: OhMyMeme-Windows
           path: dist/OhMyMeme-*-setup.exe
@@ -78,7 +78,7 @@ jobs:
       - name: Package contract smoke
         run: python -m scripts.package_smoke --contract-only
       - name: Upload artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: OhMyMeme-Linux-${{ matrix.arch }}
           path: |
@@ -114,7 +114,7 @@ jobs:
       - name: Package contract smoke
         run: python -m scripts.package_smoke --contract-only --target macos-${{ matrix.arch }}
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: OhMyMeme-macOS-${{ matrix.arch }}
           path: dist/OhMyMeme-v*-${{ matrix.arch }}.dmg
