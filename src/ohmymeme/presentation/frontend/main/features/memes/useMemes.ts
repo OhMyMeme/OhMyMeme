@@ -1,16 +1,10 @@
 import { reactive } from 'vue'
 import { api, bridgeReady } from '../../shared/bridge'
 import type { Meme } from '../../shared/types'
+import { MEME_PAGE, CACHE_BUDGET, isValidRecord, normalizeItems, expectedLen, pageRange, rangesTouch, pageRangeContains, trimWindow, type CacheDirection } from './cache'
 
-// 每页抓取数量（后端接口默认 limit=200、get_init_data 初始化 200 条保持不变）
-const MEME_PAGE = 200
-// 连续已加载槽位窗口的常规预算（软上限；受保护视口范围可超出）
-const CACHE_BUDGET = 2000
 // 桥接失败退避重试上限（1s/2s/3s；成功或新需求时重置）
 const RETRY_LIMIT = 3
-
-// 滚动方向提示：决定预算裁剪时丢弃哪一侧
-type CacheDirection = 'forward' | 'backward' | 'jump'
 
 // 查询快照：页请求必须捕获发起时的筛选条件，await 后不得重读活动状态
 type QuerySnapshot = {
@@ -138,23 +132,6 @@ export function useMemes() {
     return sameSnapshot(snapshot, snapshotQuery())
   }
 
-  // 合法记录：对象且 id 为整数
-  function isValidRecord(value: unknown): value is Meme {
-    return !!value && typeof value === 'object' && Number.isInteger((value as Meme).id)
-  }
-
-  // 校验一页返回：必须为数组、元素合法、页内无重复 id
-  function normalizeItems(value: unknown): Meme[] | null {
-    if (!Array.isArray(value)) return null
-    const ids = new Set<number>()
-    for (const item of value) {
-      if (!isValidRecord(item)) return null
-      if (ids.has(item.id)) return null
-      ids.add(item.id)
-    }
-    return value as Meme[]
-  }
-
   // 抓取一页（按 offset 代次+查询+页号去重）：失败/非法返回 null
   function fetchPage(snapshot: QuerySnapshot, page: number): Promise<Meme[] | null> {
     const key = `${pageEpoch}:${state.queryGen}:${page}`
@@ -175,29 +152,9 @@ export function useMemes() {
     return tracked
   }
 
-  // 某页在当前总数下的期望长度（末页允许短）
-  function expectedLen(page: number, total: number): number {
-    return Math.max(0, Math.min(MEME_PAGE, total - page * MEME_PAGE))
-  }
-
   // 页完全落在已提交窗口内视为已加载
   function pageLoaded(page: number, total: number): boolean {
     return page * MEME_PAGE >= state.lo && Math.min((page + 1) * MEME_PAGE, total) <= state.hi
-  }
-
-  // 槽位范围换算为页范围（hiPage 为开区间）
-  function pageRange(lo: number, hi: number): { loPage: number; hiPage: number } {
-    return { loPage: Math.floor(lo / MEME_PAGE), hiPage: Math.ceil(hi / MEME_PAGE) }
-  }
-
-  // 两个页范围是否相交或相邻（按页判断，跨页间隙视为远跳）
-  function rangesTouch(a: { loPage: number; hiPage: number }, b: { loPage: number; hiPage: number }): boolean {
-    return a.loPage <= b.hiPage && b.loPage <= a.hiPage
-  }
-
-  // 页范围 outer 是否完整包含 inner
-  function pageRangeContains(outer: { loPage: number; hiPage: number }, inner: { loPage: number; hiPage: number }): boolean {
-    return outer.loPage <= inner.loPage && inner.hiPage <= outer.hiPage
   }
 
   // 规范化目标范围内缺失的页
@@ -583,37 +540,6 @@ export function useMemes() {
     lastFailed = { demand, refreshCount: drift }
     scheduleRetry(() => { void replayDemand(demand, drift) })
     return false
-  }
-
-  // 预算裁剪：受保护范围固定完整保留；先按方向从视口反方向释放整页，仍超预算时从另一端继续释放
-  function trimWindow(lo: number, hi: number, hold: { direction: CacheDirection; protectLo: number; protectHi: number }): [number, number] {
-    if (hi - lo <= CACHE_BUDGET) return [lo, hi]
-    const protectLo = Math.max(lo, Math.min(hold.protectLo, hi))
-    const protectHi = Math.max(protectLo, Math.min(hold.protectHi, hi))
-    let wLo = lo
-    let wHi = hi
-    let steps = 0
-    // 单侧被保护范围拉回（如视口回到窗口头部）时，从另一端按页释放直到回到预算或触及保护边界
-    while (wHi - wLo > CACHE_BUDGET && steps < 4096) {
-      steps += 1
-      const trimHead = () => {
-        const next = Math.min(Math.ceil((wLo + 1) / MEME_PAGE) * MEME_PAGE, protectLo)
-        if (next <= wLo) return false
-        wLo = next
-        return true
-      }
-      const trimTail = () => {
-        const next = Math.max(Math.floor((wHi - 1) / MEME_PAGE) * MEME_PAGE, protectHi)
-        if (next >= wHi) return false
-        wHi = next
-        return true
-      }
-      const preferred = hold.direction === 'backward' ? trimTail : trimHead
-      const fallback = hold.direction === 'backward' ? trimHead : trimTail
-      if (!preferred() && !fallback()) break
-    }
-    if (wHi <= wLo) return [lo, hi]
-    return [wLo, wHi]
   }
 
   // 总数变化：offset 可能整体漂移，旧窗口数据全部作废并重新加载活动目标

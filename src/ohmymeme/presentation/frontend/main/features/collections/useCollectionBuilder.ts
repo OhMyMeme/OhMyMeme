@@ -1,5 +1,6 @@
 import { ref, computed, watch, nextTick } from 'vue'
-import { api, rememberFocus, restoreFocus } from '../../shared/bridge'
+import { api } from '../../shared/bridge'
+import { rememberFocus, restoreFocus } from '../../../shared/focus'
 
 export interface CollectionBuilderMeme {
   id: number

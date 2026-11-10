@@ -11,11 +11,14 @@ import ContextMenu from '../features/dialogs/ContextMenu.vue'
 import CollectionBuilder from '../features/collections/CollectionBuilder.vue'
 import CollectionTreeNode from '../features/collections/CollectionTreeNode.vue'
 import ConfirmDialog from '../features/dialogs/ConfirmDialog.vue'
-import ImportMenu from '../features/imports/ImportMenu.vue'
+import ImportMenu from '../components/ImportMenu.vue'
+import { useImportMenu } from '../features/imports/useImportMenu'
 import InputDialog from '../features/dialogs/InputDialog.vue'
-import SyncOverlay from '../features/sync/SyncOverlay.vue'
+import SyncOverlay from '../components/SyncOverlay.vue'
+import { useSyncOverlay } from '../features/sync/useSyncOverlay'
 import TagEditor from '../features/tags/TagEditor.vue'
 import UpdateDialog from '../features/updates/UpdateDialog.vue'
+import StartupOverlay from '../components/StartupOverlay.vue'
 import type { Meme } from '../shared/types'
 import { api } from '../shared/bridge'
 import { useConnectionState } from '../../shared/extension-state'
@@ -1213,10 +1216,10 @@ function toggleSort() {
   }
 }
 
-const importMenu = ref<InstanceType<typeof ImportMenu> | null>(null)
+const { visible: importVisible, pending: importPending, makeGroup: importMakeGroup, open: openImport, close: closeImport, importLocal, importFolder, importClipboard } = useImportMenu(onImportDone)
 
 function showImportMenu() {
-  importMenu.value?.open()
+  openImport()
 }
 
 function onImportDone() {
@@ -1225,16 +1228,16 @@ function onImportDone() {
   refreshCollections()
 }
 
-const syncOverlay = ref<InstanceType<typeof SyncOverlay> | null>(null)
+const { progressVisible, progressTitle, progressFile, progressPct, progressSpeed, progressValue, doneVisible, doneTitle, doneDetail, warningVisible, warnHide, start: startSync, hideProgress, hideDone, confirmWarning, cancelWarning } = useSyncOverlay(onSyncDone)
 
 function syncUpload() {
   if (!canSync.value) return
-  syncOverlay.value?.start('sync_push', '上传中', 'show_upload_progress', 'show_upload_done')
+  void startSync('sync_push', '上传中', 'show_upload_progress', 'show_upload_done')
 }
 
 function syncDownload() {
   if (!canSync.value) return
-  syncOverlay.value?.start('sync_pull', '下载中', 'show_download_progress', 'show_download_done')
+  void startSync('sync_pull', '下载中', 'show_download_progress', 'show_download_done')
 }
 
 function onSyncDone() {
@@ -2213,8 +2216,8 @@ watch(folderCards, () => {
   </div>
 
   <CollectionBuilder />
-  <ImportMenu ref="importMenu" @imported="onImportDone" />
-  <SyncOverlay ref="syncOverlay" @synced="onSyncDone" />
+  <ImportMenu v-model:make-group="importMakeGroup" :visible="importVisible" :pending="importPending" @close="closeImport" @local="importLocal" @folder="importFolder" @clipboard="importClipboard" />
+  <SyncOverlay v-model:warn-hide="warnHide" :progress-visible="progressVisible" :progress-title="progressTitle" :progress-file="progressFile" :progress-value="progressValue" :progress-pct="progressPct" :progress-speed="progressSpeed" :done-visible="doneVisible" :done-title="doneTitle" :done-detail="doneDetail" :warning-visible="warningVisible" @hide-progress="hideProgress" @hide-done="hideDone" @cancel-warning="cancelWarning" @confirm-warning="confirmWarning" />
   <TagEditor ref="tagEditor" />
   <UpdateDialog ref="updateDialog" />
   <InputDialog ref="inputDialog" />
@@ -2256,9 +2259,5 @@ watch(folderCards, () => {
 
   <div id="loading" :class="{ show: state.loading }"><NSpin :size="32" /></div>
 
-  <Transition name="startup-fade">
-    <div v-if="startupAnim" id="startup-anim" :style="{ background: state.startupBgColor }" @click="dismissStartupAnim">
-      <video v-if="startupVideoReady" :src="startupVideoSrc" autoplay muted playsinline @ended="dismissStartupAnim"></video>
-    </div>
-  </Transition>
+  <StartupOverlay :visible="startupAnim" :video-ready="startupVideoReady" :video-src="startupVideoSrc" :background="state.startupBgColor" @dismiss="dismissStartupAnim" />
 </template>

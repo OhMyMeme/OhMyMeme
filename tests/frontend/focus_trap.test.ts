@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 
-import { trapTabFocus } from '../../src/ohmymeme/presentation/frontend/main/shared/bridge'
+import { rememberFocus, restoreFocus, trapTabFocus } from '../../src/ohmymeme/presentation/frontend/shared/focus'
 
 function makeEvent(shiftKey: boolean): KeyboardEvent {
   const event = new KeyboardEvent('keydown', { key: 'Tab', shiftKey, cancelable: true })
@@ -45,5 +45,21 @@ describe('trapTabFocus', () => {
     trapTabFocus(box, event)
 
     expect(event.defaultPrevented).toBe(false)
+  })
+})
+
+describe('focus restoration', () => {
+  it('restores the remembered element and clears the saved target', () => {
+    document.body.innerHTML = '<button id="before">before</button><button id="after">after</button>'
+    const before = document.getElementById('before') as HTMLButtonElement
+    const after = document.getElementById('after') as HTMLButtonElement
+    before.focus()
+    rememberFocus()
+    after.focus()
+    restoreFocus()
+    expect(document.activeElement).toBe(before)
+    after.focus()
+    restoreFocus()
+    expect(document.activeElement).toBe(after)
   })
 })

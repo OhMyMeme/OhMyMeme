@@ -4,7 +4,7 @@ import { NAutoComplete, NButton, NInput, NModal, NSpin } from 'naive-ui'
 import type { AutoCompleteOption, AutoCompleteProps } from 'naive-ui'
 import { Check } from '@lucide/vue'
 import { useCollectionBuilder } from './useCollectionBuilder'
-import { trapTabFocus } from '../../shared/bridge'
+import { trapTabFocus } from '../../../shared/focus'
 import type { CollectionOption } from './useCollectionBuilder'
 
 const cb = useCollectionBuilder()

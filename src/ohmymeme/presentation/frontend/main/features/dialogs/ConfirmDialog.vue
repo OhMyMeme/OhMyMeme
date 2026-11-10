@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, nextTick } from 'vue'
 import { NModal, NButton } from 'naive-ui'
-import { trapTabFocus } from '../../shared/bridge'
+import { trapTabFocus } from '../../../shared/focus'
 
 const visible = ref(false)
 const title = ref('')

@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ref, computed, nextTick } from 'vue'
 import { NModal, NInput, NButton, NTag } from 'naive-ui'
-import { api, trapTabFocus } from '../../shared/bridge'
+import { api } from '../../shared/bridge'
+import { trapTabFocus } from '../../../shared/focus'
 
 const emit = defineEmits<{
   confirm: [tags: string[] | null, memeId: number]

@@ -447,7 +447,7 @@ def test_frontend_bridge_calls_are_declared_and_backed_by_contract():
         # 动态方法名必须在此登记后才可新增。
         "main/shared/bridge.ts",
         "settings-vue/shared/bridge.ts",
-        "main/features/sync/SyncOverlay.vue",
+        "main/features/sync/useSyncOverlay.ts",
         "settings-vue/features/danger/DangerGroup.vue",
         "settings-vue/features/network/NetworkGroup.vue",
     }

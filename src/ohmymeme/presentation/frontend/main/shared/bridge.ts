@@ -4,6 +4,7 @@ import type {
   JsonValue,
   Meme,
 } from './generated/bridge'
+import { invoke } from '../../shared/bridge/client'
 
 export { esc, renderMarkdown } from '../../shared/markdown'
 
@@ -69,45 +70,9 @@ export async function api<M extends keyof MainBridgeResults>(
 ): Promise<MainBridgeResults[M] | null>
 export async function api(method: string, ...args: JsonValue[]): Promise<JsonValue | null>
 export async function api(method: string, ...args: JsonValue[]): Promise<JsonValue | null> {
-  if (typeof pywebview === 'undefined' || !pywebview.api) return null
-  const runtimeApi = pywebview.api
-  const handler = runtimeApi[method]
-  if (typeof handler !== 'function') return null
-  try {
-    return decodeMainResult(method, await handler(...args))
-  } catch (error) {
-    if (error instanceof Error) console.error('API error:', method, error.message)
-    else console.error('API error:', method, error)
-    return null
-  }
+  return decodeMainResult(method, await invoke<JsonValue>(method, ...args))
 }
 
 export function bridgeReady(): boolean {
   return typeof pywebview !== 'undefined' && !!pywebview.api
-}
-
-let _focusTarget: HTMLElement | null = null
-
-export function rememberFocus() {
-  _focusTarget = document.activeElement instanceof HTMLElement ? document.activeElement : null
-}
-
-export function restoreFocus() {
-  const el = _focusTarget
-  _focusTarget = null
-  if (el && el.isConnected) el.focus()
-}
-
-export function trapTabFocus(box: HTMLElement | null, e: KeyboardEvent) {
-  if (e.key !== 'Tab' || !box) return
-  const items = box.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
-  if (!items.length) return
-  const first = items[0]
-  const last = items[items.length - 1]
-  const active = document.activeElement
-  if (e.shiftKey && (active === first || !box.contains(active))) {
-    e.preventDefault(); last?.focus()
-  } else if (!e.shiftKey && (active === last || !box.contains(active))) {
-    e.preventDefault(); first?.focus()
-  }
 }
