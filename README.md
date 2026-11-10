@@ -44,7 +44,7 @@
 - **同步进度条** — 上传/下载实时显示进度、速度、当前文件，支持后台运行
 - **本地备份与恢复** — 设置页一键导出全量备份 ZIP（原图 + 数据库，标签/收藏/分组/排序随库保留，不压缩省时间），备份内按相对路径保留分组目录结构，可选备份目录与备份列表管理；新设备空库一键恢复（兼容旧版扁平备份包），仅 PC 间迁移。任务由 `application/backup.py` 协调，ZIP 与目录 I/O 由注入的 `adapters/filesystem/backup_archive.py` 实现，恢复与其他图库写入共用写门。
 - **远程同步扩展** — 可选 FTP/FTPS、S3、R2、WebDAV 插件；需独立安装及可用 runtime/payload
-- **局域网扩展** — LAN v1 配对、发现、加密和命令均由插件实现；R6 旧宿主清理仍在进行，不代表真实设备已验收
+- **局域网扩展** — LAN v1 配对、发现、加密和命令均由插件实现，旧宿主专属实现已移除；不代表真实设备已验收
 - **来源扩展** — 手机版 QQ、QQNT、Telegram、抖音、微信各自提供动作、设置与 iframe；工具条件、格式限制及回归见下方各包 README，不随基础图库自动安装
 - **危险操作** — 设置页一键清空本地或云端全部数据（需双重确认）
 - **无边框窗口** — 自定义标题栏，鼠标拖拽移动
@@ -218,7 +218,7 @@ scripts/                    宿主开发、启动器与构建脚本
 tests/                      单元、集成、协议与发布契约测试
 ```
 
-目标依赖方向为 `presentation → application → domain`，具体适配器由组合根注入；当前剩余越界仍在收口，不以过渡基线作为完成证据。静态资源不作为 Python 模块导入。源码布局由 `mise.toml` 设置 `PYTHONPATH=src`，实际导入以 `ohmymeme` 开头，不是 `src.ohmymeme`。源码启动命令固定为 `python -m ohmymeme`。
+依赖方向为 `composition → presentation | adapters → application → ports → domain`，表现层和适配器互不依赖，具体能力由组合根注入；import-linter 与 AST 门禁不使用越界忽略或基线。静态资源不作为 Python 模块导入。源码布局由 `mise.toml` 设置 `PYTHONPATH=src`，实际导入以 `ohmymeme` 开头，不是 `src.ohmymeme`。源码启动命令固定为 `python -m ohmymeme`。
 
 宿主配置默认值位于 `domain/config_defaults.py`，文件读写位于 `adapters/config_store.py`；热键日志使用实例显式注入的数据目录，不再通过全局配置获取。
 
@@ -319,7 +319,7 @@ SDK/宿主不靠旧类型名推断连接，不能把安全协议选择静默降�
 默认不分享密钥，密钥 export/apply 还需宿主对当前作用域的原生确认。
 
 当前插件单元采用内存 transport/native-dialog 桩；没有进行真实 socket/手机验收。
-旧宿主 LAN 仍待共享删除，不应把它继续留在宿主当作终态兼容约束。实际部署前还需
+旧宿主 LAN 专属实现与兼容代理已删除。实际部署前还需
 独立的运行环境、平台 payload 及设备验收；只应在可信网络中显式开启监听。
 
 ### 电脑版 QQ（QQNT）收藏表情提取
@@ -484,7 +484,7 @@ HostServices → Container sink / 图库事务 / manifest / 受控配置 / 原�
 普通同步 → ServiceOwner → 独立连接 sessions；diff/hash/pull commit 留宿主
 ```
 
-旧宿主 LAN 与 SDK1 过渡路径尚待清理，不将此目标图当作已通过全宿主零专属或发布验收。
+上述调用链已接入 SDK3，旧宿主 LAN 与 SDK1 过渡路径已删除；源码门禁与合成单元不是正式制品或发布验收，仍保持 `release_verified: false`。
 
 ## 实现要点
 

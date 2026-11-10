@@ -37,33 +37,7 @@ from ohmymeme.presentation.desktop.imports import import_paths
 
 from .api.facades import JsApi, SettingsApi
 from .api.pywebview_adapter import PyWebViewAdapter
-from .api.shared import (
-    _LOG_BUFFER as _LOG_BUFFER,
-)
-from .api.shared import (
-    _LOG_LOCK as _LOG_LOCK,
-)
-from .api.shared import (
-    _LOG_MAX as _LOG_MAX,
-)
-from .api.shared import (
-    _STARTUP_BG_COLOR as _STARTUP_BG_COLOR,
-)
-from .api.shared import (
-    _LogBufferHandler as _LogBufferHandler,
-)
-from .api.shared import (
-    _storage_dir_validation as _storage_dir_validation,
-)
-from .api.shared import (
-    _strip_url_modifiers as _strip_url_modifiers,
-)
-from .api.shared import (
-    _webview_adapter as _webview_adapter,
-)
-from .api.shared import (
-    install_log_buffer as install_log_buffer,
-)
+from .api.shared import _webview_adapter
 from .bottle_app import (
     ThreadingWSGIServer,
     create_bottle_app,
@@ -72,20 +46,11 @@ from .bottle_app import (
 from .media import find_meme_file, thumbnail_path
 from .routes.extensions import register_extension_routes
 from .routes.pages import STATIC_MIME_TYPES
-from .routes.upload import UPLOAD_BODY_LIMIT, read_upload_body
-from .security import host_allowed, safe_serve_filename
 
 logger = logging.getLogger(__name__)
 
 # 分页：主窗口单页展示的表情包数量（与前端 useMemes.ts MEME_PAGE 保持一致）
 MEME_PAGE = 200
-_UPLOAD_BODY_LIMIT = UPLOAD_BODY_LIMIT
-
-
-def _read_upload_body(stream):
-    return read_upload_body(stream)
-
-
 HTML_DIR = Path(__file__).resolve().parents[3] / "webui"
 RESOURCES_DIR = Path(__file__).resolve().parents[3] / "resources"
 
@@ -94,16 +59,6 @@ RESOURCES_DIR = Path(__file__).resolve().parents[3] / "resources"
 _STATIC_MIME_TYPES = STATIC_MIME_TYPES
 
 # ─── 工具函数  ───
-
-
-def _safe_serve_filename(name: str) -> bool:
-    """校验用于文件服务/DB 查询的文件名，拒绝路径穿越与绝对路径"""
-    return safe_serve_filename(name)
-
-
-def _host_allowed(host: str, port: int) -> bool:
-    """仅接受本地回环 Host，阻断 DNS rebinding / 跨站直连"""
-    return host_allowed(host, port)
 
 
 def _find_hotkey_window_position(cursor, work_area, width, height):
@@ -120,17 +75,6 @@ def _find_hotkey_window_position(cursor, work_area, width, height):
         if left <= x and top <= y and x + width <= right and y + height <= bottom:
             return x, y
     return None
-
-
-def _file_sha256(path):
-    """计算文件 SHA-256"""
-    import hashlib
-
-    sha = hashlib.sha256()
-    with open(path, "rb") as f:
-        for chunk in iter(lambda: f.read(65536), b""):
-            sha.update(chunk)
-    return sha.hexdigest()
 
 
 class WebUI:

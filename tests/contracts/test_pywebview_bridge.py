@@ -12,7 +12,7 @@ from ohmymeme.presentation.contracts.bridge import (
     SETTINGS_BRIDGE_CONTRACT,
     BridgeContractError,
 )
-from ohmymeme.presentation.desktop.window_manager import JsApi, SettingsApi
+from ohmymeme.presentation.desktop.api.facades import JsApi, SettingsApi
 
 ROOT = Path(__file__).resolve().parents[2]
 

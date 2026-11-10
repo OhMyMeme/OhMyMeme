@@ -6,7 +6,8 @@ from unittest.mock import Mock
 import pytest
 
 from ohmymeme.composition.container import Container
-from ohmymeme.presentation.desktop.window_manager import JsApi, SettingsApi, WebUI
+from ohmymeme.presentation.desktop.api.facades import JsApi, SettingsApi
+from ohmymeme.presentation.desktop.window_manager import WebUI
 
 
 class RejectingDatabase:
@@ -235,9 +236,7 @@ def test_bridge_when_two_groups_share_a_filename_then_id_resolution_keeps_the_ot
     right = _add(container, "same.png", "right")
     left_result = api.get_meme_path(left)
     assert left_result["status"] == "success", left_result
-    assert left_result["data"] == str(
-        container.config.cache_dir / "left" / "same.png"
-    )
+    assert left_result["data"] == str(container.config.cache_dir / "left" / "same.png")
     assert api.get_meme_path(right)["data"] == str(
         container.config.cache_dir / "right" / "same.png"
     )

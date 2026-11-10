@@ -263,7 +263,9 @@ def test_schedule_hide_only_hides_hotkey_session(tmp_path):
     assert ui._visible is False
 
 
-def test_toggle_hotkey_safe_hides_visible_window_without_placement(monkeypatch, tmp_path):
+def test_toggle_hotkey_safe_hides_visible_window_without_placement(
+    monkeypatch, tmp_path
+):
     ui = _fake_webui(True, tmp_path, visible=True)
 
     def fail_if_called():
@@ -305,10 +307,16 @@ def test_toggle_hotkey_safe_placement_exception_still_shows(monkeypatch, tmp_pat
     assert ui._visible
 
 
-def test_successful_native_drag_requests_hide_only_for_hotkey_session(monkeypatch, tmp_path):
+def test_successful_native_drag_requests_hide_only_for_hotkey_session(
+    monkeypatch, tmp_path
+):
     ui = _fake_webui(True, tmp_path)
-    monkeypatch.setattr(ui._api._catalog, "get_meme_filename", lambda _meme_id: "meme.png")
-    monkeypatch.setattr(ui._api._media._actions, "_locate", lambda filename, meme_id: filename)
+    monkeypatch.setattr(
+        ui._api._catalog, "get_meme_filename", lambda _meme_id: "meme.png"
+    )
+    monkeypatch.setattr(
+        ui._api._media._actions, "_locate", lambda filename, meme_id: filename
+    )
     monkeypatch.setattr(ui._api._media._actions, "_drag", lambda path: True)
     monkeypatch.setattr(ui, "_run_on_gui", lambda delay, func: func())
 
@@ -324,8 +332,12 @@ def test_successful_native_drag_requests_hide_only_for_hotkey_session(monkeypatc
 
 def test_successful_copy_requests_hide_only_for_hotkey_session(monkeypatch, tmp_path):
     ui = _fake_webui(True, tmp_path)
-    monkeypatch.setattr(ui._api._catalog, "get_meme_filename", lambda _meme_id: "meme.png")
-    monkeypatch.setattr(ui._api._media._actions, "_locate", lambda filename, meme_id: filename)
+    monkeypatch.setattr(
+        ui._api._catalog, "get_meme_filename", lambda _meme_id: "meme.png"
+    )
+    monkeypatch.setattr(
+        ui._api._media._actions, "_locate", lambda filename, meme_id: filename
+    )
     monkeypatch.setattr(ui._api._media._actions, "_clipboard", lambda path: True)
     monkeypatch.setattr(ui, "_run_on_gui", lambda delay, func: func())
 
@@ -668,13 +680,7 @@ def test_webui_html_exists():
     assert 'src="/dist/settings-vue.js"' in settings_html
     # 两窗口页面路由只返回 Vue 入口，产物缺失返回 503，不再回退旧 index/settings
     desktop = (
-        root
-        / "src"
-        / "ohmymeme"
-        / "presentation"
-        / "desktop"
-        / "routes"
-        / "pages.py"
+        root / "src" / "ohmymeme" / "presentation" / "desktop" / "routes" / "pages.py"
     ).read_text(encoding="utf-8")
     assert '"vue.html"' in desktop and '"vue-settings.html"' in desktop
     assert '"index.html"' not in desktop
@@ -696,8 +702,7 @@ def test_webui_html_exists():
     ):
         assert label in shell
     import_group = settings_vue / "features" / "import"
-    for wizard in (
-    ):
+    for wizard in ():
         assert (import_group / wizard).exists()
     assert (settings_vue / "features" / "network" / "NetworkGroup.vue").exists()
     assert (settings_vue / "features" / "plugins" / "PluginsGroup.vue").exists()
@@ -706,9 +711,7 @@ def test_webui_html_exists():
         '"build": "vite build && vite build --config vite.settings.config.ts"'
         in package
     )
-    assert (
-        '"build:settings": "vite build --config vite.settings.config.ts"' in package
-    )
+    assert '"build:settings": "vite build --config vite.settings.config.ts"' in package
     assert "build_settings.mjs" not in package
 
 
@@ -818,9 +821,7 @@ def test_sorting_visual_feedback_static_contract():
     # 排序模式卡片：缩放 + 描边
     sorting_rule = rule("#meme-grid.sort-enabled .meme-card")
     assert re.search(r"transform\s*:\s*scale\(0\.95\)", sorting_rule)
-    assert re.search(
-        r"outline\s*:\s*3px\s+solid\s+var\(--gray-7\)", sorting_rule
-    )
+    assert re.search(r"outline\s*:\s*3px\s+solid\s+var\(--gray-7\)", sorting_rule)
     assert re.search(r"outline-offset\s*:\s*3px", sorting_rule)
 
     # 稳定卡晃动：排除拖拽/FLIP/入场态，用独立 rotate 属性（不得用 transform）
@@ -873,9 +874,9 @@ def test_sorting_visual_feedback_static_contract():
 
     # 全局槽位与原点数学在纯 helper：不读 DOM、不做 DOM 卡数 clamp
     assert "slotOrigin" in grid_interaction
-    assert "slotOrigin(" in main_window, (
-        "visible-card FLIP must use the untransformed slot origin"
-    )
+    assert (
+        "slotOrigin(" in main_window
+    ), "visible-card FLIP must use the untransformed slot origin"
     assert "getBoundingClientRect" not in grid_interaction
     assert "querySelectorAll" not in grid_interaction
 
@@ -942,7 +943,9 @@ def test_sorting_visual_feedback_static_contract():
         r"function toggleSort\(\)\s*\{(?P<body>.*?)\n\}", main_window, re.DOTALL
     )
     assert toggle_sort, "toolbar sort toggle must remain locally inspectable"
-    assert re.search(r"if\s*\(sortEnabled\.value\)\s*drag\.enable\(\)", toggle_sort.group("body"))
+    assert re.search(
+        r"if\s*\(sortEnabled\.value\)\s*drag\.enable\(\)", toggle_sort.group("body")
+    )
     assert re.search(r"if\s*\(sortEnabled\.value\)\s*return", main_window)
     assert re.search(r"function onCardClick\(meme: Meme\)", main_window)
     assert re.search(r"function toggleSelected\(id: number\)", main_window)
@@ -993,8 +996,14 @@ def test_virtual_meme_grid_static_contract():
     assert re.search(r'<div\s+v-if="entry\.meme"\s+class="meme-card"', virtualizer)
     assert ':data-slot-index="entry.index"' in virtualizer
     assert ':data-meme-id="entry.meme.id"' in virtualizer
-    assert ':aria-pressed="sortEnabled ? state.selectedIds.has(entry.meme.id) : undefined"' in virtualizer
-    assert '<div v-else class="meme-card skeleton" aria-hidden="true"></div>' in virtualizer
+    assert (
+        ':aria-pressed="sortEnabled ? state.selectedIds.has(entry.meme.id) : undefined"'
+        in virtualizer
+    )
+    assert (
+        '<div v-else class="meme-card skeleton" aria-hidden="true"></div>'
+        in virtualizer
+    )
     assert re.search(r"\.meme-card\.skeleton\s*\{", style_css)
 
     # 真卡保留原事件/图片/名称/徽标
@@ -1300,7 +1309,9 @@ def test_visible_marquee_static_contract():
     # 工具栏统一忙碌态：活动框选/排序期间禁用全选/取消选择/批量删除
     assert "interactionBusy" in main_window
     # 滚动取消与手势仲裁（卡片起手不画框、框选不抢卡片 click）
-    assert re.search(r"if\s*\(marqueeSession\)\s*cancelMarquee\('scroll'\)", main_window)
+    assert re.search(
+        r"if\s*\(marqueeSession\)\s*cancelMarquee\('scroll'\)", main_window
+    )
     assert re.search(r"if\s*\(marqueeSession\)\s*return", main_window)
     # 键盘替代：Enter/Space 勾选与工具栏按钮保持
     assert "function toggleSelected(id: number)" in main_window
@@ -1347,7 +1358,9 @@ def test_drag_autoscroll_static_contract():
     assert "acquireExtensionPin" in use_drag
     assert "freezeForPersist" in use_drag
     assert "invalidateRequests" in use_drag
-    assert re.search(r"if\s*\(dragState\.saving \|\| session\)\s*return false", use_drag)
+    assert re.search(
+        r"if\s*\(dragState\.saving \|\| session\)\s*return false", use_drag
+    )
     assert "pinLoadedRange({ allowExtension: true })" in main_window
     assert "invalidateRangeRequests" in main_window
 
@@ -1397,7 +1410,9 @@ def test_grid_slot_hit_testing_stays_aligned_when_layout_moves_and_scrolls():
 
 
 def test_webui_safe_serve_filename():
-    from ohmymeme.presentation.desktop.window_manager import _safe_serve_filename
+    from ohmymeme.presentation.desktop.security import (
+        safe_serve_filename as _safe_serve_filename,
+    )
 
     for name in ("a.png", "表情.webp", "a b.gif", "abc123.gif"):
         assert _safe_serve_filename(name)
@@ -1416,7 +1431,7 @@ def test_webui_safe_serve_filename():
 
 
 def test_webui_host_allowed():
-    from ohmymeme.presentation.desktop.window_manager import _host_allowed
+    from ohmymeme.presentation.desktop.security import host_allowed as _host_allowed
 
     assert _host_allowed("127.0.0.1", 12345)
     assert _host_allowed("127.0.0.1:12345", 12345)
@@ -1428,7 +1443,7 @@ def test_webui_host_allowed():
 
 
 def test_storage_dir_validation(tmp_path):
-    from ohmymeme.presentation.desktop.window_manager import _storage_dir_validation
+    from ohmymeme.presentation.desktop.api.shared import _storage_dir_validation
 
     old = tmp_path / "old"
     old.mkdir()
@@ -1464,7 +1479,8 @@ def test_storage_move_save_failure_rolls_back_files_and_config(tmp_path):
         api._cfg = cfg
 
         with patch(
-            "ohmymeme.adapters.config_store.Config.save", side_effect=OSError("disk full")
+            "ohmymeme.adapters.config_store.Config.save",
+            side_effect=OSError("disk full"),
         ):
             result = api.apply_storage_dir(str(destination), move_files=True)
 

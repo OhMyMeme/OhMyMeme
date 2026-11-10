@@ -40,13 +40,8 @@ def test_shared_state_has_one_owner_and_no_legacy_class():
     assert not (API_ROOT / "legacy.py").exists()
     assert not hasattr(window_manager, "_LegacyJsApi")
     assert not hasattr(window_manager, "_LegacySettingsApi")
-    assert window_manager._LOG_BUFFER is shared._LOG_BUFFER
-    assert window_manager._LOG_LOCK is shared._LOG_LOCK
     assert not hasattr(shared, "_FETCH_POLICY")
     assert not hasattr(window_manager, "_FETCH_POLICY")
-    assert window_manager._webview_adapter is shared._webview_adapter
-    assert window_manager.install_log_buffer is shared.install_log_buffer
-    assert window_manager._LogBufferHandler is shared._LogBufferHandler
     for filename in ("shared.py", "main_facade.py", "settings_facade.py"):
         tree = ast.parse((API_ROOT / filename).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
@@ -54,6 +49,40 @@ def test_shared_state_has_one_owner_and_no_legacy_class():
                 assert "window_manager" not in (node.module or "")
             elif isinstance(node, ast.Import):
                 assert all("window_manager" not in alias.name for alias in node.names)
+
+
+def test_window_imports_only_consumed_shared_symbols_and_no_dead_error_state():
+    tree = ast.parse(Path(window_manager.__file__).read_text(encoding="utf-8"))
+    imports = [
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.ImportFrom) and node.module == "api.shared"
+    ]
+    assert len(imports) == 1
+    assert [(item.name, item.asname) for item in imports[0].names] == [
+        ("_webview_adapter", None)
+    ]
+    assert not any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name
+        in {
+            "_file_sha256",
+            "_read_upload_body",
+            "_safe_serve_filename",
+            "_host_allowed",
+        }
+        for node in ast.walk(tree)
+    )
+    facade = ast.parse((API_ROOT / "facade_base.py").read_text(encoding="utf-8"))
+    assert not any(
+        isinstance(node, ast.Attribute)
+        and node.attr == "_last_bridge_error"
+        or isinstance(node, ast.Name)
+        and node.id in {"_last_bridge_error", "BridgeError"}
+        or isinstance(node, ast.alias)
+        and node.name == "BridgeError"
+        for node in ast.walk(facade)
+    )
 
 
 def test_facades_bind_injected_controllers_and_validate():

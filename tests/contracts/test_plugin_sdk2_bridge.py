@@ -146,7 +146,7 @@ def test_input_rejected_before_host_access(bridge, method, arguments):
     assert result["ok"] is False and result["status"] == "error"
     assert result["error"]["code"] == "contract_violation"
     assert host.mock_calls == []
-    assert "private" not in repr(facade._last_bridge_error)
+    assert "private" not in repr(result)
 
 
 # 宿主异常无论携带什么文本，都只投影为稳定错误码。
@@ -159,7 +159,7 @@ def test_host_errors_do_not_expose_secret_values(bridge, error):
     )
     assert result["ok"] is False and result["status"] == "error"
     assert result["error"]["code"] == "extension_error"
-    assert "private-secret" not in repr(facade._last_bridge_error)
+    assert "private-secret" not in repr(result)
 
 
 # 非 JSON 或错误形状的宿主结果不能越过输出契约。

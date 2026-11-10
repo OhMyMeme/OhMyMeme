@@ -16,7 +16,9 @@ from ohmymeme.adapters.media.import_decoder import ImportDecoder
 from ohmymeme.application.imports.service import HostImportSink
 from ohmymeme.domain.imports import ImportBytes
 from ohmymeme.ports.imports import ImportPath
-from ohmymeme.application.imports.service import ImageImportService as _ImageImportService
+from ohmymeme.application.imports.service import (
+    ImageImportService as _ImageImportService,
+)
 from ohmymeme.adapters.sqlite.imports import ImportMetadata
 
 _gates = weakref.WeakValueDictionary()
@@ -30,7 +32,9 @@ def ImageImportService(
         gate = LibraryWriteGate(assets.data_dir)
         _gates[assets.data_dir] = gate
     decoder = ImportDecoder(stego_decoder) if stego_decoder else ImportDecoder()
-    return _ImageImportService(ImportMetadata(db, None), ImportFiles(assets), build_manifest, decoder, gate)
+    return _ImageImportService(
+        ImportMetadata(db, None), ImportFiles(assets), build_manifest, decoder, gate
+    )
 
 
 def _png_bytes(width=1, height=1):
@@ -181,10 +185,10 @@ def test_import_transaction_faults_compensate_files_and_rows(
     )
     if fault == "file":
 
-            def fail_install(*_):
-                raise OSError
+        def fail_install(*_):
+            raise OSError
 
-            monkeypatch.setattr(service._files, "commit_bytes", fail_install)
+        monkeypatch.setattr(service._files, "commit_bytes", fail_install)
 
     # When: the service attempts one atomic batch
     with pytest.raises(OSError):
@@ -235,7 +239,9 @@ def test_import_bytes_restores_stg3_payload_without_storing_carrier(tmp_path):
     )
 
     # When: a byte-oriented receiver imports the STG3 carrier
-    result = service.import_bytes(ImportBytes(carrier.getvalue() + b"STG3", "carrier.gif"))
+    result = service.import_bytes(
+        ImportBytes(carrier.getvalue() + b"STG3", "carrier.gif")
+    )
 
     # Then: it follows the same restore path and never persists the carrier
     row = next(iter(db.rows.values()))
@@ -322,7 +328,9 @@ def test_register_existing_path_uses_the_same_manifest_transaction(tmp_path):
     source = cache_dir / "existing.png"
     source.write_bytes(_png_bytes())
     calls = []
-    service = ImageImportService(FakeDb(), AssetPaths(tmp_path, cache_dir), lambda: calls.append(True))
+    service = ImageImportService(
+        FakeDb(), AssetPaths(tmp_path, cache_dir), lambda: calls.append(True)
+    )
 
     # When: cache scanning uses its legacy registration entrypoint
     result = service.register_existing_path(ImportPath(source, "existing.png"))
@@ -466,7 +474,9 @@ def test_manifest_restore_failure_writes_recovery_marker(tmp_path, monkeypatch):
             raise OSError("restore")
         return replace(source, destination)
 
-    monkeypatch.setattr("ohmymeme.adapters.filesystem.import_files.os.replace", fail_manifest_restore)
+    monkeypatch.setattr(
+        "ohmymeme.adapters.filesystem.import_files.os.replace", fail_manifest_restore
+    )
 
     # When: the import fails after mutation
     with pytest.raises(OSError):
@@ -478,7 +488,7 @@ def test_manifest_restore_failure_writes_recovery_marker(tmp_path, monkeypatch):
 
 def test_public_import_method_signatures_remain_frozen():
     # Given: the established bridge and service methods
-    from ohmymeme.presentation.desktop.window_manager import JsApi
+    from ohmymeme.presentation.desktop.api.facades import JsApi
 
     # When: inspecting their public callable contracts
     signatures = {
@@ -543,7 +553,9 @@ def test_external_cache_keeps_manifest_marker_and_cleanup_in_data_dir(
             raise OSError("restore")
         return replace(source, destination)
 
-    monkeypatch.setattr("ohmymeme.adapters.filesystem.import_files.os.replace", fail_manifest_restore)
+    monkeypatch.setattr(
+        "ohmymeme.adapters.filesystem.import_files.os.replace", fail_manifest_restore
+    )
     with pytest.raises(OSError, match="manifest replace failed"):
         service.import_bytes(ImportBytes(_png_bytes(), "example.png"))
 
@@ -555,15 +567,15 @@ def test_external_cache_keeps_manifest_marker_and_cleanup_in_data_dir(
     assert assets.recovery_marker_path.exists()
 
 
-
-
 def test_container_consumes_legacy_import_marker_by_rebuilding_manifest(tmp_path):
     # Given: a legacy text marker from the pre-transactional recovery format
     from ohmymeme.composition.container import Container
 
     root = tmp_path / "app"
     container = Container(root)
-    container.assets.recovery_marker_path.write_text("manifest_restore: old", encoding="utf-8")
+    container.assets.recovery_marker_path.write_text(
+        "manifest_restore: old", encoding="utf-8"
+    )
     container.close()
 
     # When: startup consumes the legacy recovery record
@@ -656,11 +668,11 @@ def test_invalid_journal_snapshot_fails_before_rollback_mutates_state(tmp_path):
     assert rebuilt == []
 
 
-
-
 def test_bounded_upload_body_rejects_missing_and_lying_content_length():
     # Given: streams larger than the upload limit with untrusted length metadata
-    from ohmymeme.presentation.desktop.window_manager import _read_upload_body
+    from ohmymeme.presentation.desktop.routes.upload import (
+        read_upload_body as _read_upload_body,
+    )
 
     oversized = b"x" * (28 * 1024 * 1024 + 1)
 
@@ -712,7 +724,9 @@ def test_host_import_sink_forwards_manifest_after_postcommit_crash(tmp_path):
     marker = __import__("json").loads(assets.recovery_marker_path.read_text())
     rebuilt = []
     recovered = ImageImportService(
-        db, assets, lambda: rebuilt.append(True),
+        db,
+        assets,
+        lambda: rebuilt.append(True),
         mutation_coordinator=sink._service._mutation_coordinator,
     )
     result = recovered.recover()

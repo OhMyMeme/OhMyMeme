@@ -4,7 +4,6 @@ from collections.abc import Sequence
 
 from ohmymeme.presentation.contracts.bridge import (
     BRIDGE_CONTRACT,
-    BridgeError,
     JsonValue,
     SettingsPatch,
 )
@@ -38,33 +37,24 @@ _FALSE_IS_FAILURE = frozenset(
 
 
 class FacadeBase:
-    """Validate a JSON-safe call and project failures to legacy sentinels."""
+    """Validate JSON-safe calls and return public envelopes."""
 
-    # SDK2 调用只访问通用宿主，不实例化旧 API 或进入固定动作矩阵。
+    # 插件调用只访问通用宿主。
     def _extension_call(self, method, args, invoke):
         contract = getattr(self, "_contract", BRIDGE_CONTRACT)
         try:
             checked = contract.validate_input(method, args)
         except (TypeError, ValueError):
-            return self._extension_failure(contract, method, "contract_violation")
+            return self._error("contract_violation")
         try:
             host = self._webui._container.extensions
             result = invoke(host, *checked)
         except Exception:
-            return self._extension_failure(contract, method, "extension_error")
+            return self._error("extension_error")
         try:
             return self._success(contract.validate_output(method, result))
         except (TypeError, ValueError):
-            return self._extension_failure(contract, method, "contract_violation")
-
-    # 错误码固定且不采用异常文本，防止密钥进入返回值或内部错误记录。
-    def _extension_failure(self, contract, method, code):
-        self._last_bridge_error = BridgeError(
-            code=code,
-            message="extension bridge call rejected",
-            details={"method": method},
-        )
-        return self._error(code)
+            return self._error("contract_violation")
 
     @staticmethod
     def _success(data):
@@ -161,7 +151,7 @@ class FacadeBase:
         try:
             contract = getattr(self, "_contract", BRIDGE_CONTRACT)
             checked = contract.validate_input(method, args)
-            legacy_args = tuple(
+            binding_args = tuple(
                 (
                     value.model_dump(exclude_none=True)
                     if isinstance(value, SettingsPatch)
@@ -169,7 +159,7 @@ class FacadeBase:
                 )
                 for value in checked
             )
-            result = self._bindings[method](*legacy_args)
+            result = self._bindings[method](*binding_args)
             if method in _FALSE_IS_FAILURE and result is False:
                 return self._error("operation_failed")
             if isinstance(result, dict) and result.get("ok") is False:
@@ -178,11 +168,6 @@ class FacadeBase:
         except RuntimeError:
             return self._error("internal_error")
         except (TypeError, ValueError):
-            self._last_bridge_error = BridgeError(
-                code="contract_violation",
-                message="bridge payload rejected",
-                details={"method": method},
-            )
             return self._error("contract_violation")
         except Exception:
             return self._error("internal_error")
