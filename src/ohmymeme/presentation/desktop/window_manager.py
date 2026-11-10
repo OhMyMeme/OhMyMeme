@@ -70,9 +70,6 @@ from .api.legacy import (
     copy_image_to_clipboard as copy_image_to_clipboard,
 )
 from .api.legacy import (
-    sync_module as sync_module,
-)
-from .api.legacy import (
     updater as updater,
 )
 from .api.pywebview_adapter import PyWebViewAdapter

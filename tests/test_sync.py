@@ -1,7 +1,7 @@
 """sync.push() 远端 manifest 一致性回归测试
 
 覆盖 push() 的修复：
-- 任一普通图片上传失败 → 抛 SyncError，且不上传新的远端 manifest
+- 任一普通图片上传失败 → 抛 SyncError，心跳只包含已确认项
 - manifest 上传失败 → 抛 SyncError
 - 上传失败不删除远端文件
 - delete_remote=False 时远端仍保留的文件合并进远端 manifest（避免孤儿）
@@ -26,15 +26,38 @@ from PIL import Image
 # 确保 src 在导入路径中
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from ohmymeme.app.remote_mutation_coordinator import RemoteMutationCoordinator
+from ohmymeme.application.sync import plan, pull, push, transfer
+from ohmymeme.application.sync import service as sync_service
+from ohmymeme.application.sync.service import SyncError
 from ohmymeme.core.config import Config
 from ohmymeme.core.manifest import INDEX_FILENAME
-from ohmymeme.app.remote_mutation_coordinator import RemoteMutationCoordinator
-from ohmymeme.application.sync import service as sync
-from ohmymeme.application.sync.service import (
-    SyncError,
-    cleanup_remote_orphans,
-    get_sync_progress,
-)
+from ohmymeme.core.manifest import _write as write_manifest
+from ohmymeme.core.manifest import build as build_manifest
+
+
+class _BoundAlgorithms:
+    # 在测试租约内显式提供算法上下文。
+    instance = None
+
+    def push(self, delete_remote=None):
+        return push.push(self.instance._context(), delete_remote)
+
+    def pull(self, remove_local=None, cancelled=None):
+        return pull.pull(self.instance._context(), remove_local, cancelled)
+
+    def __getattr__(self, name):
+        if name == "delete_all_remote":
+            return sync_service._delete_all_remote_impl
+        raise AttributeError(name)
+
+
+sync = _BoundAlgorithms()
+cleanup_remote_orphans = sync_service._cleanup_remote_orphans_impl
+
+
+def get_sync_progress():
+    return sync.instance.get_sync_progress()
 
 
 def _entry(fname, size=None, sort_order=0):
@@ -243,8 +266,28 @@ class _FakeDb:
     def add_to_collection(self, meme_id, collection_id):
         pass
 
-    def apply_remote_metadata(self, remote_data):
+    def apply_remote_pull_metadata(self, remote_data):
         self.order = [meme["filename"] for meme in remote_data.get("memes", [])]
+        for meme in remote_data.get("memes", []):
+            row = next(
+                (r for r in self.rows if r["filename"] == meme["filename"]), None
+            )
+            if row is None:
+                row = {"filename": meme["filename"]}
+                self.rows.append(row)
+            row.update(
+                original_name=meme.get("name", meme["filename"]),
+                file_hash=meme["sha256"],
+                file_size=meme["file_size"],
+                rel_path=meme.get("dir", ""),
+            )
+        self.rows.sort(
+            key=lambda row: (
+                self.order.index(row["filename"])
+                if row["filename"] in self.order
+                else len(self.order)
+            )
+        )
 
 
 class TestSyncPush(unittest.TestCase):
@@ -261,33 +304,31 @@ class TestSyncPush(unittest.TestCase):
         thumb_dir.mkdir(parents=True, exist_ok=True)
 
         self.cfg = Config(self.tmp_dir / "config.json")
-        self.cfg.set("sync_connection", {"plugin_id": "synthetic.store", "service_id": "objects", "arguments": {}})
+        self.cfg.set(
+            "sync_connection",
+            {"plugin_id": "synthetic.store", "service_id": "objects", "arguments": {}},
+        )
         self.cfg.set("sync_threads", 1)
 
         # 将 data_dir / get_config / get_db / _get_backend 全部指向临时环境
         self._start_patch(
             patch("ohmymeme.core.config._get_data_dir", return_value=self.data_dir)
         )
-        for target in (
-            "ohmymeme.application.sync.service.get_config",
-            "ohmymeme.core.manifest.get_config",
-        ):
+        for target in ("ohmymeme.core.manifest.get_config",):
             self._start_patch(patch(target, return_value=self.cfg))
         self.fake_db = _FakeDb()
         self._start_patch(
             patch("ohmymeme.core.manifest.get_db", return_value=self.fake_db)
         )
-        self._start_patch(
-            patch("ohmymeme.application.sync.service.get_db", return_value=self.fake_db)
+        coordinator = RemoteMutationCoordinator(self.data_dir)
+        self.addCleanup(coordinator.close)
+        lease = self.enterContext(coordinator.mutation("test.sync"))
+        self.sync_instance = sync_service.SyncService(
+            self.cfg, self.fake_db, build_manifest, write_manifest, coordinator
         )
-
         self.fake_backend = _FakeBackend()
-        self._start_patch(
-            patch(
-                "ohmymeme.application.sync.service._get_backend",
-                return_value=self.fake_backend,
-            )
-        )
+        self.enterContext(self.sync_instance._bind(lease, lambda: self.fake_backend))
+        sync.instance = self.sync_instance
 
         # 默认一个本地文件 test.png
         self._set_local_memes([{"filename": "test.png"}])
@@ -343,14 +384,12 @@ class TestSyncPush(unittest.TestCase):
     # ─── 既有用例（止血修复） ───
 
     def test_meme_upload_failure_aborts_manifest(self):
-        """普通图片上传失败时：抛 SyncError、不上传 manifest、状态为 error"""
+        """普通图片上传失败时：抛 SyncError、心跳不声明失败项。"""
         self.fake_backend.meme_ok = False
         with self.assertRaises(SyncError) as ctx:
             sync.push()
         self.assertIn("上传失败", str(ctx.exception))
-        self.assertFalse(
-            any(p.endswith(INDEX_FILENAME) for p in self.fake_backend.upload_paths)
-        )
+        self.assertEqual(self.fake_backend.manifest_payload["memes"], [])
         self.assertEqual(get_sync_progress()["status"], "error")
 
     def test_manifest_upload_failure_raises(self):
@@ -591,35 +630,28 @@ class TestSyncPush(unittest.TestCase):
         self.assertFalse((self.data_dir / "cache" / "bad.png").exists())
         self.assertIsNone(self.fake_db.get_by_filename("bad.png"))
 
-    def test_legacy_pull_worker_rejects_invalid_remote_hash_without_mutation(self):
-        # Given: legacy worker entries with absent, short and mismatched digests
+    def test_pull_rejects_invalid_remote_hash_without_mutation(self):
+        # 清单缺失或短哈希及内容哈希不匹配都不能发布任何状态。
         original_manifest = (self.data_dir / INDEX_FILENAME).read_bytes()
         original_rows = list(self.fake_db.rows)
-        entries = [
-            ("missing.png", {"file_size": len(REMOTE_PNG)}),
-            ("short.png", {"sha256": "a" * 63, "file_size": len(REMOTE_PNG)}),
-            ("mismatch.png", {"sha256": "a" * 64, "file_size": len(REMOTE_PNG)}),
-        ]
-        self.fake_backend.remote_files.update(name for name, _entry in entries)
-
-        # When: the callable legacy worker receives untrusted remote entries
-        coordinator = RemoteMutationCoordinator(self.data_dir)
-        try:
-            with coordinator.mutation("test.pull_worker") as lease:
-                with sync._bind_legacy_runtime(coordinator, lease):
-                    result = sync._pull_worker(
-                        entries, "/", self.data_dir / "cache", self.fake_db
-                    )
-                    lease.commit()
-        finally:
-            coordinator.close()
-
-        # Then: none can create cache, database or manifest state
-        assert result["errors"] == 3
-        assert result["downloaded"] == 0
-        assert self.fake_db.rows == original_rows
-        assert (self.data_dir / INDEX_FILENAME).read_bytes() == original_manifest
-        assert not any((self.data_dir / "cache" / name).exists() for name, _ in entries)
+        for digest in (None, "a" * 63, "a" * 64):
+            with self.subTest(digest=digest):
+                entry = _entry("invalid.png")
+                if digest is None:
+                    del entry["sha256"]
+                else:
+                    entry["sha256"] = digest
+                self.fake_backend.remote_memes = {"invalid.png": entry}
+                if digest == "a" * 64:
+                    assert sync.pull()["errors"] == 1
+                else:
+                    with self.assertRaises(SyncError):
+                        sync.pull()
+                assert self.fake_db.rows == original_rows
+                assert (
+                    self.data_dir / INDEX_FILENAME
+                ).read_bytes() == original_manifest
+                assert not (self.data_dir / "cache" / "invalid.png").exists()
 
     def test_production_pull_cancelled_before_commit_leaves_no_mutation(self):
         # Given: an otherwise valid remote pull and a cancellation callback
@@ -646,18 +678,14 @@ class TestSyncPush(unittest.TestCase):
         self.fake_backend.remote_files = {"test.png"}
         original_manifest = (self.data_dir / INDEX_FILENAME).read_bytes()
 
-        with patch(
-            "ohmymeme.application.sync.service._apply_remote_collections"
-        ) as collections, patch(
-            "ohmymeme.application.sync.service._apply_remote_order"
-        ) as order, patch(
-            "ohmymeme.application.sync.service.build_manifest"
-        ) as rebuild:
+        with (
+            patch.object(self.fake_db, "apply_remote_pull_metadata") as apply,
+            patch.object(self.sync_instance, "_build_manifest") as rebuild,
+        ):
             with self.assertRaises(SyncError):
                 sync.pull()
 
-        collections.assert_not_called()
-        order.assert_not_called()
+        apply.assert_not_called()
         rebuild.assert_not_called()
         self.assertEqual(
             (self.data_dir / INDEX_FILENAME).read_bytes(), original_manifest
@@ -711,7 +739,7 @@ class TestSyncPush(unittest.TestCase):
         self.fake_backend.remote_files = {"new.png"}
 
         with patch(
-            "ohmymeme.application.sync.service._apply_remote_metadata",
+            "ohmymeme.application.sync.pull.apply_pulled_metadata",
             side_effect=RuntimeError("db failure"),
         ):
             with self.assertRaisesRegex(RuntimeError, "db failure"):
@@ -897,7 +925,7 @@ class TestSyncPush(unittest.TestCase):
         (self.data_dir / "meme-index.json.tmp").write_text("x")
         from ohmymeme.application.sync.service import cleanup_stale_temp_files
 
-        count = cleanup_stale_temp_files()
+        count = cleanup_stale_temp_files(self.cfg)
         self.assertEqual(count, 3)
         self.assertFalse((self.data_dir / ".remote-index-abc.json").exists())
         self.assertFalse((self.data_dir / ".remote-merged-def.json").exists())
@@ -910,16 +938,15 @@ class TestSyncPush(unittest.TestCase):
         (cache / "abc.png.tmp").write_text("x")
         from ohmymeme.application.sync.service import cleanup_stale_temp_files
 
-        count = cleanup_stale_temp_files()
+        count = cleanup_stale_temp_files(self.cfg)
         self.assertEqual(count, 0)
         self.assertTrue((cache / "abc.png.tmp").exists())
 
     def test_download_index_leaves_no_temp(self):
         """download_index 使用唯一临时文件且结束后清理，无残留"""
         self.fake_backend.remote_memes = {"a.png": _entry("a.png", "x")}
-        from ohmymeme.application.sync.service import download_index
-
-        data = download_index()
+        context = self.sync_instance._context()
+        data = transfer.download_index(context, context.token)
         self.assertIsNotNone(data)
         leftovers = [
             p for p in self.data_dir.iterdir() if p.name.startswith(".remote-")
@@ -938,30 +965,6 @@ class TestSyncPush(unittest.TestCase):
 
     # ─── PR6 新增用例 ───
 
-    def test_concurrent_push_rejected(self):
-        """运行锁被占用时第二次 push 抛"同步正在进行中" """
-        from ohmymeme.application.sync.service import _sync_run_lock
-
-        self.assertTrue(_sync_run_lock.acquire(blocking=False))
-        try:
-            with self.assertRaises(SyncError) as ctx:
-                sync.push()
-            self.assertIn("同步正在进行中", str(ctx.exception))
-        finally:
-            _sync_run_lock.release()
-
-    def test_concurrent_pull_rejected(self):
-        """运行锁被占用时 pull 抛"同步正在进行中" """
-        from ohmymeme.application.sync.service import _sync_run_lock
-
-        self.assertTrue(_sync_run_lock.acquire(blocking=False))
-        try:
-            with self.assertRaises(SyncError) as ctx:
-                sync.pull()
-            self.assertIn("同步正在进行中", str(ctx.exception))
-        finally:
-            _sync_run_lock.release()
-
     def test_push_worker_stats_no_overcount(self):
         """worker 异常路径：errors 不重复计数（2 个文件各计 1 次）"""
         self._set_local_memes(
@@ -979,15 +982,12 @@ class TestSyncPush(unittest.TestCase):
 
     def test_push_get_backend_failure_releases_lock(self):
         """_get_backend 抛异常后运行锁被释放，后续 push 可正常执行"""
-        from ohmymeme.application.sync.service import _sync_run_lock
-
-        with patch(
-            "ohmymeme.application.sync.service._get_backend",
-            side_effect=SyncError("No sync type configured"),
+        with self.sync_instance._bind(
+            sync_service._require_runtime().lease,
+            lambda: (_ for _ in ()).throw(SyncError("No sync type configured")),
         ):
             with self.assertRaises(SyncError):
                 sync.push()
-        self.assertFalse(_sync_run_lock.locked())
         # 锁已释放，可再次正常 push
         result = sync.push()
         self.assertEqual(result["uploaded"], 1)
@@ -995,7 +995,7 @@ class TestSyncPush(unittest.TestCase):
     # ─── PR8 新增用例 ───
 
     def test_push_failed_items_reported(self):
-        """push 上传失败 → _sync_state.failed_items 记录失败文件"""
+        """push 上传失败时，实例 failed_items 记录失败文件。"""
         self._set_local_memes(
             [
                 {"filename": "a.png", "sha256": "a"},
@@ -1025,7 +1025,7 @@ class TestSyncPush(unittest.TestCase):
         self.assertEqual(unknowns[0]["filename"], "ghost.png")
 
     def test_pull_failed_items_reported(self):
-        """pull 部分下载失败 → _sync_state.failed_items 记录失败文件"""
+        """pull 部分下载失败时，实例 failed_items 记录失败文件。"""
         self.fake_backend.remote_memes = {
             "test.png": _entry("test.png", "abc", sort_order=0),
             "missing.png": _entry("missing.png", "x", sort_order=1),
@@ -1042,7 +1042,7 @@ class TestSyncPush(unittest.TestCase):
         local = json.loads((self.data_dir / INDEX_FILENAME).read_text(encoding="utf-8"))
         remote = {"remote.png": _entry("remote.png", "remote", sort_order=0)}
 
-        heartbeat = sync._heartbeat_data(local, remote, ["test.png"])
+        heartbeat = transfer.heartbeat_data(local, remote, ["test.png"])
 
         assert [meme["filename"] for meme in heartbeat["memes"]] == [
             "remote.png",
@@ -1200,7 +1200,7 @@ class TestSafeRemoteFname(unittest.TestCase):
             "a b.gif",
             "ohmm_stego_abcdef.gif",
         ):
-            self.assertTrue(sync._safe_remote_fname(name), name)
+            self.assertTrue(plan._safe_remote_fname(name), name)
 
     def test_rejects_traversal_and_absolute(self):
         for name in (
@@ -1217,7 +1217,7 @@ class TestSafeRemoteFname(unittest.TestCase):
             123,
             None,
         ):
-            self.assertFalse(sync._safe_remote_fname(name), name)
+            self.assertFalse(plan._safe_remote_fname(name), name)
 
 
 class TestSafeRemoteDir(unittest.TestCase):
@@ -1225,7 +1225,7 @@ class TestSafeRemoteDir(unittest.TestCase):
 
     def test_accepts_root_and_nested_dirs(self):
         for name in ("", "group", "group/sub", "中文/子目录"):
-            self.assertTrue(sync._safe_remote_dir(name), name)
+            self.assertTrue(plan._safe_remote_dir(name), name)
 
     def test_rejects_traversal_absolute_and_bad_segments(self):
         for name in (
@@ -1241,7 +1241,7 @@ class TestSafeRemoteDir(unittest.TestCase):
             5,
             None,
         ):
-            self.assertFalse(sync._safe_remote_dir(name), name)
+            self.assertFalse(plan._safe_remote_dir(name), name)
 
 
 def test_apply_remote_collections_assigns_duplicate_filename_to_deepest_group():

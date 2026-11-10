@@ -456,7 +456,6 @@ def test_manifest_restore_failure_writes_recovery_marker(tmp_path, monkeypatch):
 
 def test_public_import_method_signatures_remain_frozen():
     # Given: the established bridge and service methods
-    from ohmymeme.application.sync.service import _pull_worker
     from ohmymeme.presentation.desktop.window_manager import JsApi
 
     # When: inspecting their public callable contracts
@@ -464,7 +463,6 @@ def test_public_import_method_signatures_remain_frozen():
         "import_memes": str(inspect.signature(JsApi.import_memes)),
         "import_folder": str(inspect.signature(JsApi.import_folder)),
         "clipboard": str(inspect.signature(JsApi.import_from_clipboard)),
-        "sync": str(inspect.signature(_pull_worker)),
     }
 
     # Then: bridge defaults and annotations stay ABI-compatible
@@ -472,7 +470,6 @@ def test_public_import_method_signatures_remain_frozen():
         "import_memes": "(self) -> dict",
         "import_folder": "(self, make_collection=True) -> dict",
         "clipboard": "(self) -> dict",
-        "sync": "(entries, remote_root, cache_dir, db)",
     }
 
 

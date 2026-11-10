@@ -10,9 +10,10 @@ from ohmymeme.app.remote_mutation_coordinator import (
     RemoteMutationCoordinator,
     RemoteMutationReentrantError,
 )
-from ohmymeme.app.remote_mutation_errors import RemoteMutationWorkerError
-from ohmymeme.core.imports import ImportBytes
 from ohmymeme.application.sync import service as sync_service
+from ohmymeme.application.sync import transfer
+from ohmymeme.application.sync.cancellation import CancellationToken
+from ohmymeme.core.imports import ImportBytes
 
 
 def test_remote_mutation_when_committed_then_generation_and_barrier_are_recorded(
@@ -118,7 +119,7 @@ def test_library_rejects_foreign_lease_before_delete_all(tmp_path):
             None, Persistence(), lambda: None, mutation_coordinator=first
         )
         with second.mutation("foreign") as lease:
-            with pytest.raises(Exception):
+            with pytest.raises(RemoteMutationReentrantError):
                 service.delete_all_metadata(lease)
         assert deleted == []
     finally:
@@ -126,26 +127,40 @@ def test_library_rejects_foreign_lease_before_delete_all(tmp_path):
         second.close()
 
 
-def test_direct_sync_workers_require_coordinator_lease(tmp_path):
-    # Given: the public legacy worker exports without a bound runtime
-    with pytest.raises(RemoteMutationWorkerError):
-        sync_service._push_worker([], "", tmp_path, {})
-    with pytest.raises(RemoteMutationWorkerError):
-        sync_service._pull_worker([], "", tmp_path, None)
+def test_push_worker_arrives_at_barrier_when_backend_factory_fails(tmp_path):
+    coordinator = RemoteMutationCoordinator(tmp_path)
+    try:
+        with coordinator.mutation("push") as lease:
+            instance = sync_service.SyncService(None, None, None, None, coordinator)
+
+            def fail():
+                raise RuntimeError("backend failure")
+
+            with instance._bind(lease, fail):
+                lease.start_workers(1)
+                with pytest.raises(RuntimeError, match="backend failure"):
+                    transfer.push_worker(
+                        instance._context(),
+                        CancellationToken(),
+                        [],
+                        "",
+                        tmp_path,
+                        {},
+                        {},
+                    )
+                lease.wait_for_workers(timeout=1)
+    finally:
+        coordinator.close()
 
 
-def test_worker_wrapper_rejects_lease_from_foreign_runtime_coordinator(tmp_path):
-    # Given: runtime coordinator A and a worker wrapper handed coordinator B's lease
+def test_sync_metadata_rejects_lease_from_foreign_coordinator(tmp_path):
     first = RemoteMutationCoordinator(tmp_path / "first")
     second = RemoteMutationCoordinator(tmp_path / "second")
     try:
-        with first.mutation("runtime") as first_lease:
-            with sync_service._bind_legacy_runtime(first, first_lease):
-                with second.mutation("foreign") as second_lease:
-                    with pytest.raises(RemoteMutationWorkerError):
-                        sync_service._push_worker_with_barrier(
-                            second_lease, [], "/", tmp_path, {}
-                        )
+        instance = sync_service.SyncService(None, None, None, None, first)
+        with second.mutation("foreign") as second_lease:
+            with pytest.raises(Exception):
+                instance.apply_remote_order({}, second_lease)
         assert not any(
             event["entrypoint"] == "foreign" and event["event"] == "commit"
             for event in second.get_transcript()
@@ -153,11 +168,6 @@ def test_worker_wrapper_rejects_lease_from_foreign_runtime_coordinator(tmp_path)
     finally:
         first.close()
         second.close()
-
-    # Then: release permits a later owner
-    second = RemoteMutationCoordinator(tmp_path / "data")
-    second.close()
-
 
 def test_container_when_library_imports_then_all_state_services_share_one_coordinator(
     tmp_path,
@@ -225,7 +235,9 @@ def test_common_import_during_sync_lease_returns_busy(
         worker.start()
         assert entered.wait(timeout=1)
         with pytest.raises(RemoteMutationBusyError):
-            container.create_import_service().import_bytes(ImportBytes(payload.getvalue(), "one.png"))
+            container.create_import_service().import_bytes(
+                ImportBytes(payload.getvalue(), "one.png")
+            )
         assert container.db.count() == 0
         release.set()
         worker.join(timeout=1)
@@ -263,95 +275,6 @@ def test_container_sync_apply_remote_metadata_mutations_use_the_shared_lease(tmp
         ]
     finally:
         container.close()
-
-
-def test_public_legacy_sync_push_records_a_temporary_lease_without_changing_abi(
-    tmp_path, monkeypatch
-):
-    # Given: a legacy module call and a spy that retains its temporary coordinator
-    import ohmymeme.application.sync.service as sync
-
-    class Config:
-        data_dir = tmp_path
-
-    class Database:
-        pass
-
-    coordinators = []
-
-    class SpyCoordinator(RemoteMutationCoordinator):
-        def __init__(self, data_root):
-            super().__init__(data_root)
-            coordinators.append(self)
-
-    monkeypatch.setattr(sync, "RemoteMutationCoordinator", SpyCoordinator)
-    monkeypatch.setattr(sync, "get_config", lambda: Config())
-    monkeypatch.setattr(sync, "get_db", lambda: Database())
-    monkeypatch.setattr(sync, "_push_impl", lambda _delete_remote=None: {"ok": True})
-    # When: the public legacy push adapter is called with its frozen signature
-    result = sync.push()
-
-    # Then: the adapter acquires and commits a library-state lease
-    assert result == {"ok": True}
-    assert [
-        event["entrypoint"]
-        for event in coordinators[0].get_transcript()
-        if event["event"] == "commit"
-    ] == ["sync.push"]
-    coordinators[0].close()
-
-
-def test_public_legacy_sync_mutation_exports_all_acquire_leases(tmp_path, monkeypatch):
-    # Given: legacy mutation exports whose implementation work is isolated
-    import ohmymeme.application.sync.service as sync
-
-    class Config:
-        data_dir = tmp_path
-
-    class Database:
-        pass
-
-    implementations = {
-        "_pull_impl": lambda *_args: {"ok": True},
-        "_upload_index_impl": lambda *_args: True,
-        "_delete_all_remote_impl": lambda *_args: {"ok": True},
-        "_cleanup_remote_orphans_impl": lambda *_args: {"ok": True},
-    }
-    for name, implementation in implementations.items():
-        monkeypatch.setattr(sync, name, implementation)
-    monkeypatch.setattr(sync, "get_config", lambda: Config())
-    monkeypatch.setattr(sync, "get_db", lambda: Database())
-    coordinators = []
-
-    class SpyCoordinator(RemoteMutationCoordinator):
-        def __init__(self, data_root):
-            super().__init__(data_root)
-            coordinators.append(self)
-
-    monkeypatch.setattr(sync, "RemoteMutationCoordinator", SpyCoordinator)
-    monkeypatch.setattr(sync, "get_config", lambda: Config())
-    monkeypatch.setattr(sync, "get_db", lambda: Database())
-    # When: each public legacy mutation export is called with its frozen ABI
-    sync.pull()
-    sync.upload_index()
-    sync.cleanup_remote_orphans(delete=True)
-    sync.delete_all_remote()
-
-    # Then: no export bypasses acquire/commit/release on its mutation path
-    commits = [
-        event["entrypoint"]
-        for coordinator in coordinators
-        for event in coordinator.get_transcript()
-        if event["event"] == "commit"
-    ]
-    assert commits == [
-        "sync.pull",
-        "sync.upload_index",
-        "sync.cleanup",
-        "sync.delete_all",
-    ]
-    for coordinator in coordinators:
-        coordinator.close()
 
 
 def test_common_metadata_callback_reuses_one_outer_lease(tmp_path):

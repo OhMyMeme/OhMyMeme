@@ -7,8 +7,6 @@ from pathlib import Path
 
 from ohmymeme.app.manifest_service import ManifestService, ManifestValidationError
 from ohmymeme.core.assets import is_safe_dir, is_safe_filename
-from ohmymeme.core.config import get_config
-from ohmymeme.core.database import get_db
 from ohmymeme.core.manifest import INDEX_FILENAME
 
 from .backends import SyncError
@@ -42,9 +40,9 @@ def _safe_remote_dir(name: str) -> bool:
     return is_safe_dir(name)
 
 
-def _fetch_remote_memes(bk, remote_root, config=None):
+def _fetch_remote_memes(bk, remote_root, config):
     """下载远端 manifest 并返回 {filename: entry} 字典（无 manifest 返回 {}）"""
-    cfg = config if config is not None else get_config()
+    cfg = config
     remote_path = remote_root.rstrip("/") + "/" + REMOTE_INDEX
     if not bk.file_exists(remote_path):
         return {}
@@ -137,9 +135,8 @@ def _with_remote_dirs(data: dict) -> dict:
     return {**data, "memes": memes}
 
 
-def _apply_remote_collections(remote_data: dict, db=None):
+def _apply_remote_collections(remote_data: dict, db):
     # 并集创建远端分组；成员按最深分组唯一归属，同一文件名只加入层级最深的分组
-    db = db or get_db()
     best = {}
 
     def walk(entries, parent_id, depth):
@@ -172,9 +169,8 @@ def _apply_remote_collections(remote_data: dict, db=None):
             db.add_to_collection(row["id"], collection_id)
 
 
-def _apply_remote_order(remote_data: dict, db=None):
+def _apply_remote_order(remote_data: dict, db):
     """按远端 manifest 的 memes 顺序更新本地 sort_order，保留云端排序"""
-    db = db or get_db()
     ordered_ids = []
     for m in remote_data.get("memes", []):
         if not isinstance(m, dict):
@@ -189,17 +185,17 @@ def _apply_remote_order(remote_data: dict, db=None):
         db.reorder_memes(ordered_ids)
 
 
-def _apply_remote_metadata(remote_data: dict, db=None):
+def _apply_remote_metadata(remote_data: dict, db):
     projection = ManifestService().parse_data(remote_data, strict_hash=True)
-    (db or get_db()).apply_remote_metadata(projection.to_data())
+    db.apply_remote_metadata(projection.to_data())
 
 
-def _apply_remote_pull_metadata(remote_data: dict, db=None):
+def _apply_remote_pull_metadata(remote_data: dict, db):
     projection = ManifestService().parse_data(remote_data, strict_hash=True)
-    (db or get_db()).apply_remote_pull_metadata(projection.to_data())
+    db.apply_remote_pull_metadata(projection.to_data())
 
 
-def list_remote_orphans(bk, remote_root, config=None) -> list:
+def list_remote_orphans(bk, remote_root, config) -> list:
     """返回远端 memes/ 中真实存在但 manifest 未记录的孤儿文件名。
 
     后端不支持 list_files 或目录不可枚举时返回 []（降级，不影响主同步）。

@@ -1,56 +1,7 @@
-"""同步服务公共入口。"""
+"""同步用例公共入口，不导出旧模块级执行函数。"""
 
-from ohmymeme.app.remote_mutation_errors import RemoteMutationWorkerError
-
+from .backends import SyncError
 from .ports import RemoteBackendPort
-from .service import (
-    REMOTE_INDEX,
-    REMOTE_MEME_DIR,
-    SyncError,
-    SyncService,
-    _apply_remote_collections,
-    _apply_remote_metadata,
-    _apply_remote_order,
-    _get_backend,
-    _pull_worker,
-    _push_worker,
-    _safe_remote_fname,
-    _sync_run_lock,
-    cleanup_remote_orphans,
-    cleanup_stale_temp_files,
-    delete_all_remote,
-    download_index,
-    get_sync_progress,
-    list_remote_orphans,
-    pull,
-    push,
-    sync_test,
-    upload_index,
-)
+from .service import SyncService, cleanup_stale_temp_files
 
-__all__ = [
-    "REMOTE_INDEX",
-    "REMOTE_MEME_DIR",
-    "SyncError",
-    "SyncService",
-    "RemoteBackendPort",
-    "_apply_remote_collections",
-    "_apply_remote_metadata",
-    "_apply_remote_order",
-    "_get_backend",
-    "_pull_worker",
-    "_push_worker",
-    "_safe_remote_fname",
-    "_sync_run_lock",
-    "cleanup_remote_orphans",
-    "cleanup_stale_temp_files",
-    "delete_all_remote",
-    "download_index",
-    "get_sync_progress",
-    "list_remote_orphans",
-    "pull",
-    "push",
-    "sync_test",
-    "upload_index",
-    "RemoteMutationWorkerError",
-]
+__all__ = ["SyncService", "SyncError", "RemoteBackendPort", "cleanup_stale_temp_files"]

@@ -1,7 +1,7 @@
 import pytest
 
 from ohmymeme.app.manifest_service import ManifestService, ManifestValidationError
-from ohmymeme.application.sync.service import _publish_heartbeat
+from ohmymeme.application.sync.transfer import publish_heartbeat
 
 
 def _manifest() -> bytes:
@@ -159,7 +159,9 @@ def test_failed_heartbeat_contains_only_confirmed_uploaded_entries(tmp_path):
             return False
 
     backend = Backend()
-    _publish_heartbeat(backend, "meme-index.json", local, {}, ["confirmed.png"], tmp_path)
+    publish_heartbeat(
+        backend, "meme-index.json", local, {}, ["confirmed.png"], tmp_path
+    )
 
     assert [entry["filename"] for entry in backend.payload["memes"]] == ["confirmed.png"]
     assert backend.payload["collections"] == [{"name": "Root", "filenames": ["confirmed.png"]}]

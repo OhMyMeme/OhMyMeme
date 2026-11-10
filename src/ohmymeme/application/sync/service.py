@@ -1,33 +1,15 @@
-"""云端同步编排；网络后端由插件提供，pull 经可恢复提交链执行。"""
+"""同步用例准入、运行上下文与资源排空。"""
 
-import copy
-import hashlib
-import json
 import logging
-import os
-import tempfile
-import threading
-import time
 import uuid
-from collections.abc import Callable, Iterator
-from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import ExitStack, contextmanager
 from contextvars import ContextVar, copy_context
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Optional, TypeVar
 
-from ohmymeme.app.manifest_service import ManifestService, ManifestValidationError
 from ohmymeme.app.operations import (
     OperationBusyError,
     OperationClosedError,
-    OperationContextPort,
     ResourceKind,
-)
-from ohmymeme.app.pull_commit_service import PullCommitError, PullCommitService
-from ohmymeme.app.remote_mutation_coordinator import (
-    RemoteMutationCoordinator,
-    RemoteMutationLease,
 )
 from ohmymeme.app.remote_mutation_errors import (
     RemoteMutationBarrierError,
@@ -38,93 +20,62 @@ from ohmymeme.app.remote_mutation_errors import (
     RemoteMutationReentrantError,
     RemoteMutationWorkerError,
 )
-from ohmymeme.core.assets import AssetPaths, locate_in, resolve_in
-from ohmymeme.core.config import Config, get_config
-from ohmymeme.core.database import MemeDB, get_db
-from ohmymeme.core.imports import ImageImportService, ImportPath
 from ohmymeme.core.manifest import INDEX_FILENAME
-from ohmymeme.core.manifest import _write as write_manifest
-from ohmymeme.core.manifest import build as build_manifest
-from ohmymeme.core.manifest import load as load_manifest
+from ohmymeme.core.manifest_format import ManifestService
 
-from . import plan
+from . import plan, pull, push, transfer
 from .backends import ObjectStoreBackend, SyncError, connection, get_backend
-from .status import (  # noqa: F401 - 兼容旧模块入口的命名空间
-    _SYNC_DEFAULTS,
-    _increment_sync_progress,
-    _progress_state,
-    _reset_sync_state,
-    _sync_lock,
-    _sync_state,
-    _update_sync_state,
-    get_sync_progress,
-)
+from .cancellation import CancellationToken
+from .status import SyncStatus
 
 logger = logging.getLogger(__name__)
-
-REMOTE_INDEX = plan.REMOTE_INDEX
-REMOTE_MEME_DIR = plan.REMOTE_MEME_DIR
-_HEARTBEAT_INTERVAL = 5
-
-_sync_run_lock = threading.Lock()  # 防止 push/pull 并发执行
+OPERATION_TIMEOUT = 2400
 
 
 @dataclass(frozen=True, slots=True)
 class _SyncRuntime:
-    config: Config
-    database: MemeDB
-    build_manifest: Callable[[], None]
-    write_manifest: Callable[[dict], None]
-    coordinator: RemoteMutationCoordinator
-    lease: RemoteMutationLease | None
-    legacy_lock: bool = False
-    backend_factory: Callable[[], Any] | None = None
-    operation: OperationContextPort | None = None
-    progress: dict | None = None
-    progress_lock: Any = None
+    config: object
+    database: object
+    build_manifest: object
+    write_manifest: object
+    coordinator: object
+    lease: object
+    status: object
+    backend_factory: object
+    operation: object
+    token: object
+    load_manifest: object
 
 
-_SYNC_RUNTIME: ContextVar[_SyncRuntime | None] = ContextVar(
-    "ohmymeme_sync_runtime", default=None
-)
-_LegacyResult = TypeVar("_LegacyResult")
+_SYNC_RUNTIME = ContextVar("ohmymeme_sync_runtime", default=None)
 
 
 class SyncService:
-    """Bind the legacy sync algorithm to one Container and its mutation lease."""
+    """以实例状态编排对象存储同步。"""
 
     def __init__(
         self,
-        config: Config,
-        database: MemeDB,
-        build_manifest: Callable[[], None],
-        write_manifest: Callable[[dict], None],
-        coordinator: RemoteMutationCoordinator,
-        registry=None,
-        enabled=None,
-        plugin_runtime=None,
-    ) -> None:
+        config,
+        database,
+        build_manifest,
+        write_manifest,
+        coordinator,
+    ):
+        # 图库、配置和进度全部由当前 Container 显式注入。
         self._config = config
         self._database = database
         self._build_manifest = build_manifest
         self._write_manifest = write_manifest
         self._coordinator = coordinator
-        self._extensions: Any = None
-        self._progress = copy.deepcopy(_SYNC_DEFAULTS)
-        self._progress_lock = threading.Lock()
+        self._extensions = None
+        self._status = SyncStatus()
 
-    def bind_extensions(self, host) -> None:
-        # 生产只绑定通用宿主的服务引用和操作协调器。
+    def bind_extensions(self, host):
+        # 网络连接由当前扩展宿主持有，不扫描全局 provider。
         self._extensions = host
 
-    def _sync_operation(
-        self,
-        kind: str,
-        callback: Callable[[], _LegacyResult],
-        mutate: bool = False,
-        commit: Callable[[_LegacyResult], bool] | None = None,
-    ) -> _LegacyResult:
-        # 一次网络操作只准入一次；传输线程共享 owner 和上下文，不重开图库任务。
+    def _sync_operation(self, kind, callback, mutate=False, commit=None):
+        # 取消后仍等操作线程和 owner 退出，不提前释放写租约。
         host = self._extensions
         if host is None:
             raise SyncError("对象存储服务未绑定")
@@ -132,12 +83,11 @@ class SyncService:
             host.resolve_connection()
         reference = connection(self._config)
         key = "plugin:%s:sync.%s:%s" % (reference["plugin_id"], kind, uuid.uuid4())
-        results: list[_LegacyResult] = []
-        failures: list[BaseException] = []
+        results, failures = [], []
         caller = copy_context()
 
-        def execute(operation: OperationContextPort) -> None:
-            # 写操作保留既有 library-state lease，读探测不申请图库写互斥。
+        def execute(operation):
+            # owner 的关闭发生在 mutation lease 释放之前。
             try:
                 with ExitStack() as resources:
                     resources.enter_context(operation.lease(ResourceKind.CONFIG))
@@ -160,12 +110,17 @@ class SyncService:
                     resources.enter_context(owner)
 
                     def backend_factory():
-                        # 共享 worker 租约，每个传输连接仍独立 open。
+                        # 每个连接独立，整次操作共享 worker owner。
                         return ObjectStoreBackend(owner, reference["arguments"])
 
                     with self._bind(lease, backend_factory, operation):
                         result = callback()
-                        if lease is not None and not operation.cancel_requested:
+                        committed = (
+                            isinstance(result, dict) and result.get("committed") is True
+                        )
+                        if lease is not None and (
+                            not operation.cancel_requested or committed
+                        ):
                             if commit is None or commit(result):
                                 lease.commit()
                         results.append(result)
@@ -188,41 +143,42 @@ class SyncService:
                     else SyncError("同步操作失败")
                 )
                 failures.append(safe)
-                with self._bind(None):
-                    _update_sync_state(
-                        status="cancelled" if operation.cancel_requested else "error",
-                        error=str(safe),
-                    )
+                self._status.update(
+                    status="cancelled" if operation.cancel_requested else "error",
+                    error=str(safe),
+                )
                 if not operation.cancel_requested:
-                    raise SyncError("同步操作失败") from None
+                    operation.fail("同步操作失败")
 
         host.coordinator.start(
             key, lambda operation: caller.run(execute, operation), group="sync"
         )
-        while True:
-            snapshot = host.coordinator.wait(key, timeout=0.1)
-            if not snapshot.inventory.threads:
-                break
+        while host.coordinator.wait(key, timeout=0.1).inventory.threads:
+            pass
         if failures:
             raise failures[0]
         if not results:
             raise SyncError("同步操作未完成")
         return results[0]
 
-    def push(self, delete_remote: bool | None = None) -> dict:
-        # 同步 API 保持同步等待，后台真实记录持有进程与临时资源。
-        return self._sync_operation("push", lambda: _push_impl(delete_remote), True)
+    def push(self, delete_remote=None):
+        # 算法只消费显式上下文，不反向调用编排模块。
+        return self._sync_operation(
+            "push", lambda: push.push(self._context(), delete_remote), True
+        )
 
-    def pull(self, remove_local: bool | None = None) -> dict:
-        # pull journal 和取消仍由既有提交服务负责。
-        return self._sync_operation("pull", lambda: _pull_impl(remove_local), True)
+    def pull(self, remove_local=None):
+        # 下载与持久提交的取消边界由 pull 用例定义。
+        return self._sync_operation(
+            "pull", lambda: pull.pull(self._context(), remove_local), True
+        )
 
-    def upload_index(self) -> bool:
-        # 索引发布与其他远端写操作使用相同 owner 生命周期。
+    def upload_index(self):
+        # 单独发布索引同样受写租约保护。
         return self._sync_operation("upload_index", _upload_index_impl, True, bool)
 
-    def delete_all_remote(self) -> dict:
-        # 删除仅在算法报告成功时推进持久变更代次。
+    def delete_all_remote(self):
+        # 仅确认成功后推进代次。
         return self._sync_operation(
             "delete_all",
             _delete_all_remote_impl,
@@ -230,8 +186,8 @@ class SyncService:
             lambda result: bool(result.get("ok")),
         )
 
-    def cleanup_remote_orphans(self, delete: bool = False) -> dict:
-        # 扫描同样可追踪，但只有真实删除申请图库写 lease。
+    def cleanup_remote_orphans(self, delete=False):
+        # 扫描不申请写租约，删除申请一次写租约。
         return self._sync_operation(
             "cleanup",
             lambda: _cleanup_remote_orphans_impl(delete),
@@ -239,56 +195,61 @@ class SyncService:
             lambda result: bool(result.get("ok")),
         )
 
-    def download_index(self) -> dict | None:
-        # 远端只读不占图库写锁。
-        return self._sync_operation("download_index", download_index)
+    def download_index(self):
+        # 只读索引使用有预算的独立连接。
+        return self._sync_operation(
+            "download_index",
+            lambda: transfer.download_index(
+                self._context(), self._context().token.phase(push.PLAN_TIMEOUT)
+            ),
+        )
 
-    def sync_test(self) -> str:
-        # 保留探测结果字符串形状，未配置同样返回清晰原因。
+    def sync_test(self):
+        # 保持现有 Bridge 的结果字符串形状。
         try:
-            return self._sync_operation("test", sync_test)
+            return self._sync_operation("test", _sync_test)
         except (SyncError, OperationBusyError, OperationClosedError) as error:
             return str(error)
 
-    def get_sync_progress(self) -> dict:
-        with self._bind(None):
-            return get_sync_progress()
+    def get_sync_progress(self):
+        # 轮询只读取当前实例，不改变正在运行的上下文。
+        return self._status.snapshot()
 
-    def apply_remote_order(
-        self, remote_data: dict, lease: RemoteMutationLease | None = None
-    ) -> None:
+    def apply_remote_order(self, remote_data, lease=None):
+        # 公共元数据入口可复用调用方已有的 mutation lease。
         if lease is not None:
-            with self._bind(lease):
-                _apply_remote_order(remote_data)
+            self._coordinator.validate_lease(lease, owner_required=False)
+            plan._apply_remote_order(remote_data, self._database)
             return
-        with self._coordinator.mutation("sync.apply_remote_order") as owned_lease:
-            with self._bind(owned_lease):
-                _apply_remote_order(remote_data)
-                owned_lease.commit()
+        with self._coordinator.mutation("sync.apply_remote_order") as owned:
+            plan._apply_remote_order(remote_data, self._database)
+            owned.commit()
 
-    def apply_remote_collections(
-        self, remote_data: dict, lease: RemoteMutationLease | None = None
-    ) -> None:
+    def apply_remote_collections(self, remote_data, lease=None):
+        # 合并分组不重复准入已持有租约的调用者。
         if lease is not None:
-            with self._bind(lease):
-                _apply_remote_collections(remote_data)
+            self._coordinator.validate_lease(lease, owner_required=False)
+            plan._apply_remote_collections(remote_data, self._database)
             return
-        with self._coordinator.mutation("sync.apply_remote_collections") as owned_lease:
-            with self._bind(owned_lease):
-                _apply_remote_collections(remote_data)
-                owned_lease.commit()
+        with self._coordinator.mutation("sync.apply_remote_collections") as owned:
+            plan._apply_remote_collections(remote_data, self._database)
+            owned.commit()
 
-    def load_manifest(self) -> dict:
-        with self._bind(None):
-            return _load_runtime_manifest()
+    def load_manifest(self):
+        # 只读取本实例的数据根，不借用全局 Config。
+        path = self._config.data_dir / INDEX_FILENAME
+        if not path.exists():
+            return {"version": 5, "memes": [], "collections": []}
+        return ManifestService().parse_json(path.read_bytes()).to_data()
+
+    def _context(self):
+        # 内部上下文只在明确绑定期间有效。
+        return _require_runtime()
 
     @contextmanager
-    def _bind(
-        self,
-        lease: RemoteMutationLease | None,
-        backend_factory: Callable[[], Any] | None = None,
-        operation: OperationContextPort | None = None,
-    ) -> Iterator[None]:
+    def _bind(self, lease, backend_factory=None, operation=None):
+        # ContextVar 只传递所属实例，传输线程直接接收同一个对象。
+        cancellation = CancellationToken(operation).phase(OPERATION_TIMEOUT)
         token = _SYNC_RUNTIME.set(
             _SyncRuntime(
                 self._config,
@@ -297,1049 +258,98 @@ class SyncService:
                 self._write_manifest,
                 self._coordinator,
                 lease,
-                False,
+                self._status,
                 backend_factory,
                 operation,
-                self._progress,
-                self._progress_lock,
+                cancellation,
+                self.load_manifest,
             )
         )
+        previous = self._status.operation
+        self._status.operation = operation
         try:
             yield
         finally:
+            self._status.operation = previous
             _SYNC_RUNTIME.reset(token)
 
 
-def _runtime() -> _SyncRuntime | None:
+def _runtime():
+    # 返回当前调用上下文，无未绑定回退。
     return _SYNC_RUNTIME.get()
 
 
-def _validate_worker_lease(lease: RemoteMutationLease) -> _SyncRuntime:
+def _require_runtime():
+    # 禁止模块级调用偷偷访问全局数据库和配置。
     runtime = _runtime()
-    if runtime is None or runtime.lease is not lease:
-        raise RemoteMutationWorkerError("mismatched")
-    runtime.coordinator.validate_lease(lease, owner_required=False)
-    lease.assert_generation()
+    if runtime is None:
+        raise SyncError("同步运行时未绑定")
     return runtime
 
 
-def _runtime_config() -> Config:
-    runtime = _runtime()
-    return runtime.config if runtime is not None else get_config()
-
-
-def _runtime_db() -> MemeDB:
-    runtime = _runtime()
-    return runtime.database if runtime is not None else get_db()
-
-
-def _runtime_build_manifest() -> None:
-    runtime = _runtime()
-    if runtime is None:
-        build_manifest()
-    else:
-        runtime.build_manifest()
-
-
-def _runtime_write_manifest(data: dict) -> None:
-    runtime = _runtime()
-    if runtime is None:
-        write_manifest(data)
-    else:
-        runtime.write_manifest(data)
-
-
-def _load_runtime_manifest() -> dict:
-    runtime = _runtime()
-    if runtime is None:
-        return load_manifest()
-    path = runtime.config.data_dir / INDEX_FILENAME
-    if not path.exists():
-        return {"version": 4, "memes": [], "collections": []}
-    return ManifestService().parse_json(path.read_bytes()).to_data()
-
-
-@contextmanager
-def _bind_legacy_runtime(
-    coordinator: RemoteMutationCoordinator,
-    lease: RemoteMutationLease,
-    config: Config | None = None,
-    database: MemeDB | None = None,
-) -> Iterator[None]:
-    token = _SYNC_RUNTIME.set(
-        _SyncRuntime(
-            config or get_config(),
-            database or get_db(),
-            build_manifest,
-            write_manifest,
-            coordinator,
-            lease,
-            True,
-        )
-    )
-    try:
-        yield
-    finally:
-        _SYNC_RUNTIME.reset(token)
-
-
-def _run_legacy_mutation(
-    entrypoint: str,
-    coordinator: RemoteMutationCoordinator | None,
-    operation: Callable[[], _LegacyResult],
-) -> _LegacyResult:
-    if coordinator is None and _runtime() is None:
-        owned = RemoteMutationCoordinator(_runtime_config().data_dir)
-        try:
-            return _run_legacy_mutation(entrypoint, owned, operation)
-        finally:
-            owned.close()
-    if _runtime() is not None:
-        return operation()
-    with coordinator.mutation(entrypoint) as lease:
-        with _bind_legacy_runtime(coordinator, lease):
-            result = operation()
-            lease.commit()
-            return result
-
-
 def _get_backend():
-    # 工厂与 operation 一起随 ContextVar 传播给传输线程。
-    _check_cancelled()
-    runtime = _runtime()
-    return get_backend(
-        runtime.config if runtime is not None else None,
-        runtime=runtime,
-    )
-
-
-def _operation_cancelled():
-    # owner 的生命周期取消与图库提交取消消费同一真实操作上下文。
-    runtime = _runtime()
-    return bool(runtime and runtime.operation and runtime.operation.cancel_requested)
-
-
-def _check_cancelled():
-    # 文件边界停止后续远端变更，已启动传输仍由线程池排空。
-    if _operation_cancelled():
-        raise SyncError("同步已取消")
-
-
-def _chunk_list(lst, n):
-    return plan._chunk_list(lst, n)
-
-
-def _remote_root(cfg):
-    return plan._remote_root(cfg)
-
-
-def _safe_remote_fname(name: str) -> bool:
-    return plan._safe_remote_fname(name)
-
-
-def _safe_remote_dir(name: str) -> bool:
-    return plan._safe_remote_dir(name)
-
-
-def _fetch_remote_memes(bk, remote_root):
-    return plan._fetch_remote_memes(bk, remote_root, _runtime_config())
-
-
-def _apply_remote_collections(remote_data: dict):
-    def operation():
-        return plan._apply_remote_collections(remote_data, _runtime_db())
-
-    return _run_legacy_mutation("sync.apply_remote_collections", None, operation)
-
-
-def _apply_remote_order(remote_data: dict):
-    def operation():
-        return plan._apply_remote_order(remote_data, _runtime_db())
-
-    return _run_legacy_mutation("sync.apply_remote_order", None, operation)
-
-
-def _apply_remote_metadata(remote_data: dict):
-    def operation():
-        return plan._apply_remote_metadata(remote_data, _runtime_db())
-
-    return _run_legacy_mutation("sync.apply_remote_metadata", None, operation)
-
-
-def list_remote_orphans(bk, remote_root) -> list:
-    return plan.list_remote_orphans(bk, remote_root, _runtime_config())
-
-
-# ─── 多线程工作函数 ───
-
-
-def _push_worker(entries, remote_root, cache_dir, remote_memes, rel_paths=None):
-    """单线程批量上传一批文件"""
-    runtime = _runtime()
-    if runtime is None or runtime.lease is None:
-        raise RemoteMutationWorkerError("push")
-    _validate_worker_lease(runtime.lease)
-    bk = _get_backend()
-    bk.connect()
-    local_results = {
-        "uploaded": 0,
-        "skipped": 0,
-        "errors": 0,
-        "bytes": 0,
-        "failed": [],
-        "confirmed": [],
-    }
-    try:
-        for entry in entries:
-            _check_cancelled()
-            fname = entry["filename"]
-            local_file = locate_in(cache_dir, fname, (rel_paths or {}).get(fname, ""))
-            fsize = (
-                local_file.stat().st_size
-                if local_file is not None and local_file.exists()
-                else 0
-            )
-            local_hash = entry["sha256"]
-            remote_entry = remote_memes.get(fname)
-            rem_path = remote_root.rstrip("/") + "/" + REMOTE_MEME_DIR + "/" + fname
-            if remote_entry and remote_entry.get("sha256") == local_hash:
-                try:
-                    remote_ok = bk.file_exists(rem_path)
-                except Exception:
-                    remote_ok = False
-                if remote_ok:
-                    local_results["skipped"] += 1
-                    local_results["confirmed"].append(fname)
-                    _increment_sync_progress(files_add=1)
-                    continue
-            if local_file is None or not local_file.exists():
-                local_results["errors"] += 1
-                local_results["failed"].append(
-                    {"filename": fname, "status": "error", "error": "本地文件缺失"}
-                )
-                _increment_sync_progress(files_add=1)
-                continue
-            bk.ensure_remote_dir(os.path.dirname(rem_path))
-            if bk.upload_file(local_file, rem_path):
-                local_results["uploaded"] += 1
-                local_results["bytes"] += fsize
-                local_results["confirmed"].append(fname)
-                _increment_sync_progress(files_add=1, bytes_add=fsize)
-            else:
-                local_results["errors"] += 1
-                local_results["failed"].append(
-                    {"filename": fname, "status": "error", "error": "上传失败"}
-                )
-                _increment_sync_progress(files_add=1)
-        return local_results
-    except Exception as e:
-        logger.warning("push worker error: %s", e)
-        done = (
-            local_results["uploaded"]
-            + local_results["skipped"]
-            + local_results["errors"]
-        )
-        remaining = len(entries) - done
-        if remaining > 0:
-            local_results["errors"] += remaining
-            _increment_sync_progress(files_add=remaining)
-            local_results["failed"].append(
-                {
-                    "filename": "",
-                    "status": "error",
-                    "error": "%d 个文件因 worker 中断未处理" % remaining,
-                }
-            )
-        return local_results
-    finally:
-        bk.close()
-
-
-def _push_worker_with_barrier(
-    lease: RemoteMutationLease,
-    entries,
-    remote_root,
-    cache_dir,
-    remote_memes,
-    rel_paths=None,
-):
-    _validate_worker_lease(lease)
-    try:
-        return _push_worker(entries, remote_root, cache_dir, remote_memes, rel_paths)
-    finally:
-        lease.worker_done()
-
-
-def _rel_path_map():
-    # 目录信息只从数据库来，供 push 精确定位缓存文件
-    try:
-        rows = _runtime_db().get_all(0, 999999)
-    except Exception:
-        return {}
-    return {row["filename"]: (row.get("rel_path") or "") for row in rows}
-
-
-def _heartbeat_data(local, remote_memes, confirmed):
-    confirmed_names = set(confirmed)
-    local_by_name = {entry["filename"]: entry for entry in local["memes"]}
-    entries = [
-        entry for name, entry in remote_memes.items() if name not in confirmed_names
-    ]
-    entries.extend(local_by_name[name] for name in confirmed if name in local_by_name)
-    entries = [{**entry, "sort_order": index} for index, entry in enumerate(entries)]
-    known_names = {entry["filename"] for entry in entries}
-
-    def retain(collection):
-        children = [
-            retained
-            for child in collection.get("children", [])
-            if (retained := retain(child))
-        ]
-        filenames = [
-            name for name in collection.get("filenames", []) if name in known_names
-        ]
-        if not filenames and not children:
-            return None
-        data = {"name": collection["name"], "filenames": filenames}
-        if children:
-            data["children"] = children
-        return data
-
-    collections = [
-        retained for item in local.get("collections", []) if (retained := retain(item))
-    ]
-    return (
-        ManifestService()
-        .parse_data({"version": 4, "memes": entries, "collections": collections})
-        .to_data()
-    )
-
-
-def _publish_heartbeat(backend, remote_path, local, remote_memes, confirmed, data_dir):
-    temporary = None
-    try:
-        data = _heartbeat_data(local, remote_memes, confirmed)
-        descriptor, name = tempfile.mkstemp(
-            prefix=".manifest-heartbeat-", suffix=".json", dir=str(data_dir)
-        )
-        os.close(descriptor)
-        temporary = Path(name)
-        temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        if not backend.upload_file(temporary, remote_path):
-            logger.warning("manifest heartbeat upload failed")
-    except (ManifestValidationError, OSError, SyncError) as error:
-        logger.warning("manifest heartbeat failed: %s", error)
-    finally:
-        if temporary is not None:
-            temporary.unlink(missing_ok=True)
-
-
-def _pull_worker(entries, remote_root, cache_dir, db):
-    """单线程批量下载一批文件"""
-    runtime = _runtime()
-    if runtime is None or runtime.lease is None:
-        raise RemoteMutationWorkerError("pull")
-    _validate_worker_lease(runtime.lease)
-    bk = _get_backend()
-    bk.connect()
-    local_results = {
-        "downloaded": 0,
-        "skipped": 0,
-        "errors": 0,
-        "bytes": 0,
-        "failed": [],
-        "created_files": [],
-        "created_meme_ids": [],
-        "overwritten_files": [],
-    }
-    local_idx = {}
-    try:
-        ld = _load_runtime_manifest()
-        local_idx = {m["filename"]: m for m in ld.get("memes", [])}
-    except Exception:
-        pass
-    try:
-        for fname, rentry in entries:
-            _check_cancelled()
-            if not _safe_remote_fname(fname):
-                local_results["skipped"] += 1
-                _increment_sync_progress(files_add=1)
-                continue
-            expected_hash = rentry.get("sha256")
-            if not (
-                isinstance(expected_hash, str)
-                and len(expected_hash) == 64
-                and all(character in "0123456789abcdef" for character in expected_hash)
-            ):
-                local_results["errors"] += 1
-                local_results["failed"].append(
-                    {"filename": fname, "status": "error", "error": "远端哈希非法"}
-                )
-                _increment_sync_progress(files_add=1)
-                continue
-            local_entry = local_idx.get(fname)
-            if (
-                local_entry
-                and local_entry.get("sha256") == rentry.get("sha256")
-                and resolve_in(cache_dir, fname).exists()
-            ):
-                local_results["skipped"] += 1
-                _increment_sync_progress(files_add=1)
-                continue
-            rem_path = remote_root.rstrip("/") + "/" + REMOTE_MEME_DIR + "/" + fname
-            local_path = resolve_in(cache_dir, fname)
-            fsize = rentry.get("file_size", 0)
-            backup_path = None
-            if local_path.exists():
-                fd, backup_name = tempfile.mkstemp(
-                    prefix=".%s.pull-" % fname,
-                    suffix=".bak",
-                    dir=str(local_path.parent),
-                )
-                os.close(fd)
-                backup_path = Path(backup_name)
-                backup_path.unlink()
-                os.replace(local_path, backup_path)
-            if bk.download_file(rem_path, local_path):
-                if local_path.stat().st_size == 0:
-                    # 下载到空文件视为失败：清理并计错误，避免污染本地清单
-                    local_results["errors"] += 1
-                    local_results["failed"].append(
-                        {"filename": fname, "status": "error", "error": "下载内容为空"}
-                    )
-                    _increment_sync_progress(files_add=1)
-                    if local_path.exists():
-                        local_path.unlink()
-                    if backup_path is not None:
-                        os.replace(backup_path, local_path)
-                    continue
-                with open(local_path, "rb") as downloaded:
-                    actual_hash = hashlib.file_digest(downloaded, "sha256").hexdigest()
-                if actual_hash != expected_hash:
-                    local_results["errors"] += 1
-                    local_results["failed"].append(
-                        {
-                            "filename": fname,
-                            "status": "error",
-                            "error": "下载哈希不一致",
-                        }
-                    )
-                    _increment_sync_progress(files_add=1)
-                    local_path.unlink(missing_ok=True)
-                    if backup_path is not None:
-                        os.replace(backup_path, local_path)
-                    continue
-                row = db.get_by_filename(fname)
-                if not row:
-                    try:
-                        oname = rentry.get("name", "") or os.path.splitext(fname)[0]
-                        imported = ImageImportService(
-                            db,
-                            AssetPaths(_runtime_config().data_dir, cache_dir),
-                            lambda: None,
-                        ).register_existing_path(ImportPath(local_path, oname))
-                        if imported.rejected:
-                            logger.info(f"pull skip (invalid image): {fname}")
-                            local_results["skipped"] += 1
-                            _increment_sync_progress(files_add=1)
-                            if local_path.exists():
-                                local_path.unlink()
-                            if backup_path is not None:
-                                os.replace(backup_path, local_path)
-                            continue
-                        local_results["created_meme_ids"].extend(imported.imported_ids)
-                        local_results["created_files"].append(local_path)
-                    except Exception as e:
-                        # DB 写入失败：清理残留 cache，避免“文件在但无记录”的游离态
-                        logger.warning("pull db add failed %s: %s", fname, e)
-                        local_results["errors"] += 1
-                        local_results["failed"].append(
-                            {
-                                "filename": fname,
-                                "status": "error",
-                                "error": "数据库写入失败",
-                            }
-                        )
-                        _increment_sync_progress(files_add=1)
-                        if local_path.exists():
-                            local_path.unlink()
-                        if backup_path is not None:
-                            os.replace(backup_path, local_path)
-                        continue
-                if backup_path is not None:
-                    local_results["overwritten_files"].append((local_path, backup_path))
-                local_results["downloaded"] += 1
-                local_results["bytes"] += fsize
-                _increment_sync_progress(files_add=1, bytes_add=fsize)
-            else:
-                if backup_path is not None:
-                    os.replace(backup_path, local_path)
-                local_results["errors"] += 1
-                local_results["failed"].append(
-                    {"filename": fname, "status": "error", "error": "下载失败"}
-                )
-                _increment_sync_progress(files_add=1)
-        return local_results
-    except Exception as e:
-        logger.warning("pull worker error: %s", e)
-        done = (
-            local_results["downloaded"]
-            + local_results["skipped"]
-            + local_results["errors"]
-        )
-        remaining = len(entries) - done
-        if remaining > 0:
-            local_results["errors"] += remaining
-            _increment_sync_progress(files_add=remaining)
-            local_results["failed"].append(
-                {
-                    "filename": "",
-                    "status": "error",
-                    "error": "%d 个文件因 worker 中断未处理" % remaining,
-                }
-            )
-        return local_results
-    finally:
-        bk.close()
-
-
-def _rollback_pull_changes(db, aggregated):
-    for meme_id in aggregated["created_meme_ids"]:
-        db.delete_meme(meme_id)
-    for path in aggregated["created_files"]:
-        if path.exists():
-            path.unlink()
-    for path, backup_path in aggregated["overwritten_files"]:
-        if path.exists():
-            path.unlink()
-        os.replace(backup_path, path)
-
-
-def _discard_pull_backups(aggregated):
-    for _path, backup_path in aggregated["overwritten_files"]:
-        if backup_path.exists():
-            backup_path.unlink()
-
-
-# ─── 公开 API ───
-
-
-def upload_index(bk=None) -> bool:
-    """保留旧入口，并纳入短生命周期 library-state lease。"""
-    return _run_legacy_mutation(
-        "sync.upload_index", None, lambda: _upload_index_impl(bk)
-    )
-
-
-def _upload_index_impl(bk=None) -> bool:
-    """上传本地 manifest 到远端"""
-    cfg = _runtime_config()
-    remote_root = _remote_root(cfg)
-    _runtime_build_manifest()
-    local_index = cfg.data_dir / INDEX_FILENAME
-    ManifestService().parse_json(local_index.read_bytes())
-    own_backend = bk is None
-    if own_backend:
-        bk = _get_backend()
-        bk.connect()
-    try:
-        runtime = _runtime()
-        if runtime is not None:
-            runtime.coordinator.assert_generation(runtime.lease.generation)
-        bk.ensure_remote_dir(remote_root)
-        remote_path = remote_root.rstrip("/") + "/" + REMOTE_INDEX
-        ok = bk.upload_file(local_index, remote_path)
-        if ok:
-            logger.info("manifest uploaded")
-        return ok
-    finally:
-        if own_backend:
-            bk.close()
-
-
-def download_index() -> Optional[dict]:
-    """从远端下载 manifest。
-
-    无 manifest 返回 None；读取/解析失败抛 SyncError。
-    """
-    cfg = _runtime_config()
-    remote_root = _remote_root(cfg)
-    fd, tmp_name = tempfile.mkstemp(
-        prefix=".remote-index-", suffix=".json", dir=str(cfg.data_dir)
-    )
-    os.close(fd)
-    tmp = Path(tmp_name)
-    bk = None
-    try:
-        bk = _get_backend()
-        bk.connect()
-        remote_path = remote_root.rstrip("/") + "/" + REMOTE_INDEX
-        if not bk.file_exists(remote_path):
-            return None
-        if not bk.download_file(remote_path, tmp):
-            raise SyncError("远端 manifest 下载失败")
-        raw_bytes = tmp.read_bytes()
-        return ManifestService().parse_json(raw_bytes, strict_hash=True).to_data()
-    except SyncError:
-        raise
-    except Exception as e:
-        logger.warning("download_index failed: %s", e)
-        raise SyncError("远端 manifest 解析失败: %s" % e)
-    finally:
-        try:
-            if bk is not None:
-                bk.close()
-        finally:
-            tmp.unlink(missing_ok=True)
-
-
-def push(delete_remote: bool = None) -> dict:
-    """保留旧入口，并纳入短生命周期 library-state lease。"""
-    return _run_legacy_mutation("sync.push", None, lambda: _push_impl(delete_remote))
-
-
-def _push_impl(delete_remote: bool = None) -> dict:
-    """本地 -> 远端：上传缺失/变更的表情包和清单（多线程）"""
-    cfg = _runtime_config()
-    if delete_remote is None:
-        delete_remote = cfg.get("sync_delete_remote", False)
-    remote_root = _remote_root(cfg)
-    cache_dir = cfg.cache_dir
-    max_workers = max(1, min(8, int(cfg.get("sync_threads", 3))))
-    local = _load_runtime_manifest()
-    if not local.get("memes"):
-        _runtime_build_manifest()
-        local = _load_runtime_manifest()
-        if not local.get("memes"):
-            raise SyncError("local manifest is empty, nothing to push")
-
-    # 计算总文件数和字节数
-    rel_paths = _rel_path_map()
-    files_total = len(local["memes"])
-    bytes_total = 0
-    for entry in local["memes"]:
-        fp = locate_in(
-            cache_dir, entry["filename"], rel_paths.get(entry["filename"], "")
-        )
-        if fp is not None and fp.exists():
-            bytes_total += fp.stat().st_size
-
-    runtime = _runtime()
-    owns_sync_lock = runtime is None or runtime.legacy_lock
-    if owns_sync_lock and not _sync_run_lock.acquire(blocking=False):
-        raise SyncError("同步正在进行中")
-
-    _reset_sync_state("upload", files_total, bytes_total)
-    start = time.time()
-    _update_sync_state(status="uploading", start_time=start)
-
-    bk = None
-    try:
-        bk = _get_backend()
-        bk.connect()
-        remote_memes = _fetch_remote_memes(bk, remote_root)
-        bk.ensure_remote_dir(remote_root)
-        local_idx = {m["filename"]: m for m in local["memes"]}
-
-        entries = local["memes"]
-        if max_workers <= 1 or len(entries) <= 1:
-            chunks = [entries]
-        else:
-            chunks = _chunk_list(entries, min(max_workers, len(entries)))
-
-        aggregated = {
-            "uploaded": 0,
-            "skipped": 0,
-            "errors": 0,
-            "bytes": 0,
-            "failed": [],
-            "confirmed": [],
-        }
-        heartbeat_at = time.monotonic()
-        runtime = _runtime()
-        lease = runtime.lease if runtime is not None else None
-        if lease is not None:
-            lease.start_workers(len(chunks))
-        with ThreadPoolExecutor(max_workers=len(chunks)) as executor:
-            if lease is None:
-                futures = [
-                    executor.submit(
-                        copy_context().run,
-                        _push_worker,
-                        ch,
-                        remote_root,
-                        cache_dir,
-                        remote_memes,
-                        rel_paths,
-                    )
-                    for ch in chunks
-                ]
-            else:
-                futures = [
-                    executor.submit(
-                        copy_context().run,
-                        _push_worker_with_barrier,
-                        lease,
-                        ch,
-                        remote_root,
-                        cache_dir,
-                        remote_memes,
-                        rel_paths,
-                    )
-                    for ch in chunks
-                ]
-            for future in as_completed(futures):
-                r = future.result()
-                aggregated["uploaded"] += r["uploaded"]
-                aggregated["skipped"] += r["skipped"]
-                aggregated["errors"] += r["errors"]
-                aggregated["bytes"] += r["bytes"]
-                aggregated["failed"].extend(r.get("failed", []))
-                aggregated["confirmed"].extend(r.get("confirmed", []))
-                if time.monotonic() - heartbeat_at >= _HEARTBEAT_INTERVAL:
-                    lease = _runtime().lease if _runtime() is not None else None
-                    if lease is not None:
-                        lease.assert_generation()
-                    _publish_heartbeat(
-                        bk,
-                        remote_root.rstrip("/") + "/" + REMOTE_INDEX,
-                        local,
-                        remote_memes,
-                        aggregated["confirmed"],
-                        cfg.data_dir,
-                    )
-                    heartbeat_at = time.monotonic()
-            if lease is not None:
-                lease.wait_for_workers(timeout=1)
-
-        _check_cancelled()
-
-        if aggregated["errors"] > 0:
-            _update_sync_state(failed_items=aggregated["failed"])
-            msg = "%d 个文件上传失败，未更新远端 manifest" % aggregated["errors"]
-            logger.warning("sync push aborted: %s", msg)
-            raise SyncError(msg)
-
-        failed_files = list(aggregated["failed"])
-        results = {
-            "uploaded": aggregated["uploaded"],
-            "skipped": aggregated["skipped"],
-            "errors": aggregated["errors"],
-            "deleted": 0,
-            "failed_files": failed_files,
-        }
-
-        deleted_fnames = set()
-        if delete_remote:
-            for fname in list(remote_memes.keys()):
-                if fname not in local_idx:
-                    rem_path = (
-                        remote_root.rstrip("/") + "/" + REMOTE_MEME_DIR + "/" + fname
-                    )
-                    if bk.delete_file(rem_path):
-                        deleted_fnames.add(fname)
-                        results["deleted"] += 1
-                    else:
-                        # 删除结果不确定：复核远端是否真的已删
-                        unknown = False
-                        try:
-                            still = bk.file_exists(rem_path)
-                        except Exception:
-                            still = True
-                            unknown = True  # 复核异常 → unknown，保留待下次重查
-                        if not still:
-                            # 复核确认已删 → 视为删除成功
-                            deleted_fnames.add(fname)
-                            results["deleted"] += 1
-                        else:
-                            # 仍在/未知 → 保留在远端 manifest，记录失败供 UI 展示
-                            failed_files.append(
-                                {
-                                    "filename": fname,
-                                    "status": "unknown" if unknown else "error",
-                                    "error": (
-                                        "删除结果不确定，将在下次同步复核"
-                                        if unknown
-                                        else "远端删除失败（文件仍存在）"
-                                    ),
-                                }
-                            )
-        runtime = _runtime()
-        if runtime is not None:
-            runtime.coordinator.assert_generation(runtime.lease.generation)
-        _runtime_build_manifest()
-        remote_manifest_path = remote_root.rstrip("/") + "/" + REMOTE_INDEX
-        merged_file = None
-        try:
-            # 远端仍保留、但本地清单没有的项合并进待上传清单，避免孤儿
-            data = _load_runtime_manifest()
-            local_fnames = {m["filename"] for m in data["memes"]}
-            kept = [
-                m
-                for fname, m in remote_memes.items()
-                if fname not in local_fnames and fname not in deleted_fnames
-            ]
-            manifest_file = cfg.data_dir / INDEX_FILENAME
-            if kept:
-                data["memes"] = [
-                    {**entry, "sort_order": index}
-                    for index, entry in enumerate([*data["memes"], *kept])
-                ]
-                fd, tmp_name = tempfile.mkstemp(
-                    prefix=".remote-merged-", suffix=".json", dir=str(cfg.data_dir)
-                )
-                os.close(fd)
-                merged_file = Path(tmp_name)
-                merged_file.write_text(
-                    json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
-                )
-                manifest_file = merged_file
-            ok = bk.upload_file(manifest_file, remote_manifest_path)
-            if not ok:
-                raise SyncError("远端 manifest 上传失败")
-        finally:
-            if merged_file is not None and merged_file.exists():
-                try:
-                    merged_file.unlink()
-                except Exception:
-                    pass
-
-        _update_sync_state(
-            status="done",
-            progress=100,
-            files_done=files_total,
-            bytes_done=bytes_total,
-            results=results,
-            failed_items=results["failed_files"],
-        )
-        logger.info("sync push done: %s", results)
-        return results
-    except Exception as e:
-        _update_sync_state(
-            status="cancelled" if _operation_cancelled() else "error", error=str(e)
-        )
-        raise
-    finally:
-        if bk is not None:
-            bk.close()
-        if owns_sync_lock:
-            _sync_run_lock.release()
-
-
-def _apply_pulled_metadata(projection, database):
-    # 生产数据库一次提交目录、排序和唯一分组；保留旧假端口适配
-    data = projection.to_data()
-    method = getattr(database, "apply_remote_pull_metadata", None)
-    if method is not None:
-        method(data)
-        return
-    _apply_remote_metadata(data)
-    for meme in data["memes"]:
-        if database.get_by_filename(meme["filename"]) is None:
-            database.add_meme(
-                meme["filename"],
-                meme["sha256"],
-                file_size=meme["file_size"],
-                original_name=meme["name"],
-            )
-
-
-def _pull_with_commit(remove_local, cancelled=None):
-    cfg = _runtime_config()
-    remote_root = _remote_root(cfg)
-    database = _runtime_db()
-    assets = AssetPaths(cfg.data_dir, cfg.cache_dir)
-    local_data = _load_runtime_manifest()
-    remote_data = download_index()
-    if remote_data is None:
-        raise SyncError("no remote manifest available")
-    remote_data = plan._with_remote_dirs(remote_data)
-    try:
-        projection = ManifestService().parse_data(remote_data, strict_hash=True)
-    except ManifestValidationError as error:
-        raise SyncError("远端 manifest 解析失败: %s" % error) from error
-    files_total = len(projection.memes)
-    bytes_total = sum(meme.file_size for meme in projection.memes)
-    _reset_sync_state("download", files_total, bytes_total)
-    _update_sync_state(status="downloading", start_time=time.time())
+    # 单次辅助操作也必须有显式工厂和取消令牌。
+    runtime = _require_runtime()
+    runtime.token.check()
+    return get_backend(runtime.config, runtime=runtime)
+
+
+def _upload_index_impl():
+    # 本地重建完成后才发布索引，所有退出路径关闭连接。
+    ctx = _require_runtime()
+    token = ctx.token.phase(push.COMMIT_TIMEOUT)
+    token.check()
+    ctx.build_manifest()
     backend = _get_backend()
-    backend.connect()
     try:
-
-        def download(meme, destination):
-            _update_sync_state(current_file=meme.filename)
-            path = remote_root.rstrip("/") + "/" + REMOTE_MEME_DIR + "/" + meme.filename
-            try:
-                _check_cancelled()
-                return backend.download_file(path, destination)
-            except SyncError:
-                # 当前 stage 尚未进入 journal；交回提交服务前先清本文件。
-                Path(destination).unlink(missing_ok=True)
-                code = "cancelled" if _operation_cancelled() else "download_failed"
-                raise PullCommitError(code + ":" + meme.filename) from None
-
-        result = PullCommitService(
-            assets,
-            lambda manifest: _apply_pulled_metadata(manifest, database),
-            lambda manifest: _runtime_write_manifest(manifest.to_data()),
-            _runtime_build_manifest,
-            lambda record: PullCommitService.metadata_matches(database, record),
-            previous_location=lambda filename: (
-                database.get_by_filename(filename) or {}
-            ).get("rel_path"),
-        ).commit(projection, download, cancelled=cancelled)
-    except PullCommitError as error:
-        _update_sync_state(status="error", error=str(error))
-        code, _, filename = str(error).partition(":")
-        if code == "cancelled":
-            results = {
-                "downloaded": 0,
-                "skipped": 0,
-                "errors": 0,
-                "removed_local": 0,
-                "failed_files": [],
-                "cancelled": True,
-            }
-            _update_sync_state(status="cancelled", results=results, failed_items=[])
-            return results
-        if code == "invalid_staged_asset":
-            _update_sync_state(
-                failed_items=[
-                    {"filename": filename, "status": "error", "error": "图片校验失败"}
-                ]
-            )
-            return {
-                "downloaded": 0,
-                "skipped": 0,
-                "errors": 1,
-                "removed_local": 0,
-                "failed_files": [
-                    {"filename": filename, "status": "error", "error": "图片校验失败"}
-                ],
-            }
-        if code in {"download_failed", "empty_staged_asset"}:
-            _update_sync_state(
-                failed_items=[
-                    {"filename": filename, "status": "error", "error": "下载失败"}
-                ]
-            )
-            raise SyncError("下载失败") from error
-        raise SyncError(str(error)) from error
+        backend.connect()
+        token.check()
+        backend.ensure_remote_dir(plan._remote_root(ctx.config))
+        token.check()
+        return backend.upload_file(
+            ctx.config.data_dir / INDEX_FILENAME,
+            plan._remote_root(ctx.config).rstrip("/") + "/" + plan.REMOTE_INDEX,
+        )
     finally:
         backend.close()
-    skipped_items = list(result.get("skipped", []))
-    results = {
-        "downloaded": files_total - len(skipped_items),
-        "skipped": len(skipped_items),
-        "errors": 0,
-        "removed_local": 0,
-        "failed_files": skipped_items,
-        "cleanup_pending": result["cleanup_pending"],
-    }
-    if remove_local:
-        remote_filenames = {meme.filename for meme in projection.memes}
-        for entry in local_data.get("memes", []):
-            filename = entry.get("filename", "")
-            if filename in remote_filenames:
-                continue
-            row = database.get_by_filename(filename)
-            if row:
-                database.delete_meme(row["id"])
-            path = assets.locate(filename, (row or {}).get("rel_path") or "")
-            if path is not None and path.exists():
-                path.unlink()
-                results["removed_local"] += 1
-            thumbnail = assets.thumbnail_dir / filename
-            thumbnail.unlink(missing_ok=True)
-    _update_sync_state(
-        status="done",
-        progress=100,
-        files_done=files_total - len(skipped_items),
-        bytes_done=bytes_total,
-        results=results,
-        failed_items=skipped_items,
-    )
-    return results
 
 
-def sync_test() -> str:
-    """测试当前配置的存储后端连接是否可用，返回 'ok' 或错误信息"""
+def _sync_test():
+    # 探测返回既有字符串，不泄露配置或插件异常参数。
+    backend = _get_backend()
     try:
-        bk = _get_backend()
-        try:
-            bk.connect()
-            bk.test_connection()
-        finally:
-            bk.close()
+        backend.connect()
+        _require_runtime().token.check()
+        backend.test_connection()
         return "ok"
-    except Exception as e:
-        return str(e)
-
-
-def _legacy_pull(remove_local: bool = None) -> dict:
-    """兼容旧内部入口，转交当前暂存与提交实现。"""
-    return _pull_with_commit(remove_local)
-
-
-def pull(remove_local: bool = None, cancelled=None) -> dict:
-    """远端 -> 本地：严格校验、暂存并可恢复地提交。"""
-    return _run_legacy_mutation(
-        "sync.pull", None, lambda: _pull_impl(remove_local, cancelled)
-    )
-
-
-def _pull_impl(remove_local: bool = None, cancelled=None) -> dict:
-    """远端 -> 本地：严格校验、暂存并可恢复地提交。"""
-    cfg = _runtime_config()
-    if remove_local is None:
-        remove_local = cfg.get("sync_remove_local", False)
-    runtime = _runtime()
-    owns_sync_lock = runtime is None or runtime.legacy_lock
-    if owns_sync_lock and not _sync_run_lock.acquire(blocking=False):
-        raise SyncError("同步正在进行中")
-    try:
-        _reset_sync_state("download", 0, 0)
-        return _pull_with_commit(
-            remove_local,
-            lambda: _operation_cancelled() or bool(cancelled and cancelled()),
-        )
-    except Exception as error:
-        _update_sync_state(
-            status="cancelled" if _operation_cancelled() else "error", error=str(error)
-        )
-        raise
     finally:
-        if owns_sync_lock:
-            _sync_run_lock.release()
+        backend.close()
 
 
-def delete_all_remote() -> dict:
-    """删除远端所有表情包和清单"""
-    return _run_legacy_mutation("sync.delete_all", None, _delete_all_remote_impl)
-
-
-def _delete_all_remote_impl() -> dict:
-    """删除远端所有表情包和清单"""
-    cfg = _runtime_config()
-    remote_root = _remote_root(cfg)
-    bk = _get_backend()
-    bk.connect()
+def _delete_all_remote_impl():
+    # 每次删除前检查预算和取消；删除失败不报告成功。
+    ctx = _require_runtime()
+    token = ctx.token.phase(transfer.TRANSFER_TIMEOUT)
+    root = plan._remote_root(ctx.config)
+    backend = _get_backend()
     try:
-        remote_memes = _fetch_remote_memes(bk, remote_root)
-        count = 0
-        failed = 0
-        for fname in remote_memes:
-            rem_path = remote_root.rstrip("/") + "/" + REMOTE_MEME_DIR + "/" + fname
+        backend.connect()
+        remote = plan._fetch_remote_memes(backend, root, ctx.config)
+        count, failed = 0, 0
+        for filename in remote:
+            token.check()
             try:
-                if bk.delete_file(rem_path):
+                if backend.delete_file(
+                    root.rstrip("/") + "/" + plan.REMOTE_MEME_DIR + "/" + filename
+                ):
                     count += 1
                 else:
                     failed += 1
             except Exception:
                 failed += 1
-        rem_manifest = remote_root.rstrip("/") + "/" + REMOTE_INDEX
+        token.check()
         try:
-            if not bk.delete_file(rem_manifest):
+            if not backend.delete_file(root.rstrip("/") + "/" + plan.REMOTE_INDEX):
                 failed += 1
         except Exception:
             failed += 1
@@ -1347,33 +357,29 @@ def _delete_all_remote_impl() -> dict:
         if failed:
             result["failed"] = failed
         return result
-    except Exception as e:
-        return {"ok": False, "error": str(e)}
+    except Exception as error:
+        return {"ok": False, "error": str(error)}
     finally:
-        bk.close()
+        backend.close()
 
 
-def cleanup_remote_orphans(delete: bool = False) -> dict:
-    """识别远端孤儿文件；delete=True 时物理删除，返回 {ok, orphans, removed}。"""
-    return _run_legacy_mutation(
-        "sync.cleanup", None, lambda: _cleanup_remote_orphans_impl(delete)
-    )
-
-
-def _cleanup_remote_orphans_impl(delete: bool = False) -> dict:
-    """识别远端孤儿文件；delete=True 时物理删除，返回 {ok, orphans, removed}。"""
-    cfg = _runtime_config()
-    remote_root = _remote_root(cfg)
-    bk = _get_backend()
-    bk.connect()
+def _cleanup_remote_orphans_impl(delete=False):
+    # 孤儿扫描和删除共用安全的远端文件名规则。
+    ctx = _require_runtime()
+    token = ctx.token.phase(transfer.TRANSFER_TIMEOUT)
+    root = plan._remote_root(ctx.config)
+    backend = _get_backend()
     try:
-        orphans = list_remote_orphans(bk, remote_root)
-        removed = 0
-        failed = 0
+        backend.connect()
+        token.check()
+        orphans = plan.list_remote_orphans(backend, root, ctx.config)
+        removed, failed = 0, 0
         if delete:
-            for fname in orphans:
-                rem_path = remote_root.rstrip("/") + "/" + REMOTE_MEME_DIR + "/" + fname
-                if bk.delete_file(rem_path):
+            for filename in orphans:
+                token.check()
+                if backend.delete_file(
+                    root.rstrip("/") + "/" + plan.REMOTE_MEME_DIR + "/" + filename
+                ):
                     removed += 1
                 else:
                     failed += 1
@@ -1381,28 +387,27 @@ def _cleanup_remote_orphans_impl(delete: bool = False) -> dict:
         if failed:
             result["failed"] = failed
         return result
-    except Exception as e:
-        logger.warning("cleanup_remote_orphans failed: %s", e)
-        return {"ok": False, "error": str(e)}
+    except Exception as error:
+        logger.warning("cleanup_remote_orphans failed: %s", error)
+        return {"ok": False, "error": str(error)}
     finally:
-        bk.close()
+        backend.close()
 
 
-def cleanup_stale_temp_files(config=None) -> int:
-    """仅清理宿主数据目录内明确归属同步和清单写入的临时文件。"""
-    cfg = config if config is not None else get_config()
+def cleanup_stale_temp_files(config):
+    """只清理显式数据根内宿主拥有的同步临时文件。"""
     count = 0
-    if not cfg.data_dir.exists():
+    if not config.data_dir.exists():
         return count
-    for p in cfg.data_dir.iterdir():
-        name = p.name
+    for path in config.data_dir.iterdir():
+        name = path.name
         owned = (
             name.startswith((".remote-index-", ".remote-merged-"))
             and name.endswith(".json")
         ) or (name.startswith(INDEX_FILENAME + ".") and name.endswith(".tmp"))
-        if p.is_file() and owned:
+        if path.is_file() and owned:
             try:
-                p.unlink()
+                path.unlink()
                 count += 1
             except OSError:
                 pass

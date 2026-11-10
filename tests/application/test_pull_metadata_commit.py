@@ -1,7 +1,9 @@
 import hashlib
 import io
 import json
+import shutil
 import sqlite3
+import tempfile
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,6 +11,7 @@ import pytest
 from PIL import Image
 
 from ohmymeme.app.container import Container
+from ohmymeme.app.operation_coordinator import OperationCoordinator
 from ohmymeme.app.pull_commit_service import PullCommitError, PullCommitService
 from ohmymeme.app.remote_mutation_coordinator import RemoteMutationCoordinator
 from ohmymeme.core.assets import AssetPaths
@@ -84,6 +87,66 @@ class _Backend:
         else:
             Path(destination).write_bytes(self.files[filename])
         return True
+
+
+class _Owner:
+    # 使用真实对象存储适配器与隔离工作区模拟插件服务。
+    def __init__(self, directory, backend):
+        self.scope = SimpleNamespace(
+            workspace=Path(tempfile.mkdtemp(prefix="fake-owner-", dir=directory))
+        )
+        self.backend = backend
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args):
+        shutil.rmtree(self.scope.workspace)
+
+    def open(self, arguments=None):
+        return self
+
+    def close(self):
+        pass
+
+    def call(self, method, arguments=None, timeout=60):
+        arguments = arguments or {}
+        if method == "file_exists":
+            return self.backend.file_exists(arguments["key"])
+        if method == "download_file":
+            return self.backend.download_file(
+                arguments["key"], self.scope.workspace / arguments["path"]
+            )
+        assert method in {"connect", "clear_directory_cache"}
+        return True
+
+
+class _Host:
+    # 操作协调器和服务引用均按生产生命周期接入。
+    def __init__(self, env, backend):
+        self.coordinator = OperationCoordinator()
+        self.owner = _Owner(env.config.data_dir, backend)
+
+    def service_owner(self, plugin_id, service_id, operation):
+        assert (plugin_id, service_id) == ("test.store", "object-store")
+        return self.owner
+
+
+def _sync_service(env, backend):
+    env.config.set(
+        "sync_connection",
+        {"plugin_id": "test.store", "service_id": "object-store", "arguments": {}},
+    )
+    service = sync.SyncService(
+        env.config,
+        env.db,
+        lambda: _rebuild(env),
+        lambda value: _write(value, assets=env.assets),
+        env.coordinator,
+    )
+    host = _Host(env, backend)
+    service.bind_extensions(host)
+    return service, host
 
 
 @pytest.fixture
@@ -181,18 +244,20 @@ def test_production_pull_updates_existing_directory_and_unique_membership(
     env.db.toggle_favorite(meme_id)
     remote = _manifest(new)
     backend = _Backend(remote, {"a.png": new})
-    monkeypatch.setattr(sync, "_get_backend", lambda: backend)
-    service = sync.SyncService(
-        env.config,
-        env.db,
-        lambda: _rebuild(env),
-        lambda data: _write(data, assets=env.assets),
-        env.coordinator,
-    )
+    service, host = _sync_service(env, backend)
     statements = []
-    env.db._get_conn().set_trace_callback(statements.append)
+    apply = env.db.apply_remote_pull_metadata
 
-    result = service.pull(False)
+    def traced_apply(data):
+        env.db._get_conn().set_trace_callback(statements.append)
+        return apply(data)
+
+    monkeypatch.setattr(env.db, "apply_remote_pull_metadata", traced_apply)
+
+    try:
+        result = service.pull(False)
+    finally:
+        host.coordinator.shutdown(timeout=2, child_grace=0)
 
     assert result["downloaded"] == 1
     row = env.db.get_by_filename("a.png")
@@ -209,29 +274,25 @@ def test_production_pull_updates_existing_directory_and_unique_membership(
     assert env.db.search(favorite_only=True)[0]["id"] == meme_id
 
 
-def test_production_legacy_pull_derives_deepest_group_and_commits_member_order(
+def test_production_pull_derives_deepest_group_and_commits_member_order(
     env, monkeypatch
 ):
-    # 生产旧清单继续按既有规则补目录，并分别保持全局与组内顺序
+    # 生产 v4 清单缺目录时补齐，并分别保持全局与组内顺序。
     data = _png("blue")
+    other = _png("green")
     remote = _manifest(data)
-    remote["version"] = 3
-    remote["memes"].append(_meme("b.png", data, "A/B", 1))
+    remote["memes"].append(_meme("b.png", other, "A/B", 1))
     for entry in remote["memes"]:
         del entry["dir"]
     remote["collections"][0]["filenames"].append("b.png")
     remote["collections"][0]["children"][0]["filenames"] = ["b.png", "a.png"]
-    backend = _Backend(remote, {"a.png": data, "b.png": data})
-    monkeypatch.setattr(sync, "_get_backend", lambda: backend)
-    service = sync.SyncService(
-        env.config,
-        env.db,
-        lambda: _rebuild(env),
-        lambda value: _write(value, assets=env.assets),
-        env.coordinator,
-    )
+    backend = _Backend(remote, {"a.png": data, "b.png": other})
+    service, host = _sync_service(env, backend)
 
-    assert service.pull(False)["downloaded"] == 2
+    try:
+        assert service.pull(False)["downloaded"] == 2
+    finally:
+        host.coordinator.shutdown(timeout=2, child_grace=0)
 
     groups = {name: cid for cid, name, _, _ in env.db.get_collections()}
     rows = env.db.search(limit=10)
@@ -245,6 +306,33 @@ def test_production_legacy_pull_derives_deepest_group_and_commits_member_order(
     ]
     assert env.db.search(collection_id=groups["A"]) == []
     assert all(len(env.db.meme_collection_ids(row["id"])) == 1 for row in rows)
+
+
+def test_production_pull_reports_commit_when_cancelled_after_metadata(env, monkeypatch):
+    # 发布后的取消不得回报无变更，也不得继续执行可选本地删除。
+    old, new = _png("red"), _png("blue")
+    _existing(env, old, filename="old.png")
+    _rebuild(env)
+    service, host = _sync_service(env, _Backend(_manifest(new), {"a.png": new}))
+    apply = env.db.apply_remote_pull_metadata
+
+    def cancel_after_commit(data):
+        apply(data)
+        operation = sync._runtime().operation
+        host.coordinator.cancel(operation._record.kind)
+
+    monkeypatch.setattr(env.db, "apply_remote_pull_metadata", cancel_after_commit)
+    try:
+        result = service.pull(True)
+    finally:
+        host.coordinator.shutdown(timeout=2, child_grace=0)
+
+    assert result["committed"] is True
+    assert result["removal_interrupted"] is True
+    assert env.db.get_by_filename("a.png") is not None
+    assert env.db.get_by_filename("old.png") is not None
+    assert service.get_sync_progress()["status"] == "done"
+    assert env.coordinator.generation == 1
 
 
 def test_commit_creates_directory_group_without_declared_collection_tree(env):

@@ -1,0 +1,200 @@
+"""同步传输：独立连接、工作线程屏障及中间清单。"""
+
+import json
+import logging
+import os
+import tempfile
+from pathlib import Path
+
+from ohmymeme.app.manifest_service import ManifestService, ManifestValidationError
+from ohmymeme.core.assets import locate_in
+
+from . import plan
+from .backends import SyncError
+
+logger = logging.getLogger(__name__)
+TRANSFER_TIMEOUT = 1800
+
+
+def download_index(ctx, token):
+    # 每次下载使用独立连接，临时文件始终回收。
+    token.check()
+    fd, name = tempfile.mkstemp(
+        prefix=".remote-index-", suffix=".json", dir=str(ctx.config.data_dir)
+    )
+    os.close(fd)
+    temporary = Path(name)
+    backend = None
+    try:
+        backend = ctx.backend_factory()
+        backend.connect()
+        token.check()
+        path = plan._remote_root(ctx.config).rstrip("/") + "/" + plan.REMOTE_INDEX
+        if not backend.file_exists(path):
+            return None
+        token.check()
+        if not backend.download_file(path, temporary):
+            raise SyncError("远端 manifest 下载失败")
+        token.check()
+        return (
+            ManifestService()
+            .parse_json(temporary.read_bytes(), strict_hash=True)
+            .to_data()
+        )
+    except SyncError:
+        raise
+    except Exception as error:
+        raise SyncError("远端 manifest 解析失败: %s" % error) from error
+    finally:
+        try:
+            if backend is not None:
+                backend.close()
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
+def push_worker(ctx, token, entries, remote_root, cache_dir, remote_memes, rel_paths):
+    # 已登记的 worker 必须在任何失败路径通知屏障。
+    lease = ctx.lease
+    ctx.coordinator.validate_lease(lease, owner_required=False)
+    try:
+        lease.assert_generation()
+        token.check()
+        backend = ctx.backend_factory()
+        try:
+            backend.connect()
+            result = {
+                "uploaded": 0,
+                "skipped": 0,
+                "errors": 0,
+                "bytes": 0,
+                "failed": [],
+                "confirmed": [],
+            }
+            try:
+                for entry in entries:
+                    token.check()
+                    name = entry["filename"]
+                    ctx.status.update(current_file=name)
+                    local = locate_in(cache_dir, name, rel_paths.get(name, ""))
+                    size = (
+                        local.stat().st_size
+                        if local is not None and local.exists()
+                        else 0
+                    )
+                    remote = remote_memes.get(name)
+                    path = (
+                        remote_root.rstrip("/")
+                        + "/"
+                        + plan.REMOTE_MEME_DIR
+                        + "/"
+                        + name
+                    )
+                    if remote and remote.get("sha256") == entry["sha256"]:
+                        try:
+                            exists = backend.file_exists(path)
+                        except Exception:
+                            exists = False
+                        if exists:
+                            result["skipped"] += 1
+                            result["confirmed"].append(name)
+                            ctx.status.increment(files_add=1)
+                            continue
+                    if local is None or not local.exists():
+                        result["errors"] += 1
+                        result["failed"].append(
+                            {
+                                "filename": name,
+                                "status": "error",
+                                "error": "本地文件缺失",
+                            }
+                        )
+                        ctx.status.increment(files_add=1)
+                        continue
+                    token.check()
+                    backend.ensure_remote_dir(os.path.dirname(path))
+                    token.check()
+                    if backend.upload_file(local, path):
+                        result["uploaded"] += 1
+                        result["bytes"] += size
+                        result["confirmed"].append(name)
+                        ctx.status.increment(files_add=1, bytes_add=size)
+                    else:
+                        result["errors"] += 1
+                        result["failed"].append(
+                            {"filename": name, "status": "error", "error": "上传失败"}
+                        )
+                        ctx.status.increment(files_add=1)
+                return result
+            except Exception as error:
+                logger.warning("push worker error: %s", error)
+                done = result["uploaded"] + result["skipped"] + result["errors"]
+                remaining = len(entries) - done
+                if remaining:
+                    result["errors"] += remaining
+                    ctx.status.increment(files_add=remaining)
+                    result["failed"].append(
+                        {
+                            "filename": "",
+                            "status": "error",
+                            "error": "%d 个文件因 worker 中断未处理" % remaining,
+                        }
+                    )
+                return result
+        finally:
+            backend.close()
+    finally:
+        lease.worker_done()
+
+
+def heartbeat_data(local, remote_memes, confirmed):
+    # 只声明远端既有项和确认上传的本地项。
+    names = set(confirmed)
+    local_by_name = {entry["filename"]: entry for entry in local["memes"]}
+    entries = [entry for name, entry in remote_memes.items() if name not in names]
+    entries.extend(local_by_name[name] for name in confirmed if name in local_by_name)
+    entries = [{**entry, "sort_order": i} for i, entry in enumerate(entries)]
+    known = {entry["filename"] for entry in entries}
+
+    def retain(collection):
+        children = [
+            value
+            for child in collection.get("children", [])
+            if (value := retain(child))
+        ]
+        filenames = [name for name in collection.get("filenames", []) if name in known]
+        if not filenames and not children:
+            return None
+        data = {"name": collection["name"], "filenames": filenames}
+        if children:
+            data["children"] = children
+        return data
+
+    collections = [
+        value for item in local.get("collections", []) if (value := retain(item))
+    ]
+    return (
+        ManifestService()
+        .parse_data({"version": 4, "memes": entries, "collections": collections})
+        .to_data()
+    )
+
+
+def publish_heartbeat(backend, remote_path, local, remote_memes, confirmed, data_dir):
+    # 心跳失败不阻断传输，临时文件只由创建者回收。
+    temporary = None
+    try:
+        data = heartbeat_data(local, remote_memes, confirmed)
+        fd, name = tempfile.mkstemp(
+            prefix=".manifest-heartbeat-", suffix=".json", dir=str(data_dir)
+        )
+        os.close(fd)
+        temporary = Path(name)
+        temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        if not backend.upload_file(temporary, remote_path):
+            logger.warning("manifest heartbeat upload failed")
+    except (ManifestValidationError, OSError, SyncError) as error:
+        logger.warning("manifest heartbeat failed: %s", error)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)

@@ -8,7 +8,6 @@ from ohmymeme.app.remote_mutation_coordinator import (
     RemoteMutationBusyError,
     RemoteMutationConflictError,
 )
-from ohmymeme.application.sync import service as sync_module
 from ohmymeme.core.adapters.fetch_policy import FetchError, validate_image_bytes
 from ohmymeme.core.assets import resolve_in
 from ohmymeme.integrations.platform.clipboard import (
@@ -43,7 +42,7 @@ class _LegacyJsApi:
         self._cfg = webui._cfg
         self._catalog = catalog
         self._settings = settings
-        self._sync = getattr(getattr(webui, "_container", None), "sync", sync_module)
+        self._sync = getattr(getattr(webui, "_container", None), "sync", None)
 
     def search_memes(
         self, keyword="", tags=None, collection_id=None, offset=0, limit=200
@@ -400,11 +399,7 @@ class _LegacyJsApi:
             return {
                 "ok": False,
                 "error": str(e),
-                "failed_files": (
-                    self._sync.get_sync_progress().get("failed_items", [])
-                    if hasattr(self._sync, "get_sync_progress")
-                    else sync_module.get_sync_progress().get("failed_items", [])
-                ),
+                "failed_files": self._sync.get_sync_progress().get("failed_items", []),
             }
 
     def sync_pull(self) -> dict:
@@ -417,11 +412,7 @@ class _LegacyJsApi:
             return {
                 "ok": False,
                 "error": str(e),
-                "failed_files": (
-                    self._sync.get_sync_progress().get("failed_items", [])
-                    if hasattr(self._sync, "get_sync_progress")
-                    else sync_module.get_sync_progress().get("failed_items", [])
-                ),
+                "failed_files": self._sync.get_sync_progress().get("failed_items", []),
             }
 
     def run_auto_sync(self) -> dict:
@@ -634,7 +625,7 @@ class _LegacySettingsApi:
         self._cfg = webui._cfg
         self._library = webui._library
         self._settings = settings
-        self._sync = getattr(getattr(webui, "_container", None), "sync", sync_module)
+        self._sync = getattr(getattr(webui, "_container", None), "sync", None)
 
     def check_connectivity(self) -> dict:
         # 返回共享网络探测结果。

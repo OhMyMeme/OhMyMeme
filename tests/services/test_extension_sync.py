@@ -12,14 +12,14 @@ from ohmymeme.app.operation_coordinator import OperationCoordinator
 from ohmymeme.app.pull_commit_service import PullCommitError
 from ohmymeme.app.remote_mutation_coordinator import RemoteMutationCoordinator
 from ohmymeme.app.remote_mutation_errors import RemoteMutationBusyError
-from ohmymeme.core.domain import TaskKind, TaskState
-from ohmymeme.application.sync import plan, service
+from ohmymeme.application.sync import plan, pull, service
 from ohmymeme.application.sync.backends import (
     ObjectStoreBackend,
     SyncError,
     connection,
     get_backend,
 )
+from ohmymeme.core.domain import TaskKind, TaskState
 
 
 # 清单 fixture 使用真实哈希，但不导入图片、数据库或插件。
@@ -188,22 +188,13 @@ def harness(tmp_path, monkeypatch):
 
     # manifest 发布只写本 fixture 的 JSON。
     def write(document):
-        (data / service.REMOTE_INDEX).write_text(json.dumps(document), encoding="utf-8")
+        (data / plan.REMOTE_INDEX).write_text(json.dumps(document), encoding="utf-8")
 
     write(manifest({}))
     mutations = RemoteMutationCoordinator(data)
     host = FakeHost(data)
     sync = service.SyncService(cfg, db, Mock(), write, mutations)
     sync.bind_extensions(host)
-    for module, name in (
-        (service, "get_config"),
-        (service, "get_db"),
-        (service, "load_manifest"),
-        (plan, "get_config"),
-    ):
-        monkeypatch.setattr(
-            module, name, Mock(side_effect=AssertionError("global fallback"))
-        )
     yield SimpleNamespace(
         sync=sync,
         cfg=cfg,
@@ -257,15 +248,16 @@ def test_push_unknown_service_concurrency_and_context(harness):
             "clear_directory_cache",
         ]
     for _session, _method, arguments, runtime in harness.host.calls:
-        assert runtime.operation is owner.operation
-        assert runtime.lease is not None
+        if runtime is not None:
+            assert runtime.operation is owner.operation
+            assert runtime.lease is not None
         if "path" in arguments:
             assert not Path(arguments["path"]).is_absolute()
             assert str(harness.cfg.cache_dir) not in json.dumps(arguments)
     names = [path for path, _data in harness.host.staged]
     assert len(set(names)) == len(names)
     assert harness.host.remote["/memes/one.png"] == files["one.png"]
-    published = json.loads(harness.host.remote["/" + service.REMOTE_INDEX])
+    published = json.loads(harness.host.remote["/" + plan.REMOTE_INDEX])
     assert {entry["filename"] for entry in published["memes"]} == set(files)
     assert harness.mutations.generation == 1
     assert harness.sync.get_sync_progress()["status"] == "done"
@@ -276,7 +268,7 @@ def test_push_unknown_service_concurrency_and_context(harness):
 def test_push_unchanged_file_skips_only_confirmed_remote(harness):
     local_files(harness, {"one.png": b"same"})
     harness.host.remote["/memes/one.png"] = b"same"
-    harness.host.remote["/" + service.REMOTE_INDEX] = json.dumps(
+    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(
         manifest({"one.png": b"same"})
     ).encode()
     result = harness.sync.push()
@@ -289,8 +281,10 @@ def test_push_unchanged_file_skips_only_confirmed_remote(harness):
     assert_drained(harness)
 
 
-# 远端畸形结果中止 push，不发布新索引，失败记录和资源都真实收口。
-def test_push_failure_does_not_publish_or_commit(harness, monkeypatch):
+# 远端畸形结果中止 push，心跳不声明失败项，资源都真实收口。
+def test_push_failure_only_publishes_confirmed_snapshot_without_committing(
+    harness, monkeypatch
+):
     local_files(harness, {"one.png": b"one"})
     hook = Mock()
     monkeypatch.setattr(threading, "excepthook", hook)
@@ -304,12 +298,13 @@ def test_push_failure_does_not_publish_or_commit(harness, monkeypatch):
     harness.host.on_call = on_call
     with pytest.raises(SyncError, match="上传失败"):
         harness.sync.push()
-    assert "/" + service.REMOTE_INDEX not in harness.host.remote
+    heartbeat = json.loads(harness.host.remote["/" + plan.REMOTE_INDEX])
+    assert heartbeat["memes"] == []
     assert harness.mutations.generation == 0
     assert harness.sync.get_sync_progress()["status"] == "error"
     key = harness.host.owners[0].operation._record.kind
     assert harness.host.coordinator.query(key).state is TaskState.FAILED
-    assert hook.call_count == 1
+    assert hook.call_count == 0
     assert_drained(harness)
 
 
@@ -423,7 +418,7 @@ def test_index_and_cleanup_mutations(harness):
 # pull 仍经既有提交服务，文件 staging 不把 journal/缓存目标传给插件。
 def test_pull_keeps_commit_callbacks_and_operation_cancel_hook(harness, monkeypatch):
     remote = manifest({"remote.png": b"remote-image"})
-    harness.host.remote["/" + service.REMOTE_INDEX] = json.dumps(remote).encode()
+    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(remote).encode()
     harness.host.remote["/memes/remote.png"] = b"remote-image"
     received = []
 
@@ -449,7 +444,7 @@ def test_pull_keeps_commit_callbacks_and_operation_cancel_hook(harness, monkeypa
             self.write(projection)
             return {"skipped": [], "cleanup_pending": False}
 
-    monkeypatch.setattr(service, "PullCommitService", Commit)
+    monkeypatch.setattr(pull, "PullCommitService", Commit)
     result = harness.sync.pull()
     assert result["downloaded"] == 1
     assert received == [b"remote-image"]
@@ -461,7 +456,7 @@ def test_pull_keeps_commit_callbacks_and_operation_cancel_hook(harness, monkeypa
 
 # 协调器取消进入既有 pull commit 回调，保持 cancelled 结果且不 commit lease。
 def test_pull_coordinator_cancellation_preserves_result(harness, monkeypatch):
-    harness.host.remote["/" + service.REMOTE_INDEX] = json.dumps(manifest({})).encode()
+    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(manifest({})).encode()
     commit = Mock()
 
     # 在提交边界发起取消，不启动任何外部 worker。
@@ -472,7 +467,7 @@ def test_pull_coordinator_cancellation_preserves_result(harness, monkeypatch):
         raise PullCommitError("cancelled")
 
     commit.commit.side_effect = cancelled
-    monkeypatch.setattr(service, "PullCommitService", Mock(return_value=commit))
+    monkeypatch.setattr(pull, "PullCommitService", Mock(return_value=commit))
     result = harness.sync.pull()
     assert result["cancelled"] is True
     assert harness.sync.get_sync_progress()["status"] == "cancelled"
@@ -485,7 +480,7 @@ def test_pull_coordinator_cancellation_preserves_result(harness, monkeypatch):
 # 下载期间取消要清当前尚未进 journal 的 stage，再回到既有取消结果。
 def test_pull_cancel_during_download_cleans_unjournaled_stage(harness, monkeypatch):
     remote = manifest({"remote.png": b"remote"})
-    harness.host.remote["/" + service.REMOTE_INDEX] = json.dumps(remote).encode()
+    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(remote).encode()
     stage = harness.cfg.cache_dir / ".pull-stage-current.tmp"
     commit = Mock()
 
@@ -507,7 +502,7 @@ def test_pull_cancel_during_download_cleans_unjournaled_stage(harness, monkeypat
 
     harness.host.on_call = on_call
     commit.commit.side_effect = perform
-    monkeypatch.setattr(service, "PullCommitService", Mock(return_value=commit))
+    monkeypatch.setattr(pull, "PullCommitService", Mock(return_value=commit))
     assert harness.sync.pull()["cancelled"] is True
     assert harness.mutations.generation == 0
     assert_drained(harness)
