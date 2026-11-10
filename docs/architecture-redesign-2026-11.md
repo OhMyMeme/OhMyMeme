@@ -529,9 +529,16 @@ frontend/
 - `application/sync/{plan,transfer,push,pull_commit,status}` + `adapters/sync/object_store.py`；
   `CancellationToken` 贯穿；每相位 deadline。
 - `pull_commit_service` 与 `remote_mutation` 一并迁入（它们是同步写路径，不属于 W3）。
-- 删 legacy 双轨、模块级 `_sync_state`、`planning.py` 转发壳、`app/manifest_service.py`，并激活 v5。
-- 退出：`git grep _sync_state` 0；manifest v5 往返、取消、409 busy、部分成功各一条；
+- 删 legacy 双轨、模块级进度状态、`planning.py` 转发壳、`app/manifest_service.py`，并激活 v5。
+- 退出：旧模块级进度符号零引用；manifest v5 往返、取消、409 busy、部分成功各一条；
   跨版本场景（旧远端 v4 → push 覆盖）有测试。
+
+W4b 的取消实现以协作停止为边界：Python 的 `Future.cancel()` 不会终止已经运行的线程，
+必须由传输代码检查取消信号；退出线程池、连接及 owner 排空之前不能释放 mutation lease。
+pull 在发布文件前允许取消，进入可恢复提交窗口后完成提交或保留 journal，不将取消请求解释为零变更。
+本切片的实例状态、取消令牌与 push/pull 拆分不代表本节全部 gate、v5-only 或发布验收完成。
+参考：[Python futures](https://docs.python.org/3.12/library/concurrent.futures.html)、
+[Context Variables](https://docs.python.org/3.12/library/contextvars.html)。
 
 ### W5 构建链单一化（与 W6a 同一提交）
 
@@ -761,7 +768,7 @@ W6e 需要 W7b 的 toolbar 渲染器。
 |---|---|---|
 | `AGENTS.md` | 代码规范"无类型标注（database.py 除外）" | 改为"domain/ports/adapters 全类型；其余按模块声明" |
 | `AGENTS.md` | manifest 读 2/3/4、写 4 | 改为"只写 v5、只读 v5" |
-| `AGENTS.md` | 7 表、journal v2、`_sync_state` 兼容态、LAN v1 | 按新 schema/协议重写 |
+| `AGENTS.md` | 7 表、journal v2、全局进度兼容态、LAN v1 | 按新 schema/协议重写 |
 | `AGENTS.md` | 多线程 HTTP/缩略图原子写/贡献者缓存/单实例 | W-1 后改为"已实现"，并加测试引用 |
 | `AGENTS.md` | 核心目录树、模块表 | 按 §2.2 重写 |
 | `README.md` | 兼容扁平备份包、setup 安装、tsconfig 断言 | 改为迁移工具、uv、新类型门禁 |
@@ -1427,11 +1434,12 @@ scripts/                       # 只服务宿主
 | W3b 路径与排序 | 完成 | `879ca5af` | `core/domain/{paths,collation}.py`；`assets` 重导出保持调用方不变；新增 `is_portable_filename`/`is_safe_relative_dir`（尚无生产消费者）；`locate_in` 仍暂留 domain，待 W3c 移入 file adapter |
 | W3c manifest v5 | 完成 | `2e15e7ee` | 运行期读 v5/v4、写 v5；v2/v3 拒绝；import/pull journal v1 分支删除；迁移工具把旧 manifest 转 v5 并拒绝未完成 v1 journal；`app/{library_queries,settings}.py` 迁入 `application/` |
 | W6a 描述符能力 | 部分完成 | `bdfd5abc` | schema 增加 `actions[].timeout_seconds/interaction`、`permissions`、`triggers`、`services[].mode`；宿主按声明使用请求超时；**未做**权限强制、事件总线、扩展点注册表、SDK 3.0 全量 |
-| W4a 同步迁层 | 完成 | `2ecfb674` | `services/sync` → `application/sync`；引用与门禁基线同步；算法未改，`_sync_state` 待 W4b |
+| W4a 同步迁层 | 完成 | `2ecfb674` | `services/sync` → `application/sync`；引用与门禁基线同步；算法未改，全局进度状态待 W4b |
 | W8 依赖治理 | 部分完成 | `4f7c4ce9` | 新增 `.github/dependabot.yml`（uv/npm/actions 周更分组）；`upload-artifact` SHA 仍未固定 |
 | W7a 焦点陷阱 | 完成 | `572b5062` | ConfirmDialog/InputDialog/TagEditor/CollectionBuilder 接入 `trapTabFocus`；新增 jsdom 用例 |
 | W5a 构建 helper | 完成 | `5ec066e7` | `scripts/buildlib.py` 收敛两套构建脚本的逐字重复 helper；入口仍走 `scripts/build.py` / `scripts/nuitka/build.py` |
-| W4b 同步拆分 | 部分完成 | `4cbac866` | `planning.py` → `plan.py`；进度状态拆到 `status.py`（`service` 命名空间仍可访问）；**未做** CancellationToken、删 `_sync_state`、push/pull 主体拆分 |
+| W4b 同步拆分 | 本切片完成 | `4cbac866`、`a282ab86`、`ddf56152`、`5e31dd99` | 全局进度状态及配置/DB 回退已移除；SyncStatus 实例化；CancellationToken 共享取消及单调时钟相位预算；push/pull/transfer 主体已接线，旧 worker 双轨移除；定向 280 passed、3 subtests passed |
+| 完整 W4 其余 gate | 未完成 | — | 本轮不覆盖 WriteGate 合并、pull_commit/remote_mutation 全部迁层、manifest 兼容壳删除、v5-only 及完整跨版本/HTTP 409 验收；不以 W4b 完成替代整轮 W4 验收 |
 | W3c–W7 / W8 剩余 | 未开始 | — | 插件运行期能力（W6b–e）、Bridge/前端（W7b）；`upload-artifact` SHA、CODEOWNERS、文档全量重写 |
 
 当前验证口径：`repo_lint` 通过；`ruff check src/` 通过；架构测试 25 条全绿；
@@ -1440,4 +1448,3 @@ legacy 日志 1 条、config 迁移 2 条），另有 2 条并发用例偶发（
 
 复核修复（提交 `69fe5cc9`）：三平台构建改为 `uv run --no-sync --locked --group build`；移除指向已删除模块的
 import-linter ignore；自启失败改为向上抛错并在设置页提示，不再静默显示“已保存”。
-

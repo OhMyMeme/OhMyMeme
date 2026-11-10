@@ -91,7 +91,12 @@ OhMyMeme/
 │   │   ├── application/
 │   │   │   ├── library_queries.py             图库读用例与 Bridge 投影
 │   │   │   ├── settings.py                    设置用例与自启回滚
-│   │   │   └── sync/                          ObjectStoreBackend、diff/hash/传输/进度/pull 提交
+│   │   │   └── sync/
+│   │   │       ├── service.py                 准入、owner/lease、实例上下文与排空
+│   │   │       ├── push.py / pull.py          推送与可恢复下载用例
+│   │   │       ├── plan.py / transfer.py      计划、独立连接、worker 屏障与心跳
+│   │   │       ├── status.py / cancellation.py 实例进度、共享取消与相位预算
+│   │   │       └── backends.py / ports.py     通用 object-store 适配与窄端口
 │   │   ├── services/
 │   │   │   ├── updates.py / lifecycle.py       更新与通用生命周期装配
 │   │   │   └── ports.py                       通用停止/保存/原生能力端口
@@ -182,9 +187,9 @@ OhMyMeme/
 - 存储切换先排空 watcher，在单次 mutation lease 内迁移并持久化，再原位 rebind
   Container 共享 assets，恢复 watcher；独立 Path 不自动跟随。StorageRecovery marker
   v1 可选 dirs 保留空目录，manifest 不序列化空派生叶子，不承诺远端空目录同步。
-- 生产 pull 使用 journal v2 和完整 DB 元数据期望恢复；旧 v1 模糊提交窗口保留现场，
-  不以 basename 已存在推断成功。DB 身份、manifest v4、远端扁平 memes/ 与 LAN v1
-  目前保持，不把内部 journal 升级描述为任意协议升级已验收。
+- 生产 pull 只接受 journal v2，以完整 DB 元数据期望恢复；旧日志保留现场并拒绝自动恢复，
+  不以 basename 已存在推断成功。manifest 当前读 v4/v5、写 v5；远端扁平 memes/ 与 LAN v1
+  保持，不把源码格式实现描述为跨版本或发布验收通过。
 
 ## 依赖交付与证据
 

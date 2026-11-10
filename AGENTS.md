@@ -98,9 +98,10 @@ src/              # 源码根与固定运行时静态资产
         dependency_index.py # 镜像探测与逐源下载回退，官方 PyPI 始终最后回退
         dependency_install.py # 安装暂存阶段物化依赖并重算暂存指纹
         dependency_build.py # 受限构建脚本：白名单环境、超时/取消、产物复核，须原生确认
-      manifest_format.py # 唯一 manifest 格式解析/投影，读 2/3/4、写 4
+      manifest_format.py # 唯一 manifest 格式解析/投影，读 4/5、写 5
       recovery.py # 存储切换 marker、文件及空目录迁移/回滚
-    services/     # 更新与通用对象存储同步；不含插件网络协议
+    application/sync/ # 通用对象存储同步用例；不含插件网络协议
+    services/     # 更新与通用生命周期
     integrations/ # 平台能力与通用本地导入，不恢复来源专属代理
       platform/fs_watch.py # watchdog 适配器，实现 FsWatcherPort
     presentation/ # pywebview、Bottle 与前端源码
@@ -253,21 +254,23 @@ tests/
 - manifest 文件: `meme-index.json`
 - SHA-256 差异对比, `push(delete_remote)`/`pull(remove_local)`
 - 远端路径: `{root}/memes/`, `{root}/meme-index.json`
-- 同步进度：`SyncService` 实例持有 `_progress`/`_progress_lock`，绑定上下文传播到线程任务；`get_sync_progress()` 供 JS 轮询。模块级 `_sync_state`/`_sync_lock` 仅是未绑定旧入口的兼容状态，不是各 Container 共用的生产状态
+- 同步进度：`SyncService` 实例持有 `SyncStatus`，锁内更新并返回深拷贝快照，`get_sync_progress()` 供 JS 轮询；无模块级兼容状态或全局配置/数据库回退。传输线程显式接收同一操作上下文
 - `push()`/`pull()` 内循环中更新 files_done/bytes_done/current_file 等字段
 - 前端 300ms 轮询 `get_sync_progress()` 显示进度条 + 实时速度
 - 设置页 4 个开关控制进度/完成弹窗是否显示
-- **传输并发**：push 的线程任务传播实例运行上下文并使用独立连接；生产 pull 经 `_pull_with_commit` 暂存/提交，不能因旧 `_pull_worker` 存在就宣称当前下载路径使用线程池
+- **同步分层**：`application/sync/service.py` 负责准入、owner/lease 与排空；`push.py`、`pull.py` 是算法主体，`transfer.py` 负责独立连接、push worker 屏障和心跳；`plan.py` 负责计划，`status.py` 管实例进度，`cancellation.py` 管协作取消
 - 并发数: 配置项 `sync_threads`（默认 3，范围 1-8），通过 `config.json` 或 `SettingsApi` 修改
-- 旧 `_push_worker`/`_pull_worker` 接收文件子列表、操作独立连接；生产 pull 走 `_pull_with_commit` 暂存/提交链，不应把旧 worker 描述为唯一下载入口
+- **传输并发与取消**：push 使用显式上下文和独立连接，线程退出后才允许释放租约；pull 经 `PullCommitService` 暂存/提交，不使用旧下载 worker。共享 `CancellationToken` 派生相位预算，只能缩短上层 deadline；它不能强制打断阻塞 I/O，也不代表资源已排空
+- **预算与收敛**：同步操作预算 2400s，计划/提交前预算 300s、传输预算 1800s，按单调时钟协作检查。已发生远端上传/删除时，取消后仍尝试收敛确认项清单；持久提交窗口不强制中断。pull 可选本地清理先换出原图，数据库删除失败即恢复；意外进程终止留下的 `.pull-remove-*.bak` 不自动清理，不承诺这段可选清理已具崩溃自动恢复能力
 - **后端目录缓存**：通用连接每轮调用 `clear_directory_cache`，不在宿主按协议分支维护缓存；具体建目录/网络去重归相应插件，回归说明见 [WebDAV README](plugins/sync.webdav/README.md)。
-- `_increment_sync_progress()` 通过 `_progress_state()` 选择当前实例的状态/锁；只有无运行上下文时才回落旧模块状态
+- `SyncStatus.increment()` 在实例锁内累加，向当前 operation 上报进度，不存在未绑定全局状态回退
 - `_chunk_list(lst, n)` 将文件列表均匀切分给各线程
-- **push 动态 manifest 维护**: `push()` 上传过程中每 `_HEARTBEAT_INTERVAL`（5s）用「远端已有 + 本次已确认上传」快照增量更新远端 manifest（`_build_push_manifest` + `_upload_manifest_data`，失败仅告警不中断）；部分失败中断前也上传该快照（避免远端有文件却无有效 manifest）；成功路径在合并远端独有项后补入已上传但不在本地清单的项（去重 guard），保本地被清空等边角。manifest 只列确认上传成功的文件，不产生幻影条目
+- **push 动态 manifest 维护**：工作批次返回后按 5s 心跳间隔发布「远端已有 + 本次已确认上传」快照（`transfer.heartbeat_data/publish_heartbeat`），失败只告警；上传失败时也尝试发布该快照。正常结束重建本地索引并保留未删除的远端独有项；快照不会声明尚未确认上传成功的本地文件
 - **孤儿清理互斥与结果**：实例删除入口经 `RemoteMutationCoordinator` 获取 mutation lease，与 push/pull 等写操作协调；扫描（delete=False）不申请写 lease。当前删除循环仅返回 orphans/removed/failed 结果，尚未接入独立的 deleting 进度，不能把历史 direction="delete" 文案当作已实现。
-- **远端文件名校验**: `_safe_remote_fname()` 拒绝路径穿越/绝对路径/隐藏名；`_fetch_remote_memes` 解析远端 manifest 时过滤不安全文件名（含非 dict 条目），`_pull_worker` 下载前二次校验
-- **manifest v4 与 pull 提交**：`core/manifest_format.py` 唯一实现解析/投影，`app/manifest_service.py` 仅兼容导出；写 4、读 2/3/4，非法 dir 报 `unsafe_dir`，v2/v3 缺目录时由分组树推导。每个表情带 POSIX 相对 `dir`，同名未收敛时 manifest 防御性只声明最深目录/最小 id 一条。生产 pull 经 `app/pull_commit_service.py` 暂存校验、备份旧位置并替换，再由 `MemeDB.apply_remote_pull_metadata` 单事务提交内容哈希、名称/大小、rel_path、顺序和唯一目录分组；不依赖 watcher 事后补元数据。
-- **pull journal v2**：`.ohmymeme-pull-recovery.json` 记录 cache_root、阶段、文件/原位置备份和完整 metadata 期望；`metadata_committing` 恢复使用 `pull_metadata_matches` 对照，不以“basename 已存在”推断提交成功。v1 仍可读，但 v1 模糊提交窗口报 `legacy_metadata_commit_unknown` 并保留现场，需核验后处理；不能声称任意旧 journal 均自动恢复。内部 journal 升级不改变 DB 身份、远端扁平布局、manifest v4 或 LAN v1。**旧客户端读 v4 仍以 `unsupported_version` 拒绝整份索引，当前不做过渡版本**
+- **远端文件名校验**：计划和 manifest 解析拒绝路径穿越、绝对路径与隐藏名；pull 提交服务在暂存与定位时再次检查目录和文件名
+- **manifest 与 pull 提交**：`core/manifest_format.py` 唯一实现解析/投影；当前写 5、读 4/5，拒绝 2/3，v5 必须含 `dir` 和唯一 `sort_order`。每个表情带 POSIX 相对目录，同名未收敛时 manifest 防御性只声明最深目录/最小 id 一条。生产 pull 经 `app/pull_commit_service.py` 暂存校验、备份旧位置并替换，再由 `MemeDB.apply_remote_pull_metadata` 单事务提交内容哈希、名称/大小、rel_path、顺序和唯一目录分组；不依赖 watcher 事后补元数据。仅写 v5 不等于完整 W4 的 v5-only 与跨版本验收已完成。
+- **pull journal v2**：`.ohmymeme-pull-recovery.json` 记录 cache_root、阶段、文件/原位置备份和完整 metadata 期望；`metadata_committing` 恢复使用 `pull_metadata_matches` 对照，不以“basename 已存在”推断提交成功。当前只接受 journal v2，旧日志保留现场并拒绝自动恢复。远端仍为扁平布局，LAN v1 不变；旧客户端不保证能读取 v5，回滚需恢复备份而非只回退代码。
+- **pull 取消边界**：下载异常时回收本次全部暂存文件；提交前可取消且不发布文件，开始替换后完成持久提交或按 journal 恢复，不能把取消请求等同于无变更。`tests/application/test_pull_commit_service.py` 覆盖下载中断清理与发布后取消。
 - **后端专属配置**：连接字段、签名、寻址、协议差异与验证只在插件 schema/实现及 README 中维护，不在宿主或根指南复制字段表。
 
 ### 更新
@@ -290,7 +293,7 @@ tests/
 - **多线程服务器**：`bottle.run` 通过 `server_class=_ThreadedWSGIServer`（`ThreadingMixIn + WSGIServer`，`daemon_threads=True`）启用多线程——Bottle 默认 wsgiref 单线程串行处理，慢请求（`/api/contributors` 外网抓取、`/api/thumb` 现场生成缩略图）会阻塞其他路由投递，导致设置页 `settings-vue.js` 等静态资源排队、JS 监听未注册期间窗口可见但拖动/点击全部无效
 - `/api/contributors` 结果带 1h TTL 缓存（模块级 `_CONTRIBUTORS_CACHE`，刷新在 `_CONTRIBUTORS_LOCK` 内单飞：**取锁后刷新时间并重查退避期**，等待中的并发请求不再重复抓取；刷新失败一律退避 60s 重试——有旧缓存回退旧缓存，无缓存冷启动失败返回 502，不再每个请求都反复触发 10s 慢抓取），设置页该图片加 `loading="lazy"`（位于默认隐藏的「关于」section，仅切换到该分组时才发起请求）；缩略图生成写盘为先写临时文件再 `os.replace` 原子替换（多线程下并发请求同一未缓存缩略图不再交错写产生永久损坏的缓存文件）
 - `presentation/desktop/bottle_app.py` 的 `after_request` 加 `X-Content-Type-Options: nosniff` / `Referrer-Policy: no-referrer`；普通响应 `X-Frame-Options: DENY`，扩展 `/api/extensions/.../ui/...` 资产按专用路由允许 iframe 并设 CSP，`/api/` 路由 `Cache-Control: no-store`。
-- 文件名安全：`_safe_serve_filename`（webui）与 `_safe_remote_fname`（sync）拒绝含 `/` `\`、以 `.` `/` `\` `~` `..` 开头的名字；`_find_meme_file` 入口校验，远端 manifest 文件名在 `_fetch_remote_memes` 过滤 + `_pull_worker` 写盘前再防御
+- 文件名安全：`_safe_serve_filename`（webui）与同步计划的文件名规则拒绝含 `/` `\`、以 `.` `/` `\` `~` `..` 开头的名字；`_find_meme_file` 入口校验，远端 manifest 和 pull 暂存定位再次防御
 - 前端 XSS：两窗口共用 `frontend/shared/markdown.ts` 的 `esc()`/`renderMarkdown()`；通过现有 Bridge/Markdown 模块导出，动态文本默认使用 Vue 转义，仅转义后的更新说明允许 `v-html`
 - **键盘无障碍（主窗口）**：全局 `:focus-visible` 焦点环（2px `var(--primary)`）；meme 卡/文件夹卡 `role="button" tabindex="0"` + Enter/Space 复制或打开分组（整理模式下卡片 Enter/Space 为勾选切换），标签栏 span 同理（`aria-pressed`）；标题栏图标按钮全部带 `aria-label`；弹窗焦点管理：`frontend/main/shared/bridge.ts` 的 `rememberFocus()`/`restoreFocus()`/`trapTabFocus()`（模块级 `_focusTarget` 记录打开前焦点、关闭归还、Tab 在弹窗内循环），InputDialog/TagEditor 打开聚焦输入框、ConfirmDialog 默认聚焦「取消」（危险操作需显式点「确定」）、CollectionBuilder 聚焦 `#cb-name`；`#meme-grid.sort-enabled .meme-card:focus-visible` 为 2px 实线焦点环
 - **键盘无障碍（设置窗口）**：Naive 组件自带焦点样式，设置窗口布局与 `.nav-item.danger`/`.immediate-hint`/`.status-ok`/`.status-error` 等类在 `frontend/settings-vue/app/style.css`；`SettingsShell.vue` 处理全局按键（Esc 关闭设置窗口、弹窗打开时不触发；Ctrl+Enter 保存），弹窗与覆盖层焦点交由 Naive `NModal`；全局提示走 Naive `NMessage`（设置窗口 `store.ts` 的 `showToast` 由 `SettingsShell` 在 `NMessageProvider` 内注册的 `useMessage` 实例驱动；主窗口各组件直接 `useMessage`，`#toast` DOM 已移除）
@@ -357,20 +360,20 @@ tests/
 
 ### Sync pull 集合合并
 - `_apply_remote_collections` 是兼容/LAN 的并集辅助入口；生产 `_pull_with_commit` 改由 `MemeDB.apply_remote_pull_metadata` 单事务更新本次表情的目录/排序和唯一归属，无关本地表情与分组保留，不再把两条路径混称为同一个提交实现
-- 远端 manifest 中的 `collections` 用文件名关联（非 ID），跨设备稳定；v4 下每个表情另带 `dir`，pull 落盘以 `dir` 为准、v2/v3 远端缺省时由分组树按最深推导
+- 远端 manifest 中的 `collections` 用文件名关联（非 ID），跨设备稳定；每个表情带 `dir`，pull 落盘以此为准，旧 v2/v3 必须先经离线迁移工具转换
 - `_apply_remote_order` 按远端 manifest 的 `memes` 顺序重排本地 `sort_order`（`reorder_memes`），确保 pull 后本地显示顺序与云端一致，再次 push 不致覆盖云端排序
 
 ### 排序同步闭环
 - 排序相关的 `reorder_memes`/`reorder_collections`/`reorder_collection_members` 经 LibraryService 更新 DB 后即调 `build_manifest()`，本地 `meme-index.json` 保持最新。`reorder_memes` 与 `reorder_collection_members` 支持部分 id 置换：保留有效 id 集合在当前全序中的位置集合，按请求顺序回填，并在锁内单事务将整个作用域编号为 `0..N-1`；全局作用于全部 memes，分组仅作用于该分组直接成员。空列表或全部无效 id 不修改数据，重复 id 保留首次出现，更新时间不变；全量有效列表保持原行为。`reorder_collections` 不采用此置换语义。
-- push：末尾 `build_manifest()` 按 DB 当前 `sort_order` 重建并上传，云端 manifest 顺序反映本地排序（写 v4，每个表情带 `dir`，同 `filename` 按最深 `rel_path` 只声明一次）
+- push：末尾 `build_manifest()` 按 DB 当前 `sort_order` 重建并上传，云端 manifest 顺序反映本地排序（写 v5，每个表情带 `dir`，同 `filename` 按最深 `rel_path` 只声明一次）
 - pull：`_apply_remote_order` 按云端 manifest 顺序回写本地 `sort_order`，实现双向闭环
 
 ### Manifest
 - `Container` 用实例 `_manifest_lock`（RLock）序列化 build/写入回调；`core.manifest.build(db, assets)` 显式依赖必须成对给出，只有全缺省旧入口才使用全局 getter。写入使用目标目录独占临时文件 + fsync + replace，失败只清本次临时文件；格式实现只在 `core/manifest_format.py`
 - `build()` 递归遍历嵌套分组树，空手工分组自动 `delete_collection`；`derived=1` 的空派生分组豁免保留（用户目录不因空而被删）
 - 空派生叶子仅豁免 DB 删除，仍跳过 manifest 序列化；本地迁移保留空目录不代表远端同步支持空目录
-- manifest 当前写 `version: 4`：每个表情带 `dir`（POSIX 相对路径，根 `""`），同 `filename` 只声明一次（最深 `rel_path`、并列取最小 id）；`parse_data` 兼容读 2/3/4（缺 `dir` 一律视为根），未知字段宽容
-- 远端 manifest 中的 `collections` 以嵌套格式存储（`name`/`filenames`/`children`），v2 旧格式启动时自动转换；非法 `dir` 报 `unsafe_dir` 拒绝整份 manifest；旧客户端读 v4 报 `unsupported_version`（暂不发版）
+- manifest 当前写 `version: 5`：每个表情带 `dir`（POSIX 相对路径，根 `""`）和唯一 `sort_order`，同 `filename` 只声明一次（最深 `rel_path`、并列取最小 id）；`parse_data` 当前读 4/5，v5 缺 `dir` 拒绝，未知字段宽容
+- 远端 manifest 中的 `collections` 以嵌套格式存储（`name`/`filenames`/`children`）；v2/v3 不在运行期自动转换，非法 `dir` 报 `unsafe_dir` 拒绝整份 manifest。旧客户端不能保证读 v5，不据格式代码声称发布验收完成
 
 ### 自定义排序
 - `memes.sort_order` 字段存储全局展示顺序；前端可拖拽排序在全部/未分类视图走全局 `sort_order`，正 ID 分组（含子分组）内成员顺序存 `meme_collections.sort_order`（与 `canReorder()` 资格一致：未搜索、未按标签筛选）

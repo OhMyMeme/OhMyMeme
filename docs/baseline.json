@@ -18,7 +18,6 @@
   },
   "known_failures": {
     "tests/core/test_plugin_payload_build.py": "环境缺少 pip，payload 构建用例失败（与本次改造无关）",
-    "tests/application/test_pull_metadata_commit.py": "2 条生产 pull 元数据提交用例在基线即失败",
     "tests/migration/test_config_upgrade.py": "2 条历史配置迁移用例在基线即失败"
   }
 }

@@ -172,6 +172,11 @@ arguments 由该服务的 `open_schema` 校验。连接的专属配置与密钥�
 不把持久缓存路径交给插件。宿主 `ObjectStoreBackend` 保留 staging、布尔校验和列表过滤，
 `SyncService` 保留 diff/hash/manifest/排序/清理与 pull 提交，不识别网络品牌字段。
 
+取消采用协作式停止：发送取消请求不等于线程和连接已经退出，资源排空前仍保持操作互斥。
+pull 下载中断会回收本次暂存文件；文件开始发布后则完成提交或保留恢复日志，不承诺取消后零变更。
+同步用例位于 `application/sync/`：`service.py` 管准入和资源生命周期，`push.py`、`pull.py`
+与 `transfer.py` 管算法和传输，进度只归当前服务实例，不再提供模块级执行与状态回退。
+
 `HostServices` 提供声明 uses 范围内的 `library.import@1`、`library@1`、`config@1`、
 `storage@1`、`resource@1`、`dialog@1`、`settings.transfer@1`。`extension_transfer.py`
 只输出公共基础设置与描述符映射的受控投影；密钥 export/apply 须经当前作用域原生确认，
@@ -192,7 +197,8 @@ src/
   ohmymeme/                 唯一 Python 包，可通过 python -m ohmymeme 启动
     app/                    启动、容器、图库、扩展宿主/服务 owner/受控分享
     core/                   纯领域值/规则、配置、数据库、资产、导入与 manifest
-    services/               通用对象存储同步与更新；不含插件专属协议
+    application/sync/       通用对象存储同步用例；不含插件专属协议
+    services/               更新与通用生命周期
     integrations/           原生平台与通用本地导入
     presentation/           pywebview、Bottle 与前端源码
   webui/                    主窗口与设置窗口的源码静态资源
@@ -277,11 +283,11 @@ python -m ohmymeme
 后端凭据不进入 `sync_connection`。旧别名及必要配置覆盖来自插件迁移声明；
 SDK/宿主不靠旧类型名推断连接，不能把安全协议选择静默降级或改选其他服务。
 
-同步索引 `meme-index.json` 使用 version 4，每个表情携带相对目录 `dir`；下载时按目录落回本地分组子目录（同一文件名出现在多个分组时只落在层级最深的分组），分组结构随同步分发到其他设备。
+同步索引 `meme-index.json` 当前写 version 5、读取 version 4/5，拒绝 version 2/3；v5 每个表情必须携带相对目录 `dir` 与唯一 `sort_order`。下载时按目录落回本地分组子目录（同一文件名出现在多个分组时只落在层级最深的分组），分组结构随同步分发到其他设备。
 
 > ⚠️ 若设置中开启了「同步时删除远程文件」，上传操作会删除远程端已不存在的文件。
 >
-> ⚠️ version 4 索引与旧版本客户端不兼容：旧客户端读取会以「不支持的版本」拒绝整份索引，同步报「远端 manifest 解析失败」。当前实现直接写入 v4、暂不发版过渡，请在同步的两端使用同版本软件。
+> ⚠️ 旧客户端不保证能读取 version 5 索引，请在同步的两端使用同版本软件。升级前备份；远端已写入新格式后，只回退代码不能恢复旧格式数据。源码定向测试不代表发布或真实远端验收通过。
 
 ### 局域网互联
 
@@ -394,7 +400,7 @@ Actions artifact、nightly prerelease 附件与正式 Release 是不同渠道；
 
 ## 外部兼容契约
 
-以下内容属于升级与互操作契约，目录整理不得改变：用户数据仍位于 `%APPDATA%/OhMyMeme/config.json` 与 `%LOCALAPPDATA%/OhMyMeme/`，数据库、缓存、缩略图和 `meme-index.json` 的含义不变；远程同步仍使用 `{root}/memes/` 与 `{root}/meme-index.json`（远端保持扁平 `memes/`，不改为远端目录树），manifest 升级为 version 4：在原有文件名关联的分组格式上，每个表情新增 `dir`（相对 `cache_dir` 的目录，根为 `""`），下载时按目录落回本地分组子目录、同名冲突只取层级最深的分组；**旧客户端无法读取 version 4（会拒绝整份 manifest 并报解析失败），此为已知的破坏性变更，当前直接写 v4、暂不发版过渡**；局域网仍使用 UDP 发现、TCP 明文握手和 AES-GCM 数据帧，默认不传输密钥配置；更新器仍只选择稳定版 release，并保留既有安装包文件名、平台架构和升级入口。目录名称变化只影响源码和冻结包内部位置，不改变这些用户数据、协议、URL、manifest 或升级合同。
+用户数据仍位于 `%APPDATA%/OhMyMeme/config.json` 与 `%LOCALAPPDATA%/OhMyMeme/`；远程同步仍使用 `{root}/memes/` 与 `{root}/meme-index.json`，远端保持扁平布局。manifest 当前读 v4/v5、写 v5，目录 `dir` 相对 `cache_dir`，根为 `""`；下载时按目录落回本地分组子目录，同名冲突只取层级最深的分组。**旧客户端不保证能读取 v5；升级前备份，回滚代码不能自动降级本地或远端数据。** 局域网保持 LAN v1，默认不传输密钥配置；更新器仍只选择稳定版 release，并保留既有安装包文件名、平台架构和升级入口。同步代码分层不代表跨版本、真实设备或发布验收已通过。
 
 ## PR 贡献
 
