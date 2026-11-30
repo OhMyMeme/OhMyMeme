@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 os.environ["OHMYMEME_TEST"] = "1"
@@ -19,8 +20,20 @@ from src.database import MemeDB
 from src.hotkey import GlobalHotkey
 from src.tray import _create_default_icon
 
-_SETTINGS_BODY = Path(__file__).resolve().parent.parent / "src" / "vue-src" / "settings" / "settings-body.html"
-_SETTINGS_LEGACY = Path(__file__).resolve().parent.parent / "src" / "vue-src" / "settings" / "legacy.js"
+_SETTINGS_BODY = (
+    Path(__file__).resolve().parent.parent
+    / "src"
+    / "vue-src"
+    / "settings"
+    / "settings-body.html"
+)
+_SETTINGS_LEGACY = (
+    Path(__file__).resolve().parent.parent
+    / "src"
+    / "vue-src"
+    / "settings"
+    / "legacy.js"
+)
 
 
 def _wait_calls(target, count, timeout=2.0):
@@ -744,7 +757,9 @@ def test_window_resize_settings_contract():
     assert hasattr(SettingsApi, "plugin_pick_file")
     webui_src = inspect.getsource(WebUI._create_settings_window)
     assert "resizable=True" in webui_src
-    assert "settings_window_width" in inspect.getsource(WebUI._save_settings_window_size)
+    assert "settings_window_width" in inspect.getsource(
+        WebUI._save_settings_window_size
+    )
 
 
 def test_agreement_marker_roundtrip():
@@ -825,6 +840,228 @@ def test_resize_window_api_clamps():
     assert fw2._settings_window.size == (720, 560)
 
 
+class _FakeEvent:
+    """pywebview Event 替身：支持 += 订阅、is_set() 与手动触发"""
+
+    def __init__(self):
+        self.handlers = []
+        self._fired = False
+
+    def __iadd__(self, handler):
+        self.handlers.append(handler)
+        return self
+
+    def is_set(self):
+        return self._fired
+
+    def fire(self):
+        self._fired = True
+        for handler in list(self.handlers):
+            handler()
+
+
+class _FakeEvtWindow:
+    def __init__(self):
+        self.events = SimpleNamespace(shown=_FakeEvent(), minimized=_FakeEvent())
+        self.resized = []
+        self.fail_times = 0
+        self.width = 0
+        self.height = 0
+        self.x = 0
+        self.y = 0
+
+    def resize(self, w, h):
+        if self.fail_times:
+            self.fail_times -= 1
+            raise RuntimeError("boom")
+        self.width, self.height = int(w), int(h)
+        self.resized.append((int(w), int(h)))
+
+    def show(self):
+        pass
+
+    def focus(self):
+        pass
+
+    def restore(self):
+        pass
+
+
+class _FakeCfg:
+    def __init__(self, values=None):
+        self.values = dict(values or {})
+        self.saves = 0
+
+    def get(self, key, default=None):
+        return self.values.get(key, default)
+
+    def set(self, key, value):
+        self.values[key] = value
+
+    def save(self):
+        self.saves += 1
+
+
+def _make_webui(window, monkeypatch, size=(960, 640), visible=True):
+    from src import webui as webui_module
+
+    ui = webui_module.WebUI.__new__(webui_module.WebUI)
+    ui._window = window
+    ui._visible = visible
+    ui._cfg = _FakeCfg()
+    ui._size_fitted = False
+    ui._settings_fitted_window = None
+    ui._settings_target_size = None
+    ui._settings_window = None
+    ui._port = 1234
+    ui._settings_api = None
+    monkeypatch.setattr(webui_module.WebUI, "_resolve_window_size", lambda self: size)
+    monkeypatch.setattr(
+        webui_module.WebUI, "_ensure_window_on_screen", lambda self, win=None: None
+    )
+    return ui
+
+
+def test_window_shown_fits_once(monkeypatch):
+    """shown 触发时按目标尺寸补一次；后端重复触发 shown 不得再改尺寸"""
+    win = _FakeEvtWindow()
+    ui = _make_webui(win, monkeypatch, size=(800, 500))
+
+    ui._bind_window_events()
+    assert win.resized == []
+
+    win.events.shown.fire()
+    assert win.resized == [(800, 500)]
+
+    win.events.shown.fire()  # 用户拖过尺寸后再 show，不该被重置回建窗尺寸
+    assert win.resized == [(800, 500)]
+
+
+def test_fit_retries_after_transient_failure(monkeypatch):
+    """resize 抛错时不置位，下次调用继续尝试"""
+    win = _FakeEvtWindow()
+    win.fail_times = 1
+    ui = _make_webui(win, monkeypatch, size=(800, 500))
+
+    ui._fit_main_window_size()
+    assert ui._size_fitted is False
+    assert win.resized == []
+
+    ui._fit_main_window_size()
+    assert ui._size_fitted is True
+    assert win.resized == [(800, 500)]
+
+
+def test_save_window_position_skips_size_when_not_fitted(monkeypatch):
+    """未校正时不得写尺寸（量到的是被边框吃掉的值），但坐标照常保存"""
+    win = _FakeEvtWindow()
+    win.width, win.height = 944, 601
+    win.x, win.y = 100, 200
+    ui = _make_webui(win, monkeypatch, size=(960, 640))
+    ui._cfg.values["window_width"] = 960
+    ui._cfg.values["window_height"] = 640
+
+    ui._save_window_position()
+
+    assert ui._cfg.values["window_width"] == 960  # 没被 944 覆盖
+    assert ui._cfg.values["window_height"] == 640
+    assert ui._cfg.values["window_x"] == 100
+    assert ui._cfg.values["window_y"] == 200
+    assert ui._cfg.saves == 1
+
+
+def test_save_window_position_writes_size_after_fit(monkeypatch):
+    """校正成功后再保存，写入的是校正后的尺寸"""
+    win = _FakeEvtWindow()
+    win.x, win.y = 10, 20
+    ui = _make_webui(win, monkeypatch, size=(960, 640))
+
+    assert ui._fit_main_window_size() is True
+    ui._save_window_position()
+
+    assert ui._cfg.values["window_width"] == 960
+    assert ui._cfg.values["window_height"] == 640
+
+
+def test_save_settings_window_size_skips_when_not_fitted(monkeypatch):
+    """设置窗未校正时不写尺寸，校正后再写（用户拖过的尺寸照常保存）"""
+    created = _patch_create_window(monkeypatch)
+    ui = _make_webui(_FakeEvtWindow(), monkeypatch)
+    ui._cfg = _FakeCfg({})
+
+    assert ui._create_settings_window() is True
+    win = created["win"]
+    win.width, win.height = 704, 521
+
+    ui._save_settings_window_size()
+    assert "settings_window_width" not in ui._cfg.values
+
+    win.events.shown.fire()  # 校正 → 720x560
+    win.width, win.height = 800, 600  # 用户又拖了一次
+    ui._save_settings_window_size()
+    assert ui._cfg.values["settings_window_width"] == 800
+    assert ui._cfg.values["settings_window_height"] == 600
+
+
+def test_shown_skips_fit_while_hidden(monkeypatch):
+    """静默启动：shown 期间窗口不可见，不能 resize（会弹窗），改为首次显示时补"""
+    win = _FakeEvtWindow()
+    ui = _make_webui(win, monkeypatch, size=(960, 640), visible=False)
+
+    ui._bind_window_events()
+    win.events.shown.fire()
+    assert win.resized == []
+
+    ui._visible = True
+    ui._show_on_gui()
+    assert win.resized == [(960, 640)]
+
+
+def _patch_create_window(monkeypatch, fire_shown=False):
+    from src import webui as webui_module
+
+    created = {}
+
+    def fake_create_window(title, url, **kwargs):
+        win = _FakeEvtWindow()
+        if fire_shown:
+            win.events.shown.fire()  # 显示早于订阅
+        created["win"] = win
+        created["args"] = kwargs
+        return win
+
+    monkeypatch.setattr(webui_module.webview, "create_window", fake_create_window)
+    return created
+
+
+def test_settings_window_shown_fits_target(monkeypatch):
+    """设置窗口：shown 触发后按建窗尺寸补一次，且只补一次"""
+    created = _patch_create_window(monkeypatch)
+    ui = _make_webui(_FakeEvtWindow(), monkeypatch)
+    ui._cfg = _FakeCfg({"settings_window_width": 0, "settings_window_height": 0})
+
+    assert ui._create_settings_window() is True
+    win = created["win"]
+    assert (created["args"]["width"], created["args"]["height"]) == (720, 560)
+    assert win.resized == []
+
+    win.events.shown.fire()
+    assert win.resized == [(720, 560)]
+
+    win.events.shown.fire()
+    assert win.resized == [(720, 560)]
+
+
+def test_settings_window_fits_when_shown_already_fired(monkeypatch):
+    """订阅晚于 shown（事件已置位）时立即补做，救回被吃掉边框的尺寸"""
+    created = _patch_create_window(monkeypatch, fire_shown=True)
+    ui = _make_webui(_FakeEvtWindow(), monkeypatch)
+    ui._cfg = _FakeCfg({"settings_window_width": 700, "settings_window_height": 500})
+
+    assert ui._create_settings_window() is True
+    assert created["win"].resized == [(700, 500)]
+
+
 def test_cloud_direct_confirm_buttons_contract():
     """首次配置云端的弹窗按钮为「开启/关闭」（showConfirm 第 3/4 参），Esc/遮罩返回 null 不改动"""
     from src.webui import HTML_DIR
@@ -833,9 +1070,7 @@ def test_cloud_direct_confirm_buttons_contract():
     assert re.search(
         r"'云端直接使用'[\s\S]{0,400}?'开启'\s*,\s*'关闭'", settings_js
     ), "云端直接使用确认弹窗必须用「开启/关闭」按钮"
-    show_confirm = re.search(
-        r"function showConfirm\([\s\S]*?\n}", settings_js
-    ).group(0)
+    show_confirm = re.search(r"function showConfirm\([\s\S]*?\n}", settings_js).group(0)
     assert "okText = '确定'" in show_confirm
     assert "cancelText = '取消'" in show_confirm
     assert "resolve(null)" in show_confirm  # Esc/遮罩 = 不改动
@@ -1265,13 +1500,13 @@ def test_theme_html_uses_saved_theme_before_scripts():
     html = '<html lang="zh-CN"><head></head><body></body></html>'
     light = _theme_html(html, "light")
     assert 'data-theme="light"' in light
-    assert 'background:#f8fafc;color-scheme:light' in light
+    assert "background:#f8fafc;color-scheme:light" in light
     assert 'lang="zh-CN"' in light
-    for value in ("dark", None, '<script>alert(1)</script>'):
+    for value in ("dark", None, "<script>alert(1)</script>"):
         dark = _theme_html(html, value)
         assert 'data-theme="dark"' in dark
-        assert 'background:#0d0d0f;color-scheme:dark' in dark
-        assert '<script>' not in dark
+        assert "background:#0d0d0f;color-scheme:dark" in dark
+        assert "<script>" not in dark
 
 
 def test_theme_settings_persist_refresh_and_reset(tmp_path, monkeypatch):

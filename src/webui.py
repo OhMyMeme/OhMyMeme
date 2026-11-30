@@ -5248,6 +5248,11 @@ class WebUI:
         self._last_tray_toggle_ms = 0
         self._window_state_lock = threading.Lock()
         self._on_hotkey_change_cb = None
+        # 首屏尺寸校正只做一次（每个窗口各一份）：缺了这道闸门，后端每次
+        # show 再触发 shown 都会把用户拖过的尺寸按建窗尺寸重置
+        self._size_fitted = False
+        self._settings_fitted_window = None
+        self._settings_target_size = None
         self._update_debug = update_debug
         self._silent_start = silent_start
         self._init_debug = init_debug
@@ -5474,6 +5479,8 @@ class WebUI:
                 win.show()
         except Exception as e:
             logger.warning("show window error: %s", e)
+        # 静默启动时首屏 shown 里不校正（隐藏窗口 resize 会把它弹出来），改在这里补
+        self._fit_main_window_size()
         try:
             if callable(getattr(win, "focus", None)):
                 win.focus()
@@ -5538,6 +5545,56 @@ class WebUI:
                 pass
 
         threading.Thread(target=_run, daemon=True).start()
+
+    def _on_window_shown(self):
+        """首次显示：窗口可见时按目标尺寸补回边框偏差，再做屏幕外校正"""
+        if self._visible:
+            # 静默启动下 shown 会在隐藏期间触发，此时 resize 会把窗口弹出来
+            self._fit_main_window_size()
+        self._ensure_window_on_screen()
+
+    def _fit_main_window_size(self):
+        """主窗口按目标尺寸校正一次；返回尺寸是否已可信（已校正或本次成功）"""
+        if self._size_fitted:
+            return True
+        if self._window is None:
+            return False
+        width, height = self._resolve_window_size()
+        if self._fit_window_size(self._window, width, height):
+            self._size_fitted = True
+        return self._size_fitted
+
+    def _fit_settings_window_size(self, window):
+        """设置窗口按建窗尺寸校正一次；按窗口身份记住是否已校正"""
+        if window is None:
+            return False
+        if self._settings_fitted_window is window:
+            return True
+        width, height = self._settings_target_size or (720, 560)
+        if self._fit_window_size(window, width, height):
+            self._settings_fitted_window = window
+        return self._settings_fitted_window is window
+
+    def _fit_window_size(self, window, width, height):
+        """按目标尺寸 resize 一次，返回是否成功（详见 AGENTS「窗口」节的边框偏差）"""
+        if window is None:
+            return False
+        try:
+            window.resize(int(width), int(height))
+            return True
+        except Exception as e:
+            logger.debug("window size correct: %s", e)
+            return False
+
+    def _bind_window_events(self):
+        """绑定主窗口的首次显示/最小化事件（首次显示内含尺寸校正）"""
+        if self._window is None:
+            return
+        try:
+            self._window.events.shown += self._on_window_shown
+            self._window.events.minimized += self._on_window_minimized
+        except Exception as e:
+            logger.debug("bind window events: %s", e)
 
     def _on_window_minimized(self):
         """系统最小化（Win+D/显示桌面）后同步可见状态，使托盘/热键一次即可还原"""
@@ -6413,12 +6470,8 @@ class WebUI:
             ),
         )
         self._visible = not self._silent_start
-        try:
-            # 首次显示后校正屏幕外坐标；被系统最小化时同步可见状态
-            self._window.events.shown += lambda: self._ensure_window_on_screen()
-            self._window.events.minimized += self._on_window_minimized
-        except Exception as e:
-            logger.debug("bind window events: %s", e)
+        # 首次显示后校正尺寸与屏幕外坐标；被系统最小化时同步可见状态
+        self._bind_window_events()
 
         self._started = True
         # 注册 LAN 设备确认回调（窗口创建完成后）
@@ -6471,6 +6524,16 @@ class WebUI:
                     "#f8fafc" if self._cfg.get("theme") == "light" else "#0d0d0f"
                 ),
             )
+            try:
+                # 与主窗口同源：无边框化会吃掉一圈边框，首次显示后按目标尺寸补回
+                self._settings_fitted_window = None
+                self._settings_target_size = (sw, sh)
+                win = self._settings_window
+                win.events.shown += lambda: self._fit_settings_window_size(win)
+                if win.events.shown.is_set():  # 订阅晚于显示时不会再有回调
+                    self._fit_settings_window_size(win)
+            except Exception as e:
+                logger.debug("bind settings window events: %s", e)
             return True
         except Exception as e:
             logger.warning(f"create settings window error: {e}")
@@ -6482,7 +6545,8 @@ class WebUI:
         if not w:
             return
         try:
-            if w.width and w.height:
+            # 同主窗口：未校正就不写尺寸（resize 会显示窗口），保留原目标尺寸
+            if self._settings_fitted_window is w and w.width and w.height:
                 self._cfg.set("settings_window_width", int(w.width))
                 self._cfg.set("settings_window_height", int(w.height))
                 self._cfg.save()
@@ -6555,8 +6619,11 @@ class WebUI:
         if not self._window:
             return
         try:
-            # 尺寸与坐标分开判断：最小化态下坐标是哨兵值，但尺寸仍应保存
-            if self._window.width and self._window.height:
+            # 只在尺寸已校正时写尺寸：未校正时量到的是被边框吃掉一圈的值，
+            # 而这里不能顺手 resize 补回——WinForms 的 resize 走
+            # SetWindowPos(..., SWP_SHOWWINDOW)，会把隐藏的窗口弹出来；
+            # 保持配置里原本的目标尺寸，等窗口真正显示时再校正
+            if self._size_fitted and self._window.width and self._window.height:
                 self._cfg.set("window_width", int(self._window.width))
                 self._cfg.set("window_height", int(self._window.height))
             wx = self._window.x
