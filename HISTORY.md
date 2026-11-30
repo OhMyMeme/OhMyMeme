@@ -1,4 +1,11 @@
-# v0.7.1（未发布）
+# v0.7.2
+
+## 修复
+- **150% 缩放下热键呼出位置偏移、文件选择对话框不可用** — `GetCursorPos`/`GetMonitorInfoW` 返回物理像素，而 pywebview 的 `move()` 把入参当逻辑像素再乘 DPI 倍率，150% 屏上等于把坐标又放大 1.5 倍（贴边回退也随之失效）：新增 `_window_dpi_scale()` 把光标与工作区统一换算成逻辑像素，窗口尺寸改由 `GetWindowRect` 折算并用 `IsIconic` 排除最小化窗口、跳过退化矩形；定位计算移出 `_window_state_lock`（配合窗口状态代次，避免过期热键请求把刚隐藏的窗口重新弹出）。文件/文件夹选择改为自建 STA 线程直调 `comdlg32`/`shell32` 原生实现——pywebview 的对话框在 JS 工作线程创建会挂死主窗、经 `Control.Invoke` 回 UI 线程又会因 CLR 回调等 GIL 而死锁；目录选择用 `SHGetPathFromIDListEx` 支持长路径、`BFFM_SETSELECTIONW` 恢复初始目录、`FNERR_BUFFERTOOSMALL` 逐级扩容；`qqnt_pick_ini` 的 `file_types` 改为中文标签（原写法让 `parse_file_type` 的正则抛 `ValueError` 又被静默吞掉，前端只看到 cancelled，现在异常改为 warning 并回传）；另存为 ZIP 的 `mkstemp` 移进 `try`，目标目录不可写等情况下也走统一错误回传（保留源 ZIP），不再因异常中断
+- **窗口「越启动越窄」** — pywebview 建窗时先给**带边框**的 Form 设 `Size`，随后才转无边框，WinForms 保留客户区，实际尺寸比请求值小一圈（96dpi 下宽 16、高 39）；而隐藏/退出时保存的正是这个实际尺寸，下次启动再按它建窗，于是每次启动都再窄一圈。`WebUI._fit_window_size()` 按目标尺寸 `resize()` 一次补回：普通启动在 `events.shown` 里校正，静默启动（`--silent`）因 `shown` 期间窗口是隐藏的、`resize()` 会把它弹出来，改为首次显示后校正；保存路径**绝不 resize**，而是「没校正过就不写尺寸」并保留配置里原本的目标尺寸；`_size_fitted`/`_settings_fitted_window`（按窗口身份）保证只校正一次、失败可重试。实测配置 800×500：修复前开成 784×461、修复后 800×500，连续 3 次重启/隐藏都不再变化；默认尺寸回到 960×640 与 720×560；`--silent` 启动窗口保持隐藏且不写入未校正尺寸
+- **2000 张表情时翻页/收藏/删除卡顿** — 三处逐行系统调用叠加：①`JsApi._find_meme_file` 每次调用都 `os.walk` 整个缓存目录，而 `search_memes` 要为每个 WebP 行判定动图，2000 张时单次翻页做上百次全目录遍历 → 改为直连路径 + `_file_cache` 优先（缓存按存储目录隔离，换目录自动失效）、仅缺失时才递归，并按「文件名 + DB 内容哈希」缓存动图判定（内容被替换后哈希变化自动失效；文件缺失或文件头读失败都不写缓存，等补传/迁移/占用释放后重新判定）；路径解析一律先过 `_safe_serve_filename`，拒绝路径穿越/绝对路径的文件名；②`Config.data_dir`/`cache_dir`/`thumbnail_dir` 每次读取都 `mkdir`+`is_dir`、自定义目录还要 `resolve()`（单次约 0.6ms），逐行循环里累计上千次系统调用 → `_ensure_dir()` 每 5s 才复查并重建目录、`resolve()` 结果按配置原值缓存；③`manifest.build()` 对每张表情 `exists()+stat()`（约 470ms）→ 一次 `os.scandir` 取「文件名 → mtime」，`_name_sort_key` 的拼音转换加 `lru_cache`；批量删除先把旧版 `{id}_*` 缩略图扫成索引，不再逐 id `glob`。实测 2000 张：翻页 307ms→18ms、单个删除 139ms→61ms、批量删 100 张 920ms→219ms
+
+# v0.7.1
 
 ## 新增功能
 - **USB 互联** — 设置页新增独立「互联」分组（`data-group="connect"`）：共用端口（默认 17852）与连接密钥，「局域网互联」「USB 互联」两个开关分别控制。USB 模式经 `adb reverse tcp:端口 tcp:端口` 端口转发（不用 `forward`，避免监听端与电脑本机服务端口冲突），手机连接 `127.0.0.1:端口`，复用局域网的 challenge/HMAC 握手 + AES-GCM 加密帧 + 设备确认，协议零改动；`lan.set_usb_enabled()` 起 daemon 线程每 3s 执行 `adb devices -l`，自动检测/下载 ADB、为在线设备建立转发（失败先清理设备侧残留再重试）、清理已离线设备的条目，关闭开关或退出时移除转发；仅 USB 开启时服务只绑 `127.0.0.1`（局域网不可见、无 UDP 发现），与局域网同时开启时绑 `0.0.0.0` 两种方式并存。设置页显示 ADB 就绪状态、设备列表（型号/状态/是否已转发）与「USB 二维码」；新增 `SettingsApi.usb_enable`/`usb_qr`，`lan.get_status()` 增 `lan_on`/`usb_on`/`iface`/`usb`
