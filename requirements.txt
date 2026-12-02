@@ -8,6 +8,7 @@ bottle>=0.13.0              # HTTP 服务器（pywebview 依赖，也用于本�
 
 # 全局快捷键
 keyboard>=0.13.5
+pynput>=1.8.2; sys_platform == "darwin"
 
 # 加密（可选，不装则使用降级加密）
 cryptography>=41.0.0

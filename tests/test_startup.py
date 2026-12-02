@@ -375,6 +375,7 @@ def test_schedule_hide_respects_disable_auto_hide():
 
 def test_toggle_hotkey_safe_hides_visible_window_without_placement(monkeypatch):
     ui = _fake_webui(True, visible=True)
+    monkeypatch.setattr(ui, "_is_main_window_foreground", lambda: True)
 
     def fail_if_called():
         raise AssertionError("visible hotkey toggle must not calculate placement")
@@ -385,6 +386,24 @@ def test_toggle_hotkey_safe_hides_visible_window_without_placement(monkeypatch):
 
     assert ui._window.calls == [("hide",)]
     assert not ui._visible
+
+
+def test_toggle_hotkey_safe_activates_visible_background_window(monkeypatch):
+    ui = _fake_webui(True, visible=True)
+    ui._pending_hide = True
+    monkeypatch.setattr(ui, "_is_main_window_foreground", lambda: False)
+
+    def fail_if_called():
+        raise AssertionError("visible background window must keep its position")
+
+    monkeypatch.setattr(ui, "_get_hotkey_window_position", fail_if_called)
+
+    ui.toggle_hotkey_safe()
+
+    assert ui._window.calls == [("show",), ("focus",)]
+    assert ui._visible
+    assert ui._hotkey_session
+    assert not ui._pending_hide
 
 
 def test_toggle_hotkey_safe_disabled_shows_without_placement(monkeypatch):
@@ -499,6 +518,7 @@ def test_webui_start_normal_visibility_hides_without_placement(monkeypatch):
     assert created[0][1]["width"] == 960
     assert created[0][1]["height"] == 640
     assert ui._visible is True
+    monkeypatch.setattr(ui, "_is_main_window_foreground", lambda: True)
 
     def fail_if_called():
         raise AssertionError("visible hotkey toggle must not calculate placement")

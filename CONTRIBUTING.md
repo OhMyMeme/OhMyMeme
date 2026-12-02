@@ -18,6 +18,8 @@ python -m src
 - 源码运行时若前端产物缺失会自动执行一次 `npx vite build`；**修改前端后手动重新构建**：`npx vite build`
 - 设置窗口为 vanilla 前端（`src/webui/settings.*`，独立 webview，无需构建）
 - 旧主窗口（`src/webui/index.*`）已备份至 `src/webui-backup/`，不再使用
+- macOS 快捷键依赖 `pynput`，由 `requirements.txt` 的平台条件安装（conda 同样引用此文件）；PyInstaller 显式收集 `pynput.keyboard._darwin` 和 `pynput.mouse._darwin` 动态后端。构建后应检查归档包含这些模块，再手动授权并验证快捷键。
+- 快捷键仅隐藏可见且处于前台的主窗口，后台窗口直接显示并激活。前台状态通过 Windows `GetForegroundWindow`、macOS 应用活动状态与 `isKeyWindow`、GTK `is_active` 查询；Cocoa/GTK 查询调度到 GUI 线程，在窗口状态锁外等待，失败或超时执行显示。Wayland 下激活仍受合成器策略限制。
 
 ### Linux GTK 后端
 

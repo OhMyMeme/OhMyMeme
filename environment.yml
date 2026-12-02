@@ -7,4 +7,5 @@ dependencies:
   - python=3.12
   - pip
   - pip:
+    # 包含 macOS 全局快捷键后端 pynput
     - -r requirements.txt
