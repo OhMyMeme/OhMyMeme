@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue'
-import { NButton, NInput, NSelect } from 'naive-ui'
+import { computed, ref, watch } from 'vue'
+import { NButton, NInput } from 'naive-ui'
 import ExtensionSlot from './ExtensionSlot.vue'
 import { installFailureText } from './installFailure'
 import { decodeExtensionResponse, extensionPath, extensionRequest, extensionStatus, isObject, notifyExtensionsChanged, useExtensionState } from '../../../shared/extension-state'
 import { BridgeError } from '../../../shared/bridge/errors'
 import type { ExtensionPlugin } from '../../../shared/extension-state'
+import type { GithubCandidate } from '../../../main/shared/generated/bridge'
 
 const state = useExtensionState()
 const { plugins, loading, error } = state
@@ -15,16 +16,23 @@ const selected = ref('')
 const schemaText = ref('')
 const settingsText = ref('')
 const migrationRequired = ref<string[]>([])
-interface GithubQuery { repo: string; ref: string; plugin_id: string }
-interface GithubAsset { name: string; size: number; version?: string; target_tag?: string }
-const githubRepo = ref('')
 const githubRef = ref('')
-const githubId = ref('')
-const githubAssets = ref<GithubAsset[]>([])
-const githubAsset = ref<string | null>(null)
-const githubQuery = ref<GithubQuery | null>(null)
+const githubPlugin = ref('')
+const githubCandidates = ref<GithubCandidate[]>([])
+const githubAsset = ref('')
 const githubMessage = ref('')
-let githubGeneration = 0
+const githubPlugins = computed(() => {
+  const names = new Map<string, string | null>()
+  for (const candidate of githubCandidates.value) {
+    if (!names.get(candidate.plugin_id)) names.set(candidate.plugin_id, candidate.label)
+  }
+  return Array.from(names, ([value, label]) => ({ value, label: label ? `${label} · ${value}` : value }))
+    .sort((first, second) => first.label.localeCompare(second.label))
+})
+const githubAssets = computed(() => githubCandidates.value.filter(asset => asset.plugin_id === githubPlugin.value))
+const selectedGithubAsset = computed(() => githubAssets.value.length === 1
+  ? githubAssets.value[0]
+  : githubAssets.value.find(asset => asset.name === githubAsset.value))
 let editorGeneration = 0
 
 // 刷新时丢弃旧配置编辑会话，避免向已替换或卸载的插件写入。
@@ -33,68 +41,72 @@ watch(state.revision, () => { editorGeneration++; selected.value = ''; settingsT
 // 展示错误，不把失败操作伪装为已生效。
 function failure(e: unknown) { message.value = e instanceof Error ? e.message : String(e) }
 
-// 更改来源即撤销预览，旧 HTTP 回复不能重新开放安装按钮。
-watch([githubRepo, githubRef, githubId], () => {
-  githubGeneration++
-  githubAssets.value = []
-  githubAsset.value = null
-  githubQuery.value = null
-  githubMessage.value = ''
+// 切换插件需要重新选择该插件的多版本制品。
+watch(githubPlugin, () => {
+  githubAsset.value = ''
 }, { flush: 'sync' })
 
-// 无制品不是安装成功；不改变当前已安装的扩展。
+// 错误提示保留重新读取和本地 ZIP 两种恢复路径。
 function githubFailure(value: unknown) {
   const text = value instanceof BridgeError ? value.code : value instanceof Error ? value.message : String(value)
-  githubMessage.value = text.includes('github_source_not_authorized')
-    ? 'GitHub 导入仅接受应用官方仓库；第三方扩展请使用本地 ZIP。'
-    : text.includes('payload_build_required')
-    ? '此来源尚无当前平台的完整 SDK3 Release ZIP，需要先构建并发布 payload。当前已安装插件保持不变。'
-    : installFailureText(text)
+  if (['release_preview_changed', 'asset_not_in_release', 'payload_build_required', 'release_ref_mismatch'].includes(text)) {
+    githubCandidates.value = []
+    githubPlugin.value = ''
+    githubMessage.value = '所选附件已变更或无法安装。请重新查找官方插件，或选择本地 ZIP。'
+  } else if (text === 'github_request_failed') {
+    githubMessage.value = '暂时无法读取官方 Release。请重试或选择本地 ZIP。'
+  } else if (value instanceof BridgeError) {
+    const explanation = installFailureText(text)
+    githubMessage.value = `${explanation === text ? '官方插件操作失败。' : explanation} 请重试或选择本地 ZIP。`
+  } else {
+    githubMessage.value = `${text}。请重试或选择本地 ZIP。`
+  }
 }
 
-// 只接受服务端返回的资产名，前端不允许输入下载 URL。
-async function inspectGithub() {
+// 显式读取当前版本的候选项，读取期间清除上一批选择。
+async function discoverGithub() {
   if (busy.value) return
-  const query = { repo: githubRepo.value.trim(), ref: githubRef.value.trim(), plugin_id: githubId.value.trim() }
-  githubAssets.value = []
-  githubAsset.value = null
-  githubQuery.value = null
-  if (!query.repo || !query.plugin_id) { githubMessage.value = '请填写 owner/repo 和插件 ID'; return }
-  const generation = ++githubGeneration
+  githubCandidates.value = []
+  githubPlugin.value = ''
+  githubRef.value = ''
   busy.value = true
-  githubMessage.value = '正在读取 Release 元数据…'
+  githubMessage.value = '正在查找官方插件…'
   try {
-    const data = await extensionRequest('/github/inspect', query)
-    if (generation !== githubGeneration) return
-    if (data['repo'] !== query.repo || data['plugin_id'] !== query.plugin_id || !Array.isArray(data['assets'])) throw new Error('GitHub 制品列表身份或格式错误')
-    const assets: GithubAsset[] = []
-    for (const value of data['assets']) {
-      if (!isObject(value) || typeof value['name'] !== 'string' || !value['name'] || typeof value['size'] !== 'number' || !Number.isSafeInteger(value['size']) || value['size'] <= 0) throw new Error('GitHub 制品列表格式错误')
-      assets.push({ name: value['name'], size: value['size'], ...(typeof value['version'] === 'string' ? { version: value['version'] } : {}), ...(typeof value['target_tag'] === 'string' ? { target_tag: value['target_tag'] } : {}) })
+    const data = await extensionRequest('/github/discover', {})
+    const { ref: releaseRef, candidates } = data
+    if (typeof releaseRef !== 'string' || !releaseRef || !Array.isArray(candidates)) throw new Error('官方插件列表格式错误')
+    const assets: GithubCandidate[] = []
+    for (const candidate of candidates) {
+      if (!isObject(candidate)) throw new Error('官方插件列表格式错误')
+      const { plugin_id, label, name, version, target_tag, size, preview } = candidate
+      if (typeof plugin_id !== 'string' || !plugin_id || (label !== null && typeof label !== 'string') ||
+          typeof name !== 'string' || !name || typeof version !== 'string' || !version ||
+          typeof target_tag !== 'string' || !target_tag || typeof size !== 'number' ||
+          !Number.isSafeInteger(size) || size <= 0 || typeof preview !== 'string' || !/^[a-f0-9]{64}$/.test(preview)) {
+        throw new Error('官方插件列表格式错误')
+      }
+      assets.push({ plugin_id, label, name, version, target_tag, size, preview })
     }
-    if (!assets.length) { githubFailure('payload_build_required'); return }
-    if (new Set(assets.map(asset => asset.name)).size !== assets.length) throw new Error('GitHub 制品列表包含重复项')
-    githubAssets.value = assets
-    githubQuery.value = query
-    githubMessage.value = '请选择实际 Release 平台 ZIP。元数据和摘要匹配不代表运行时或正式发布已经验证。'
-  } catch (value) { if (generation === githubGeneration) githubFailure(value) }
+    if (new Set(assets.map(asset => asset.name)).size !== assets.length) throw new Error('官方插件列表包含重复附件')
+    githubCandidates.value = assets
+    githubRef.value = releaseRef
+    githubMessage.value = assets.length ? `已读取 ${releaseRef} 的官方插件` : `${releaseRef} 没有适用于当前平台的插件。你仍可选择本地 ZIP。`
+  } catch (value) { githubFailure(value) }
   finally { busy.value = false }
 }
 
-// 安装仅发送已预览的身份和资产名，服务端再次证明 Release 归属。
+// 安装提交所选 Release 附件的身份和预览指纹。
 async function installGithub() {
-  const query = githubQuery.value
-  const name = githubAsset.value
-  if (busy.value || !query || !name || !githubAssets.value.some(asset => asset.name === name)) return
+  const asset = selectedGithubAsset.value
+  if (busy.value || !githubRef.value || !asset) return
   busy.value = true
+  githubMessage.value = '正在核对并安装所选插件…'
   state.revoke()
   try {
-    const result = await extensionRequest('/github/install', { ...query, asset_name: name })
-    message.value = '已安装：' + String(result['plugin']) + ' ' + String(result['version'])
-    githubMessage.value = '已交给宿主安装事务处理；不代表运行时或正式发布已验证。'
-    githubAssets.value = []
-    githubAsset.value = null
-    githubQuery.value = null
+    const result = await extensionRequest('/github/install', { ref: githubRef.value, plugin_id: asset.plugin_id, asset_name: asset.name, preview: asset.preview })
+    if (result['plugin'] !== asset.plugin_id || result['version'] !== asset.version) throw new Error('安装结果与所选插件不一致')
+    githubMessage.value = `已安装 ${asset.label || asset.plugin_id} ${asset.version}`
+    githubPlugin.value = ''
   } catch (value) { githubFailure(value) }
   finally { busy.value = false; notifyExtensionsChanged() }
 }
@@ -189,18 +201,28 @@ async function save() {
 <template>
   <section aria-label="SDK 3 扩展管理" class="extension-manager">
     <h3>通用扩展（SDK 3）</h3>
-    <section class="github-import" aria-label="GitHub Release 导入">
-      <h4>从已配置的 GitHub 来源导入</h4>
-      <p>仅支持完整 SDK3 平台 ZIP，不下载源码替代包或在本机安装依赖。第三方插件请使用下方本地 ZIP；入口资格由宿主发行配置控制。</p>
-      <label>仓库（owner/repo）<NInput v-model:value="githubRepo" aria-label="GitHub 仓库" :disabled="busy" placeholder="owner/repo" /></label>
-      <label>插件 ID<NInput v-model:value="githubId" aria-label="GitHub 插件 ID" :disabled="busy" placeholder="输入目标插件 ID" /></label>
-      <label>Release ref<NInput v-model:value="githubRef" aria-label="GitHub Release ref" :disabled="busy" placeholder="留空使用宿主当前版本 tag；HEAD 无制品时需先构建" /></label>
-      <NButton size="small" :disabled="busy" @click="inspectGithub">读取 Release 制品</NButton>
-      <NSelect v-model:value="githubAsset" aria-label="GitHub Release ZIP" :disabled="busy || !githubAssets.length" :options="githubAssets.map(asset => ({ value: asset.name, label: asset.name + ' · ' + asset.size + ' 字节' }))" placeholder="先读取并选择实际平台 ZIP" />
-      <NButton size="small" :disabled="busy || !githubQuery || !githubAsset" @click="installGithub">安装所选 Release ZIP</NButton>
-      <p v-if="githubMessage" role="status">{{ githubMessage }}</p>
+    <section class="github-import" aria-labelledby="official-plugins-heading">
+      <h4 id="official-plugins-heading">官方插件</h4>
+      <NButton size="small" :disabled="busy" @click="discoverGithub">查找官方插件</NButton>
+      <label v-if="githubPlugins.length" class="github-field">
+        官方插件名称
+        <select v-model="githubPlugin" :disabled="busy">
+          <option disabled value="">选择插件</option>
+          <option v-for="plugin in githubPlugins" :key="plugin.value" :value="plugin.value">{{ plugin.label }}</option>
+        </select>
+      </label>
+      <label v-if="githubAssets.length > 1" class="github-field">
+        插件版本与平台
+        <select v-model="githubAsset" :disabled="busy">
+          <option disabled value="">选择版本与平台</option>
+          <option v-for="asset in githubAssets" :key="asset.name" :value="asset.name">{{ asset.version }} · {{ asset.target_tag }}</option>
+        </select>
+      </label>
+      <p v-if="selectedGithubAsset" class="github-asset">{{ selectedGithubAsset.version }} · {{ selectedGithubAsset.target_tag }} · {{ selectedGithubAsset.size.toLocaleString() }} 字节</p>
+      <NButton v-if="githubPlugin" size="small" :disabled="busy || !selectedGithubAsset" @click="installGithub">安装所选插件</NButton>
+      <div role="status"><p v-if="githubMessage">{{ githubMessage }}</p></div>
     </section>
-    <label>安装 ZIP <input type="file" accept=".zip" :disabled="busy" @change="install" /></label>
+    <label>安装本地 ZIP <input type="file" accept=".zip" :disabled="busy" @change="install" /></label>
     <NButton size="small" :disabled="busy || loading" @click="state.refresh">刷新</NButton>
     <p v-if="loading" role="status">加载中，扩展操作暂不可用</p>
     <p v-if="error" role="alert">{{ error }} <NButton size="small" @click="state.refresh">重试</NButton></p>
@@ -228,7 +250,22 @@ async function save() {
 
 <style scoped>
 .extension-manager { margin-top: 16px; }
-.github-import { display: grid; gap: 8px; margin-bottom: 16px; }
+.github-import { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 16px; }
+.github-import .n-button { justify-self: start; }
+.github-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.github-field select {
+  min-height: 34px;
+  padding-inline: 8px;
+  border: 1px solid var(--gray-9);
+  border-radius: var(--radius-sm);
+  color: var(--gray-12);
+  background: var(--gray-3);
+  color-scheme: dark;
+  font: inherit;
+}
+.github-field select:disabled { opacity: 0.6; }
+.github-field select:focus-visible { outline: 2px solid var(--blue-11); outline-offset: 2px; }
+.github-asset, .github-import [role="status"] { overflow-wrap: anywhere; }
 article { margin: 12px 0; padding: 12px; border: 1px solid var(--gray-6); border-radius: 8px; }
 pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
 </style>

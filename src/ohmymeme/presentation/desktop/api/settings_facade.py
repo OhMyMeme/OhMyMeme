@@ -23,6 +23,7 @@ _SETTINGS_CONTROLLER_METHODS = (
     SettingsController.backup_create,
     SettingsController.backup_pick_zip,
     SettingsController.backup_restore,
+    SettingsController.backup_restore_listed,
     SettingsController.backup_progress,
 )
 
@@ -231,6 +232,10 @@ class SettingsBridgeFacade(FacadeBase):
 
     def backup_restore(self, path) -> dict:
         return self._call("backup_restore", (path,), {"ok": False})
+
+    def backup_restore_listed(self, name) -> dict:
+        # 转发设置窗口列表恢复请求。
+        return self._call("backup_restore_listed", (name,), {"ok": False})
 
     def backup_progress(self) -> dict:
         return self._call("backup_progress", (), {"ok": False})

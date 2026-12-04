@@ -5,6 +5,7 @@ import logging
 import os
 import platform
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -21,6 +22,7 @@ _CONFIG_VERSION = __version__
 _REMOVED_KEYS = {"auto_paste_meme", "window_width", "window_height"}
 _CONFIG_LOCKS = {}
 _CONFIG_LOCKS_GUARD = threading.Lock()
+_DIRECTORY_RECHECK_SECONDS = 5
 
 
 class ConfigCorrupt(RuntimeError):
@@ -84,11 +86,15 @@ def _get_config_dir() -> Path:
 def _get_data_dir() -> Path:
     """跨平台数据/缓存目录"""
     if platform.system() == "Windows":
-        base = os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local")
+        base = os.environ.get("LOCALAPPDATA")
+        if base is None:
+            base = Path.home() / "AppData" / "Local"
     elif platform.system() == "Darwin":
         base = Path.home() / "Library" / "Caches"
     else:
-        base = os.environ.get("XDG_DATA_HOME", Path.home() / ".local" / "share")
+        base = os.environ.get("XDG_DATA_HOME")
+        if base is None:
+            base = Path.home() / ".local" / "share"
     return Path(base) / APP_NAME
 
 
@@ -105,6 +111,7 @@ class Config:
         self._changes = set()
         self._cache_dir = None
         self._cache_dir_source = None
+        self._ready_directories = {}
         self._load()
 
     # --- 公开属性访问 ---
@@ -220,9 +227,16 @@ class Config:
 
     @property
     def data_dir(self) -> Path:
-        d = self._data_dir or _get_data_dir()
-        d.mkdir(parents=True, exist_ok=True)
-        return d
+        return self._ensure_directory(self._data_dir or _get_data_dir())
+
+    def _ensure_directory(self, path):
+        # 在短窗口内复用已创建的目录，运行中外部删除后仍能复查。
+        now = time.monotonic()
+        checked = self._ready_directories.get(path)
+        if checked is None or now - checked >= _DIRECTORY_RECHECK_SECONDS:
+            path.mkdir(parents=True, exist_ok=True)
+            self._ready_directories[path] = now
+        return path
 
     @property
     def cache_dir(self) -> Path:
@@ -251,9 +265,9 @@ class Config:
 
     @property
     def thumbnail_dir(self) -> Path:
-        d = self.data_dir / "thumbnails"
-        d.mkdir(parents=True, exist_ok=True)
-        return d
+        return self._ensure_directory(
+            (self._data_dir or _get_data_dir()) / "thumbnails"
+        )
 
     @property
     def db_path(self) -> Path:

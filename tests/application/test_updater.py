@@ -62,6 +62,35 @@ def test_release_fallback_chooses_highest_stable_and_preserves_digest(monkeypatc
     assert hashes == {"good": "a" * 64}
 
 
+def test_windows_release_prefers_setup_and_uses_its_digest(monkeypatch):
+    monkeypatch.setattr(releases.platform, "system", lambda: "Windows")
+    client = releases.ReleaseClient()
+    installer = "https://public.example/OhMyMeme-v2.0-setup.exe"
+    monkeypatch.setattr(
+        client,
+        "fetch_json",
+        lambda _url: {
+            "tag_name": "v2.0",
+            "assets": [
+                {
+                    "name": "ffmpeg.exe",
+                    "browser_download_url": "https://public.example/ffmpeg.exe",
+                    "digest": "sha256:" + "a" * 64,
+                },
+                {"name": "broken-setup.exe", "browser_download_url": ""},
+                {
+                    "name": "OhMyMeme-v2.0-setup.exe",
+                    "browser_download_url": installer,
+                    "digest": "sha256:" + "b" * 64,
+                },
+            ],
+        },
+    )
+    result, hashes = client.check_latest()
+    assert result["download_url"] == installer
+    assert hashes == {installer: "b" * 64}
+
+
 def test_download_and_install_uses_verified_digest(tmp_path, monkeypatch):
     monkeypatch.setattr(
         "ohmymeme.application.update.service.tempfile.gettempdir", lambda: str(tmp_path)

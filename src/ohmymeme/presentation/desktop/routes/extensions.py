@@ -113,11 +113,18 @@ class Host(Protocol):
     def select_connection(self, connection: dict[str, JsonValue]) -> JsonValue: ...
     def resolve_connection(self) -> JsonValue: ...
     def install_zip(self, path: str) -> dict[str, JsonValue]: ...
+    def discover_github(self) -> dict[str, JsonValue]: ...
     def inspect_github(
         self, repo: str | None, ref: str | None, plugin_id: str
     ) -> dict[str, JsonValue]: ...
     def install_github(
-        self, repo: str | None, ref: str | None, plugin_id: str, asset_name: str
+        self,
+        repo: str | None,
+        ref: str | None,
+        plugin_id: str,
+        asset_name: str,
+        *,
+        preview: str | None = None,
     ) -> dict[str, JsonValue]: ...
     def uninstall(self, plugin_id: str) -> object: ...
     def activate(self, plugin_id: str, revision: str) -> JsonValue: ...
@@ -236,6 +243,10 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                     "payload_build_required",
                     "github_source_not_authorized",
                     "invalid_package",
+                    "asset_not_in_release",
+                    "github_request_failed",
+                    "release_preview_changed",
+                    "release_ref_mismatch",
                 }
                 code = (
                     "busy"
@@ -320,6 +331,12 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
             if path:
                 os.unlink(path)
 
+    @app.route("/api/extensions/github/discover", method="POST")
+    @reply
+    def discover_github() -> dict[str, JsonValue]:
+        # 显式读取宿主当前 Release，调用方无需填写来源参数。
+        return {"ok": True, **host.discover_github()}
+
     @app.route("/api/extensions/github/inspect", method="POST")
     @reply
     def inspect_github() -> dict[str, JsonValue]:
@@ -340,6 +357,7 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
             payload.ref,
             payload.plugin_id,
             payload.asset_name,
+            preview=payload.preview,
         )
         return {"ok": True, "plugin": spec["id"], "version": spec["version"]}
 
@@ -472,6 +490,7 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
         select_connection,
         migrate_connection,
         install,
+        discover_github,
         inspect_github,
         install_github,
         uninstall,

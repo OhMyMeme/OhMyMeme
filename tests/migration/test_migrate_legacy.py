@@ -10,6 +10,7 @@ import pytest
 from tools import migrate_legacy
 from tools.migrate_legacy import main
 
+from ohmymeme.adapters.sqlite.legacy_migration import _snapshot
 from ohmymeme.adapters.sqlite.ownership import DatabaseLease
 from ohmymeme.adapters.sqlite.repository import SCHEMA_VERSION
 from ohmymeme.adapters.sqlite.store import MemeDB
@@ -84,7 +85,7 @@ def test_snapshot_and_restore_modern_collation_database(tmp_path):
     assert main(["--data-dir", str(data_dir), "--apply"]) == 0
     modern_backup = data_dir / "migration-backup-modern"
     with DatabaseLease(data_dir / "memes.db"):
-        migrate_legacy._snapshot(data_dir, data_dir / "memes.db", modern_backup)
+        _snapshot(data_dir, data_dir / "memes.db", modern_backup)
     migrate_legacy._verify_snapshot(modern_backup)
     assert (
         main(["--data-dir", str(data_dir), "--restore-backup", str(modern_backup)]) == 0
@@ -121,7 +122,7 @@ def test_restore_invalidates_delivery_but_migration_rollback_preserves_it(
     db.close()
     backup = data_dir / "migration-backup-events"
     with DatabaseLease(data_dir / "memes.db"):
-        migrate_legacy._snapshot(data_dir, data_dir / "memes.db", backup)
+        _snapshot(data_dir, data_dir / "memes.db", backup)
     if mode == "restore":
         assert main(["--data-dir", str(data_dir), "--restore-backup", str(backup)]) == 0
     else:
@@ -190,7 +191,7 @@ def test_snapshot_captures_live_wal_commits(tmp_path):
         connection.execute("INSERT INTO memes (filename) VALUES ('wal.png')")
         connection.commit()
         backup = data_dir / "migration-backup-test"
-        migrate_legacy._snapshot(data_dir, data_dir / "memes.db", backup)
+        _snapshot(data_dir, data_dir / "memes.db", backup)
         copy = sqlite3.connect(backup / "memes.db")
         try:
             assert copy.execute("SELECT COUNT(*) FROM memes").fetchone()[0] == 2

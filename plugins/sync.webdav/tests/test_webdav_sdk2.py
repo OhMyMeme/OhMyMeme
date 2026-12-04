@@ -8,6 +8,7 @@ import sys
 import tomllib
 import traceback
 from concurrent.futures import ThreadPoolExecutor
+from email.message import Message
 from html.parser import HTMLParser
 from pathlib import Path
 from types import SimpleNamespace
@@ -21,11 +22,22 @@ ROOT = Path(__file__).resolve().parents[1]
 SECRET = "unit-webdav-secret-not-production"
 
 
-# 最小 HTTP 响应只支持 fake urlopen，不创建 HTTP 客户端或真实 socket。
+# 最小 HTTP 响应用于模拟传输。
 class Response(io.BytesIO):
-    def __init__(self, status=207, body=b""):
+    def __init__(self, status=207, body=b"", url=None, location=None):
         super().__init__(body)
-        self.status = status
+        self.status = self.code = status
+        self.url = url
+        self.msg = "fixture response"
+        self.headers = Message()
+        if location is not None:
+            self.headers["Location"] = location
+
+    def geturl(self):
+        return self.url
+
+    def info(self):
+        return self.headers
 
 
 # 加载本包网络算法，测试全程禁止实际 socket。
@@ -38,6 +50,7 @@ def plugin(monkeypatch):
     module = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
+    monkeypatch.setattr(module.urllib.request, "getproxies", lambda: {})
     return module
 
 
@@ -118,11 +131,14 @@ def test_webdav_paths_auth_ca_and_timeout(plugin, monkeypatch):
     assert backend.base_url == "https://dav.invalid/my%20folder"
     ca.assert_called_once_with(cafile="ca.pem")
     wire = Mock(return_value=Response())
-    monkeypatch.setattr(plugin.urllib.request, "urlopen", wire)
+    https = plugin.urllib.request.HTTPSHandler
+    monkeypatch.setattr(
+        https, "https_open", lambda handler, request: wire(handler, request)
+    )
     assert backend.file_exists("memes/a")
-    kwargs = wire.call_args.kwargs
-    assert kwargs == {"timeout": 17, "context": ca.return_value}
-    request = wire.call_args.args[0]
+    handler, request = wire.call_args.args
+    assert request.timeout == 17
+    assert handler._context is ca.return_value
     expected = "Basic " + base64.b64encode(("fixture:" + SECRET).encode()).decode()
     assert request.get_header("Authorization") == expected
     backend.close()
@@ -142,7 +158,7 @@ def test_webdav_mkcol_dedup_clear_and_session_isolation(plugin, monkeypatch, cod
         return Response(code)
 
     wire = Mock(side_effect=respond)
-    monkeypatch.setattr(plugin.urllib.request, "urlopen", wire)
+    monkeypatch.setattr(plugin.urllib.request.OpenerDirector, "open", wire)
     with ThreadPoolExecutor(max_workers=4) as pool:
         assert all(pool.map(backend.ensure_remote_dir, ["memes"] * 8))
     assert wire.call_count == 1
@@ -181,12 +197,131 @@ def test_webdav_mkcol_redirect_recheck(plugin, monkeypatch, exists):
     backend.connect()
     responses = [HTTPError("url", 301, SECRET, {}, None),
                  Response(207) if exists else HTTPError("url", 404, SECRET, {}, None)]
-    monkeypatch.setattr(plugin.urllib.request, "urlopen", Mock(side_effect=responses))
+    monkeypatch.setattr(backend._opener, "open", Mock(side_effect=responses))
     if exists:
         assert backend.ensure_remote_dir("memes")
     else:
         with pytest.raises(plugin.SyncError):
             backend.ensure_remote_dir("memes")
+
+
+@pytest.mark.parametrize(
+    ("method", "status", "headers"),
+    [("PROPFIND", 207, {"Depth": "0"}), ("MKCOL", 405, {}), ("GET", 200, {})],
+)
+def test_webdav_301_preserves_method_and_headers(
+    plugin, monkeypatch, method, status, headers
+):
+    backend = plugin.create_plugin().factory(context(), {})
+    backend.connect()
+    moved = Response(301, location="collection/")
+    wire = Mock(side_effect=[moved, Response(status)])
+    monkeypatch.setattr(plugin.urllib.request.HTTPSHandler, "https_open", wire)
+
+    if status == 405:
+        assert backend.ensure_remote_dir("collection")
+    else:
+        with backend._request(
+            method, backend._url("collection"), headers=headers
+        ) as response:
+            assert response.status == status
+
+    requests = [call.args[0] for call in wire.call_args_list]
+    assert [request.full_url for request in requests] == [
+        "https://dav.invalid/collection", "https://dav.invalid/collection/"
+    ]
+    for request in requests:
+        assert request.get_method() == method
+        assert request.data is None
+        assert request.get_header("Authorization") == backend.auth_header
+        for key, value in headers.items():
+            assert request.get_header(key) == value
+    assert moved.closed
+
+
+@pytest.mark.parametrize("method", ["GET", "PROPFIND"])
+@pytest.mark.parametrize("location", [
+    "//elsewhere.invalid/dav/", "http://dav.invalid/dav/",
+    "https://dav.invalid:444/dav/", "https://user@dav.invalid/dav/",
+    "https://dav.invalid:bad/dav/", "/collection#same-request",
+])
+def test_webdav_rejects_unsafe_redirect_before_replay(
+    plugin, monkeypatch, method, location
+):
+    backend = plugin.create_plugin().factory(context(), {})
+    backend.connect()
+    moved = Response(301, location=location)
+    wire = Mock(return_value=moved)
+    monkeypatch.setattr(plugin.urllib.request.HTTPSHandler, "https_open", wire)
+
+    with pytest.raises(HTTPError) as error:
+        backend._request(method, backend._url("collection"))
+    assert error.value.code == 301
+    wire.assert_called_once()
+    assert moved.closed
+
+
+@pytest.mark.parametrize("method", ["PUT", "PROPFIND"])
+def test_webdav_does_not_replay_request_body(plugin, monkeypatch, method):
+    backend = plugin.create_plugin().factory(context(), {})
+    backend.connect()
+    moved = Response(301, location="https://dav.invalid:443/next")
+
+    def transport(request):
+        assert request.data.read() == b"fixture body"
+        return moved
+
+    wire = Mock(side_effect=transport)
+    monkeypatch.setattr(plugin.urllib.request.HTTPSHandler, "https_open", wire)
+    with pytest.raises(HTTPError):
+        backend._request(
+            method, backend._url("collection"), data=io.BytesIO(b"fixture body")
+        )
+    wire.assert_called_once()
+    assert moved.closed
+
+
+@pytest.mark.parametrize(
+    "locations", [["/next", "/collection"], [f"/{i}" for i in range(6)]]
+)
+def test_webdav_redirect_stops_at_loop_or_hop_limit(plugin, monkeypatch, locations):
+    backend = plugin.create_plugin().factory(context(), {})
+    backend.connect()
+    replies = [Response(301, location=location) for location in locations]
+    wire = Mock(side_effect=replies)
+    monkeypatch.setattr(plugin.urllib.request.HTTPSHandler, "https_open", wire)
+
+    with pytest.raises(HTTPError) as error:
+        backend._request("PROPFIND", backend._url("collection"))
+    assert error.value.code == 301
+    assert wire.call_count == len(locations)
+    assert all(reply.closed for reply in replies)
+
+
+def test_webdav_connection_probes_canonical_collection_url(plugin, monkeypatch):
+    backend = plugin.create_plugin().factory(context(path="memes"), {})
+    backend.connect()
+    wire = Mock(return_value=Response())
+    monkeypatch.setattr(backend._opener, "open", wire)
+    backend.test_connection()
+    assert wire.call_args.args[0].full_url == "https://dav.invalid/memes/"
+
+
+def test_webdav_listing_uses_redirected_collection_url(plugin, monkeypatch):
+    backend = plugin.create_plugin().factory(context(), {})
+    backend.connect()
+    target = "https://dav.invalid:443/canonical"
+    body = (
+        b'<D:multistatus xmlns:D="DAV:">'
+        b'<D:response><D:href>/canonical</D:href></D:response>'
+        b'<D:response><D:href>/canonical/a.png</D:href></D:response>'
+        b'</D:multistatus>'
+    )
+    wire = Mock(side_effect=[
+        Response(301, location=target), Response(207, body, url=target)
+    ])
+    monkeypatch.setattr(plugin.urllib.request.HTTPSHandler, "https_open", wire)
+    assert backend.list_files("memes") == ["a.png"]
 
 
 @pytest.mark.parametrize("code", [405, 501])
@@ -195,7 +330,7 @@ def test_webdav_exists_head_fallback(plugin, monkeypatch, code):
     backend = plugin.create_plugin().factory(context(), {})
     backend.connect()
     wire = Mock(side_effect=[HTTPError("url", code, "method", {}, None), Response(200)])
-    monkeypatch.setattr(plugin.urllib.request, "urlopen", wire)
+    monkeypatch.setattr(backend._opener, "open", wire)
     assert backend.file_exists("memes/a")
     assert wire.call_args.args[0].method == "HEAD"
     wire.side_effect = HTTPError("url", 404, "missing", {}, None)
@@ -208,7 +343,7 @@ def test_webdav_upload_download_cleanup(plugin, monkeypatch, tmp_path):
     backend = plugin.create_plugin().factory(context(), {})
     backend.connect()
     wire = Mock(return_value=Response(201))
-    monkeypatch.setattr(plugin.urllib.request, "urlopen", wire)
+    monkeypatch.setattr(backend._opener, "open", wire)
     source = tmp_path / "source"
     source.write_bytes(b"payload")
     assert backend.upload_file(source, "memes/a")
@@ -233,8 +368,9 @@ def test_webdav_listing_paths_and_invalid_xml(plugin, monkeypatch):
             b'</D:response><D:response><D:href>/dav/memes/a%20b.png</D:href>'
             b'</D:response></D:multistatus>')
     wire = Mock(return_value=Response(207, body))
-    monkeypatch.setattr(plugin.urllib.request, "urlopen", wire)
+    monkeypatch.setattr(backend._opener, "open", wire)
     assert backend.list_files("memes") == ["a b.png"]
+    assert wire.call_args.args[0].full_url == "https://dav.invalid/dav/memes/"
     wire.return_value = Response(207, b"<invalid")
     with pytest.raises(plugin.SyncError):
         backend.list_files("memes")
@@ -247,7 +383,7 @@ def test_webdav_error_redaction_and_action_cleanup(plugin, monkeypatch, caplog, 
     backend = plugin.create_plugin().factory(context(), {})
     backend.connect()
     wire = Mock(side_effect=HTTPError("https://dav.invalid", 403, SECRET, {}, None))
-    monkeypatch.setattr(plugin.urllib.request, "urlopen", wire)
+    monkeypatch.setattr(plugin.urllib.request.OpenerDirector, "open", wire)
     with pytest.raises(plugin.SyncError) as error:
         getattr(backend, method)(*(() if method == "test_connection" else ("memes",)))
     assert SECRET not in "".join(traceback.format_exception(error.value)) + caplog.text

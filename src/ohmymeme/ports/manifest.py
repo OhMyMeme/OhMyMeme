@@ -1,3 +1,4 @@
+from collections.abc import Sequence
 from typing import Protocol
 
 
@@ -9,6 +10,8 @@ class ManifestPersistencePort(Protocol):
 
 
 class ManifestFilesPort(Protocol):
-    def modified_time(self, filename: str, rel_path: str) -> str: ...
+    def modified_times(
+        self, files: Sequence[tuple[str, str]]
+    ) -> dict[tuple[str, str], str]: ...
     def publish(self, data: dict) -> None: ...
     def read(self) -> bytes | None: ...

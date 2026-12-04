@@ -57,12 +57,12 @@ def find_meme_file(webui, filename: str, meme_id=None) -> str:
     return ""
 
 
-def forget_meme_file(webui, filename: str, meme_id=None) -> None:
+def forget_meme_file(webui, filename: str, rel_path: str) -> None:
     """删除文件后失效该表情所在目录的缓存条目。"""
     cache = getattr(webui, "_file_cache", None)
     if cache is None:
         return
-    cache.pop((_rel_path_for(webui, filename, meme_id), filename), None)
+    cache.pop((rel_path, filename), None)
 
 
 def thumbnail_path(webui, meme_id: int, filename: str, size: int = 150) -> str:

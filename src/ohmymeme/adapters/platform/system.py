@@ -10,6 +10,125 @@ from pathlib import Path
 from .single_instance import acquire_single_instance as acquire_single_instance
 
 APP_NAME = "OhMyMeme"
+_LIBRARY_UPGRADE_PROMPT = "图库需要升级，升级前会自动备份。继续吗？"
+
+
+def confirm_library_upgrade():
+    # 原生对话框优先；无法显示时仅接受交互式终端的明确确认。
+    answer = _startup_dialog(_LIBRARY_UPGRADE_PROMPT, confirm=True)
+    if answer is not None:
+        return answer
+    if (
+        sys.stdin is None
+        or sys.stderr is None
+        or not sys.stdin.isatty()
+        or not sys.stderr.isatty()
+    ):
+        return None
+    print(f"{_LIBRARY_UPGRADE_PROMPT} [y/N] ", end="", file=sys.stderr, flush=True)
+    try:
+        return input().strip().casefold() in {"y", "yes"}
+    except (EOFError, KeyboardInterrupt):
+        return False
+
+
+def show_library_upgrade_failure():
+    # 窗口版可执行文件可能没有终端，直接显示失败结果。
+    _startup_dialog("图库升级失败。", confirm=False)
+
+
+def _startup_dialog(message, *, confirm):
+    # True/False 表示用户已选择，None 表示系统对话框不可用。
+    system = platform.system()
+    try:
+        if system == "Windows":
+            return _windows_startup_dialog(message, confirm=confirm)
+        if system == "Darwin":
+            return _macos_startup_dialog(message, confirm=confirm)
+        if system == "Linux" and (
+            os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY")
+        ):
+            return _gtk_startup_dialog(message, confirm=confirm)
+    except Exception:
+        logging.getLogger(__name__).debug("启动对话框不可用", exc_info=True)
+    return None
+
+
+def _windows_startup_dialog(message, *, confirm):
+    # 先检查是否能访问交互桌面，避免非交互会话等待隐藏的窗口。
+    import ctypes
+    from ctypes import wintypes
+
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    user32.OpenInputDesktop.argtypes = (wintypes.DWORD, wintypes.BOOL, wintypes.DWORD)
+    user32.OpenInputDesktop.restype = wintypes.HANDLE
+    user32.CloseDesktop.argtypes = (wintypes.HANDLE,)
+    desktop = user32.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
+    if not desktop:
+        return None
+    user32.CloseDesktop(desktop)
+    user32.MessageBoxW.argtypes = (
+        wintypes.HWND,
+        wintypes.LPCWSTR,
+        wintypes.LPCWSTR,
+        wintypes.UINT,
+    )
+    # MB_OKCANCEL | MB_ICONQUESTION | MB_DEFBUTTON2 / MB_ICONERROR
+    result = user32.MessageBoxW(None, message, APP_NAME, 0x121 if confirm else 0x10)
+    return result == 1 if result else None
+
+
+def _macos_startup_dialog(message, *, confirm):
+    # 由系统提供对话框，取消和不可用需要返回不同结果。
+    buttons = (
+        'buttons {"取消", "继续"} default button "取消" cancel button "取消"'
+        if confirm
+        else 'buttons {"确定"} default button "确定"'
+    )
+    script = (
+        "on run argv\n"
+        "try\n"
+        f"display dialog (item 1 of argv) with title (item 2 of argv) {buttons}\n"
+        'return "confirmed"\n'
+        "on error number -128\n"
+        'return "cancelled"\n'
+        "end try\n"
+        "end run"
+    )
+    result = subprocess.run(
+        ["/usr/bin/osascript", "-e", script, message, APP_NAME],
+        capture_output=True,
+        check=False,
+    )
+    if result.returncode != 0:
+        return None
+    return result.stdout.strip() == b"confirmed"
+
+
+def _gtk_startup_dialog(message, *, confirm):
+    # 使用 Linux 桌面分发已提供的 GTK 3，无需先创建 WebView。
+    import gi
+
+    gi.require_version("Gtk", "3.0")
+    from gi.repository import Gtk
+
+    initialized, _ = Gtk.init_check()
+    if not initialized:
+        return None
+    dialog = Gtk.MessageDialog(
+        title=APP_NAME,
+        modal=True,
+        text=message,
+        message_type=Gtk.MessageType.QUESTION if confirm else Gtk.MessageType.ERROR,
+        buttons=Gtk.ButtonsType.OK_CANCEL if confirm else Gtk.ButtonsType.OK,
+    )
+    dialog.set_default_response(
+        Gtk.ResponseType.CANCEL if confirm else Gtk.ResponseType.OK
+    )
+    try:
+        return dialog.run() == Gtk.ResponseType.OK
+    finally:
+        dialog.destroy()
 
 
 def configure_webview_gpu():

@@ -7,11 +7,48 @@ import threading
 import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import quote, unquote, urldefrag, urljoin, urlparse, urlsplit
 
 from .config import Plugin, SyncError, protect_backend, validate_sync_config
 
 logger = logging.getLogger(__name__)
+_REDIRECT_METHODS = frozenset({"GET", "HEAD", "PROPFIND", "MKCOL", "DELETE"})
+_REDIRECT_CODES = frozenset({301, 302, 303, 307, 308})
+_MAX_REDIRECTS = 5
+
+
+class _NoAutomaticRedirect(urllib.request.HTTPRedirectHandler):
+    def http_error_302(self, req, fp, code, msg, headers):
+        # All redirects must pass the WebDAV request policy, including GET.
+        return None
+
+    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+
+
+def _origin(url):
+    # Origin includes the effective port and excludes URL credentials.
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    port = parsed.port
+    if port is None:
+        port = 443 if parsed.scheme == "https" else 80
+    return parsed.scheme, parsed.hostname, port
+
+
+def _redirect_target(url, location, origin):
+    # Reject ambiguous URLs before building an authenticated request.
+    if not location or any(ord(char) < 32 or char == "\\" for char in location):
+        return None
+    try:
+        target = urldefrag(urljoin(url, location)).url
+        if origin is not None and _origin(target) == origin:
+            return target
+    except ValueError:
+        pass
+    return None
 
 
 def quote_path(path):
@@ -28,7 +65,7 @@ class WebDAVBackend:
         self.base_url = ""
         self.auth_header = ""
         self.timeout = config.timeout
-        self.ssl_context = None
+        self._opener = None
         self._dav_dirs = set()
         self._dav_dirs_lock = threading.Lock()
 
@@ -41,9 +78,12 @@ class WebDAVBackend:
             parsed.netloc,
             quote(parsed.path, safe="/%").rstrip("/"),
         )
-        self.ssl_context = None
+        https = urllib.request.HTTPSHandler()
         if parsed.scheme == "https" and self.config.ca_file:
-            self.ssl_context = ssl.create_default_context(cafile=self.config.ca_file)
+            https = urllib.request.HTTPSHandler(
+                context=ssl.create_default_context(cafile=self.config.ca_file)
+            )
+        self._opener = urllib.request.build_opener(_NoAutomaticRedirect(), https)
         self.auth_header = ""
         if self.config.user:
             password = self.secrets.get("password") or ""
@@ -61,18 +101,31 @@ class WebDAVBackend:
         return self.base_url.rstrip("/") + ("/" + encoded if encoded else "")
 
     def _request(self, method, url, data=None, headers=None):
-        # Requests have only the provider's scoped authentication.
-        request = urllib.request.Request(url, data=data, method=method)
-        request.add_header("User-Agent", "OhMyMeme")
-        if self.auth_header:
-            request.add_header("Authorization", self.auth_header)
-        for key, value in (headers or {}).items():
-            request.add_header(key, value)
-        if self.ssl_context is None:
-            return urllib.request.urlopen(request, timeout=self.timeout)
-        return urllib.request.urlopen(
-            request, timeout=self.timeout, context=self.ssl_context
-        )
+        # Preserve the method and headers for bodyless requests within one origin.
+        origin = _origin(url)
+        visited = {url}
+        for hop in range(_MAX_REDIRECTS + 1):
+            request = urllib.request.Request(url, data=data, method=method)
+            request.add_header("User-Agent", "OhMyMeme")
+            if self.auth_header:
+                request.add_header("Authorization", self.auth_header)
+            for key, value in (headers or {}).items():
+                request.add_header(key, value)
+            try:
+                return self._opener.open(request, timeout=self.timeout)
+            except urllib.error.HTTPError as error:
+                if error.code not in _REDIRECT_CODES:
+                    raise
+                error.close()
+                if data is not None or method not in _REDIRECT_METHODS:
+                    raise
+                if error.code == 303 and method not in ("GET", "HEAD"):
+                    raise
+                target = _redirect_target(url, error.headers.get("Location"), origin)
+                if not target or target in visited or hop == _MAX_REDIRECTS:
+                    raise
+            url = target
+            visited.add(url)
 
     def clear_directory_cache(self):
         # 每个会话独立去重；宿主每个 run 调此端口重新检查远端目录。
@@ -98,7 +151,11 @@ class WebDAVBackend:
                     if error.code == 405:
                         self._dav_dirs.add(url)
                         continue
-                    if 300 <= error.code < 400 and self._exists_url(url):
+                    if (
+                        300 <= error.code < 400
+                        and not error.headers.get("Location")
+                        and self._exists_url(url)
+                    ):
                         self._dav_dirs.add(url)
                         continue
                     raise SyncError(
@@ -176,7 +233,7 @@ class WebDAVBackend:
 
     def test_connection(self):
         # Keep the existing permission/network probe and its public diagnostics.
-        url = self._url("")
+        url = self._url("") + "/"
         try:
             with self._request("PROPFIND", url, headers={"Depth": "0"}) as response:
                 if response.status not in (200, 207):
@@ -208,10 +265,11 @@ class WebDAVBackend:
 
     def list_files(self, path):
         # Parse the original Depth-1 DAV representation, preserving error results.
-        url = self._url(path)
+        url = self._url(path) + "/"
         try:
             with self._request("PROPFIND", url, headers={"Depth": "1"}) as response:
                 raw = response.read().decode("utf-8", errors="replace")
+                url = response.geturl() or url
         except urllib.error.HTTPError as error:
             if error.code in (405, 501):
                 raise SyncError(

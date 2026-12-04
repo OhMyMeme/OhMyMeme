@@ -2,7 +2,7 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>抖音表情导入</title><link rel="stylesheet" href="style.css"></head><body>
 <h2><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="#25f4ee" d="M14 2h4c0 3 2 4 4 4v4c-2 0-4-1-5-2v9a6 6 0 1 1-6-6v4a2 2 0 1 0 2 2V2Z"/><path fill="#fe2c55" d="M12 1h4c0 3 2 4 4 4v4c-2 0-3-1-4-2v9a6 6 0 1 1-6-6v4a2 2 0 1 0 2 2V1Z"/></svg>从抖音导入</h2>
 <p>通过抖音网页版 API 下载自定义表情，保留 WebP 原格式。Cookie 只用于本次任务，不保存到设置。</p>
-<fieldset id="config" disabled><label>抖音 Cookie<input id="cookie" type="password" autocomplete="off" spellcheck="false" placeholder="粘贴抖音网页版 Cookie（sessionid=…）"></label><button id="start">开始下载</button></fieldset>
+<fieldset id="config" disabled><label>抖音 Cookie<input id="cookie" type="password" autocomplete="off" spellcheck="false" placeholder="名称=值" aria-describedby="cookie-format"></label><p id="cookie-format" role="status"></p><button id="start">开始下载</button></fieldset>
 <progress id="progress" max="100" value="0"></progress><p id="status" role="status" aria-live="polite">等待宿主初始化</p><p id="error" role="alert"></p>
 <button id="cancel" disabled>取消并等待请求退出</button><button id="reconnect" hidden>重新连接任务</button>
 <script src="index.js"></script></body></html>

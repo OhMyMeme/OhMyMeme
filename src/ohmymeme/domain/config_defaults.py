@@ -4,6 +4,7 @@ DEFAULTS = {
     "version": "",
     "hotkey": "Ctrl+Alt+N",
     "hotkey_show_at_mouse": False,
+    "disable_auto_hide": False,
     "auto_start": False,
     "silent_start": False,
     "language": "zh-CN",

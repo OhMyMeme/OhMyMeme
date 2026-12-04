@@ -243,6 +243,7 @@ def _add_linux_gi_flags(cmd, sep):
     if hooks_dir.is_dir():
         cmd += ["--additional-hooks-dir", str(hooks_dir)]
     cmd += ["--collect-all", "gi"]
+    cmd += ["--hidden-import", "gi.repository.Gtk"]
     cmd += ["--hidden-import", "gi.repository.WebKit2"]
     cmd += ["--hidden-import", "gi.repository.Soup"]
     # 系统 typelib 目录（构建环境装有 python3-gi / gir1.2-webkit2 时整体收集，作为 hooks 之外的安全网）

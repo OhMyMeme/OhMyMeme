@@ -69,6 +69,18 @@ class BackupService:
         with self._lock:
             return dict(self._state)
 
+    def restore_listed(self, name):
+        # 解析当前备份目录中的文件，再走公共恢复任务。
+        try:
+            path = self._archive.resolve_listed(self.directory, name)
+        except ValueError as error:
+            return {"ok": False, "error": str(error)}
+        except FileNotFoundError:
+            return {"ok": False, "error": "备份文件不存在"}
+        except OSError:
+            return {"ok": False, "error": "无法读取备份文件"}
+        return self.start(path)
+
     def start(self, path=None):
         # 创建与恢复均由同一操作协调器和写门管理。
         if path and self._database.has_any_data():

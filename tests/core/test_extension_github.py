@@ -135,13 +135,61 @@ def test_inspect_dynamic_identity_and_matching_filename_only(tmp_path):
     assert not importer.data_dir.exists()
 
 
+def test_discovery_groups_by_dynamic_identity_and_keeps_matching_versions(tmp_path):
+    importer, opener, release = source(tmp_path, asset_patch={"label": "  示例插件  "})
+    second = NAME.replace(VERSION, "2.0.0")
+    another = NAME.replace(IDENTITY, "new.extension")
+    release["assets"].extend(
+        [
+            {
+                "name": second,
+                "size": 42,
+                "browser_download_url": URL.replace(NAME, second),
+            },
+            {
+                "name": another,
+                "size": 42,
+                "browser_download_url": URL.replace(NAME, another),
+            },
+            {"name": "source.zip"},
+            {"name": NAME.replace(TAG, "cp399-cp399-other_arch")},
+            {"name": NAME.replace(VERSION, "2.0.0-v3.0.0")},
+        ]
+    )
+    discovered = importer.discover(REPO, "v2")
+    assert discovered["ref"] == "v2"
+    candidates = discovered["candidates"]
+    assert [(row["plugin_id"], row["label"], row["version"]) for row in candidates] == [
+        (IDENTITY, "示例插件", VERSION),
+        (IDENTITY, None, "2.0.0"),
+        ("new.extension", None, VERSION),
+    ]
+    assert all("url" not in row and len(row["preview"]) == 64 for row in candidates)
+    opener.assert_called_once_with(API)
+
+
+@pytest.mark.parametrize(
+    "field, value", [("size", 123), ("id", 18), ("label", "changed")]
+)
+def test_preview_change_is_rejected_before_download(tmp_path, field, value):
+    importer, opener, release = source(tmp_path)
+    candidate = importer.discover(REPO, "v2")["candidates"][0]
+    release["assets"][0][field] = value
+    with pytest.raises(github.GitHubSourceError, match="release_preview_changed"):
+        with importer.fetch(REPO, "v2", IDENTITY, NAME, preview=candidate["preview"]):
+            pytest.fail("changed release asset yielded")
+    assert [call.args[0] for call in opener.call_args_list] == [API, API]
+
+
 @pytest.mark.parametrize("with_digest", [False, True])
 def test_fetch_rechecks_release_prepares_only_and_cleans(tmp_path, with_digest):
     data = package()
     digest = "sha256:" + hashlib.sha256(data).hexdigest() if with_digest else None
     importer, opener, _ = source(tmp_path, data, digest)
-    importer.inspect(REPO, "v2", IDENTITY)
-    with importer.fetch(REPO, "v2", IDENTITY, NAME) as fetched:
+    candidate = importer.discover(REPO, "v2")["candidates"][0]
+    with importer.fetch(
+        REPO, "v2", IDENTITY, NAME, preview=candidate["preview"]
+    ) as fetched:
         path = fetched.package_file
         assert path.read_bytes() == data
         assert not path.is_relative_to(importer.data_dir)
@@ -176,6 +224,7 @@ def test_head_or_404_reports_build_required_without_source_archive(tmp_path, ref
     assert result["error"] == "payload_build_required"
     assert result["assets"] == []
     assert opener.call_count == (0 if ref == "HEAD" else 1)
+    assert importer.discover(REPO, ref) == {"ref": ref, "candidates": []}
 
 
 @pytest.mark.parametrize(

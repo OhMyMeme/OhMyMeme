@@ -3,6 +3,7 @@
 import sqlite3
 import threading
 from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
@@ -82,6 +83,7 @@ def _pinyin_parts(text):
 
 
 # 名称自然排序键：数字段按整数（1,2,10），其余段按拼音（pypinyin 缺失时退回原串小写）
+@lru_cache(maxsize=20_000)
 def _name_sort_key(name):
     return natural_key(name, _pinyin_parts)
 
@@ -321,8 +323,10 @@ class MemeDB:
         if not meme_ids:
             return
         with self._lock, self._write_transaction() as conn:
-            placeholders = ",".join("?" for _ in meme_ids)
-            conn.execute(f"DELETE FROM memes WHERE id IN ({placeholders})", meme_ids)
+            for start in range(0, len(meme_ids), 900):
+                batch = meme_ids[start : start + 900]
+                placeholders = ",".join("?" for _ in batch)
+                conn.execute(f"DELETE FROM memes WHERE id IN ({placeholders})", batch)
             self._prune_orphan_tags(conn)
 
     def delete_meme(self, meme_id: int):
@@ -744,6 +748,8 @@ class MemeDB:
         uncategorized_only: bool = False,
         offset: int = 0,
         limit: int = 100,
+        *,
+        include_favorite: bool = False,
     ) -> List[dict]:
         collection_ids = (
             tuple(collection_id)
@@ -758,6 +764,7 @@ class MemeDB:
             uncategorized_only=uncategorized_only,
             offset=offset,
             limit=limit,
+            include_favorite=include_favorite,
         )
         return [record.legacy_row() for record in self._adapter.search(query)]
 
@@ -803,6 +810,38 @@ class MemeDB:
         conn = self._get_conn()
         row = conn.execute("SELECT * FROM memes WHERE id=?", (meme_id,)).fetchone()
         return dict(row) if row else None
+
+    def get_by_ids(self, meme_ids):
+        # 分块读取删除日志所需的身份，兼容 SQLite 较低的参数上限。
+        conn = self._get_conn()
+        rows = {}
+        for start in range(0, len(meme_ids), 900):
+            batch = meme_ids[start : start + 900]
+            placeholders = ",".join("?" for _ in batch)
+            records = conn.execute(
+                f"SELECT * FROM memes WHERE id IN ({placeholders})", batch
+            )
+            rows.update((row["id"], dict(row)) for row in records)
+        return rows
+
+    def any_meme_path_occupied(self, paths):
+        # 忽略 ID 检测路径是否已被另一条记录占用，保留可移植路径比较规则。
+        conn = self._get_conn()
+        for start in range(0, len(paths), 450):
+            batch = paths[start : start + 450]
+            placeholders = ",".join("(?, ?)" for _ in batch)
+            parameters = [part for path in batch for part in path]
+            occupied = conn.execute(
+                f"WITH paths(filename, directory) AS (VALUES {placeholders}) "
+                "SELECT 1 FROM paths JOIN memes "
+                "ON memes.filename = paths.filename COLLATE PORTABLE_IDENTITY "
+                "AND memes.rel_path = paths.directory COLLATE PORTABLE_IDENTITY "
+                "LIMIT 1",
+                parameters,
+            ).fetchone()
+            if occupied is not None:
+                return True
+        return False
 
     def get_by_filename(self, filename: str, rel_path: str = None) -> Optional[dict]:
         conn = self._get_conn()
@@ -1230,12 +1269,19 @@ class MemeDB:
         with self._lock, self._write_transaction() as conn:
             conn.execute("DELETE FROM recent_uses")
 
-    def get_recent(self, limit: int = 50, offset: int = 0) -> List[dict]:
+    def get_recent(
+        self, limit: int = 50, offset: int = 0, *, include_favorite: bool = False
+    ) -> List[dict]:
         """按最近使用时间分页查询表情（used_at 相同时以 meme_id 稳定排序）"""
         conn = self._get_conn()
+        fields = "m.*"
+        if include_favorite:
+            fields += (
+                ", EXISTS(SELECT 1 FROM favorites f WHERE f.meme_id = m.id) "
+                "AS favorited"
+            )
         rows = conn.execute(
-            "SELECT m.* FROM memes m "
-            "JOIN recent_uses r ON r.meme_id = m.id "
+            f"SELECT {fields} FROM memes m JOIN recent_uses r ON r.meme_id = m.id "
             "WHERE (m.stego_of_hash IS NULL OR m.stego_of_hash = '') "
             "ORDER BY r.used_at DESC, r.meme_id DESC LIMIT ? OFFSET ?",
             (limit, offset),

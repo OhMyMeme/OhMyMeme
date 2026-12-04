@@ -154,6 +154,11 @@ defineExpose({ loadStorageInfo, checkConnectivity })
         通过全局快捷键打开时显示在鼠标位置
       </NCheckbox>
     </div>
+    <div class="check-row">
+      <NCheckbox :checked="settings.disable_auto_hide === true" @update:checked="(v) => { settings.disable_auto_hide = v; markDirty() }">
+        通过全局快捷键打开后，复制或拖出表情时保持窗口可见
+      </NCheckbox>
+    </div>
   </div>
 
   <div class="section">

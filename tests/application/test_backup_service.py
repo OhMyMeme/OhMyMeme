@@ -1,5 +1,7 @@
 import io
+import shutil
 
+import pytest
 from PIL import Image
 
 from ohmymeme.composition.container import Container
@@ -37,13 +39,18 @@ def test_backup_roundtrip_preserves_metadata_and_rejects_nonempty_restore(tmp_pa
 
         # 非空库不能再次进入恢复流程。
         assert source.backups.start(str(path))["ok"] is False
+        assert source.backups.restore_listed(path.name)["ok"] is False
     finally:
         source.close()
 
     destination = Container(tmp_path / "destination")
     try:
         # 空库恢复归档，标签、收藏、分组与媒体文件都应保留。
-        assert destination.backups.start(str(path))["ok"] is True
+        custom = tmp_path / "destination-backups"
+        assert destination.backups.set_directory(custom)["ok"] is True
+        shutil.copy2(path, custom / path.name)
+        assert destination.backups.get_info()["backups"][0]["name"] == path.name
+        assert destination.backups.restore_listed(path.name)["ok"] is True
         destination.operations.wait(TaskKind.BACKUP_RESTORE, 5)
         state = destination.backups.get_progress()
         assert state["status"] == "done", state
@@ -84,13 +91,21 @@ def test_backup_directory_survives_config_reload(tmp_path):
         app.close()
 
 
-def test_backup_restore_reports_invalid_package_without_leaking_path(tmp_path):
+@pytest.mark.parametrize("listed", [True, False])
+def test_backup_restore_reports_invalid_package_without_leaking_path(tmp_path, listed):
     app = Container(tmp_path / "app")
     try:
         # worker 失败只回传稳定错误码与通用文案，不带原始路径。
-        broken = tmp_path / "broken.zip"
+        directory = app.backups.directory if listed else tmp_path
+        directory.mkdir(exist_ok=True)
+        broken = directory / "OhMyMeme-backup-broken.zip"
         broken.write_bytes(b"not a zip")
-        assert app.backups.start(str(broken))["ok"] is True
+        result = (
+            app.backups.restore_listed(broken.name)
+            if listed
+            else app.backups.start(str(broken))
+        )
+        assert result["ok"] is True
         app.operations.wait(TaskKind.BACKUP_RESTORE, 5)
         state = app.backups.get_progress()
         assert state["status"] == "error", state
@@ -100,5 +115,27 @@ def test_backup_restore_reports_invalid_package_without_leaking_path(tmp_path):
         assert snapshot is not None
         assert snapshot.state is TaskState.FAILED
         assert snapshot.error == "invalid_package"
+        assert not app.db.has_any_data()
+    finally:
+        app.close()
+
+
+def test_listed_restore_rejects_nonfiles_and_paths_outside_current_directory(tmp_path):
+    app = Container(tmp_path / "app")
+    try:
+        name = "OhMyMeme-backup-example.zip"
+        old_dir = tmp_path / "old"
+        assert app.backups.set_directory(old_dir)["ok"]
+        (old_dir / name).touch()
+        assert app.backups.get_info()["backups"][0]["name"] == name
+
+        current_dir = tmp_path / "current"
+        assert app.backups.set_directory(current_dir)["ok"]
+        assert not app.backups.restore_listed(name)["ok"]
+        (current_dir / name).mkdir()
+        assert app.backups.get_info()["backups"] == []
+        for rejected in (name, str(old_dir / name), f"../old/{name}", rf"..\old\{name}"):
+            assert not app.backups.restore_listed(rejected)["ok"]
+        assert app.backups.get_progress()["status"] == "idle"
     finally:
         app.close()

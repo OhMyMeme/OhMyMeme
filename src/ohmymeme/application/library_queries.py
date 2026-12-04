@@ -2,10 +2,15 @@
 
 import os
 import sqlite3
+from collections import defaultdict
 from collections.abc import Callable, Sequence
 from typing import Protocol, TypedDict
 
-from ohmymeme.ports.library import LibraryMemeRow, LibraryPersistencePort
+from ohmymeme.ports.library import (
+    LibraryCollectionRow,
+    LibraryMemeRow,
+    LibraryPersistencePort,
+)
 
 
 class LibraryPreferencesPort(Protocol):
@@ -56,12 +61,10 @@ class LibraryQueries:
         self,
         preferences: LibraryPreferencesPort,
         persistence: LibraryPersistencePort,
-        find_file: Callable[[str], str | None] | None = None,
-        is_animated: Callable[[str], bool] | None = None,
+        is_animated: Callable[[LibraryMemeRow], bool] | None = None,
     ) -> None:
         self._preferences = preferences
         self._persistence = persistence
-        self._find_file = find_file
         self._is_animated = is_animated
 
     def search_memes(
@@ -84,7 +87,9 @@ class LibraryQueries:
                 offset,
                 limit,
             )
-        return [self._meme_dto(row) for row in rows]
+        auto_play = self._preferences.get("auto_play_gif", True)
+        hover_play = self._preferences.get("hover_to_play", False)
+        return [self._meme_dto(row, auto_play, hover_play) for row in rows]
 
     def count_memes(
         self,
@@ -191,38 +196,51 @@ class LibraryQueries:
     def _collection_filter(self, collection_id: int | None) -> tuple[int, ...]:
         if collection_id is None or collection_id < 1:
             return ()
-        return self._collection_ids(collection_id, ())
+        return self._collection_ids(
+            collection_id, self._persistence.get_child_collections
+        )
+
+    def _collections_by_parent(self):
+        children: dict[int | None, list[LibraryCollectionRow]] = defaultdict(list)
+        for row in self._persistence.get_collections():
+            children[row.parent_id].append(row)
+        return children
 
     def _collection_ids(
-        self, collection_id: int, visited: tuple[int, ...]
+        self, collection_id: int, children, visited: tuple[int, ...] = ()
     ) -> tuple[int, ...]:
         if collection_id in visited:
             return ()
-        children = self._persistence.get_child_collections(collection_id)
         current = visited + (collection_id,)
         return (collection_id,) + tuple(
             descendant
-            for child in children
-            for descendant in self._collection_ids(child.id, current)
+            for child in children(collection_id)
+            for descendant in self._collection_ids(child.id, children, current)
         )
 
-    def _collection_tree(self, parent_id: int | None = None) -> list[BridgeCollection]:
-        result: list[BridgeCollection] = []
-        for row in self._persistence.get_collections():
-            if row.parent_id != parent_id:
-                continue
-            children = self._collection_tree(row.id)
-            item: BridgeCollection = {
-                "id": row.id,
-                "name": row.name,
-                "count": self._persistence.count(
-                    "", (), self._collection_ids(row.id, ()), False, False
-                ),
-            }
-            if children:
-                item["children"] = children
-            result.append(item)
-        return result
+    def _collection_tree(self) -> list[BridgeCollection]:
+        by_parent = self._collections_by_parent()
+
+        def children_of(parent_id):
+            return by_parent.get(parent_id, ())
+
+        def build(parent_id: int | None) -> list[BridgeCollection]:
+            result: list[BridgeCollection] = []
+            for row in children_of(parent_id):
+                children = build(row.id)
+                item: BridgeCollection = {
+                    "id": row.id,
+                    "name": row.name,
+                    "count": self._persistence.count(
+                        "", (), self._collection_ids(row.id, children_of), False, False
+                    ),
+                }
+                if children:
+                    item["children"] = children
+                result.append(item)
+            return result
+
+        return build(None)
 
     def _flatten_collections(self) -> list[dict[str, int | str]]:
         flattened: list[dict[str, int | str]] = []
@@ -237,17 +255,12 @@ class LibraryQueries:
         walk(self._collection_tree(), 0)
         return flattened
 
-    def _meme_dto(self, row: LibraryMemeRow) -> BridgeMeme:
+    def _meme_dto(self, row: LibraryMemeRow, auto_play, hover_play) -> BridgeMeme:
         lowered = row.filename.lower()
         is_gif = row.mime_type.endswith("gif") or lowered.endswith(".gif")
         animated = is_gif
-        if (
-            lowered.endswith(".webp")
-            and self._find_file is not None
-            and self._is_animated is not None
-        ):
-            path = self._find_file(row.filename)
-            animated = self._is_animated(path) if path is not None else False
+        if not is_gif and lowered.endswith(".webp") and self._is_animated is not None:
+            animated = self._is_animated(row)
         return {
             "id": row.id,
             "filename": row.filename,
@@ -259,7 +272,7 @@ class LibraryQueries:
             "mime_type": row.mime_type,
             "is_gif": is_gif,
             "is_animated": animated,
-            "favorited": self._persistence.is_favorite(row.id),
-            "auto_play_gif": self._preferences.get("auto_play_gif", True),
-            "hover_to_play": self._preferences.get("hover_to_play", False),
+            "favorited": row.favorited,
+            "auto_play_gif": auto_play,
+            "hover_to_play": hover_play,
         }

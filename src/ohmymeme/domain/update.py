@@ -25,21 +25,27 @@ def parse_release(release, system, architecture):
     tag = (release.get("tag_name") or "").lstrip("v")
     if not tag or release.get("prerelease") or "nightly" in tag.lower():
         return None
+    fallback = None
     for asset in release.get("assets", []):
         name = asset.get("name", "")
+        windows_executable = system == "Windows" and name.lower().endswith(".exe")
         supported = (
-            (system == "Windows" and name.endswith(".exe"))
+            windows_executable
             or (system == "Linux" and name.endswith(".AppImage"))
             or (system == "Darwin" and name.endswith("-" + architecture + ".dmg"))
         )
         url = asset.get("browser_download_url", "")
         if supported and isinstance(url, str) and url:
             digest = normalize_sha256(asset.get("digest") or asset.get("sha256") or "")
-            return (
+            candidate = (
                 tag,
                 parse_version(tag),
                 url,
                 (release.get("body") or "").strip(),
                 digest,
             )
-    return None
+            if not windows_executable or name.lower().endswith("-setup.exe"):
+                return candidate
+            if fallback is None:
+                fallback = candidate
+    return fallback

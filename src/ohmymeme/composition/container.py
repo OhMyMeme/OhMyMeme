@@ -20,6 +20,7 @@ from ohmymeme.adapters.filesystem.folder_scan import FolderScanner
 from ohmymeme.adapters.filesystem.import_files import ImportFiles
 from ohmymeme.adapters.filesystem.journal import atomic_json_write
 from ohmymeme.adapters.filesystem.manifest_store import ManifestFiles
+from ohmymeme.adapters.filesystem.media_locator import WebPAnimation
 from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
 from ohmymeme.adapters.filesystem.storage_recovery import StorageRecovery
 from ohmymeme.adapters.media.import_decoder import ImportDecoder, decode_stego
@@ -241,9 +242,9 @@ class Container:
             # 定位仍按图库 ID 获取真实目录。
             return find_meme_file(webui, filename, meme_id)
 
-        def forget(filename, meme_id):
+        def forget(filename, rel_path):
             # 清理原会话媒体缓存。
-            forget_meme_file(webui, filename, meme_id)
+            forget_meme_file(webui, filename, rel_path)
 
         def all_ids():
             # 持写门期间分页读取全部身份，包括不显示的旧记录。
@@ -254,7 +255,7 @@ class Container:
                 if len(rows) < 1000:
                     return ids
 
-        files = MediaDeletion(lambda: self.config.thumbnail_dir, forget)
+        files = MediaDeletion(lambda: self.assets.thumbnail_dir, forget)
         journal = DeleteJournal(
             self.assets, self.db, self.build_manifest, files.cleanup
         )
@@ -317,7 +318,7 @@ class Container:
         from ohmymeme.adapters.filesystem.media_deletion import MediaDeletion
 
         with self.remote_mutations.mutation("library.delete_recovery"):
-            cleanup = MediaDeletion(lambda: self.config.thumbnail_dir, lambda *_: None)
+            cleanup = MediaDeletion(lambda: self.assets.thumbnail_dir, lambda *_: None)
             journal = DeleteJournal(
                 self.assets, self.db, self.build_manifest, cleanup.cleanup
             )
@@ -344,6 +345,7 @@ class Container:
             self.config,
             MemeDbLibraryPort(self.db),
             self.build_manifest,
+            is_animated=WebPAnimation(self.assets),
             mutation_coordinator=self.remote_mutations,
             folder_mover=folder_mover,
         )

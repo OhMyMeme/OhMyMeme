@@ -1,12 +1,12 @@
 <!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>微信表情导入</title><link rel="stylesheet" href="style.css"></head><body>
 <h2><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="#07c160" d="M13 3C6 3 1 7 1 12c0 3 2 6 5 8l-1 4 5-3h3c7 0 12-4 12-9S20 3 13 3Z"/><path fill="#10a852" d="M22 14c-6 0-10 3-10 7s4 7 10 7h2l4 2-1-4c3-1 4-3 4-5 0-4-4-7-9-7Z"/><circle cx="9" cy="10" r="1.5" fill="white"/><circle cx="17" cy="10" r="1.5" fill="white"/></svg>从微信导入</h2>
-<p>从微信电脑版本地表情索引导入，仅 Windows。加密账号需要正在运行的微信及经过 SHA-256 校验的辅助工具。</p>
+<p>从微信电脑版本地表情索引导入，仅 Windows。</p>
 <fieldset id="config" disabled>
 <label>微信文件根目录<input id="root" readonly placeholder="请先选择微信文件目录"></label>
 <div class="row"><button id="pick">选择目录</button><button id="inspect">检测环境</button></div>
-<label>账号<select id="account"><option value="">自动选择唯一可用账号</option></select></label>
-<details><summary>辅助工具与哈希策略</summary>
+<label>账号<select id="account"><option value="">请先检测环境</option></select></label>
+<details id="tool-settings" hidden><summary>此账号需要辅助工具</summary>
 <label>辅助工具文件<input id="helper" readonly placeholder="明确选择自己的受信任 EXE"></label><button id="tool">选择辅助工具</button>
 <label>真实 SHA-256<input id="hash" autocomplete="off" spellcheck="false" placeholder="64 位小写十六进制；不接受占位值"></label>
 <label>可选工具下载 URL<input id="url" type="url" placeholder="可信 HTTPS 地址；不自动下载未经确认的工具"></label>

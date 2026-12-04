@@ -7,10 +7,10 @@ const vm = require('node:vm');
 // 手工 DOM/消息桩不启动浏览器；账号、取消与任务归属按 SDK2 流程测试。
 function harness() {
   const elements = new Map();
-  for (const id of ['config', 'root', 'account', 'helper', 'hash', 'url', 'pick', 'inspect', 'tool', 'scan', 'start', 'cancel', 'reconnect', 'status', 'error', 'progress']) {
-    elements.set(id, { value: '', textContent: '', disabled: false, hidden: false, dataset: {}, children: [],
+  for (const id of ['config', 'root', 'account', 'helper', 'hash', 'url', 'pick', 'inspect', 'tool-settings', 'tool', 'scan', 'start', 'cancel', 'reconnect', 'status', 'error', 'progress']) {
+    elements.set(id, { value: '', textContent: '', disabled: false, hidden: id === 'tool-settings', open: false, children: [],
       listeners: new Map(), addEventListener(name, callback) { this.listeners.set(name, callback); },
-      replaceChildren() { this.children = []; this.value = ''; }, appendChild(child) { this.children.push(child); } });
+      replaceChildren(...children) { this.children = children; this.value = ''; }, appendChild(child) { this.children.push(child); } });
   }
   const messages = [], timers = new Map(); let receive, timerId = 0;
   const parent = { postMessage(value) { messages.push(JSON.parse(JSON.stringify(value))); } };
@@ -47,15 +47,42 @@ test('目录选择及多账号选择，缺少选择拒绝启动', async () => {
   const h = harness(); h.initialize(); const picking = h.click('pick');
   h.reply(h.latest('call', 'pick-path'), { grant_id: 'opaque', display_path: 'chosen', environment: { status: 'supported', accounts: [{ id: 'one', path: 'p1', status: 'supported' }, { id: 'two', path: 'p2', status: 'encrypted_index' }] } }); await picking;
   assert.equal(h.elements.get('root').value, 'chosen'); assert.equal(h.elements.get('account').children.length, 3);
+  const account = h.elements.get('account'), tools = h.elements.get('tool-settings');
+  assert.equal(tools.hidden, true);
   await h.click('start'); assert.equal(h.latest('call', 'save-settings'), undefined); assert.match(h.elements.get('error').textContent, /选择/);
-  h.elements.get('account').value = 'two'; const get = await start(h);
+  account.value = 'two'; account.listeners.get('change')(); assert.equal(tools.hidden, false);
+  tools.open = true;
+  account.value = 'one'; account.listeners.get('change')(); assert.equal(tools.hidden, true); assert.equal(tools.open, false);
+  account.value = 'two'; account.listeners.get('change')(); const get = await start(h);
   assert.equal(h.latest('call', 'import').arguments.account_path, 'two');
   h.reply(get, task('completed', { result: { status: 'done', message: '导入完成', progress: 100 } })); await settle();
   assert.equal(h.elements.get('config').disabled, false);
 });
 
+test('唯一账号沿用自动选择，重新选择目录后清除工具设置展示', async () => {
+  const h = harness(); h.initialize();
+  const account = h.elements.get('account'), tools = h.elements.get('tool-settings');
+  assert.equal(tools.hidden, true);
+  const inspecting = h.click('inspect');
+  h.reply(h.latest('call', 'inspect'), { accounts: [{ id: 'fixture', status: 'encrypted_index' }] });
+  await inspecting;
+  assert.equal(account.value, ''); assert.match(account.children[0].textContent, /fixture.*自动选择/);
+  assert.equal(tools.hidden, false);
+  const picking = h.click('pick');
+  h.reply(h.latest('call', 'pick-path'), { display_path: 'new', environment: { accounts: [{ id: 'plain', status: 'supported' }] } });
+  await picking;
+  assert.match(account.children[0].textContent, /plain.*自动选择/);
+  assert.equal(tools.hidden, true);
+  const get = await start(h, 'scan');
+  assert.equal(h.latest('call', 'scan').arguments.account_path, '');
+  h.reply(get, task('completed')); await settle();
+});
+
 test('仅扫描、工具路径与哈希保存，错误进度保留中文处理建议', async () => {
-  const h = harness(); h.initialize(); const tool = h.click('tool'); h.reply(h.latest('call', 'pick-tool'), { grant_id: 'opaque-tool', display_path: 'selected.exe' }); await tool;
+  const h = harness(); h.initialize();
+  const inspecting = h.click('inspect');
+  h.reply(h.latest('call', 'inspect'), { accounts: [{ id: 'fixture', status: 'encrypted_index' }] }); await inspecting;
+  const tool = h.click('tool'); h.reply(h.latest('call', 'pick-tool'), { grant_id: 'opaque-tool', display_path: 'selected.exe' }); await tool;
   h.elements.get('hash').value = 'b'.repeat(64); const get = await start(h, 'scan');
   assert.equal(h.latest('call', 'save-settings').arguments.helper_path, undefined);
   assert.equal(h.latest('call', 'save-settings').arguments.helper_sha256, 'b'.repeat(64));

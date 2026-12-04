@@ -1469,34 +1469,58 @@ class TestHotkeyWatchdog(unittest.TestCase):
         hk._backend = "keyboard"
         hk._watchdog_stop = threading.Event()
         hk._hook_last_seen = 0.0
-        hk._last_probe_at = 0.0
-        hk._probe_pending_at = None
         hk._hook_observer = lambda event: None  # 模拟观察者已注册
         return hk
 
-    def test_hook_health_check_probe_timeout_detects_dead_hook(self):
-        """探针注入后超时未见任何键盘事件判死；用户按键即视为存活。"""
-        from ohmymeme.adapters.platform.hotkey import KEYBOARD_PROBE_TIMEOUT
+    def test_hook_health_check_uses_passive_system_input(self):
+        from ohmymeme.adapters.platform import hotkey
 
         hk = self._fresh_hotkey()
-        calls = []
-        hk._inject_probe_key = lambda: calls.append(1)
+        with mock.patch.object(hotkey, "_get_last_input_tick", return_value=10) as tick:
+            self.assertFalse(hk._hook_health_check(now=100.0))
+            self.assertFalse(hk._hook_health_check(now=200.0))
+            self.assertIsNone(hk._input_pending_at)
 
-        # 第一轮：注入探针，待确认
-        self.assertFalse(hk._hook_health_check(now=100.0))
-        self.assertEqual(len(calls), 1)
-        self.assertEqual(hk._probe_pending_at, 100.0)
-        # 用户按键（或探针事件）上报 → 存活
-        hk._hook_last_seen = 100.5
-        self.assertFalse(hk._hook_health_check(now=105.0))
-        self.assertIsNone(hk._probe_pending_at)
-        # 距上次探针满间隔再次注入
-        self.assertFalse(hk._hook_health_check(now=130.0))
-        self.assertEqual(len(calls), 2)
-        # 注入后超时无任何事件 → 判死
-        hk._hook_last_seen = 0.0
-        self.assertTrue(hk._hook_health_check(now=130.0 + KEYBOARD_PROBE_TIMEOUT))
-        self.assertIsNone(hk._probe_pending_at)
+            tick.return_value = 11
+            self.assertFalse(hk._hook_health_check(now=205.0))
+            self.assertEqual(hk._input_pending_at, 205.0)
+
+            hk._hook_last_seen = 205.5
+            self.assertFalse(hk._hook_health_check(now=210.0))
+            self.assertIsNone(hk._input_pending_at)
+
+            tick.return_value = 12
+            self.assertFalse(hk._hook_health_check(now=240.0))
+            self.assertFalse(hk._hook_health_check(now=250.0))
+            self.assertTrue(hk._hook_health_check(now=255.0))
+            self.assertIsNone(hk._input_pending_at)
+            self.assertFalse(hk._hook_health_check(now=260.0))
+
+    @mock.patch("sys.platform", "win32")
+    def test_keyboard_observes_f15_without_suppression(self):
+        from ohmymeme.adapters.platform.hotkey import GlobalHotkey
+
+        keyboard = mock.Mock()
+        hk = GlobalHotkey()
+        with mock.patch.dict("sys.modules", {"keyboard": keyboard}):
+            self.assertTrue(hk.register("Ctrl+Alt+N", lambda: None))
+            observer = hk._hook_observer
+            keyboard.hook.assert_called_once_with(observer, suppress=False)
+            hk._input_pending_at = 100.0
+            with mock.patch("time.monotonic", return_value=101.0):
+                observer(mock.Mock(name="f15", scan_code=-126))
+            self.assertEqual(hk._hook_last_seen, 101.0)
+            hk.unregister()
+            keyboard.unhook.assert_called_once_with(observer)
+
+    def test_hook_health_check_clears_pending_without_system_input_sample(self):
+        from ohmymeme.adapters.platform import hotkey
+
+        hk = self._fresh_hotkey()
+        hk._input_pending_at = 100.0
+        with mock.patch.object(hotkey, "_get_last_input_tick", return_value=None):
+            self.assertFalse(hk._hook_health_check(now=120.0))
+        self.assertIsNone(hk._input_pending_at)
 
     def test_restart_keyboard_listener_reinstalls_hook(self):
         """钩子失效重启：结束旧线程→重装钩子→重挂热键；成功后清 pending。"""
@@ -1529,6 +1553,19 @@ class TestHotkeyWatchdog(unittest.TestCase):
         self.assertEqual(fake_mod.remove_calls, 1)
         self.assertTrue(listener.started)
         self.assertEqual(fake_mod.add_calls, 1)
+
+    def test_kill_listening_thread_posts_only_to_native_thread(self):
+        import ctypes
+
+        hk = self._fresh_hotkey()
+        listener = mock.Mock()
+        thread = listener.listening_thread
+        thread.native_id = 123
+        thread.is_alive.side_effect = [True, False]
+        with mock.patch.object(ctypes, "windll", create=True) as windll:
+            hk._kill_listening_thread(listener)
+            windll.user32.PostThreadMessageW.assert_called_once_with(123, 0, 0, 0)
+        thread.join.assert_called_once_with(timeout=3)
 
     def test_restart_keyboard_listener_keeps_healthy_processing_thread(self):
         """处理线程健康时仅替换监听线程，不产生重复的事件消费者。"""
@@ -1595,15 +1632,13 @@ class TestHotkeyWatchdog(unittest.TestCase):
             hk.unregister()
 
     def test_hook_health_check_disabled_without_observer(self):
-        """降级模式（观察者未注册）下不注入探针、不判死，避免误判重启循环。"""
+        from ohmymeme.adapters.platform import hotkey
+
         hk = self._fresh_hotkey()
         hk._hook_observer = None
-        calls = []
-        hk._inject_probe_key = lambda: calls.append(1)
-
-        self.assertFalse(hk._hook_health_check(now=1000.0))
-        self.assertEqual(calls, [])
-        self.assertIsNone(hk._probe_pending_at)
+        with mock.patch.object(hotkey, "_get_last_input_tick") as tick:
+            self.assertFalse(hk._hook_health_check(now=1000.0))
+            tick.assert_not_called()
 
     def test_reregister_listening_only_death_starts_listen_thread(self):
         """仅监听线程死亡：保留处理线程，单独启动新监听线程（不重建存活线程）。"""
@@ -1709,7 +1744,8 @@ class TestHotkeyWatchdog(unittest.TestCase):
         self.assertFalse(hk._reregister_pending)  # 重试成功
         self.assertEqual(fake_mod.add_calls, 1)
 
-    def test_watchdog_tick_healthy_state_is_noop(self):
+    @mock.patch("ohmymeme.adapters.platform.hotkey._get_last_input_tick", return_value=10)
+    def test_watchdog_tick_healthy_state_is_noop(self, _input_tick):
         """线程存活、无 pending、观察者存活时单轮检查不做任何动作。"""
         fake_mod = self._fake_keyboard_module()
         fake_mod.add_calls = 0
@@ -1725,17 +1761,14 @@ class TestHotkeyWatchdog(unittest.TestCase):
 
         hk = self._fresh_hotkey()
         hk._reregister_pending = False
-        # 模拟刚注入过探针：间隔未满，不应再次注入
-        hk._last_probe_at = time.monotonic()
-        probe_calls = []
-        hk._inject_probe_key = lambda: probe_calls.append(1)
+        hk._hook_last_seen = time.monotonic()
+        hk._restart_keyboard_listener = mock.Mock()
 
         with mock.patch.dict("sys.modules", {"keyboard": fake_mod}):
             hk._watchdog_tick(FakeListener(), hk._watchdog_gen)
 
         self.assertEqual(fake_mod.add_calls, 0)
-        # 探针在间隔未满时不注入（刚注册不久）
-        self.assertEqual(probe_calls, [])
+        hk._restart_keyboard_listener.assert_not_called()
 
     def test_restart_keyboard_listener_failure_sets_pending(self):
         """旧监听线程无法退出时中止重启（避免双钩子），置 pending 待下轮重试。"""

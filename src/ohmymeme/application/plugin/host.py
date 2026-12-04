@@ -1145,13 +1145,20 @@ class ExtensionHost:
     def inspect_github(self, repo, ref, plugin_id):
         return self.installer.inspect_github(repo, ref, plugin_id)
 
+    # 只返回官方 Release 的候选元数据。
+    def discover_github(self):
+        return self.installer.discover_github()
+
     # 下载/静态验证不变更活动版本；成功后复用同一安装事务与排空门禁。
-    def install_github(self, repo, ref, plugin_id, asset_name, *, cancelled=None):
+    def install_github(
+        self, repo, ref, plugin_id, asset_name, *, preview=None, cancelled=None
+    ):
         return self.installer.install_github(
             repo,
             ref,
             plugin_id,
             asset_name,
+            preview=preview,
             cancelled=cancelled,
         )
 

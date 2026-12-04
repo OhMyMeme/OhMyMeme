@@ -1,10 +1,14 @@
 import sqlite3
+import sys
 import threading
+from contextlib import closing
+from unittest.mock import Mock
 
 import pytest
 from tools.migrate_legacy import main
 
 from ohmymeme.adapters.sqlite.connection import register_collation
+from ohmymeme.adapters.sqlite.ownership import DatabaseLease
 from ohmymeme.adapters.sqlite.repository import (
     APPLICATION_ID,
     SCHEMA_FINGERPRINT,
@@ -30,6 +34,219 @@ def _legacy_database(path):
     connection.execute("INSERT INTO memes (filename) VALUES ('legacy.png')")
     connection.commit()
     connection.close()
+
+
+@pytest.fixture
+def fake_startup(monkeypatch, tmp_path):
+    from ohmymeme.composition import cli
+
+    monkeypatch.setattr(sys, "argv", ["ohmymeme"])
+    monkeypatch.setattr(cli, "_get_data_dir", lambda: tmp_path)
+    monkeypatch.setattr(cli, "acquire_single_instance", lambda: True)
+    monkeypatch.setattr(cli.signal, "signal", Mock())
+    monkeypatch.setattr(cli.logging.getLogger(), "addHandler", Mock())
+    monkeypatch.setattr(cli, "confirm_library_upgrade", Mock())
+    monkeypatch.setattr(cli, "show_library_upgrade_failure", Mock())
+    monkeypatch.setattr(cli, "compose_app", Mock())
+    return cli
+
+
+def test_confirmed_startup_backs_up_legacy_database_and_can_reopen(
+    tmp_path, fake_startup
+):
+    path = tmp_path / "memes.db"
+    _legacy_database(path)
+    manifest = tmp_path / "meme-index.json"
+    manifest.write_text('{"version": 4, "memes": [], "collections": []}')
+    config = tmp_path / "config.json"
+    config.write_text('{"untouched": true}')
+
+    def confirm():
+        assert not list(tmp_path.glob("migration-backup-*"))
+        with DatabaseLease(path):
+            return True
+
+    def compose(_args):
+        backups = list(tmp_path.glob("migration-backup-*"))
+        assert len(backups) == 1
+        backup = backups[0]
+        assert (backup / ".migration-snapshot.json").is_file()
+        assert (backup / "config.json").read_bytes() == config.read_bytes()
+        assert '"version": 4' in (backup / manifest.name).read_text(encoding="utf-8")
+        assert '"version": 5' in manifest.read_text(encoding="utf-8")
+        with closing(sqlite3.connect(backup / path.name)) as source:
+            assert source.execute("PRAGMA user_version").fetchone() == (0,)
+        with closing(MemeDB(path)) as database:
+            assert database.get_by_filename("legacy.png")["filename"] == "legacy.png"
+        return app
+
+    app = Mock()
+    fake_startup.confirm_library_upgrade.side_effect = confirm
+    fake_startup.compose_app.side_effect = compose
+    fake_startup.main()
+    fake_startup.confirm_library_upgrade.assert_called_once_with()
+    app.run.assert_called_once_with()
+    assert config.read_text() == '{"untouched": true}'
+
+
+@pytest.mark.parametrize(("answer", "status"), [(False, 0), (None, 1)])
+def test_startup_without_confirmation_keeps_legacy_database(
+    tmp_path, fake_startup, answer, status
+):
+    path = tmp_path / "memes.db"
+    _legacy_database(path)
+    original = path.read_bytes()
+    fake_startup.confirm_library_upgrade.return_value = answer
+
+    with pytest.raises(SystemExit) as raised:
+        fake_startup.main()
+
+    assert raised.value.code == status
+    assert path.read_bytes() == original
+    assert not list(tmp_path.glob("migration-backup-*"))
+    fake_startup.compose_app.assert_not_called()
+
+
+def test_startup_migration_failure_preserves_backup_and_exits(tmp_path, fake_startup):
+    path = tmp_path / "memes.db"
+    _legacy_database(path)
+    original = path.read_bytes()
+    (tmp_path / "meme-index.json").write_text('{"version": 99}')
+    fake_startup.confirm_library_upgrade.return_value = True
+
+    with pytest.raises(SystemExit) as raised:
+        fake_startup.main()
+
+    assert raised.value.code == 1
+    assert path.read_bytes() == original
+    assert len(list(tmp_path.glob("migration-backup-*"))) == 1
+    with DatabaseLease(path):
+        pass
+    fake_startup.confirm_library_upgrade.assert_called_once_with()
+    fake_startup.show_library_upgrade_failure.assert_called_once_with()
+    fake_startup.compose_app.assert_not_called()
+
+
+def test_startup_migration_does_not_repeat_interrupted_publish(
+    tmp_path, fake_startup, monkeypatch
+):
+    from ohmymeme.adapters.sqlite import legacy_migration
+
+    path = tmp_path / "memes.db"
+    _legacy_database(path)
+    marker = tmp_path / ".migration-recovery.json"
+    replace = legacy_migration.os.replace
+
+    def interrupt_publish(source, target):
+        if target == path:
+            raise OSError("simulated publish failure")
+        return replace(source, target)
+
+    monkeypatch.setattr(legacy_migration.os, "replace", interrupt_publish)
+    fake_startup.confirm_library_upgrade.return_value = True
+    with pytest.raises(SystemExit) as first:
+        fake_startup.main()
+    assert first.value.code == 1
+    pending = marker.read_bytes()
+
+    with pytest.raises(SystemExit) as raised:
+        fake_startup.main()
+
+    assert raised.value.code == 1
+    assert marker.read_bytes() == pending
+    assert len(list(tmp_path.glob("migration-backup-*"))) == 1
+    fake_startup.confirm_library_upgrade.assert_called_once_with()
+    fake_startup.compose_app.assert_not_called()
+
+
+def test_current_database_starts_without_prompt(tmp_path, fake_startup):
+    with closing(MemeDB(tmp_path / "memes.db")):
+        pass
+    fake_startup.main()
+    fake_startup.confirm_library_upgrade.assert_not_called()
+    fake_startup.compose_app.return_value.run.assert_called_once_with()
+
+
+@pytest.mark.parametrize(("answer", "expected"), [("yes", True), ("", False)])
+def test_startup_confirmation_falls_back_to_an_interactive_terminal(
+    monkeypatch, capsys, answer, expected
+):
+    from ohmymeme.adapters.platform import system
+
+    dialog = Mock(return_value=None)
+    monkeypatch.setattr(system, "_startup_dialog", dialog)
+    monkeypatch.setattr(sys, "stdin", Mock(isatty=Mock(return_value=True)))
+    monkeypatch.setattr(sys.stderr, "isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda: answer)
+
+    assert system.confirm_library_upgrade() is expected
+    prompt = "图库需要升级，升级前会自动备份。继续吗？"
+    dialog.assert_called_once_with(prompt, confirm=True)
+    assert prompt in capsys.readouterr().err
+
+
+def test_startup_confirmation_honors_gui_cancellation_and_rejects_piped_input(
+    monkeypatch,
+):
+    from ohmymeme.adapters.platform import system
+
+    dialog = Mock(side_effect=[False, None])
+    terminal_read = Mock(return_value="yes")
+    monkeypatch.setattr(system, "_startup_dialog", dialog)
+    monkeypatch.setattr("builtins.input", terminal_read)
+    monkeypatch.setattr(sys, "stdin", Mock(isatty=Mock(return_value=False)))
+
+    assert system.confirm_library_upgrade() is False
+    assert system.confirm_library_upgrade() is None
+    terminal_read.assert_not_called()
+
+
+def test_startup_does_not_migrate_database_replaced_during_confirmation(
+    tmp_path, fake_startup
+):
+    path = tmp_path / "memes.db"
+    _legacy_database(path)
+
+    def replace_with_current():
+        path.unlink()
+        with closing(MemeDB(path)):
+            pass
+        return True
+
+    fake_startup.confirm_library_upgrade.side_effect = replace_with_current
+    with pytest.raises(SystemExit) as raised:
+        fake_startup.main()
+
+    assert raised.value.code == 1
+    assert not list(tmp_path.glob("migration-backup-*"))
+    fake_startup.compose_app.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "statement",
+    [
+        "CREATE TABLE other (id INTEGER)",
+        "CREATE TABLE memes (id INTEGER)",
+        f"PRAGMA user_version={SCHEMA_VERSION + 1}",
+        "PRAGMA application_id=42",
+    ],
+)
+def test_unsupported_database_never_prompts_at_startup(
+    tmp_path, fake_startup, statement
+):
+    path = tmp_path / "memes.db"
+    if not statement.startswith("CREATE"):
+        _legacy_database(path)
+    with closing(sqlite3.connect(path)) as database:
+        database.execute(statement)
+
+    with pytest.raises(SystemExit) as raised:
+        fake_startup.main()
+
+    assert raised.value.code == 1
+    fake_startup.confirm_library_upgrade.assert_not_called()
+    fake_startup.compose_app.assert_not_called()
+    assert not list(tmp_path.glob("migration-backup-*"))
 
 
 def test_historical_database_when_opened_twice_then_final_schema_and_data_are_preserved(

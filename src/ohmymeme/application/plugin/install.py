@@ -91,10 +91,17 @@ class PluginInstaller:
         source, repo, ref = self.github(repo, ref)
         return source.inspect(repo, ref, plugin_id)
 
-    def install_github(self, repo, ref, plugin_id, asset_name, *, cancelled=None):
+    def discover_github(self):
+        # 发现由宿主发行身份和当前 sidecar 标签决定。
+        source, repo, ref = self.github(None, None)
+        return source.discover(repo, ref)
+
+    def install_github(
+        self, repo, ref, plugin_id, asset_name, *, preview=None, cancelled=None
+    ):
         # 下载后通过同一完整载荷校验。
         source, repo, ref = self.github(repo, ref)
-        with source.fetch(repo, ref, plugin_id, asset_name) as fetched:
+        with source.fetch(repo, ref, plugin_id, asset_name, preview=preview) as fetched:
             return self.install_zip(
                 fetched.package_file, source=fetched.metadata, cancelled=cancelled
             )

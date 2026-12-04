@@ -112,6 +112,7 @@ src/              # 源码根与固定运行时静态资产
     presentation/ # pywebview、Bottle 与前端源码
       contracts/ # Pydantic Bridge/HTTP 唯一契约真源
       desktop/api/controllers/ # 两窗口显式绑定的公共控制器
+      desktop/api/windows_file_dialog.py # Windows 打开、保存和目录选择对话框的 STA 实现
       desktop/api/shared.py # Bridge 与窗口共用的辅助能力和日志状态
       desktop/routes/extensions.py # SDK3 通用管理、动作/任务、设置与 iframe 路由
   ohmymeme/presentation/frontend/ # 两窗口前端源码（Vue 3 + Naive UI）
@@ -203,7 +204,7 @@ tests/
 - 基础图库不依赖安装任何业务插件。独立 sidecar CPython 保持 stdlib/动态扩展布局，`-I -S -u -B` 启动；只加载 sidecar stdlib/SDK 与当前包已物化 payload。缺 runtime、匹配 payload，或目标环境要求但缺原生 launcher 时必须 fail-closed，不能借宿主冻结 EXE、venv/site-packages、PATH 工具或其他插件依赖补齐。
 - `plugins/tools/build.py` 消费显式锁、离线 wheelhouse、runtime artifact 和 SDK 输入，在构建期生成完整库存及平台 ZIP；SDK 的 `runtime_bundle.py` 在宿主构建前校验库存。旧宿主安装期依赖物化、镜像测速和编译链已删除，不能恢复。源码目录、工厂 import、editable 或旧 canonical ZIP 都不是交付证明；缺少 payload 必须 fail-closed，报告保持 `release_verified: false`。
 - `--worker-runtime` 是宿主构建的可选显式输入；缺省不包含可执行扩展环境，但基础图库可用。Nuitka 携 runtime 的 onefile/macOS app 未实现，必须明确拒绝。原生 launcher 当前只有源码及假数据证据、未编译；不保证任意平台 native payload 已实际运行，库存/ZIP 报告不是发布批准。
-- 官方包不随应用启动种子或自动安装。SDK3 管理只消费完整平台 ZIP；GitHub 入口只接受应用发行仓库的匹配 Release ZIP，第三方仍用本地 ZIP。缺制品报 `payload_build_required`，不下载源码替代；匹配 ABI 读取 sidecar 而非宿主 Python。卸载不删图库，启用意图与本进程有效状态分离，安装来源不代表发布批准。
+- 设置页按应用发行仓库的 Release 和 sidecar 平台标签查找官方插件。用户选择后，安装前复核附件身份与预览指纹。SDK3 管理只消费完整平台 ZIP，第三方仍用本地 ZIP。缺制品报 `payload_build_required`；应用启动时不自动安装。卸载不删图库，启用意图与本进程有效状态分离，安装来源不代表发布批准。
 - SDK3 描述符拒绝旧 `runtime.dependencies`；宿主不提供安装期镜像、`allow_build`、pip 或编译脚本入口。wheel 校验、闭包物化与离线打包归插件构建工作区，不回到宿主。
 - 第三方许可矩阵与 NOTICE 打包工具链已移除，仅保留项目根 `LICENSE`（GPL-3.0）。缺失 payload/runtime 仍须 fail-closed，不得以历史证据冒充新发布批准。微信插件内 C++/CMake/offsets 源码不证明外部 helper EXE 可复现。
 - 不提供 marketplace、签名背书或不受信任 Python 沙箱。iframe 的 DOM/网络隔离不等于 OS 权限隔离；插件进程仍以用户权限运行。SDK3 以声明发现业务，不新增任意 Bridge、宿主代码反射或脚本/条件 DSL。
@@ -222,11 +223,12 @@ tests/
 
 ### 全局快捷键
 - 三级降级: `keyboard` → `pynput` → 200ms 轮询 (`keyboard.is_pressed`)
-- **运行期失效自愈**：`keyboard` 0.13.5 的 `GenericListener` 处理线程（`processing_thread`）一旦因未捕获异常崩溃即永久失效（进程存活、界面正常但热键无响应，需重启软件才恢复）。`GlobalHotkey` 两道防线：①`_try_keyboard` 用 `make_safe` 把回调包成 `_safe_callback`，吞掉回调异常，防止其杀死 `processing_thread`；②注册后启动 daemon 守护线程（`_start_keyboard_watchdog`，`KEYBOARD_WATCH_INTERVAL`=5s）周期检查 `keyboard._listener` 的 `listening_thread`/`processing_thread` 是否存活，任一死亡即 `_reregister_keyboard`（`remove_hotkey` → 置 `listener.listening=False` → `start_if_necessary()` → 重新 `add_hotkey`）自动重挂；③（Windows）**钩子心跳探针**：WH_KEYBOARD_LL 会被系统静默摘除（睡眠恢复/回调超时/显示切换），此时线程仍在泵消息、存活检查不可见——`_hook_health_check` 每 `KEYBOARD_PROBE_INTERVAL`(30s) 经 `keybd_event` 注入一次无害 F15 探针，`KEYBOARD_PROBE_TIMEOUT`(15s) 内钩子未上报任何键盘事件（`keyboard.hook` 观察者刷新 `_hook_last_seen`，用户自身按键也算）即判定钩子失效，`_restart_keyboard_listener` 以 `PostThreadMessageW(WM_QUIT)` 结束旧监听线程（其钩子随线程退出被系统移除；线程拒不退出则中止重启避免双钩子导致热键触发两次）→ `start_if_necessary()` 重装钩子 → 重挂热键，约 45s 内自愈。**热键事件日志**：`_get_file_logger` 惰性创建独立 logger，把注册/回调异常/线程死亡/自愈重挂等事件追加到 `data_dir/hotkey.log`（`_log_hotkey_event` 同步写文件+控制台，初始化失败降级为常规 logger 不阻塞）。**pytest 下禁用文件日志**（`PYTEST_CURRENT_TEST` 环境变量守卫）——TestHotkeyWatchdog/test_startup 会触发注册/重注册日志，夹具错误（如 inject-fail）曾污染真实 hotkey.log 被误读为运行期自愈失败（真实自愈必先记录「监听/处理线程已退出」，日志中无此行即无真实失效）。**重注册与注销的正确性**：`_reregister_keyboard` 返回 bool 且与 `unregister` 持同一 `_reregister_lock` 串行化——`add_hotkey` 失败时置 `_reregister_pending=True` 并返回 False（不记录成功、守护下轮继续重试），成功才清 pending 并记成功事件；注销已开始（回调已清空或停止事件已置位）时重注册直接返回 False 不重新挂热键。**生命周期代次 token**：`_watchdog_gen` 仅在 `unregister` 递增（`register`/`_try_keyboard` 不递增——同一实例重复 register 时旧 watchdog 仍受 `unregister` 已递增的代次约束），`_start_keyboard_watchdog` 捕获当前代次并由 `_reregister_keyboard(listener, gen)`/`_restart_keyboard_listener(listener, gen)` 在锁内校验 `gen == _watchdog_gen`，旧 watchdog（旧代次）的重注册操作直接返回 False，杜绝注销后立即重新注册时旧线程对新热键的误操作。
+- **运行期失效自愈**：回调包装器隔离异常，守护线程定期检查监听线程和处理线程。Windows 下 `_hook_health_check` 结合 `GetLastInputInfo` 与观察到的键盘事件，在近期有系统输入但钩子持续无上报时刷新监听；只有鼠标活动也可能触发刷新。空闲时不发送合成按键。
+- **热键恢复与注销**：重启前等待旧监听线程退出，避免重复触发。`_reregister_keyboard` 与 `unregister` 共用 `_reregister_lock`，按 `_watchdog_gen` 拒绝旧守护线程的操作。注册失败保留 pending 状态，下轮重试。注册、异常和恢复事件追加至 `data_dir/hotkey.log`，pytest 期间禁用文件日志。
 - macOS 跳过 `keyboard` 库（darwin 后端需 root 权限，报 `Error 13` 且 root 下会段错误），直接走 `pynput`（CGEventTap，需辅助功能权限）
 - WSL 无法捕获全局快捷键
 - 配置 `hotkey_show_at_mouse` 默认 `false`；仅 Windows 生效。开启后仅在全局热键将隐藏主面板显示时，按鼠标所在显示器工作区依次尝试 `(cursor_x, cursor_y)`、`(right-width, cursor_y)`、`(cursor_x, bottom-height)`、`(right-width, bottom-height)`，仅使用首个完整容纳窗口的候选位置；出错或没有可用位置时不移动。托盘保持普通切换，热键回调仍为零参数。
-- WebUI 维护非持久的快捷键显示会话状态：仅隐藏主窗口被全局快捷键显示后，成功复制或成功原生向外文件拖拽才会自动隐藏；任意 hide、普通/托盘显示、LAN/其他 show、内部排序拖拽及失败交互均不会触发该自动隐藏。
+- WebUI 维护非持久的快捷键显示会话状态。隐藏主窗口由全局快捷键显示后，成功复制或成功原生向外拖拽默认会自动隐藏。用户可在设置中关闭这一行为。普通显示、托盘显示、内部排序和失败交互均不触发自动隐藏。
 
 ### 窗口
 - 主窗口 ~960×640 frameless, 设置窗口 720×560 frameless（每次 `_create_settings_window` 以主窗口当前位置居中创建——`x = 主窗口x + (宽-720)//2`，主窗口坐标不可用时交由系统摆放）
@@ -317,6 +319,7 @@ tests/
 - WSL 时设置 `MESA_LOADER_DRIVER_OVERRIDE=llvmpipe`, `LIBGL_ALWAYS_SOFTWARE=1` 等软渲染环境变量
 
 ### 启动流程 (关键时序)
+- 启动器在装配图库前检查数据库身份。已识别的旧图库必须由用户确认，才会备份并迁移；取消时直接退出。数据库迁移原语位于 `adapters/sqlite/legacy_migration.py`，旧插件配置与密钥转换仍走离线工具。
 - **单实例互斥（防多开）**：`main()` 在 logging 配置后、`OhMyMemeApp()` 创建前调 `platform_util.acquire_single_instance()`——Windows 用 `CreateMutexW("OhMyMeme_SingleInstance")`（`GetLastError()==ERROR_ALREADY_EXISTS` 即已有实例，句柄存模块级 `_single_instance_handle` 防 GC，进程退出内核自动释放，崩溃安全），POSIX（Linux/macOS/WSL）对 `tempdir/ohmymeme-<uid>.lock` `fcntl.flock(LOCK_EX|LOCK_NB)`（fd 保持打开）；已有实例运行时 Windows 弹 MessageBoxW「OhMyMeme 已在运行」后 `sys.exit(0)`，其余平台仅日志退出；互斥机制自身异常一律返回 True 不阻塞正常启动。Bottle 端口随机分配不构成冲突防线，故必须显式互斥
 - **源码运行自动编译前端**：`composition/app.py` 注入 `adapters/platform/vite_build.py::ensure_vue_frontend()` 检查 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`，按缺失项分别跑 `vite build` 与 `vite build --config vite.settings.config.ts`（冻结运行跳过），失败仅告警不阻断启动；对应产物缺失时页面返回 503 构建提示。唯一 CLI 入口为 `composition/cli.py`。
 - **启动动画**：`MainWindow.vue` 挂载播放 `src/resources/OhMyMeme.mp4`；`presentation/desktop/window_manager.py` 注册 `/resources/<filepath:path>` 并持有 `RESOURCES_DIR`/`_STARTUP_BG_COLOR="#000000"`，保持路径校验及资源路由在兜底前注册。冻结资源目标为 `ohmymeme/resources`。遮罩 6s 兜底或视频 ended 消失，保留 0.4s 淡出；快捷键/托盘只切显隐不重播。`show_startup_animation` 默认开并由 init/settings/reset 透传：开启时 loadInitData 后立即挂视频并并行后台工作；关闭时 dismiss 后延迟 300ms。纯黑背景经 startup_bg_color 应用至遮罩及 html/body，不增加运行时 ffmpeg 采样；点击遮罩或系统减少动态效果可跳过，后者走 300ms 降级路径
@@ -348,7 +351,7 @@ tests/
 - **恢复** (`restore_backup`): 仅允许空库（`has_any_data()`——memes/collections/tags/favorites 任一有数据即非空，含 stego 载体行与空分组；SettingsApi 前置校验，落库前 `restore_from` 锁内复查）；恢复 worker 全程持有共享 `LibraryWriteGate` 租约；`create_backup` 与 `apply_storage_dir` 均校验备份目录与 cache_dir 不得相同/互为嵌套（防备份递归自包含）；ZIP 安全限制（成员数 ≤100k 且不得重名、单成员解压 ≤64MB、总解压 ≤20GB、仅 STORED/DEFLATED）；解包到 `data_dir` 下临时 staging，成员名逐段安全校验（`is_safe_dir`+`is_safe_filename`，防路径穿越；旧扁平包 `files/x.png` 的相对目录视为根）+ 文件数与 backup.json 核对（防不完整包）→ **候选库先在隔离连接上 `MemeDB.prepare_restore_source`（integrity_check + 必需表存在性 + `_migrate` 预迁移），通过后才移动缓存文件**（按相对路径落盘并逐级建目录，新建目录失败回滚；记录本次新增文件与目录，`restore_from` 失败即删文件并回收空目录；同名覆盖文件内容一致无需还原）→ `MemeDB.restore_from` 经 backup API 原子替换库内容 + `_migrate` 补齐旧版本缺失列 + 重设 WAL → `build_manifest()`；staging 任一步失败自动清理，不留半成品
 - **备份目录**: config `backup_dir`（空=默认 data_dir/backups），设置页选择立即生效（校验可创建/可写）
 - **SettingsApi**: `backup_get_info`/`backup_pick_dir`/`backup_create`/`backup_delete`（文件名白名单校验防穿越）/`backup_pick_zip`/`backup_restore`/`backup_progress`；任务经 `OperationCoordinator` 执行（`TaskKind.BACKUP_CREATE/BACKUP_RESTORE`，与 `library` 组互斥），前端 300ms 轮询进度；worker 失败只回传稳定 `error_code`（`invalid_package`/`io_error`/`operation_failed`/`cancelled`）与通用文案，原始异常写日志，恢复成功后自动 build_manifest
-- **设置页 UI**: 独立「备份与恢复」导航分组（日志与关于之间）：备份目录选择、立即备份、备份列表（文件名/大小/删除，删除走 showConfirm 危险确认）、从 ZIP 恢复（pick_zip → showConfirm → 恢复）；`backup-progress-overlay` 进度弹窗（运行中不可关闭，完成后"关闭"按钮 + Esc）；列入 _SETTINGS_OVERLAY_IDS 做 Tab 焦点陷阱
+- **设置页 UI**：备份列表按文件显示大小、恢复和删除。行内恢复在确认文件名后由宿主从当前备份目录解析；外部 ZIP 使用文件选择器。两条路径均经空库和归档校验，取消不启动任务。
 - **测试**: TestBackup 覆盖创建/列表/删除（thumbnails 排除、路径穿越拒绝）、恢复元数据保真（tags/收藏/分组）、孤儿保留与同名覆盖、非空库拒绝（零落盘 + staging 清理）、非法包/非 ZIP（BadZipFile 由 worker 转 `invalid_package`）/文件数不符、子目录相对路径往返（落盘结构 + DB `rel_path`）、旧扁平包（`files/x.png`）按根兼容恢复；`tests/application/test_backup_service.py` 覆盖 Container 接线后的往返、备份目录持久化与错误码
 
 ### 剪贴板 (GIF/WebP 直接传送)

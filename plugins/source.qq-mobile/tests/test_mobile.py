@@ -294,6 +294,47 @@ def test_fake_pull_magic_zip_and_private_server_cleanup(tmp_path, monkeypatch):
     assert all(service in ("dialog@1", "resource@1") for service, _, _ in ctx.calls)
 
 
+@pytest.mark.parametrize("failure", ["mkstemp", "replace"])
+def test_export_zip_temporary_file_failure_reports_and_raises(
+    tmp_path, monkeypatch, failure
+):
+    ctx = Context(tmp_path)
+    tool(ctx, tmp_path)
+    output = tmp_path / "export.zip"
+    output.write_bytes(b"previous export")
+    ctx.paths = [str(output)]
+    provider = mobile.create_plugin()
+    monkeypatch.setattr(provider, "_wait_device", Mock())
+    monkeypatch.setattr(provider, "_find_qq_favorite_dir", Mock(return_value="fixture"))
+    commands = Mock(return_value=result())
+    monkeypatch.setattr(provider, "_run_adb", commands)
+    owner = mobile.tempfile if failure == "mkstemp" else mobile.os
+    fail = Mock(side_effect=PermissionError("ZIP 临时文件不可写"))
+    monkeypatch.setattr(owner, failure, fail)
+
+    descriptor = load_descriptor(ROOT)
+    registrar = Registrar(descriptor["actions"], descriptor["services"])
+    provider.register(registrar)
+    registrar.freeze()
+    with pytest.raises(PermissionError, match="ZIP 临时文件不可写"):
+        registrar.dispatch("export", ctx, {})
+
+    fail.assert_called_once()
+    killed = [
+        call for call in commands.call_args_list if call.args[1] == ["kill-server"]
+    ]
+    assert len(killed) == 1 and killed[0].kwargs["cleanup"] is True
+    assert ctx.events[-1] == {
+        "status": "error",
+        "message": "ZIP 导出失败",
+        "error_code": "qq_mobile_export_failed",
+        "error": "ZIP 临时文件不可写",
+    }
+    assert output.read_bytes() == b"previous export"
+    assert not list(tmp_path.glob(".qq-mobile-*.tmp"))
+    assert provider._context is None and provider._port is None
+
+
 def test_cancel_after_start_always_kills_server_without_zip(tmp_path, monkeypatch):
     ctx = Context(tmp_path)
     tool(ctx, tmp_path)
@@ -316,18 +357,56 @@ def test_wait_rejects_multiple_and_unauthorized_devices(tmp_path, monkeypatch):
     ctx = Context(tmp_path)
     provider = mobile.create_plugin()
     monkeypatch.setattr(provider, "_run_adb", Mock(return_value=result(
-        out="List of devices attached\na\tdevice\nb\tdevice\n"
+        out="List of devices attached\na\tdevice\nb\toffline\n"
     )))
     with pytest.raises(ValueError, match="adb_multiple_devices"):
         provider._wait_device(ctx, "fixture")
     monkeypatch.setattr(provider, "_run_adb", Mock(return_value=result(
-        out="List of devices attached\na\tunauthorized\nb\toffline\n"
+        out="List of devices attached\na\tunauthorized\n"
     )))
     monkeypatch.setattr(
         mobile.time, "sleep", lambda value: setattr(ctx, "cancel", True)
     )
     with pytest.raises(TaskCancelled):
         provider._wait_device(ctx, "fixture")
+
+
+def test_wait_reports_device_state_changes_without_serials(tmp_path, monkeypatch):
+    ctx = Context(tmp_path)
+    provider = mobile.create_plugin()
+    rows = ["", "fixture\tunauthorized", "fixture\tunauthorized", "fixture\toffline", "fixture\tdevice"]
+    outputs = [
+        result(out=f"List of devices attached\n{row}\n") for row in rows
+    ]
+    run = Mock(side_effect=outputs)
+    monkeypatch.setattr(provider, "_run_adb", run)
+    monkeypatch.setattr(mobile.time, "sleep", lambda _: None)
+    report = Mock()
+    monkeypatch.setattr(ctx, "report", report)
+    assert provider._wait_device(ctx, "fixture") == "fixture"
+    assert [call.args[0]["status"] for call in report.call_args_list] == [
+        "adb_no_device",
+        "adb_unauthorized",
+        "adb_offline",
+        "adb_device_ready",
+    ]
+    assert "fixture" not in str(report.call_args_list)
+    assert all(call.args[1] == ["devices"] for call in run.call_args_list)
+
+
+@pytest.mark.parametrize(
+    "state, code", [("unauthorized", "adb_unauthorized"), ("offline", "adb_offline")]
+)
+def test_wait_timeout_keeps_latest_device_diagnosis(tmp_path, monkeypatch, state, code):
+    ctx = Context(tmp_path)
+    provider = mobile.create_plugin()
+    run = Mock(return_value=result(out=f"List of devices attached\na\t{state}\n"))
+    monkeypatch.setattr(provider, "_run_adb", run)
+    times = iter([0, 0, 0, 301, 301])
+    monkeypatch.setattr(mobile.time, "monotonic", lambda: next(times))
+    with pytest.raises(ValueError, match=code):
+        provider._wait_device(ctx, "fixture")
+    run.assert_called_once()
 
 
 class Process:

@@ -25,11 +25,14 @@ ROOT = Path(__file__).resolve().parent.parent
 class _FakeConfig:
     def __init__(self, hotkey_show_at_mouse):
         self.hotkey_show_at_mouse = hotkey_show_at_mouse
+        self.disable_auto_hide = False
         self.saved = {}
 
     def get(self, key, default=None):
         if key == "hotkey_show_at_mouse":
             return self.hotkey_show_at_mouse
+        if key == "disable_auto_hide":
+            return self.disable_auto_hide
         return default
 
     def set(self, key, value):
@@ -263,6 +266,25 @@ def test_schedule_hide_only_hides_hotkey_session(tmp_path):
     assert ui._visible is False
 
 
+def test_disable_auto_hide_preserves_hotkey_session(monkeypatch, tmp_path):
+    ui = _fake_webui(False, tmp_path)
+    pending = []
+    monkeypatch.setattr(
+        ui, "_run_on_gui", lambda delay, callback: pending.append(callback)
+    )
+    ui.toggle_hotkey_safe()
+    ui._cfg.disable_auto_hide = True
+
+    assert ui.schedule_hide() is False
+    assert not pending
+    assert ui._visible is True
+
+    ui._cfg.disable_auto_hide = False
+    assert ui.schedule_hide() is True
+    pending.pop()()
+    assert ui._visible is False
+
+
 def test_toggle_hotkey_safe_hides_visible_window_without_placement(
     monkeypatch, tmp_path
 ):
@@ -477,7 +499,7 @@ def test_module_entrypoint_help_matches_bootstrap_main():
     assert "--debug-update" in result.stdout
 
 
-def test_bootstrap_preserves_unknown_arguments(monkeypatch):
+def test_bootstrap_preserves_unknown_arguments(monkeypatch, tmp_path):
     from ohmymeme.composition import cli as bootstrap
 
     created = []
@@ -491,6 +513,7 @@ def test_bootstrap_preserves_unknown_arguments(monkeypatch):
 
     monkeypatch.setattr(bootstrap, "compose_app", lambda args: FakeApp())
     monkeypatch.setattr(bootstrap, "acquire_single_instance", lambda: True)
+    monkeypatch.setattr(bootstrap, "_get_data_dir", lambda: tmp_path)
     monkeypatch.setattr(sys, "argv", ["ohmymeme", "--unknown-benign-flag"])
 
     bootstrap.main()
@@ -515,7 +538,7 @@ def test_bootstrap_exits_when_another_instance_is_running(monkeypatch):
     assert composed == []
 
 
-def test_bootstrap_acquires_single_instance_before_composing(monkeypatch):
+def test_bootstrap_acquires_single_instance_before_composing(monkeypatch, tmp_path):
     # 互斥检查先于容器装配执行
     from ohmymeme.composition import cli as bootstrap
 
@@ -529,11 +552,53 @@ def test_bootstrap_acquires_single_instance_before_composing(monkeypatch):
         bootstrap, "acquire_single_instance", lambda: calls.append("acquire") or True
     )
     monkeypatch.setattr(bootstrap, "compose_app", lambda args: FakeApp())
+    monkeypatch.setattr(bootstrap, "_get_data_dir", lambda: tmp_path)
     monkeypatch.setattr(sys, "argv", ["ohmymeme"])
 
     bootstrap.main()
 
     assert calls == ["acquire", "run"]
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "database requires offline migration",
+        "database schema version 5 is newer than 4",
+        "database schema fingerprint mismatch",
+        "database application identity mismatch",
+        "unknown database tables: ['other']",
+        "migration_recovery_required",
+    ],
+)
+def test_bootstrap_reports_database_schema_failure(
+    monkeypatch, caplog, tmp_path, reason
+):
+    # 用合成异常覆盖启动失败提示及退出状态。
+    from ohmymeme.adapters.sqlite.schema import UnknownDatabaseSchema
+    from ohmymeme.composition import cli as bootstrap
+
+    data_dir = tmp_path / "data directory"
+    locate_data_dir = Mock(return_value=data_dir)
+    monkeypatch.setattr(bootstrap, "_get_data_dir", locate_data_dir)
+    confirm = Mock()
+    monkeypatch.setattr(bootstrap, "confirm_library_upgrade", confirm)
+    monkeypatch.setattr(bootstrap, "acquire_single_instance", lambda: True)
+    monkeypatch.setattr(
+        bootstrap, "compose_app", Mock(side_effect=UnknownDatabaseSchema(reason))
+    )
+    monkeypatch.setattr(sys, "argv", ["ohmymeme"])
+    caplog.set_level("ERROR")
+
+    with patch.object(bootstrap.logging.getLogger(), "addHandler"):
+        with pytest.raises(SystemExit) as raised:
+            bootstrap.main()
+
+    assert raised.value.code == 1
+    assert reason in caplog.text
+    assert "Traceback" not in caplog.text
+    locate_data_dir.assert_called_once_with()
+    confirm.assert_not_called()
 
 
 @pytest.mark.parametrize(

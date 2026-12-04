@@ -20,6 +20,7 @@ from ohmymeme_plugin_sdk import TaskCancelled
 from .fetch import (
     FetchError,
     FetchPolicy,
+    FetchRejected,
     validate_image_bytes,
 )
 
@@ -533,19 +534,23 @@ def _download_sticker(url, aes_key=None, expected_md5=None, log=None):
             trusted_hosts=_WECHAT_CDN_HOSTS,
             max_bytes=_MAX_DOWNLOAD,
         )
-        if aes_key:
-            from cryptography.hazmat.backends import default_backend
-            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+        # 元数据可能带密钥，即使 CDN 返回的是普通图片。
+        try:
+            validate_image_bytes(data)
+        except FetchRejected:
+            if not aes_key or len(data) % 16:
+                raise
 
             key = bytes.fromhex(aes_key)
-            if len(key) == 16 and len(data) % 16 == 0:
-                cipher = Cipher(
-                    algorithms.AES(key), modes.CBC(key), backend=default_backend()
-                )
-                data = cipher.decryptor().update(data)
+            if len(key) != 16:
+                raise
+            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+            cipher = Cipher(algorithms.AES(key), modes.CBC(key))
+            data = cipher.decryptor().update(data)
+            validate_image_bytes(data)
         if expected_md5 and hashlib.md5(data).hexdigest() != expected_md5:
             return None
-        validate_image_bytes(data)
         return data
     except (FetchError, ValueError, TypeError, OSError) as e:
         (log or logger).debug("download failed: %s", e)

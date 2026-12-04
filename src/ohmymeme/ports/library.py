@@ -57,6 +57,7 @@ class LibraryMemeRow:
     height: int
     mime_type: str
     rel_path: str = ""
+    favorited: bool = False
 
 
 @dataclass(frozen=True, slots=True)

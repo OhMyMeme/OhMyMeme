@@ -162,6 +162,19 @@ class HttpGithubInspect(HttpSuccess):
     ref: str | None = None
 
 
+class GithubCandidate(HttpGithubAsset):
+    plugin_id: str
+    label: str | None
+    version: str
+    target_tag: str
+    preview: str
+
+
+class HttpGithubDiscovery(HttpSuccess):
+    ref: str
+    candidates: list[GithubCandidate]
+
+
 class JsonBody(RootModel[dict[str, JsonValue]]):
     pass
 
@@ -186,6 +199,7 @@ class GithubInspectBody(HttpModel):
 
 class GithubInstallBody(GithubInspectBody):
     asset_name: str
+    preview: str | None = Field(default=None, pattern=r"^[a-f0-9]{64}$")
 
 
 class ActivateBody(HttpModel):
@@ -210,6 +224,7 @@ HTTP_CONTRACTS: dict[
     "select_connection": (SelectBody, HttpSelected),
     "migrate_connection": (EmptyBody, HttpSelected),
     "install": (BinaryBody, HttpInstall),
+    "discover_github": (EmptyBody, HttpGithubDiscovery),
     "inspect_github": (GithubInspectBody, HttpGithubInspect),
     "install_github": (GithubInstallBody, HttpInstall),
     "uninstall": (EmptyBody, HttpSuccess),

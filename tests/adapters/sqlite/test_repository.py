@@ -12,6 +12,7 @@ from ohmymeme.adapters.sqlite.repository import (
     SqliteMemeRepository,
     UnknownDatabaseSchema,
 )
+from ohmymeme.adapters.sqlite.schema import INDEXES, SCHEMA
 from ohmymeme.adapters.sqlite.store import MemeDB
 from ohmymeme.ports.library import LibraryPersistenceError
 
@@ -262,16 +263,83 @@ def test_backup_candidate_refuses_pending_migration_recovery(tmp_path):
         database.close()
 
 
-def test_matching_identity_with_wrong_fingerprint_is_rejected_without_rewrite(tmp_path):
-    path = tmp_path / "store.db"
-    database = MemeDB(path)
-    database.close()
+@pytest.fixture
+def original_v4_database(tmp_path):
+    path = tmp_path / "original-v4.db"
     connection = sqlite3.connect(path)
-    connection.execute("UPDATE schema_meta SET value='wrong' WHERE key='fingerprint'")
-    connection.commit()
-    connection.close()
-    with pytest.raises(UnknownDatabaseSchema, match="fingerprint"):
-        SqliteMemeRepository(path).open()
+    try:
+        register_collation(connection)
+        for statement in (*SCHEMA, *INDEXES):
+            if "idx_memes_page" not in statement:
+                connection.execute(statement)
+        connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
+        connection.execute("PRAGMA user_version=4")
+        # 固定使用新增分页索引前的 HEAD 指纹。
+        connection.execute(
+            "INSERT INTO schema_meta(key,value) VALUES('fingerprint',?)",
+            ("0f6376900a603a19c1d24bb94503f6df95e966fa9126f43bb0ea792e176d56ca",),
+        )
+        connection.execute("INSERT INTO memes(filename) VALUES('original.png')")
+        connection.commit()
+    finally:
+        connection.close()
+    return path
+
+
+def test_original_v4_opens_and_uses_page_index(original_v4_database):
+    repository = SqliteMemeRepository(original_v4_database)
+    statements = []
+    for _ in range(2):
+        repository.open()
+        try:
+            connection = repository.connection()
+            connection.set_trace_callback(statements.append)
+            try:
+                page = repository.search(SqliteMemeQuery(limit=1))
+            finally:
+                connection.set_trace_callback(None)
+            assert [row.filename for row in page] == ["original.png"]
+            assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+            plan = connection.execute(f"EXPLAIN QUERY PLAN {statements[-1]}")
+            assert any("idx_memes_page" in row[3] for row in plan)
+        finally:
+            repository.close()
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ("UPDATE schema_meta SET value='wrong'", "fingerprint"),
+        ("ALTER TABLE memes ADD COLUMN unexpected TEXT", "columns"),
+    ],
+)
+def test_invalid_v4_is_rejected_before_creating_page_index(
+    original_v4_database, change, error
+):
+    connection = sqlite3.connect(original_v4_database)
+    try:
+        register_collation(connection)
+        connection.execute(change)
+        fingerprint = connection.execute("SELECT value FROM schema_meta").fetchone()[0]
+        connection.commit()
+    finally:
+        connection.close()
+    with pytest.raises(UnknownDatabaseSchema, match=error):
+        SqliteMemeRepository(original_v4_database).open()
+    connection = sqlite3.connect(original_v4_database)
+    try:
+        assert (
+            connection.execute("SELECT value FROM schema_meta").fetchone()[0]
+            == fingerprint
+        )
+        assert (
+            connection.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='idx_memes_page'"
+            ).fetchone()
+            is None
+        )
+    finally:
+        connection.close()
 
 
 def test_nonportable_existing_path_fails_closed_without_dropping_row(tmp_path):

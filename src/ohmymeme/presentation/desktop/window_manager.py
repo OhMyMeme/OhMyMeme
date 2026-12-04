@@ -1,11 +1,14 @@
 """PyWebView 窗口管理与桌面装配。"""
 
+import ctypes
 import logging
+import math
 import os
 import platform
 import socket
 import threading
 import time
+from ctypes import wintypes
 from pathlib import Path
 
 # WSL 环境强制软件渲染（必须在导入 webview/GUI 之前设置）
@@ -53,12 +56,23 @@ logger = logging.getLogger(__name__)
 MEME_PAGE = 200
 HTML_DIR = Path(__file__).resolve().parents[3] / "webui"
 RESOURCES_DIR = Path(__file__).resolve().parents[3] / "resources"
+_MAIN_SIZE = (960, 640)
+_SETTINGS_SIZE = (720, 560)
 
 # 静态资源扩展名 → 强制 Content-Type：本机 mimetypes/注册表 .js 映射可能为
 # text/plain，叠加 nosniff 会被 Chromium 拒执行脚本
 _STATIC_MIME_TYPES = STATIC_MIME_TYPES
 
 # ─── 工具函数  ───
+
+
+class _MonitorInfo(ctypes.Structure):
+    _fields_ = (
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+    )
 
 
 def _find_hotkey_window_position(cursor, work_area, width, height):
@@ -75,6 +89,25 @@ def _find_hotkey_window_position(cursor, work_area, width, height):
         if left <= x and top <= y and x + width <= right and y + height <= bottom:
             return x, y
     return None
+
+
+def _monitor_dpi_scale(monitor, fallback):
+    # 目标屏 DPI 用于估算窗口换屏后的物理尺寸。
+    try:
+        get_dpi = ctypes.WinDLL("shcore").GetDpiForMonitor
+        get_dpi.argtypes = (
+            wintypes.HMONITOR,
+            ctypes.c_int,
+            ctypes.POINTER(wintypes.UINT),
+            ctypes.POINTER(wintypes.UINT),
+        )
+        get_dpi.restype = wintypes.LONG
+        dpi_x, dpi_y = wintypes.UINT(), wintypes.UINT()
+        if get_dpi(monitor, 0, ctypes.byref(dpi_x), ctypes.byref(dpi_y)) == 0:
+            return dpi_x.value / 96 or fallback
+    except (AttributeError, OSError) as e:
+        logger.debug("get monitor dpi: %s", e)
+    return fallback
 
 
 class WebUI:
@@ -104,6 +137,10 @@ class WebUI:
         self._started = False
         self._pending_hide = False
         self._hotkey_session = False
+        self._window_state_gen = 0
+        self._fitted_main_window = None
+        self._fit_main_size = None
+        self._main_window_minimized = False
         self._on_hotkey_change_cb = None
         self._update_debug = update_debug
         self._silent_start = silent_start
@@ -155,75 +192,100 @@ class WebUI:
     # --- 窗口控制（从任何线程调用安全）---
 
     def _get_hotkey_window_position(self):
-        """获取 Windows 光标所在显示器工作区内的热键窗口位置"""
+        """在物理像素中选择位置，并转换为 pywebview.move 的坐标。"""
         if platform.system() != "Windows":
             return None
         try:
-            import ctypes
-            from ctypes import wintypes
-
-            class POINT(ctypes.Structure):
-                _fields_ = (("x", wintypes.LONG), ("y", wintypes.LONG))
-
-            class RECT(ctypes.Structure):
-                _fields_ = (
-                    ("left", wintypes.LONG),
-                    ("top", wintypes.LONG),
-                    ("right", wintypes.LONG),
-                    ("bottom", wintypes.LONG),
-                )
-
-            class MONITORINFO(ctypes.Structure):
-                _fields_ = (
-                    ("cbSize", wintypes.DWORD),
-                    ("rcMonitor", RECT),
-                    ("rcWork", RECT),
-                    ("dwFlags", wintypes.DWORD),
-                )
-
             user32 = ctypes.WinDLL("user32", use_last_error=True)
-            user32.GetCursorPos.argtypes = (ctypes.POINTER(POINT),)
+            user32.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
             user32.GetCursorPos.restype = wintypes.BOOL
-            user32.MonitorFromPoint.argtypes = (POINT, wintypes.DWORD)
+            user32.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
             user32.MonitorFromPoint.restype = wintypes.HMONITOR
             user32.GetMonitorInfoW.argtypes = (
                 wintypes.HMONITOR,
-                ctypes.POINTER(MONITORINFO),
+                ctypes.POINTER(_MonitorInfo),
             )
             user32.GetMonitorInfoW.restype = wintypes.BOOL
+            user32.GetWindowRect.argtypes = (
+                wintypes.HWND,
+                ctypes.POINTER(wintypes.RECT),
+            )
+            user32.GetWindowRect.restype = wintypes.BOOL
+            user32.IsIconic.argtypes = (wintypes.HWND,)
+            user32.IsIconic.restype = wintypes.BOOL
 
-            cursor = POINT()
+            cursor = wintypes.POINT()
             if not user32.GetCursorPos(ctypes.byref(cursor)):
                 raise ctypes.WinError(ctypes.get_last_error())
             monitor = user32.MonitorFromPoint(cursor, 2)
             if not monitor:
                 raise ctypes.WinError(ctypes.get_last_error())
-            monitor_info = MONITORINFO()
-            monitor_info.cbSize = ctypes.sizeof(MONITORINFO)
+            monitor_info = _MonitorInfo()
+            monitor_info.cbSize = ctypes.sizeof(_MonitorInfo)
             if not user32.GetMonitorInfoW(monitor, ctypes.byref(monitor_info)):
                 raise ctypes.WinError(ctypes.get_last_error())
 
             work = monitor_info.rcWork
-            return _find_hotkey_window_position(
+            window = self._window
+            hwnd = window.native.Handle.ToInt64()
+            move_scale = self._window_dpi_scale(user32, hwnd)
+            target_scale = _monitor_dpi_scale(monitor, move_scale)
+            width, height = _MAIN_SIZE
+            if self._fitted_main_window is window and not user32.IsIconic(hwnd):
+                width, height = window.width, window.height
+                rect = wintypes.RECT()
+                if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                    rect_w = (rect.right - rect.left) / move_scale
+                    rect_h = (rect.bottom - rect.top) / move_scale
+                    if rect_w > 0 and rect_h > 0:
+                        width, height = rect_w, rect_h
+            position = _find_hotkey_window_position(
                 (cursor.x, cursor.y),
                 (work.left, work.top, work.right, work.bottom),
-                self._window.width,
-                self._window.height,
+                math.ceil(width * target_scale),
+                math.ceil(height * target_scale),
             )
+            if position is not None:
+                return position[0] / move_scale, position[1] / move_scale
         except Exception as e:
             logger.warning("hotkey window position error: %s", e)
-            return None
+        return None
+
+    def _window_dpi_scale(self, user32, hwnd):
+        # 指针宽度必须显式声明，失败时回退到系统 DPI。
+        try:
+            get_dpi = user32.GetDpiForWindow
+            get_dpi.argtypes = (wintypes.HWND,)
+            get_dpi.restype = wintypes.UINT
+            dpi = get_dpi(hwnd)
+            if dpi:
+                return dpi / 96
+        except (AttributeError, OSError) as e:
+            logger.debug("get window dpi: %s", e)
+        try:
+            get_system_dpi = user32.GetDpiForSystem
+            get_system_dpi.argtypes = ()
+            get_system_dpi.restype = wintypes.UINT
+            return get_system_dpi() / 96 or 1.0
+        except (AttributeError, OSError):
+            return 1.0
 
     # 显示主窗口并清理非热键会话状态
     def show(self):
+        self._window_state_gen += 1
         self._visible = True
         self._hotkey_session = False
         if self._window:
             try:
+                if self._main_window_minimized:
+                    self._window.restore()
+                    self._main_window_minimized = False
                 self._window.on_top = True  # 置顶一下提升 z-order，随即复位不长期置顶
                 self._window.on_top = False
                 if callable(self._window.show):
                     self._window.show()
+                if self._fit_main_size is not None:
+                    self._fit_main_size()
                 if callable(self._window.focus):
                     self._window.focus()
                 self._window.evaluate_js("focusSearch()")
@@ -231,6 +293,7 @@ class WebUI:
                 logger.warning(f"show window error: {e}")
 
     def hide(self):
+        self._window_state_gen += 1
         self._visible = False
         self._hotkey_session = False
         if self._window:
@@ -259,18 +322,32 @@ class WebUI:
         if self._visible:
             self.hide()
             return
+        generation = self._window_state_gen
+        position = None
         if self._cfg.get("hotkey_show_at_mouse", False):
             try:
                 position = self._get_hotkey_window_position()
-                if position is not None:
-                    self._window.move(*position)
+            except Exception as e:
+                logger.warning("hotkey window position error: %s", e)
+        if self._window_state_gen != generation:
+            return
+        if position is not None:
+            try:
+                if self._main_window_minimized:
+                    self._window.restore()
+                    self._main_window_minimized = False
+                if self._window_state_gen != generation:
+                    return
+                self._window.move(*position)
             except Exception as e:
                 logger.warning("hotkey window move error: %s", e)
+        if self._window_state_gen != generation:
+            return
         self.show()
         self._hotkey_session = True
 
     def schedule_hide(self):
-        if not self._hotkey_session:
+        if not self._hotkey_session or self._cfg.get("disable_auto_hide", False):
             return False
         self._pending_hide = True
         if self._window:
@@ -414,6 +491,47 @@ class WebUI:
 
     # --- 启动 ---
 
+    def _bind_windows_size_fit(self, window, size, *, main):
+        # 每个窗口实例在首次可见时补回 WinForms 去掉的边框尺寸。
+        fit_lock = threading.Lock()
+        fitted = False
+
+        def fit():
+            nonlocal fitted
+            if not fit_lock.acquire(blocking=False):
+                return
+            try:
+                if fitted:
+                    return
+                if main:
+                    if self._window is not window or not self._visible:
+                        return
+                elif self._settings_window is not window:
+                    return
+                window.resize(*size)
+                fitted = True
+                if main:
+                    self._fitted_main_window = window
+            except Exception as e:
+                logger.debug("window size correct: %s", e)
+            finally:
+                fit_lock.release()
+
+        try:
+            window.events.shown += fit
+            if window.events.shown.is_set():
+                fit()
+        except Exception as e:
+            logger.debug("bind window size event: %s", e)
+        return fit
+
+    def _on_main_window_minimized(self):
+        # 使下一次热键按隐藏窗口处理，并废弃尚在计算的定位。
+        self._window_state_gen += 1
+        self._main_window_minimized = True
+        self._visible = False
+        self._hotkey_session = False
+
     def start(self) -> bool:
         if not HAS_WEBVIEW:
             logger.error("pywebview not installed")
@@ -434,8 +552,8 @@ class WebUI:
             "OhMyMeme",
             url,
             js_api=self._api,
-            width=960,
-            height=640,
+            width=_MAIN_SIZE[0],
+            height=_MAIN_SIZE[1],
             x=wx if (wx is not None and wx >= 0) else None,
             y=wy if (wy is not None and wy >= 0) else None,
             resizable=True,
@@ -447,6 +565,14 @@ class WebUI:
         if bind_clipboard is not None:
             bind_clipboard()
         self._visible = not self._silent_start
+        if platform.system() == "Windows":
+            self._fit_main_size = self._bind_windows_size_fit(
+                self._window, _MAIN_SIZE, main=True
+            )
+            try:
+                self._window.events.minimized += self._on_main_window_minimized
+            except Exception as e:
+                logger.debug("bind window minimized event: %s", e)
 
         self._started = True
         # 启动目录实时监控（失败仅降级为低频兜底，不影响启动）
@@ -476,9 +602,9 @@ class WebUI:
                     wx = self._window.x
                     wy = self._window.y
                     if wx is not None and wx >= 0:
-                        sx = wx + (960 - 720) // 2
+                        sx = wx + (_MAIN_SIZE[0] - _SETTINGS_SIZE[0]) // 2
                     if wy is not None and wy >= 0:
-                        sy = wy + (640 - 560) // 2
+                        sy = wy + (_MAIN_SIZE[1] - _SETTINGS_SIZE[1]) // 2
             except Exception:
                 sx = None
                 sy = None
@@ -486,14 +612,18 @@ class WebUI:
                 "设置 - OhMyMeme",
                 settings_url,
                 js_api=self._settings_api,
-                width=720,
-                height=560,
+                width=_SETTINGS_SIZE[0],
+                height=_SETTINGS_SIZE[1],
                 x=sx,
                 y=sy,
                 resizable=False,
                 frameless=True,
                 easy_drag=False,
             )
+            if platform.system() == "Windows":
+                self._bind_windows_size_fit(
+                    self._settings_window, _SETTINGS_SIZE, main=False
+                )
             return True
         except Exception as e:
             logger.warning(f"create settings window error: {e}")
@@ -518,6 +648,7 @@ class WebUI:
             pass
 
     def stop(self):
+        self._window_state_gen += 1
         unbind_clipboard = getattr(self._container, "unbind_desktop_clipboard", None)
         if unbind_clipboard is not None:
             unbind_clipboard()

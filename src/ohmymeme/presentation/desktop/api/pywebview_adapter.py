@@ -1,7 +1,14 @@
 """The only adapter allowed to touch the pywebview runtime object."""
 
+import logging
+import threading
 from collections.abc import Sequence
+from platform import system
 from typing import Literal, Protocol
+
+from .windows_file_dialog import windows_file_dialog
+
+logger = logging.getLogger(__name__)
 
 
 class Window(Protocol):
@@ -59,6 +66,8 @@ class PyWebViewAdapter:
     ) -> None:
         self._runtime = runtime
         self._host = host
+        self._dialog_guard = threading.Lock()
+        self._active_dialogs: set[int] = set()
 
     def main_window(self) -> Window | None:
         """Return the explicitly owned main window, never a settings window."""
@@ -98,23 +107,46 @@ class PyWebViewAdapter:
         allow_multiple: bool = False,
         file_types: tuple[str, ...] = (),
         save_filename: str | None = None,
+        directory: str = "",
     ) -> str | tuple[str, ...] | list[str] | None:
         """Open a role-specific native dialog, returning None when unavailable."""
         window = self.window(role)
         runtime = self._runtime
         if window is None or runtime is None:
             return None
-        dialog_kind = getattr(runtime.FileDialog, kind.upper())
+        window_id = id(window)
+        with self._dialog_guard:
+            if window_id in self._active_dialogs:
+                return None
+            self._active_dialogs.add(window_id)
         try:
+            if system() == "Windows":
+                native = getattr(window, "native", None)
+                hwnd = int(native.Handle.ToInt64()) if native is not None else 0
+                if not hwnd:
+                    return None
+                return windows_file_dialog(
+                    kind,
+                    hwnd,
+                    directory,
+                    allow_multiple,
+                    save_filename or "",
+                    file_types,
+                )
+            dialog_kind = getattr(runtime.FileDialog, kind.upper())
             return window.create_file_dialog(
                 dialog_kind,
-                "",
+                directory,
                 allow_multiple,
                 save_filename or "",
                 file_types,
             )
-        except (AttributeError, RuntimeError, TypeError):
+        except Exception as e:
+            logger.warning("file dialog error (kind=%s): %s", kind, e)
             return None
+        finally:
+            with self._dialog_guard:
+                self._active_dialogs.remove(window_id)
 
     def move(self, role: WindowRole, dx: int, dy: int) -> bool:
         """Move a named window by a delta, returning false when not ready."""

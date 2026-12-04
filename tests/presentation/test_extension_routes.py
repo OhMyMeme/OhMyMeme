@@ -6,6 +6,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from ohmymeme.domain.errors import GitHubSourceError
 from ohmymeme.presentation.desktop.routes.extensions import register_extension_routes
 
 
@@ -91,6 +92,41 @@ def test_static_list_does_not_invoke_business(routes):
     assert result["data"]["plugins"][0]["id"] == "new.external"
     host.invoke.assert_not_called()
     host.start_task.assert_not_called()
+    host.discover_github.assert_not_called()
+
+
+def test_official_discovery_rejects_source_overrides(routes):
+    # 候选查询只接受空请求，发行身份在宿主解析。
+    callbacks, host, bottle, _ = routes
+    discover = callbacks[("POST", "/api/extensions/github/discover")]
+    bottle.request.json = {"repo": "other/repo"}
+    assert not discover()["ok"]
+    host.discover_github.assert_not_called()
+    bottle.request.json = {}
+    host.discover_github.return_value = {"ref": "v1", "candidates": []}
+    assert discover()["data"] == {"ok": True, "ref": "v1", "candidates": []}
+
+
+def test_github_install_forwards_exact_preview(routes):
+    # 无效的预览指纹不能进入宿主安装流程。
+    callbacks, host, bottle, _ = routes
+    install = callbacks[("POST", "/api/extensions/github/install")]
+    bottle.request.json = {
+        "ref": "v1",
+        "plugin_id": "new.external",
+        "asset_name": "platform.zip",
+        "preview": "not-a-fingerprint",
+    }
+    assert not install()["ok"]
+    host.install_github.assert_not_called()
+    bottle.request.json["preview"] = "a" * 64
+    host.install_github.return_value = {"id": "new.external", "version": "1.0.0"}
+    assert install()["ok"]
+    host.install_github.assert_called_once_with(
+        None, "v1", "new.external", "platform.zip", preview="a" * 64
+    )
+    host.install_github.side_effect = GitHubSourceError("release_preview_changed")
+    assert install()["error"]["code"] == "release_preview_changed"
 
 
 @pytest.mark.parametrize(

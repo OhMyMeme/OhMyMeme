@@ -1,3 +1,6 @@
+import os
+
+
 class MediaDeletion:
     """清理已删除媒体的派生缓存。"""
 
@@ -6,15 +9,26 @@ class MediaDeletion:
         self._thumbnail_dir = thumbnail_dir
         self._forget = forget
 
-    def cleanup(self, entry):
+    def cleanup(self, entries):
         # 仅在元数据已提交后清理可再生成的派生物。
-        meme_id, filename = entry["id"], entry["filename"]
-        for thumbnail in self._thumbnail_dir().glob(f"{meme_id}_*.png"):
-            try:
-                thumbnail.unlink()
-            except Exception:
-                pass
-        self._forget(filename, meme_id)
+        ids = {str(entry["id"]) for entry in entries}
+        try:
+            with os.scandir(self._thumbnail_dir()) as thumbnails:
+                for thumbnail in thumbnails:
+                    prefix, separator, _ = thumbnail.name.partition("_")
+                    if (
+                        separator
+                        and prefix in ids
+                        and os.path.normcase(thumbnail.name).endswith(".png")
+                    ):
+                        try:
+                            os.unlink(thumbnail.path)
+                        except OSError:
+                            pass
+        except OSError:
+            pass
+        for entry in entries:
+            self._forget(entry["filename"], entry["dir"])
 
     def clear(self):
         # 清空图库后移除孤立缩略图。

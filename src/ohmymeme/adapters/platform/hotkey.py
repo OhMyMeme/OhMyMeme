@@ -12,12 +12,23 @@ logger = logging.getLogger(__name__)
 # keyboard 库监听线程存活检查周期（秒）
 KEYBOARD_WATCH_INTERVAL = 5.0
 
-# Windows 钩子心跳探针：WH_KEYBOARD_LL 会被系统静默摘除（睡眠恢复/回调超时/显示切换），
-# 此时线程仍在泵消息、看门狗的存活检查不可见。每 KEYBOARD_PROBE_INTERVAL 秒注入一次
-# 无害探针键（F15，常规应用不响应），KEYBOARD_PROBE_TIMEOUT 秒内钩子未上报任何键盘
-# 事件（含用户自身按键）即判定钩子失效，重启监听线程重装钩子。
-KEYBOARD_PROBE_INTERVAL = 30.0
-KEYBOARD_PROBE_TIMEOUT = 15.0
+# Windows 可能静默移除钩子。长时间未观察到按键而系统有新输入时，延迟复核后刷新钩子。
+KEYBOARD_HOOK_QUIET_INTERVAL = 30.0
+KEYBOARD_HOOK_ACTIVITY_GRACE = 15.0
+
+
+def _get_last_input_tick():
+    # GetLastInputInfo 只读取当前会话的输入时间戳，包含鼠标和键盘活动。
+    import ctypes
+    from ctypes import wintypes
+
+    class LastInputInfo(ctypes.Structure):
+        _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+
+    info = LastInputInfo(cbSize=ctypes.sizeof(LastInputInfo))
+    if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
+        return info.dwTime
+    return None
 
 
 class GlobalHotkey:
@@ -42,10 +53,10 @@ class GlobalHotkey:
         self._reregister_lock = threading.Lock()
         # 代次 token：register/unregister 递增，使旧 watchdog 的重注册操作失效
         self._watchdog_gen = 0
-        # Windows 钩子心跳状态：最后事件时间 / 上次探针时间 / 待确认探针时间
+        # Windows 钩子观测状态，仅以系统输入变化作为刷新线索。
         self._hook_last_seen = 0.0
-        self._last_probe_at = 0.0
-        self._probe_pending_at = None
+        self._last_input_tick = None
+        self._input_pending_at = None
         self._hook_observer = None
 
     def _get_file_logger(self):
@@ -128,18 +139,17 @@ class GlobalHotkey:
 
             self._safe_callback = make_safe(callback)
 
-            # suppress=True 会安装 WH_KEYBOARD_LL 状态机，吞掉按键事件
+            # 仅观察组合键，保留按键的正常投递。
             keyboard.add_hotkey(hotkey, self._safe_callback, suppress=False)
             self._backend = "keyboard"
             self._active = True
-            self._start_keyboard_watchdog()
             if sys.platform == "win32":
-                # 钩子心跳观察者：任何键盘事件（含用户按键与探针）都会刷新时间戳。
+                # 钩子观察者仅记录事件时间戳，并允许按键按原有路径投递。
                 # hook 失败时降级保留 keyboard 后端（仅失去心跳自愈），绝不返回 False
                 # 走 pynput 回退——否则已注册的键盘热键与回退后端并存导致回调重复触发
                 self._hook_last_seen = time.monotonic()
-                self._last_probe_at = 0.0
-                self._probe_pending_at = None
+                self._last_input_tick = None
+                self._input_pending_at = None
 
                 try:
 
@@ -147,10 +157,11 @@ class GlobalHotkey:
                         self._hook_last_seen = time.monotonic()
 
                     self._hook_observer = _on_any_event
-                    keyboard.hook(self._hook_observer)
+                    keyboard.hook(self._hook_observer, suppress=False)
                 except Exception as e:
                     logger.warning(f"热键心跳观察者注册失败（心跳自愈降级）: {e}")
                     self._hook_observer = None
+            self._start_keyboard_watchdog()
             logger.info(f"全局快捷键已注册 (keyboard): {hotkey}")
             self._log_hotkey_event("info", "热键已注册 (keyboard): %s" % hotkey)
             return True
@@ -195,8 +206,10 @@ class GlobalHotkey:
         1. 监听/处理线程死亡 → _reregister_keyboard 补齐线程并重挂热键
         2. 上次恢复 add_hotkey 失败（_reregister_pending）→ 线程已补齐，重试重挂；
            否则线程存活、钩子心跳正常时 pending 永远不会被消费，热键将永久失效
-        3. （Windows）钩子心跳超时 → _restart_keyboard_listener 重装钩子
+        3. （Windows）系统有输入但钩子长时间没有按键记录 → 尝试刷新钩子
         """
+        if gen != self._watchdog_gen:
+            return
         lt = getattr(listener, "listening_thread", None)
         pt = getattr(listener, "processing_thread", None)
         dead = (lt is not None and not lt.is_alive()) or (
@@ -223,10 +236,7 @@ class GlobalHotkey:
             and self._hook_observer is not None
             and self._hook_health_check(time.monotonic())
         ):
-            logger.error("键盘钩子心跳超时（线程存活但钩子已失效）")
-            self._log_hotkey_event(
-                "error", "钩子心跳超时（线程存活但钩子已失效），重启监听线程"
-            )
+            self._log_hotkey_event("info", "系统有输入，长时间未收到按键，刷新键盘钩子")
             self._restart_keyboard_listener(listener, gen)
 
     def _reregister_keyboard(self, listener, gen=0):
@@ -274,9 +284,8 @@ class GlobalHotkey:
                 self._reregister_pending = False
                 logger.info(f"全局快捷键已自动重新注册: {self._hotkey}")
                 self._log_hotkey_event("info", "热键已自动重新注册: %s" % self._hotkey)
-                # 重置心跳状态，下轮立即重新注入探针验证钩子
-                self._last_probe_at = 0.0
-                self._probe_pending_at = None
+                self._hook_last_seen = time.monotonic()
+                self._input_pending_at = None
                 return True
             except Exception:
                 logger.exception("自动重新注册快捷键失败")
@@ -315,43 +324,29 @@ class GlobalHotkey:
             listener.processing_thread = new_pt
             new_pt.start()
 
-    def _inject_probe_key(self):
-        """注入一次无害探针按键（F15 按下+抬起），验证钩子是否仍在接收事件"""
-        try:
-            import ctypes
-
-            user32 = ctypes.windll.user32
-            user32.keybd_event(0x7E, 0, 0, 0)
-            user32.keybd_event(0x7E, 0, 2, 0)  # KEYEVENTF_KEYUP
-        except Exception:
-            pass
-
     def _hook_health_check(self, now) -> bool:
-        """Windows 钩子心跳：探针注入后未见任何键盘事件（含用户按键）即钩子已失效。
-
-        返回 True 表示本轮检测到钩子死亡；探针每 KEYBOARD_PROBE_INTERVAL 秒注入，
-        超时 KEYBOARD_PROBE_TIMEOUT 秒未确认则判死。钩子存活时任何按键都会刷新
-        _hook_last_seen，用户正常打字即视为存活，无需依赖探针本身。
-        观察者未注册（hook 失败的降级模式）时无法观测任何事件，直接返回 False
-        避免探针永远"未见事件"造成反复误判重启。
-        """
+        # 只在系统出现新输入时开始复核。鼠标活动同样可能触发保守刷新。
         if self._hook_observer is None:
             return False
-        if self._probe_pending_at is not None:
-            if self._hook_last_seen >= self._probe_pending_at:
-                self._probe_pending_at = None
-            elif now - self._probe_pending_at >= KEYBOARD_PROBE_TIMEOUT:
-                self._probe_pending_at = None
+        previous_tick = self._last_input_tick
+        self._last_input_tick = _get_last_input_tick()
+        if (
+            self._last_input_tick is None
+            or now - self._hook_last_seen < KEYBOARD_HOOK_QUIET_INTERVAL
+        ):
+            self._input_pending_at = None
+            return False
+        if self._input_pending_at is not None:
+            if now - self._input_pending_at >= KEYBOARD_HOOK_ACTIVITY_GRACE:
+                self._input_pending_at = None
                 return True
-        if now - self._last_probe_at >= KEYBOARD_PROBE_INTERVAL:
-            self._last_probe_at = now
-            self._probe_pending_at = now
-            self._inject_probe_key()
+        elif previous_tick is not None and previous_tick != self._last_input_tick:
+            self._input_pending_at = now
         return False
 
     def _kill_listening_thread(self, listener):
         """让旧监听线程退出：其安装的钩子已失效但 GetMessage 仍在泵消息，
-        必须 PostThreadMessage WM_QUIT 结束后才能重装钩子，否则会出现双钩子
+        必须唤醒消息循环并确认线程退出后才能重装钩子，否则会出现双钩子
         导致每个按键事件被处理两次。线程未退出时抛异常由调用方中止本次重启。
         """
         lt = getattr(listener, "listening_thread", None)
@@ -360,8 +355,9 @@ class GlobalHotkey:
         try:
             import ctypes
 
-            # WM_QUIT = 0x0012，GetMessage 返回 0 使 listen() 循环退出
-            ctypes.windll.user32.PostThreadMessageW(lt.ident, 0x0012, 0, 0)
+            # keyboard 0.13.5 的 Windows listen 循环为 while not GetMessage(...)。
+            # 投递 WM_NULL 到该线程可结束循环，且不向前台窗口发送消息。
+            ctypes.windll.user32.PostThreadMessageW(lt.native_id, 0, 0, 0)
             lt.join(timeout=3)
         except Exception as e:
             logger.warning("结束旧监听线程失败: %s", e)
@@ -372,7 +368,7 @@ class GlobalHotkey:
         """钩子失效但线程存活时的完整重启：结束旧线程→重装钩子→重挂热键。
 
         与 unregister/_reregister_keyboard 共用 _reregister_lock 与代次/停止校验；
-        失败置 _reregister_pending，守护线程下轮探针会再次检测并重试。
+        失败置 _reregister_pending，守护线程下轮重试注册。
         """
         with self._reregister_lock:
             if gen != self._watchdog_gen:
@@ -386,17 +382,17 @@ class GlobalHotkey:
             try:
                 import keyboard
 
+                self._kill_listening_thread(listener)
                 if self._hotkey:
                     try:
                         keyboard.remove_hotkey(self._hotkey)
                     except Exception:
                         pass
-                self._kill_listening_thread(listener)
                 self._ensure_listener_threads(listener)
                 keyboard.add_hotkey(self._hotkey, self._safe_callback, suppress=False)
                 self._reregister_pending = False
-                self._last_probe_at = 0.0
-                self._probe_pending_at = None
+                self._hook_last_seen = time.monotonic()
+                self._input_pending_at = None
                 logger.info(f"键盘钩子已重启并重新注册: {self._hotkey}")
                 self._log_hotkey_event(
                     "info", "钩子已重启并重新注册: %s" % self._hotkey

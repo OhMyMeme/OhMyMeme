@@ -63,6 +63,7 @@ export async function save(): Promise<void> {
   const patch: SettingsPatch = {
     hotkey: s.hotkey || 'Ctrl+Alt+N',
     hotkey_show_at_mouse: s.hotkey_show_at_mouse === true,
+    disable_auto_hide: s.disable_auto_hide === true,
     auto_play_gif: s.auto_play_gif !== false,
     hover_to_play: s.hover_to_play === true,
     try_original_image: s.try_original_image === true,

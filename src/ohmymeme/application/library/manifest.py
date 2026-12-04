@@ -2,6 +2,7 @@
 
 import logging
 import os
+from collections import defaultdict
 
 from ohmymeme.domain.manifest import ManifestService, ManifestValidationError
 from ohmymeme.domain.paths import is_safe_dir
@@ -16,20 +17,13 @@ def _derived_collection_ids(db):
     return set() if reader is None else set(reader())
 
 
-def _build_collection_tree(db, parent_id=None, empty_ids=None, derived_ids=None):
-    if empty_ids is None:
-        empty_ids = []
-    if derived_ids is None:
-        derived_ids = set()
-    raw = db.get_collections()
+def _build_collection_tree(db, by_parent, empty_ids, derived_ids, parent_id=None):
     items = []
-    for cid, cname, pid, _ in raw:
-        if pid != parent_id:
-            continue
+    for cid, cname in by_parent.get(parent_id, ()):
         member_rows = db.search(collection_id=cid, limit=999999)
         filenames = [mr["filename"] for mr in member_rows]
         children = _build_collection_tree(
-            db, parent_id=cid, empty_ids=empty_ids, derived_ids=derived_ids
+            db, by_parent, empty_ids, derived_ids, parent_id=cid
         )
         if not filenames and not children:
             if not member_rows and cid not in derived_ids:
@@ -71,26 +65,17 @@ def _pick_deeper(candidate, current):
 
 def _guard_duplicate_names(order, selected):
     # 防御：重名收敛失败时同名多行只声明最深/最小 id 一条，避免远端扁平目录互相覆盖
-    grouped: dict[str, list[tuple[str, str]]] = {}
+    winners: dict[str, tuple[str, str]] = {}
     for key in order:
-        grouped.setdefault(key[1], []).append(key)
-    guarded = []
-    warned = set()
-    for key in order:
-        peers = grouped[key[1]]
-        if len(peers) == 1:
-            guarded.append(key)
-            continue
-        winner = peers[0]
-        for other in peers[1:]:
-            if _pick_deeper(selected[other], selected[winner]):
-                winner = other
-        if key == winner:
-            guarded.append(key)
-        elif key[1] not in warned:
-            warned.add(key[1])
-            logger.warning("manifest 同名未收敛，仅声明一条: %s", key[1])
-    return guarded
+        name = key[1]
+        winner = winners.get(name)
+        if winner is None:
+            winners[name] = key
+        elif _pick_deeper(selected[key], selected[winner]):
+            winners[name] = key
+    for name in {key[1] for key in order if key != winners[key[1]]}:
+        logger.warning("manifest 同名未收敛，仅声明一条: %s", name)
+    return [key for key in order if key == winners[key[1]]]
 
 
 def build(db: ManifestPersistencePort, files: ManifestFilesPort):
@@ -109,27 +94,28 @@ def build(db: ManifestPersistencePort, files: ManifestFilesPort):
         elif _pick_deeper(row, current):
             selected[key] = row
     memes = []
-    for sort_order, key in enumerate(_guard_duplicate_names(order, selected)):
-        filename = key[1]
+    order = _guard_duplicate_names(order, selected)
+    mtimes = files.modified_times(order)
+    for sort_order, key in enumerate(order):
+        dir_path, filename = key
         row = selected[key]
-        dir_path = _row_dir(row)
-        mtime = files.modified_time(filename, dir_path)
         memes.append(
             {
                 "filename": filename,
                 "name": row.get("original_name", os.path.splitext(filename)[0]),
                 "sha256": row.get("file_hash", ""),
                 "file_size": row.get("file_size", 0),
-                "mtime": mtime,
+                "mtime": mtimes.get(key, ""),
                 "sort_order": sort_order,
                 "dir": dir_path,
             }
         )
     empty_ids = []
     derived_ids = _derived_collection_ids(db)
-    collections = _build_collection_tree(
-        db, empty_ids=empty_ids, derived_ids=derived_ids
-    )
+    by_parent = defaultdict(list)
+    for cid, name, parent_id, _ in db.get_collections():
+        by_parent[parent_id].append((cid, name))
+    collections = _build_collection_tree(db, by_parent, empty_ids, derived_ids)
     data = {"version": 5, "memes": memes, "collections": collections}
     try:
         write(data, files)

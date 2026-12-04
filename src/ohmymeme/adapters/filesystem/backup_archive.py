@@ -3,6 +3,7 @@
 import json
 import os
 import shutil
+import stat
 import tempfile
 import time
 import uuid
@@ -18,6 +19,15 @@ from ohmymeme.adapters.filesystem.assets import (
 from ohmymeme.ports.backup import InvalidBackupPackage
 
 BACKUP_PREFIX = "OhMyMeme-backup-"
+
+
+def _is_backup_name(name):
+    # 列表、恢复和删除使用同一备份文件名规则。
+    return (
+        is_safe_filename(name)
+        and name.startswith(BACKUP_PREFIX)
+        and name.endswith(".zip")
+    )
 
 
 def validate_backup_dir(path, cache_dir):
@@ -208,14 +218,33 @@ class BackupArchive:
         return Path(custom or Path(data_dir) / "backups")
 
     def list(self, directory):
+        # 只列出备份目录内匹配命名规则的普通文件。
         files = []
-        if directory.exists():
-            for path in directory.glob(BACKUP_PREFIX + "*.zip"):
-                stat = path.stat()
+        for path in directory.glob(BACKUP_PREFIX + "*.zip"):
+            if not _is_backup_name(path.name):
+                continue
+            try:
+                metadata = path.lstat()
+            except FileNotFoundError:
+                continue
+            if stat.S_ISREG(metadata.st_mode):
                 files.append(
-                    {"name": path.name, "size": stat.st_size, "mtime": stat.st_mtime}
+                    {
+                        "name": path.name,
+                        "size": metadata.st_size,
+                        "mtime": metadata.st_mtime,
+                    }
                 )
         return sorted(files, key=lambda row: row["mtime"], reverse=True)
+
+    def resolve_listed(self, directory, name):
+        # 按 basename 在当前备份目录定位普通文件。
+        if not _is_backup_name(name):
+            raise ValueError("备份文件名无效")
+        path = directory.resolve() / name
+        if not stat.S_ISREG(path.lstat().st_mode):
+            raise ValueError("备份文件无效")
+        return path
 
     def prepare_directory(self, path, cache_dir):
         directory = validate_backup_dir(path, cache_dir)
@@ -225,12 +254,7 @@ class BackupArchive:
         return directory
 
     def delete(self, directory, name):
-        if (
-            Path(name).name != name
-            or "\\" in name
-            or not name.startswith(BACKUP_PREFIX)
-            or not name.endswith(".zip")
-        ):
+        if not _is_backup_name(name):
             return {"ok": False, "error": "备份文件名无效"}
         (directory / name).unlink()
         return {"ok": True}

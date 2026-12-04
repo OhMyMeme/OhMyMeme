@@ -423,6 +423,35 @@ def test_download_checks_decryption_md5_and_image(monkeypatch):
     assert wx._download_sticker("fixture") is None
 
 
+@pytest.mark.parametrize("key", ["01" * 16, "not-hex"])
+def test_download_keeps_plain_image_even_with_aes_metadata(tmp_path, monkeypatch, key):
+    path = tmp_path / "plain.png"
+    Image.new("RGBA", (9, 9), (20, 60, 100, 255)).save(path)
+    data = path.read_bytes()
+    assert len(data) % 16 == 0
+    monkeypatch.setattr(wx._FETCH_POLICY, "fetch_bytes", Mock(return_value=data))
+
+    assert wx._download_sticker("fixture", key, hashlib.md5(data).hexdigest()) == data
+    assert wx._download_sticker("fixture", key, "0" * 32) is None
+
+
+def test_download_falls_back_to_aes_for_encrypted_image(monkeypatch):
+    from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+
+    data = image_bytes()
+    padding_size = -len(data) % 16
+    padded = data + bytes(padding_size)
+    key = bytes(range(16))
+    encryptor = Cipher(algorithms.AES(key), modes.CBC(key)).encryptor()
+    encrypted = encryptor.update(padded) + encryptor.finalize()
+    monkeypatch.setattr(wx._FETCH_POLICY, "fetch_bytes", Mock(return_value=encrypted))
+
+    assert wx._download_sticker(
+        "fixture", key.hex(), hashlib.md5(padded).hexdigest()
+    ) == padded
+    assert wx._download_sticker("fixture", key.hex(), "0" * 32) is None
+
+
 @pytest.mark.parametrize("case", ["success", "redirect", "size", "hash"])
 def test_plugin_http_pins_and_closes_with_bounded_reads(monkeypatch, case):
     # 本插件真实抓取算法配合 socket/HTTP/TLS 桩，不执行任何 HTTP。

@@ -184,3 +184,10 @@ INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_event_outbox_operation "
     "ON event_outbox(operation_id)",
 )
+
+# 分页索引可以补建，v4 的持久化指纹不包含它。
+PAGE_INDEX = (
+    "CREATE INDEX IF NOT EXISTS idx_memes_page "
+    "ON memes(sort_order ASC, updated_at DESC, id ASC) "
+    "WHERE COALESCE(stego_of_hash, '') = ''"
+)

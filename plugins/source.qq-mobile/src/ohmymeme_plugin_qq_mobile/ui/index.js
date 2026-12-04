@@ -29,9 +29,16 @@ async function poll() {
     if (current !== taskId) return;
     const value = task.result || task.progress || {};
     el('progress').value = Math.max(0, Math.min(100, Number(value.progress) || 0));
-    el('status').textContent = (value.message || value.status || '准备中') + (value.zip_path ? '：' + value.zip_path : '');
-    if (value.tool_notice) el('status').textContent += '。' + value.tool_notice;
-    if (value.error) error((value.error_code ? '[' + value.error_code + '] ' : '') + value.error);
+    let status = value.message || value.status || '准备中';
+    if (value.zip_path) status += `：${value.zip_path}`;
+    if (value.tool_notice) status += `。${value.tool_notice}`;
+    if (el('status').textContent !== status) el('status').textContent = status;
+    if (value.error) {
+      const prefix = `${value.error_code}: `;
+      const message = String(value.error);
+      const detail = value.error_code && message.startsWith(prefix) ? message.slice(prefix.length) : message;
+      error(value.error_code ? `[${value.error_code}] ${detail}` : detail);
+    }
     else if (task.error) error(task.error);
     if (terminal.has(task.state)) { if (task.state === 'cancelled') el('status').textContent = '已取消'; taskId = null; }
     else timer = setTimeout(poll, 300);
@@ -39,7 +46,19 @@ async function poll() {
   finally { polling = false; controls(); }
 }
 el('tool').addEventListener('click', () => configured(async () => { const result = await call('pick-tool'); if (result.grant_id) el('adb').value = result.display_path || '已授权'; if (result.error) error(result.error); }));
-el('inspect').addEventListener('click', () => configured(async () => { const result = await call('inspect'); el('status').textContent = result.message; }));
+function inspectTool() {
+  return configured(async () => {
+    el('status').textContent = '正在检查 ADB 文件';
+    try {
+      const result = await call('inspect');
+      el('status').textContent = result.message;
+    } catch {
+      el('status').textContent = '无法检查 ADB 文件';
+      throw new Error('请重试检查工具文件');
+    }
+  });
+}
+el('inspect').addEventListener('click', inspectTool);
 el('help').addEventListener('click', () => configured(async () => { const result = await call('help'); el('instructions').textContent = result.text || ''; }));
 el('export').addEventListener('click', () => configured(async () => {
   await call('save-settings', { allow_download: el('download').checked });
@@ -58,7 +77,8 @@ window.addEventListener('message', event => {
   const data = event.data;
   if (data.type === 'init' && data.sdk === 3 && !initialized) {
     initialized = true; el('adb').value = data.settings?.adb_path ? '已选择，重新选择可更改' : ''; el('download').checked = data.settings?.allow_download === true;
-    document.documentElement.style.colorScheme = data.theme?.colorScheme === 'light' ? 'light' : 'dark'; el('status').textContent = '请选择工具，连接手机后开始导出'; controls(); return;
+    document.documentElement.style.colorScheme = data.theme?.colorScheme === 'light' ? 'light' : 'dark';
+    void inspectTool(); return;
   }
   const entry = pending.get(data.request_id); if (!entry || !['result', 'error'].includes(data.type)) return;
   pending.delete(data.request_id); clearTimeout(entry.timeout);

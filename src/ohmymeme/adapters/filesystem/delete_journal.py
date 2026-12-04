@@ -13,7 +13,7 @@ class DeleteJournal:
         self._assets = assets
         self._database = database
         self._rebuild_manifest = rebuild_manifest
-        self._cleanup = cleanup or (lambda _entry: None)
+        self._cleanup = cleanup or (lambda _entries: None)
 
     @property
     def path(self):
@@ -24,16 +24,19 @@ class DeleteJournal:
         # 先登记全部身份和换出目标，再允许任何文件移动。
         if self.path.exists():
             raise RuntimeError("delete_recovery_pending")
+        root = self._assets.cache_dir.resolve()
+        ids = list(ids)
+        rows = self._database.get_by_ids(ids)
         entries = []
         for meme_id in ids:
-            row = self._database.get_by_id(meme_id)
+            row = rows.get(meme_id)
             if row is None:
                 continue
             filename, directory = row["filename"], row.get("rel_path") or ""
             target = self._assets.resolve(filename, directory)
             if target is None:
                 raise RuntimeError("delete_unsafe_path")
-            self._check_target(target)
+            self._check_target(target, root)
             staging = ".delete-" + uuid.uuid4().hex + ".tmp"
             stage_path = self._assets.cache_dir / staging
             if stage_path.exists():
@@ -52,13 +55,13 @@ class DeleteJournal:
             return None
         record = {
             "version": 1,
-            "cache_root": str(self._assets.cache_dir.resolve()),
+            "cache_root": str(root),
             "entries": entries,
         }
         atomic_json_write(self.path, record)
         return record
 
-    def _paths(self, record, entry):
+    def _paths(self, record, entry, root=None):
         # 只接受本事务可预测命名的根目录 staging 和 Assets 安全路径。
         stage = entry.get("stage")
         if (
@@ -73,23 +76,26 @@ class DeleteJournal:
         target = self._assets.resolve(entry.get("filename"), entry.get("dir"))
         if target is None:
             raise RuntimeError("delete_journal_invalid")
-        self._check_target(target)
+        self._check_target(
+            target, self._assets.cache_dir.resolve() if root is None else root
+        )
         stage_path = self._assets.cache_dir / stage
         if stage_path.is_symlink():
             raise RuntimeError("delete_stage_conflict")
         return target, stage_path
 
-    def _check_target(self, target):
+    def _check_target(self, target, root):
         # Assets 校验路径段；再拒绝经符号链接离开缓存根。
         try:
-            target.resolve().relative_to(self._assets.cache_dir.resolve())
+            target.resolve().relative_to(root)
         except (OSError, ValueError, RuntimeError) as error:
             raise RuntimeError("delete_unsafe_path") from error
 
     def stage(self, record):
         # 中断前后均可通过 marker 区分原位置与 staging。
+        root = self._assets.cache_dir.resolve()
         for entry in record["entries"]:
-            target, stage = self._paths(record, entry)
+            target, stage = self._paths(record, entry, root)
             if entry["had_file"]:
                 if stage.exists() or not target.is_file():
                     raise RuntimeError("delete_stage_conflict")
@@ -101,14 +107,15 @@ class DeleteJournal:
             return False
         with self.path.open("r", encoding="utf-8") as source:
             record = json.load(source)
+        root = self._assets.cache_dir.resolve()
         if (
             record.get("version") != 1
-            or record.get("cache_root") != str(self._assets.cache_dir.resolve())
+            or record.get("cache_root") != str(root)
             or not isinstance(record.get("entries"), list)
             or not record["entries"]
         ):
             raise RuntimeError("delete_journal_invalid")
-        states = []
+        deleted_paths = []
         paths = []
         seen = set()
         seen_stages = set()
@@ -125,34 +132,31 @@ class DeleteJournal:
             if entry.get("stage") in seen_stages:
                 raise RuntimeError("delete_journal_invalid")
             seen_stages.add(entry.get("stage"))
-            paths.append(self._paths(record, entry))
-            row = self._database.get_by_id(identity)
+            paths.append(self._paths(record, entry, root))
+        rows = self._database.get_by_ids(list(seen))
+        for entry in record["entries"]:
+            row = rows.get(entry["id"])
             if row is None:
-                occupant = self._database.get_by_filename(
-                    entry.get("filename"), entry.get("dir")
-                )
-                if occupant is not None:
-                    raise RuntimeError("delete_identity_conflict")
-                states.append("deleted")
+                deleted_paths.append((entry["filename"], entry["dir"]))
             elif (
-                row.get("filename") == entry.get("filename")
-                and (row.get("rel_path") or "") == entry.get("dir")
-                and row.get("file_hash") == entry.get("file_hash")
+                row.get("filename") != entry["filename"]
+                or (row.get("rel_path") or "") != entry["dir"]
+                or row.get("file_hash") != entry.get("file_hash")
             ):
-                states.append("present")
-            else:
                 raise RuntimeError("delete_identity_conflict")
-        if len(set(states)) != 1:
+        if self._database.any_meme_path_occupied(deleted_paths):
+            raise RuntimeError("delete_identity_conflict")
+        if deleted_paths and rows:
             raise RuntimeError("delete_metadata_ambiguous")
-        committed = states[0] == "deleted"
+        committed = bool(deleted_paths)
         if committed:
             if not manifest_already_built:
                 self._rebuild_manifest()
-            for entry, (target, stage) in zip(record["entries"], paths):
+            for target, stage in paths:
                 if target.exists():
                     raise RuntimeError("delete_target_conflict")
                 stage.unlink(missing_ok=True)
-                self._cleanup(entry)
+            self._cleanup(record["entries"])
         else:
             for entry, (target, stage) in zip(record["entries"], paths):
                 if stage.exists():

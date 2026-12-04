@@ -83,8 +83,14 @@ class SettingsController:
         return self._pick("open", file_types=("备份文件 (*.zip)",))
 
     def backup_restore(self, path):
-        # 提交恢复任务。
+        # 提交外部 ZIP 恢复任务，空路径不能被解释为创建备份。
+        if not path:
+            return {"ok": False, "error": "请选择备份文件"}
         return self._backups().start(path)
+
+    def backup_restore_listed(self, name):
+        # 列表只提交文件名，由备份服务解析。
+        return self._backups().restore_listed(name)
 
     def backup_progress(self):
         # 读取备份任务快照。

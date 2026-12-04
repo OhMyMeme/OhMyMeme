@@ -17,6 +17,27 @@ from ohmymeme.presentation.desktop.api.facades import JsApi, SettingsApi
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def test_disable_auto_hide_round_trips_through_settings_bridge(monkeypatch, tmp_path):
+    from ohmymeme.adapters.config_store import Config
+    from ohmymeme.application.settings import Settings
+    from ohmymeme.composition.container import Container
+
+    container = Container(tmp_path)
+    ui = container.create_webui()
+    monkeypatch.setattr(ui, "_on_hotkey_change", lambda _hotkey: None)
+    settings = Settings(container.config, lambda: False, lambda _enabled: None)
+    api = SettingsApi(ui, settings)
+
+    assert api.get_settings()["data"]["disable_auto_hide"] is False
+    assert api.save_settings({"disable_auto_hide": True})["ok"] is True
+    assert api.get_settings()["data"]["disable_auto_hide"] is True
+    config_path = tmp_path / "config.json"
+    assert Config(config_path).get("disable_auto_hide") is True
+
+    assert api.reset_settings()["data"]["disable_auto_hide"] is False
+    assert Config(config_path).get("disable_auto_hide") is False
+
+
 def test_connection_dto_keeps_none_empty_and_opaque_reference_distinct():
     # 根 Bridge 仅展示连接引用，选择变更必须走专用 HTTP 事务。
     from pydantic import TypeAdapter
@@ -153,6 +174,7 @@ SETTINGS_METHODS = (
     "backup_create",
     "backup_pick_zip",
     "backup_restore",
+    "backup_restore_listed",
     "backup_progress",
 ) + PLUGIN_METHODS
 
@@ -166,6 +188,7 @@ def test_backup_methods_stay_on_settings_surface():
         "backup_create",
         "backup_pick_zip",
         "backup_restore",
+        "backup_restore_listed",
         "backup_progress",
     }
     assert backup <= set(SETTINGS_METHODS)
@@ -325,8 +348,10 @@ def test_bridge_not_ready_and_missing_method_fail_closed():
     assert adapter.evaluate_main("focusSearch()") is False
 
 
-def test_bridge_window_adapter_targets_roles_not_global_window_order():
-    from ohmymeme.presentation.desktop.api.pywebview_adapter import PyWebViewAdapter
+def test_bridge_window_adapter_targets_roles_not_global_window_order(monkeypatch):
+    from ohmymeme.presentation.desktop.api import pywebview_adapter
+
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: "Linux")
 
     class DialogWindow:
         def __init__(self, value):
@@ -358,7 +383,7 @@ def test_bridge_window_adapter_targets_roles_not_global_window_order():
     main = DialogWindow("main")
     settings = DialogWindow("settings")
     host = type("Host", (), {"_window": main, "_settings_window": settings})()
-    adapter = PyWebViewAdapter(Runtime([settings, main]), host)
+    adapter = pywebview_adapter.PyWebViewAdapter(Runtime([settings, main]), host)
 
     assert adapter.file_dialog("settings", "folder") == ["settings"]
     assert adapter.file_dialog("main", "folder") == ["main"]
@@ -367,12 +392,14 @@ def test_bridge_window_adapter_targets_roles_not_global_window_order():
 
 
 @pytest.mark.parametrize("kind", ["open", "save", "folder"])
-def test_default_file_dialog_arguments_are_pywebview_compatible(kind):
+def test_default_file_dialog_arguments_are_pywebview_compatible(kind, monkeypatch):
     # 模拟 pywebview 对目录的真实检查，不能把 None 误吞为对话框不可用。
     import os
     from types import SimpleNamespace
 
-    from ohmymeme.presentation.desktop.api.pywebview_adapter import PyWebViewAdapter
+    from ohmymeme.presentation.desktop.api import pywebview_adapter
+
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: "Linux")
 
     calls = []
 
@@ -390,7 +417,7 @@ def test_default_file_dialog_arguments_are_pywebview_compatible(kind):
         windows=[StrictWindow()],
         FileDialog=SimpleNamespace(OPEN="open", SAVE="save", FOLDER="folder"),
     )
-    adapter = PyWebViewAdapter(runtime)
+    adapter = pywebview_adapter.PyWebViewAdapter(runtime)
     assert adapter.file_dialog("main", kind) == ("selected",)
     assert calls == [(kind, "", False, "", ())]
 

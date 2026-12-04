@@ -16,6 +16,7 @@ from .schema import (
     FINAL_COLUMNS,
     INDEXES,
     MIGRATIONS,
+    PAGE_INDEX,
     SCHEMA,
     TABLES,
     UnknownDatabaseSchema,
@@ -41,6 +42,7 @@ class SqliteMemeQuery:
     uncategorized_only: bool = False
     offset: int = 0
     limit: int = 100
+    include_favorite: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -60,9 +62,10 @@ class MemeRecord:
     created_at: str
     updated_at: str
     rel_path: str
+    favorited: bool | None = None
 
     def legacy_row(self) -> dict[str, int | str | None]:
-        return {
+        row = {
             "id": self.id,
             "filename": self.filename,
             "file_hash": self.file_hash,
@@ -79,6 +82,9 @@ class MemeRecord:
             "updated_at": self.updated_at,
             "rel_path": self.rel_path,
         }
+        if self.favorited is not None:
+            row["favorited"] = int(self.favorited)
+        return row
 
 
 class SqliteMemeRepository:
@@ -112,19 +118,10 @@ class SqliteMemeRepository:
 
     def _open_locked(self, migrate: bool) -> None:
         connection = self.connection()
-        self._assert_known_tables(connection)
-        self._assert_supported_version(connection)
-        tables = self._table_names(connection)
-        application_id = int(connection.execute("PRAGMA application_id").fetchone()[0])
-        version = int(connection.execute("PRAGMA user_version").fetchone()[0])
-        if application_id not in (0, APPLICATION_ID):
-            raise UnknownDatabaseSchema("database application identity mismatch")
-        if tables and (application_id != APPLICATION_ID or version != SCHEMA_VERSION):
-            if not migrate:
-                raise UnknownDatabaseSchema("database requires offline migration")
-        elif not tables and (application_id not in (0, APPLICATION_ID) or version):
-            raise UnknownDatabaseSchema("empty database has unexpected identity")
-        elif tables and not migrate:
+        tables, legacy = self._read_database_format(connection)
+        if legacy and not migrate:
+            raise UnknownDatabaseSchema("database requires offline migration")
+        if tables and not migrate:
             self._verify_schema(connection)
             self._verify_portable_paths(connection)
             row = connection.execute(
@@ -137,6 +134,8 @@ class SqliteMemeRepository:
                 configure(connection)
                 if migrate or not tables:
                     self._upgrade(connection)
+                else:
+                    connection.execute(PAGE_INDEX)
                 self._opened = True
                 return
             except sqlite3.OperationalError as error:
@@ -147,6 +146,53 @@ class SqliteMemeRepository:
             except sqlite3.Error:
                 connection.rollback()
                 raise
+
+    def _read_database_format(self, connection: sqlite3.Connection):
+        # 先排除未知表、较新版本和其他应用的数据库。
+        self._assert_known_tables(connection)
+        self._assert_supported_version(connection)
+        tables = self._table_names(connection)
+        application_id = int(connection.execute("PRAGMA application_id").fetchone()[0])
+        version = int(connection.execute("PRAGMA user_version").fetchone()[0])
+        if application_id not in (0, APPLICATION_ID):
+            raise UnknownDatabaseSchema("database application identity mismatch")
+        if not tables and version:
+            raise UnknownDatabaseSchema("empty database has unexpected identity")
+        legacy = bool(tables) and (
+            application_id != APPLICATION_ID or version != SCHEMA_VERSION
+        )
+        return tables, legacy
+
+    def needs_legacy_migration(self) -> bool:
+        """只读识别受支持的旧库，调用方负责数据库租约。"""
+        if (self._database_path.parent / ".migration-recovery.json").exists():
+            raise UnknownDatabaseSchema("migration_recovery_required")
+        if not self._database_path.exists():
+            return False
+        connection = sqlite3.connect(
+            self._database_path.resolve().as_uri() + "?mode=ro", uri=True
+        )
+        try:
+            _, legacy = self._read_database_format(connection)
+            if legacy:
+                self._verify_legacy_columns(connection)
+            return legacy
+        finally:
+            connection.close()
+
+    def _verify_legacy_columns(self, connection: sqlite3.Connection) -> None:
+        # 旧库至少有图库表，已有表只能缺少历史升级会补出的列。
+        tables = self._table_names(connection)
+        if "memes" not in tables:
+            raise UnknownDatabaseSchema("legacy database has no memes table")
+        for table in tables:
+            expected = FINAL_COLUMNS[table]
+            optional = {column for owner, column, _ in MIGRATIONS if owner == table}
+            columns = {
+                row[1] for row in connection.execute(f"PRAGMA table_info({table})")
+            }
+            if not expected - optional <= columns <= expected:
+                raise UnknownDatabaseSchema(f"unknown legacy database columns: {table}")
 
     def connection(self) -> sqlite3.Connection:
         with self._connections_lock:
@@ -212,7 +258,13 @@ class SqliteMemeRepository:
 
     def search(self, query: SqliteMemeQuery) -> tuple[MemeRecord, ...]:
         where, parameters = self._where(query, "m")
-        statement = "SELECT m.* FROM memes m WHERE " + " AND ".join(where)
+        fields = "m.*"
+        if query.include_favorite:
+            fields += (
+                ", EXISTS(SELECT 1 FROM favorites f WHERE f.meme_id = m.id) "
+                "AS favorited"
+            )
+        statement = f"SELECT {fields} FROM memes m WHERE " + " AND ".join(where)
         if query.collection_ids:
             statement += (
                 " ORDER BY (SELECT mc.sort_order FROM meme_collections mc "
@@ -227,7 +279,7 @@ class SqliteMemeRepository:
             )
             parameters.extend((query.limit, query.offset))
         rows = self.connection().execute(statement, parameters)
-        return tuple(self._record(row) for row in rows)
+        return tuple(self._record(row, query.include_favorite) for row in rows)
 
     def count(self, query: SqliteMemeQuery) -> int:
         where, parameters = self._where(query, "")
@@ -246,6 +298,7 @@ class SqliteMemeRepository:
             for statement in INDEXES:
                 connection.execute(statement)
             self._verify_schema(connection)
+            connection.execute(PAGE_INDEX)
             self._stamp_schema(connection)
 
     @staticmethod
@@ -349,7 +402,7 @@ class SqliteMemeRepository:
         return frozenset(row[0] for row in connection.execute(statement))
 
     @staticmethod
-    def _record(row: sqlite3.Row) -> MemeRecord:
+    def _record(row: sqlite3.Row, include_favorite: bool = False) -> MemeRecord:
         return MemeRecord(
             int(row["id"]),
             str(row["filename"]),
@@ -366,12 +419,13 @@ class SqliteMemeRepository:
             str(row["created_at"]),
             str(row["updated_at"]),
             str(row["rel_path"]),
+            bool(row["favorited"]) if include_favorite else None,
         )
 
     @staticmethod
     def _where(query: SqliteMemeQuery, alias: str) -> tuple[list[str], list[int | str]]:
         prefix = f"{alias}." if alias else ""
-        where = [f"({prefix}stego_of_hash IS NULL OR {prefix}stego_of_hash = '')"]
+        where = [f"COALESCE({prefix}stego_of_hash, '') = ''"]
         parameters: list[int | str] = []
         if query.keyword:
             where.append(

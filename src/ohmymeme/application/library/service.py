@@ -18,6 +18,7 @@ from ohmymeme.application.library_queries import (
 from ohmymeme.domain.paths import is_valid_group_name
 from ohmymeme.ports.library import (
     FolderMoverPort,
+    LibraryMemeRow,
     LibraryPersistenceError,
     LibraryPersistencePort,
 )
@@ -33,12 +34,11 @@ class LibraryService(LibraryQueries):
         preferences: LibraryPreferencesPort,
         persistence: LibraryPersistencePort,
         build_manifest: Callable[[], None],
-        find_file: Callable[[str], str | None] | None = None,
-        is_animated: Callable[[str], bool] | None = None,
+        is_animated: Callable[[LibraryMemeRow], bool] | None = None,
         mutation_coordinator: LibraryWriteGate | None = None,
         folder_mover: FolderMoverPort | None = None,
     ) -> None:
-        super().__init__(preferences, persistence, find_file, is_animated)
+        super().__init__(preferences, persistence, is_animated)
         self._build_manifest = build_manifest
         self._mutation_coordinator = mutation_coordinator
         self._folder_mover = folder_mover
@@ -107,22 +107,13 @@ class LibraryService(LibraryQueries):
         return self._persist(self._build_manifest, "library.rebuild_manifest")
 
     def toggle_favorite(self, meme_id: int) -> bool:
-        try:
-            if self._mutation_coordinator is None:
-                return self._persistence.toggle_favorite(meme_id)
-            with self._mutation_coordinator.mutation(
-                "library.toggle_favorite"
-            ) as lease:
-                result = self._persistence.toggle_favorite(meme_id)
-                lease.commit()
-                return result
-        except (
-            RemoteMutationBusyError,
-            RemoteMutationConflictError,
-            OSError,
-            LibraryPersistenceError,
-        ):
-            return False
+        # False 是已成功取消收藏，持久化失败交给 Bridge 生成错误回执。
+        if self._mutation_coordinator is None:
+            return self._persistence.toggle_favorite(meme_id)
+        with self._mutation_coordinator.mutation("library.toggle_favorite") as lease:
+            result = self._persistence.toggle_favorite(meme_id)
+            lease.commit()
+            return result
 
     def is_favorite(self, meme_id: int) -> bool:
         return self._persistence.is_favorite(meme_id)

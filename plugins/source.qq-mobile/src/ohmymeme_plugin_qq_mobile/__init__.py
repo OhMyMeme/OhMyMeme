@@ -311,9 +311,18 @@ class MobileQQProvider:
                 return remote
         return None
 
-    # 等待仍可取消；不把 unauthorized/offline 误认成可用设备。
+    # 在导出任务内报告设备状态变化，并保留原有等待与取消边界。
     def _wait_device(self, context, adb):
+        messages = {
+            "adb_no_device": "未连接手机，请连接 USB",
+            "adb_unauthorized": "等待授权，请在手机上允许 USB 调试",
+            "adb_offline": "设备离线，请重新连接 USB",
+            "adb_device_check_failed": "无法检查设备，请检查 USB 连接",
+            "adb_device_ready": "设备已就绪",
+        }
         deadline = time.monotonic() + 300
+        status = "adb_no_device"
+        reported = None
         while time.monotonic() < deadline:
             context.check_cancelled()
             try:
@@ -322,25 +331,32 @@ class MobileQQProvider:
                 )
             except (OSError, subprocess.TimeoutExpired):
                 result = subprocess.CompletedProcess([], 1, "", "")
-            devices = (
-                [
-                    line.split()[0]
-                    for line in result.stdout.splitlines()[1:]
-                    if len(line.split()) == 2 and line.split()[1] == "device"
-                ]
-                if result.returncode == 0
-                else []
-            )
-            if len(devices) > 1:
-                raise ValueError("adb_multiple_devices: 请仅连接一台设备")
-            if devices:
-                return devices[0]
-            for tick in range(20):
+            _, header, rows = result.stdout.partition("List of devices attached")
+            if result.returncode or not header:
+                status = "adb_device_check_failed"
+            else:
+                devices = [line.split() for line in rows.splitlines() if "\t" in line]
+                if len(devices) > 1:
+                    raise ValueError("adb_multiple_devices: 检测到多台设备，请只连接一台")
+                state = devices[0][1] if devices and len(devices[0]) >= 2 else ""
+                status = {
+                    "device": "adb_device_ready",
+                    "unauthorized": "adb_unauthorized",
+                    "": "adb_no_device",
+                }.get(state, "adb_offline")
+            if status != reported:
+                context.report(
+                    {"status": status, "progress": 20, "message": messages[status]}
+                )
+                reported = status
+            if status == "adb_device_ready":
+                return devices[0][0]
+            for _ in range(20):
                 context.check_cancelled()
                 if time.monotonic() >= deadline:
                     break
                 time.sleep(0.1)
-        raise ValueError("adb_no_device: 未检测到已授权设备，请确认 USB 调试")
+        raise ValueError(f"{status}: {messages[status]}")
 
     # ZIP 用途不变，目标路径仅来自本次保存对话框，不新增图库导入。
     def run_export(self, context, arguments):
@@ -397,7 +413,7 @@ class MobileQQProvider:
                 {
                     "status": "waiting_device",
                     "progress": 20,
-                    "message": "请连接手机并允许 USB 调试（最多等待 300 秒）",
+                    "message": "正在检查设备连接",
                 }
             )
             self._wait_device(context, adb)
@@ -412,7 +428,7 @@ class MobileQQProvider:
                 {
                     "status": "pulling",
                     "progress": 30,
-                    "message": "正在拉取 QQ 缓存",
+                    "message": "设备已就绪，正在读取 QQ 缓存",
                 }
             )
             if self._run_adb(adb, ["pull", remote, str(pull)], timeout=120).returncode:

@@ -4,6 +4,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from PIL import Image
 
 from ohmymeme.composition.container import Container
 from ohmymeme.presentation.desktop.api.facades import JsApi, SettingsApi
@@ -50,6 +51,170 @@ def _add(container, name, rel_path=""):
     parent.mkdir(parents=True, exist_ok=True)
     (parent / name).write_bytes(b"image")
     return container.db.add_meme(name, original_name=name, rel_path=rel_path)
+
+
+def test_gallery_pages_project_favorites_in_the_sql_query(bridge):
+    container, _, _, api, _ = bridge
+    conn = container.db._get_conn()
+    with container.db.write_unit() as write:
+        write.executemany(
+            "INSERT INTO memes (filename, sort_order) VALUES (?, ?)",
+            [(f"{i}.png", i) for i in range(2_000)],
+        )
+    first, second = 1001, 1002
+    assert api.toggle_favorite(first)["data"] is True
+    container.db.record_use(first)
+    container.db.record_use(second)
+    statements = []
+    conn.set_trace_callback(statements.append)
+    try:
+        page = api.search_memes(offset=1_000)["data"]
+        recent = api.search_memes(collection_id=-3)["data"]
+    finally:
+        conn.set_trace_callback(None)
+    assert len(statements) == 2
+    assert len(page) == 200
+    assert [(row["id"], row["favorited"]) for row in page[:2]] == [
+        (first, True),
+        (second, False),
+    ]
+    assert {row["id"]: row["favorited"] for row in recent} == {
+        first: True,
+        second: False,
+    }
+    plan = conn.execute(f"EXPLAIN QUERY PLAN {statements[0]}")
+    assert any("idx_memes_page" in row[3] for row in plan)
+
+
+def test_bridge_batch_delete_scans_thumbnails_once_and_forgets_exact_path(
+    bridge, monkeypatch
+):
+    container, owner, _, api, _ = bridge
+    first = _add(container, "shared.png", "left")
+    second = _add(container, "second.png", "left")
+    other = _add(container, "shared.png", "right")
+    directory = container.config.thumbnail_dir
+    for name in (f"{first}_50.png", f"{second}_150.png", f"{other}_50.png", "keep.png"):
+        (directory / name).write_bytes(b"thumb")
+    owner._file_cache = {
+        ("left", "shared.png"): "left path",
+        ("right", "shared.png"): "right path",
+    }
+    scans = []
+    real_scandir = os.scandir
+
+    def count_scans(path):
+        if path == directory:
+            scans.append(path)
+        return real_scandir(path)
+
+    monkeypatch.setattr(os, "scandir", count_scans)
+    assert api.delete_memes([first, first, second])["data"] == {
+        "ok": True,
+        "deleted": 2,
+    }
+    assert scans == [directory]
+    assert {path.name for path in directory.iterdir()} == {
+        f"{other}_50.png",
+        "keep.png",
+    }
+    assert owner._file_cache == {("right", "shared.png"): "right path"}
+    assert (container.assets.cache_dir / "right/shared.png").exists()
+
+
+def test_batch_delete_recovers_committed_rows_after_manifest_failure(
+    bridge, monkeypatch
+):
+    from ohmymeme.adapters.filesystem.manifest_store import ManifestFiles
+
+    container, owner, _, api, _ = bridge
+    deleted = _add(container, "delete.png", "nested")
+    remaining = _add(container, "keep.png")
+    thumb = container.config.thumbnail_dir / f"{deleted}_150.png"
+    thumb.write_bytes(b"thumb")
+    owner._file_cache[("nested", "delete.png")] = "cached"
+    original_publish = ManifestFiles.publish
+
+    def fail_publish(*_args):
+        raise OSError("synthetic manifest failure")
+
+    monkeypatch.setattr(ManifestFiles, "publish", fail_publish)
+    assert api.delete_memes([deleted])["ok"] is False
+    assert container.db.get_by_id(deleted) is None
+    journal = container.assets.data_dir / ".ohmymeme-delete-recovery.json"
+    assert journal.exists()
+    assert thumb.exists()
+
+    monkeypatch.setattr(ManifestFiles, "publish", original_publish)
+    assert api.delete_memes([deleted])["data"] == {"ok": True, "deleted": 0}
+    assert not journal.exists()
+    assert not thumb.exists()
+    assert owner._file_cache == {}
+    assert container.db.get_by_id(remaining) is not None
+
+
+def test_favorite_bridge_distinguishes_busy_from_unfavorite(bridge):
+    container, _, _, api, _ = bridge
+    meme_id = _add(container, "favorite.png")
+    assert api.toggle_favorite(meme_id)["data"] is True
+    with container.remote_mutations.mutation("test.busy"):
+        assert api.toggle_favorite(meme_id)["ok"] is False
+    assert container.db.is_favorite(meme_id)
+    assert api.toggle_favorite(meme_id)["data"] is False
+    assert not container.db.is_favorite(meme_id)
+
+
+def test_gallery_webp_uses_directory_identity_and_invalidates(
+    bridge, tmp_path, monkeypatch
+):
+    container, _, _, api, _ = bridge
+    frames = [Image.new("RGB", (2, 2), color) for color in ("red", "blue")]
+
+    def write_webp(path, animate):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if animate:
+            frames[0].save(path, save_all=True, append_images=frames[1:], duration=100)
+        else:
+            frames[0].save(path)
+
+    root = container.assets.cache_dir
+    locations = [("left", "same.webp"), ("right", "same.webp"), ("", "missing.webp")]
+    left, right, missing = [
+        container.db.add_meme(
+            name, file_hash=directory or "missing", rel_path=directory
+        )
+        for directory, name in locations
+    ]
+    write_webp(root / "left/same.webp", animate=True)
+    write_webp(root / "right/same.webp", animate=False)
+    (root / "missing.webp").write_bytes(b"RIFF")
+    opened = []
+    real_open = type(root).open
+
+    def count_reads(path, mode="r", *args, **kwargs):
+        if path.suffix == ".webp" and mode == "rb":
+            opened.append(path)
+        return real_open(path, mode, *args, **kwargs)
+
+    monkeypatch.setattr(type(root), "open", count_reads)
+
+    def animations():
+        return {row["id"]: row["is_animated"] for row in api.search_memes()["data"]}
+
+    assert animations() == {left: True, right: False, missing: False}
+    assert animations() == {left: True, right: False, missing: False}
+    assert len(opened) == 4
+    write_webp(root / "missing.webp", animate=True)
+    write_webp(root / "right/replacement.webp", animate=True)
+    os.replace(root / "right/replacement.webp", root / "right/same.webp")
+    assert animations() == {left: True, right: True, missing: True}
+
+    new = tmp_path / "new-root"
+    write_webp(new / "left/same.webp", animate=False)
+    container.config.set("cache_dir", str(new))
+    with container.remote_mutations.mutation("test.rebind") as lease:
+        container.rebind_storage(lease)
+    assert animations() == {left: False, right: False, missing: False}
 
 
 def test_bridge_when_library_mutations_run_then_only_library_service_owns_persistence(

@@ -1,3 +1,5 @@
+import sqlite3
+
 import pytest
 
 from ohmymeme.adapters.filesystem.assets import AssetPaths
@@ -139,9 +141,29 @@ def test_new_row_same_path_is_not_evidence_of_old_identity(removal):
     record = journal.prepare([ids[0]])
     journal.stage(record)
     db.delete_meme(ids[0])
-    replacement = db.add_meme("a.png", file_hash="replacement")
+    replacement = db.add_meme("A.png", file_hash="replacement")
     assert replacement != ids[0]
     with pytest.raises(RuntimeError, match="identity_conflict"):
         journal.recover()
     assert journal.path.exists()
     assert list(assets.cache_dir.glob(".delete-*.tmp"))
+
+
+def test_delete_across_sqlite_batches_rolls_back_all_ids(removal):
+    assets, db, gate, _, journal, catalog = removal
+    with db.write_unit() as conn:
+        conn.executemany(
+            "INSERT INTO memes (filename) VALUES (?)",
+            [(f"synthetic-{index}.png",) for index in range(901)],
+        )
+        ids = [row[0] for row in conn.execute("SELECT id FROM memes ORDER BY id")]
+        conn.execute(
+            f"CREATE TRIGGER abort_large_delete BEFORE DELETE ON memes WHEN OLD.id = {ids[-1]} "
+            "BEGIN SELECT RAISE(ABORT, 'late delete failure'); END"
+        )
+    with pytest.raises(sqlite3.IntegrityError, match="late delete failure"):
+        DeleteMedia(catalog, gate, journal).delete_many(ids)
+    assert len(db.get_by_ids(ids)) == len(ids)
+    assert (assets.cache_dir / "a.png").read_bytes() == b"a.png"
+    assert (assets.cache_dir / "b.png").read_bytes() == b"b.png"
+    assert not journal.path.exists()

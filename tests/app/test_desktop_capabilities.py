@@ -157,6 +157,7 @@ def test_webui_wires_clipboard_after_window_and_unbinds_on_stop(monkeypatch):
     ui._port = 1234
     ui._api = None
     ui._silent_start = False
+    ui._window_state_gen = 0
     ui._setup_bottle = lambda: None
     ui._start_folder_watch = lambda: None
     ui._folder_watch = None

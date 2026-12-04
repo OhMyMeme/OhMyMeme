@@ -65,6 +65,7 @@ class MemeDbLibraryPort:
             uncategorized_only=uncategorized_only,
             offset=offset,
             limit=limit,
+            include_favorite=True,
         )
         return tuple(self._meme(row) for row in rows)
 
@@ -89,7 +90,8 @@ class MemeDbLibraryPort:
     @_translate
     def get_recent(self, limit: int, offset: int) -> tuple[LibraryMemeRow, ...]:
         return tuple(
-            self._meme(row) for row in self._database.get_recent(limit, offset)
+            self._meme(row)
+            for row in self._database.get_recent(limit, offset, include_favorite=True)
         )
 
     @_translate
@@ -221,4 +223,5 @@ class MemeDbLibraryPort:
             height=row.get("height") or 0,
             mime_type=row.get("mime_type") or "",
             rel_path=row.get("rel_path") or "",
+            favorited=bool(row.get("favorited")),
         )

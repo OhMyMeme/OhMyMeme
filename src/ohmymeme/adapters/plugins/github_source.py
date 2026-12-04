@@ -15,6 +15,12 @@ from .isolated_runtime import payload_digest
 
 MAX_METADATA_BYTES = 2 * 1024 * 1024
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+ASSET_PREFIX = "OhMyMeme-extension-"
+PLUGIN_ID = re.compile(r"[a-z][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*")
+ASSET_SUFFIX = re.compile(
+    r"([A-Za-z0-9][A-Za-z0-9._+\-]{0,63})-"
+    r"([A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+)\.zip"
+)
 ASSET_HOSTS = {
     "github.com",
     "release-assets.githubusercontent.com",
@@ -160,11 +166,35 @@ class GithubSource:
 
     # 只读取 Release API，不下载仓库源码；不存在的 tag 以 HEAD 需构建返回。
     def inspect(self, repo, ref, plugin_id):
-        repo, ref = _repo(repo), _ref(ref)
-        if not isinstance(plugin_id, str) or not re.fullmatch(
-            r"[a-z][a-z0-9_-]*(?:\.[a-z0-9][a-z0-9_-]*)*", plugin_id
-        ):
+        if not isinstance(plugin_id, str) or not PLUGIN_ID.fullmatch(plugin_id):
             raise GitHubSourceError("invalid_plugin_id")
+        return self._inspect(repo, ref, plugin_id)
+
+    # 从同一份 Release 元数据投影候选项，隐藏下载地址。
+    def discover(self, repo, ref):
+        inspected = self._inspect(repo, ref, None)
+        return {
+            "ref": inspected["source"]["requested_ref"],
+            "candidates": [
+                {
+                    key: asset[key]
+                    for key in (
+                        "plugin_id",
+                        "label",
+                        "name",
+                        "version",
+                        "target_tag",
+                        "size",
+                        "preview",
+                    )
+                }
+                for asset in inspected["assets"]
+            ],
+        }
+
+    # 单插件检查与发现共用 Release 读取及资产校验。
+    def _inspect(self, repo, ref, plugin_id):
+        repo, ref = _repo(repo), _ref(ref)
         result = {
             "repo": repo,
             "ref": ref,
@@ -217,6 +247,13 @@ class GithubSource:
                         if parsed["name"] in names:
                             raise GitHubSourceError("ambiguous_release_asset")
                         names.add(parsed["name"])
+                        # 比对的是 Release/附件元数据快照，字节摘要仍在下载时另行确认。
+                        evidence = json.dumps(
+                            [release.get("id"), parsed], sort_keys=True
+                        )
+                        parsed["preview"] = hashlib.sha256(
+                            evidence.encode()
+                        ).hexdigest()
                         result["assets"].append(parsed)
         if not result["assets"]:
             result.update(
@@ -233,13 +270,25 @@ class GithubSource:
         if not isinstance(asset, dict) or not isinstance(asset.get("name"), str):
             return None
         name = asset["name"]
-        prefix = "OhMyMeme-extension-" + plugin_id + "-v"
-        if not name.startswith(prefix):
+        if not name.startswith(ASSET_PREFIX):
             return None
-        match = re.fullmatch(
-            r"([A-Za-z0-9][A-Za-z0-9._+\-]{0,63})-([A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+)\.zip",
-            name[len(prefix) :],
-        )
+        filename = name[len(ASSET_PREFIX) :]
+        if plugin_id is None:
+            # ID 和版本都可含 -v，无法唯一解释的制品留给本地 ZIP。
+            identities = []
+            for separator in re.finditer("-v", filename[:130]):
+                identity = filename[: separator.start()]
+                if PLUGIN_ID.fullmatch(identity) and ASSET_SUFFIX.fullmatch(
+                    filename[separator.end() :]
+                ):
+                    identities.append(identity)
+            if len(identities) != 1:
+                return None
+            plugin_id = identities[0]
+        prefix = plugin_id + "-v"
+        if not filename.startswith(prefix):
+            return None
+        match = ASSET_SUFFIX.fullmatch(filename[len(prefix) :])
         if match is None or match[2] not in self._target_tags:
             return None
         url = asset.get("browser_download_url")
@@ -258,13 +307,20 @@ class GithubSource:
             r"sha256:[a-fA-F0-9]{64}", str(digest)
         ):
             raise GitHubSourceError("asset_digest_invalid")
+        label = asset.get("label")
         return {
+            "plugin_id": plugin_id,
+            "label": (
+                label.strip() if isinstance(label, str) and label.strip() else None
+            ),
             "name": name,
             "version": match[1],
             "target_tag": match[2],
             "size": size,
             "url": url,
             "digest": digest,
+            "asset_id": asset.get("id"),
+            "updated_at": asset.get("updated_at"),
         }
 
     # 复用通用静态库存校验，源码目录或空壳 payload 不能被当作完整依赖 ZIP。
@@ -314,7 +370,7 @@ class GithubSource:
             ) from error
 
     @contextmanager
-    def fetch(self, repo, ref, plugin_id, asset_name):
+    def fetch(self, repo, ref, plugin_id, asset_name, *, preview=None):
         # 安装前重新读取 Release，不信任 inspect 旧列表或前端传来的地址。
         inspected = self.inspect(repo, ref, plugin_id)
         matches = [
@@ -324,6 +380,8 @@ class GithubSource:
             reason = inspected.get("error", "asset_not_in_release")
             raise GitHubSourceError(reason, "请选择当前 Release 的平台 SDK3 ZIP")
         asset = matches[0]
+        if preview is not None and asset["preview"] != preview:
+            raise GitHubSourceError("release_preview_changed")
         if Path(tempfile.gettempdir()).resolve().is_relative_to(self.data_dir):
             raise GitHubSourceError("download_temp_unavailable")
         with tempfile.TemporaryDirectory(prefix="ohmymeme-github-") as temporary:

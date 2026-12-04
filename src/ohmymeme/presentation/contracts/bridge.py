@@ -245,6 +245,7 @@ class SettingsData(BridgeModel):
     version: str
     hotkey: str
     hotkey_show_at_mouse: bool
+    disable_auto_hide: bool
     auto_start: bool
     silent_start: bool
     language: str
@@ -284,6 +285,7 @@ class SettingsPatch(BridgeModel):
     version: str | None = None
     hotkey: str | None = None
     hotkey_show_at_mouse: bool | None = None
+    disable_auto_hide: bool | None = None
     auto_start: bool | None = None
     silent_start: bool | None = None
     language: str | None = None
@@ -519,6 +521,7 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "backup_create",
         "backup_pick_zip",
         "backup_restore",
+        "backup_restore_listed",
         "backup_progress",
     }
     specs: dict[str, MethodSpec] = {}
@@ -625,6 +628,7 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "get_remote_orphans": (boolean,),
         "backup_delete": (string,),
         "backup_restore": (string,),
+        "backup_restore_listed": (string,),
     }
     for name in main_lists:
         specs[name] = _spec(_JSON_LIST, [], *argument_map.get(name, empty))

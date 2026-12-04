@@ -840,3 +840,13 @@ def test_github_authorization_precedes_network_and_uses_sidecar_tags(host, monke
     factory.return_value.inspect.assert_called_once_with(
         __repository__, "v" + __version__, "unknown.remote"
     )
+    factory.reset_mock()
+    published = {"ref": "v" + __version__, "candidates": []}
+    factory.return_value.discover.return_value = published
+    assert value.discover_github() == published
+    factory.assert_called_once_with(
+        value.config.data_dir, ("cp314-cp314-win_amd64", "py3-none-any")
+    )
+    factory.return_value.discover.assert_called_once_with(
+        __repository__, published["ref"]
+    )
