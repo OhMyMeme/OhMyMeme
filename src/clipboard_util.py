@@ -1005,6 +1005,37 @@ def _copy_png_windows(png_path: str) -> bool:
 def _copy_image_macos(image_path: str, ext: str) -> bool:
     """macOS: 写入原生图片表示，GIF 同时保留动画数据"""
     try:
+        import subprocess
+
+        actual_format = None
+        try:
+            with PILImage.open(image_path) as image:
+                actual_format = image.format
+        except Exception:
+            pass
+
+        if actual_format != "GIF":
+            script = """
+on run argv
+    set theImage to (load image POSIX file (item 1 of argv))
+    set the clipboard to theImage
+end run
+"""
+            try:
+                subprocess.run(
+                    ["osascript", "-e", script, os.path.abspath(image_path)],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    check=True,
+                )
+                return True
+            except subprocess.CalledProcessError as e:
+                detail = (e.stderr or e.stdout or "").strip()
+                logger.warning("macOS AppleScript 剪贴板复制失败: %s", detail)
+            except (OSError, subprocess.SubprocessError) as e:
+                logger.warning("macOS AppleScript 剪贴板复制异常: %s", e)
+
         import objc
         from AppKit import (
             NSPasteboard,
@@ -1013,6 +1044,7 @@ def _copy_image_macos(image_path: str, ext: str) -> bool:
             NSPasteboardTypeTIFF,
         )
         from Foundation import NSData
+        from PIL import ImageCms, ImageOps
 
         representations = []
         with PILImage.open(image_path) as image:
@@ -1020,14 +1052,41 @@ def _copy_image_macos(image_path: str, ext: str) -> bool:
             if image.format == "GIF":
                 with open(image_path, "rb") as source:
                     representations.append(("com.compuserve.gif", source.read()))
-            with image.convert("RGBA") as frame:
+            oriented = ImageOps.exif_transpose(image)
+            try:
+                rgba = oriented.convert("RGBA")
+                alpha = rgba.getchannel("A")
+                frame = oriented.convert("RGB")
+                srgb_profile = ImageCms.ImageCmsProfile(ImageCms.createProfile("sRGB"))
+                icc_profile = srgb_profile.tobytes()
+                source_profile = image.info.get("icc_profile")
+                if source_profile:
+                    try:
+                        transformed = ImageCms.profileToProfile(
+                            frame,
+                            ImageCms.ImageCmsProfile(io.BytesIO(source_profile)),
+                            srgb_profile,
+                            outputMode="RGB",
+                        )
+                        frame.close()
+                        frame = transformed
+                    except Exception as e:
+                        logger.warning("macOS 剪贴板 ICC 转换失败，使用原始像素: %s", e)
+                frame = frame.convert("RGBA")
+                frame.putalpha(alpha)
                 for fmt, pasteboard_type in (
                     ("PNG", NSPasteboardTypePNG),
                     ("TIFF", NSPasteboardTypeTIFF),
                 ):
                     with io.BytesIO() as buffer:
-                        frame.save(buffer, format=fmt)
+                        frame.save(buffer, format=fmt, icc_profile=icc_profile)
                         representations.append((pasteboard_type, buffer.getvalue()))
+                frame.close()
+                alpha.close()
+                rgba.close()
+            finally:
+                if oriented is not image:
+                    oriented.close()
 
         with objc.autorelease_pool():
             item = NSPasteboardItem.alloc().init()
@@ -1037,9 +1096,41 @@ def _copy_image_macos(image_path: str, ext: str) -> bool:
                     logger.warning("macOS 剪贴板图片表示创建失败: %s", pasteboard_type)
                     return False
             pasteboard = NSPasteboard.generalPasteboard()
-            pasteboard.clearContents()
-            if not pasteboard.writeObjects_([item]):
+            previous_items = []
+            for previous_item in pasteboard.pasteboardItems() or []:
+                previous_representations = []
+                for pasteboard_type in previous_item.types() or []:
+                    content = previous_item.dataForType_(pasteboard_type)
+                    if content is not None:
+                        previous_representations.append(
+                            (pasteboard_type, bytes(content))
+                        )
+                if previous_representations:
+                    previous_items.append(previous_representations)
+            try:
+                write_succeeded = bool(pasteboard.writeObjects_([item]))
+            except Exception as e:
+                logger.warning("macOS 剪贴板图片写入异常: %s", e)
+                write_succeeded = False
+            if not write_succeeded:
                 logger.warning("macOS 剪贴板图片写入失败")
+                restored_items = []
+                for previous_representations in previous_items:
+                    restored_item = NSPasteboardItem.alloc().init()
+                    for pasteboard_type, content in previous_representations:
+                        data = NSData.dataWithBytes_length_(content, len(content))
+                        if not restored_item.setData_forType_(data, pasteboard_type):
+                            logger.warning("macOS 剪贴板旧内容恢复失败")
+                            return False
+                    restored_items.append(restored_item)
+                pasteboard.clearContents()
+                try:
+                    restored = bool(pasteboard.writeObjects_(restored_items))
+                except Exception as e:
+                    logger.warning("macOS 剪贴板旧内容恢复异常: %s", e)
+                    restored = False
+                if not restored and restored_items:
+                    logger.warning("macOS 剪贴板旧内容恢复失败")
                 return False
             return True
     except Exception as e:

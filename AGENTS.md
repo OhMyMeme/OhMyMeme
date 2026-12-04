@@ -54,7 +54,7 @@ src/              # 主代码
   lan.py          # 局域网互联 (UDP 发现 + TCP 握手 + AES-GCM 会话)
   tray.py         # TrayManager (pystray, 惰性导入)
   hotkey.py       # GlobalHotkey (三级降级: keyboard→pynput→轮询)
-  clipboard_util.py # 剪贴板操作 (Win32 ctypes / macOS osascript / Linux xclip)
+  clipboard_util.py # 剪贴板操作 (Win32 ctypes / macOS AppleScript+PyObjC / Linux xclip)
   gif_stego.py     # GIF 增量隐写（实验性：粘贴表情大小 + 无损还原原图）
   native_drag.py   # Windows 原生文件拖拽 (WinForms DoDragDrop + CF_HDROP, 惰性加载 pythonnet)
   crypto_util.py  # 加密 (Fernet + PBKDF2, 降级 XOR)
@@ -336,7 +336,7 @@ tests/
 - **危险操作（清空全部数据）**: 设置页「危险操作」区块两个入口，均走 showConfirm 双重确认（输入 confirm）：`SettingsApi.delete_all_local`（`db.delete_all()` 清空库 + 删除 cache/与 thumbnails/ 全部文件 + 重建空 manifest）与 `SettingsApi.delete_all_cloud`（`sync.delete_all_remote()` 遍历远端清单删除 `memes/` 全部文件并删除远端 `meme-index.json`）
 
 ### 剪贴板 (GIF/WebP 直接传送)
-- macOS `_copy_image_macos` 使用 PyObjC `NSPasteboardItem`，按实际图片内容识别格式，写入 PNG/TIFF；真实 GIF 额外写入 `com.compuserve.gif` 原始数据。准备表示成功后才清空剪贴板，检查 `setData_forType_` / `writeObjects_` 结果，失败记录日志并返回 False，不将路径文本作为图片复制成功。
+- macOS `_copy_image_macos` 对静态图片优先使用带参数传递和失败检查的 AppleScript；真实 GIF 或 AppleScript 失败时使用 PyObjC `NSPasteboardItem`，应用 EXIF 方向并将带 ICC 的图像转换为 sRGB 后写入 PNG/TIFF，真实 GIF 额外写入 `com.compuserve.gif` 原始数据。准备表示成功后才写入剪贴板，写入失败尝试恢复旧内容，失败记录日志并返回 False，不将路径文本作为图片复制成功。
 - `_copy_gif_windows` 同时写入三个剪贴板格式:
   - **CF_DIB** — BMP 首帧（去掉 14 字节 BMP 头），旧应用兼容
   - **CF_HDROP** — `DROPFILES` 结构体 + 文件 UTF-16 路径，QQ/微信需要此格式才能粘贴动图
