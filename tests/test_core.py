@@ -714,6 +714,9 @@ class TestHotkeyWatchdog(unittest.TestCase):
         from src.hotkey import GlobalHotkey
 
         hk = GlobalHotkey()
+        # 用例结束即注销：否则实例被 GC 时 __del__ 会在后续用例里再调一次
+        # remove_hotkey，让「恰好一次」的断言随机失败
+        self.addCleanup(hk.unregister)
         hk._hotkey = "Ctrl+Alt+N"
         hk._safe_callback = lambda: None
         hk._backend = "keyboard"
@@ -1284,13 +1287,16 @@ class TestHotkeyWatchdog(unittest.TestCase):
         with mock.patch.dict("sys.modules", {"keyboard": fake_mod}):
             stop = mock.MagicMock()
             hk._watchdog_stop = stop
+            # 别处遗留的 GlobalHotkey 实例可能在此期间被 GC，其 __del__ 也会调
+            # remove_hotkey，所以只比较本次 unregister 的增量
+            before = fake_mod.remove_calls
             hk.unregister()
 
         # watchdog 应被停止，safe_callback 清空，remove_hotkey 被调用
         stop.set.assert_called_once()
         self.assertIsNone(hk._watchdog_stop)
         self.assertIsNone(hk._safe_callback)
-        self.assertEqual(fake_mod.remove_calls, 1)
+        self.assertEqual(fake_mod.remove_calls - before, 1)
 
 
 class TestBackup(unittest.TestCase):
