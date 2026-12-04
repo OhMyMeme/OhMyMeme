@@ -14,6 +14,7 @@ from pathlib import Path
 from threading import RLock
 
 from ohmymeme_plugin_sdk import TaskCancelled
+from ohmymeme_plugin_sdk.rpc import RpcError
 
 logger = logging.getLogger(__name__)
 
@@ -62,53 +63,41 @@ def _import_crypto():
 
 
 def is_valid_tdata(path):
-    """校验目录是否为 Telegram Desktop tdata（含 key_datas/key_data）"""
-    if not path or not os.path.isdir(path):
-        return False
-    return os.path.exists(os.path.join(path, "key_datas")) or os.path.exists(
-        os.path.join(path, "key_data")
-    )
+    """检查授权目录中的常规密钥文件标记。"""
+    return _local_key_path(path) is not None
 
 
-def find_tdata_path():
-    """跨平台自动检测 Telegram Desktop tdata 路径"""
+def _is_link(path):
+    # 拒绝通过符号链接或 junction 进入其他目录。
+    path = Path(path)
+    return path.is_symlink() or path.is_junction()
+
+
+def _local_key_path(path):
+    # 只检查文件类型，不读取用于解密的内容。
+    if not path or _is_link(path) or not os.path.isdir(path):
+        return None
+    for name in ("key_datas", "key_data"):
+        candidate = Path(path) / name
+        if not _is_link(candidate) and candidate.is_file():
+            return str(candidate)
+    return None
+
+
+def tdata_candidates():
+    # 根据平台生成提示，不访问未授权位置。
     sys_name = platform.system()
     if sys_name == "Windows":
         appdata = os.environ.get("APPDATA", "")
-        if appdata:
-            p = os.path.join(appdata, "Telegram Desktop", "tdata")
-            if os.path.isdir(p):
-                return p
-        return ""
+        return [os.path.join(appdata or "%APPDATA%", "Telegram Desktop", "tdata")]
     if sys_name == "Darwin":
-        p = os.path.expanduser("~/Library/Application Support/Telegram Desktop/tdata")
-        if os.path.isdir(p):
-            return p
-        return ""
-    home = os.path.expanduser("~")
-    candidates = [
-        os.path.join(home, ".local", "share", "TelegramDesktop", "tdata"),
-        os.path.join(home, ".TelegramDesktop", "tdata"),
+        return ["~/Library/Application Support/Telegram Desktop/tdata"]
+    return [
+        "~/.local/share/TelegramDesktop/tdata",
+        "~/.TelegramDesktop/tdata",
+        "~/snap/telegram-desktop/current/.local/share/TelegramDesktop/tdata",
+        "~/.var/app/org.telegram.desktop/data/TelegramDesktop/tdata",
     ]
-    snap_base = os.path.join(home, "snap", "telegram-desktop")
-    if os.path.isdir(snap_base):
-        for entry in os.listdir(snap_base):
-            p = os.path.join(
-                snap_base,
-                entry,
-                ".local/share/TelegramDesktop/tdata",
-            )
-            if os.path.isdir(p):
-                candidates.append(p)
-    flatpak_p = os.path.join(
-        home,
-        ".var/app/org.telegram.desktop/data/TelegramDesktop/tdata",
-    )
-    candidates.append(flatpak_p)
-    for p in candidates:
-        if os.path.isdir(p):
-            return p
-    return ""
 
 
 def _sha1(data):
@@ -372,33 +361,30 @@ class TelegramProvider:
         registrar.action("import", self.run_import)
 
     def inspect(self, context, arguments):
-        # 路径发现与有效性判断均由插件执行。
+        # 校验当前授权；无效时仅返回常见目录的文本提示。
         context.check_cancelled()
-        grant = context.settings.get("tdata_path", "")
-        path = context.resolve_path(grant, "read") if grant else ""
+        grant = arguments.get("tdata_path", context.settings.get("tdata_path", ""))
+        try:
+            path = context.resolve_path(grant, "read") if grant else ""
+        except (RpcError, ValueError, KeyError):
+            path = ""
         valid = is_valid_tdata(path)
         return {
             "path": path,
             "valid": valid,
-            "error_code": "" if valid else ("invalid_tdata" if path else "no_tdata"),
-            "error": "" if valid else "未找到有效 tdata 目录，请手动选择",
+            "error_code": "" if valid else ("invalid_tdata" if grant else "no_tdata"),
+            "error": "" if valid else "请选择 Telegram Desktop 的 tdata 目录。",
+            "candidates": [] if valid else tdata_candidates(),
         }
 
     def pick_path(self, context, arguments):
-        # 原生选目录后由插件验证，验证成功才持久化。
+        # 返回显式选择的授权，由向导发起只读检测。
         result = context.call("dialog@1", "pick_path", {
             "kind": "directory", "mode": "read", "setting": "tdata_path"})
         paths = result.get("grants", [])
         if not paths:
             return {"cancelled": True}
-        grant = paths[0]["grant_id"]
-        path = context.resolve_path(grant, "read")
-        valid = is_valid_tdata(path)
-        if valid:
-            context.call("config@1", "patch", {"patch": {"tdata_path": grant}})
-        return {"grant_id": grant, "display_path": paths[0]["display_path"],
-                "valid": valid, "error_code": "" if valid else "invalid_tdata",
-                "error": "" if valid else "未找到有效 tdata 目录，请手动选择"}
+        return paths[0]
 
     def pick_tool(self, context, arguments):
         # 用户显式选取本机工具文件；插件不安装或下载。
@@ -413,7 +399,6 @@ class TelegramProvider:
                 "error": "请选择有效的 ffmpeg 绝对文件路径",
                 "error_code": "no_ffmpeg",
             }
-        context.call("config@1", "patch", {"patch": {"ffmpeg_path": grant}})
         return {"grant_id": grant, "display_path": paths[0]["display_path"]}
 
     def save_settings(self, context, arguments):
@@ -576,46 +561,16 @@ class TelegramProvider:
                 status="scanning", message="正在检测 Telegram Desktop 数据目录..."
             )
             self._check_cancel()
-            if tdata_path:
-                tdata = tdata_path
-                if not is_valid_tdata(tdata):
-                    self._log.error("tg import: 无效 tdata 目录: %s", tdata)
-                    self._update_tg(
-                        status="error",
-                        error_code="invalid_tdata",
-                        error=(
-                            f"目录不是有效的 Telegram tdata"
-                            f"（未找到 key_datas/key_data）: {tdata}"
-                        ),
-                    )
-                    return
-            else:
-                tdata = ""
-                if not tdata:
-                    self._log.error("tg import: 未检测到 tdata 目录")
-                    self._update_tg(
-                        status="error",
-                        error_code="no_tdata",
-                        error=(
-                            "未自动检测到 Telegram Desktop 数据目录，"
-                            "请手动指定 tdata 目录"
-                            "（点击下方按钮或设置页「手动指定 tdata 目录」）"
-                        ),
-                    )
-                    return
-            self._update_tg(status="loading_key", message="正在加载解密密钥...")
-            self._check_cancel()
-            key_path = os.path.join(tdata, "key_datas")
-            if not os.path.exists(key_path):
-                key_path = os.path.join(tdata, "key_data")
-            if not os.path.exists(key_path):
-                self._log.error("tg import: 未找到 key_datas 文件: %s", key_path)
+            key_path = _local_key_path(tdata_path)
+            if key_path is None:
                 self._update_tg(
                     status="error",
-                    error_code="invalid_tdata",
-                    error="未找到 key_datas 文件",
+                    error_code="invalid_tdata" if tdata_path else "no_tdata",
+                    error="请选择有效的 Telegram Desktop tdata 目录。",
                 )
                 return
+            self._update_tg(status="loading_key", message="正在加载解密密钥...")
+            self._check_cancel()
             try:
                 local_key = read_local_key(key_path, passcode)
             except TelegramError:
@@ -632,24 +587,29 @@ class TelegramProvider:
                 )
                 return
             cache_dirs = []
-            for sub in ("user_data/cache", "user_data/media_cache"):
-                p = os.path.join(tdata, sub.replace("/", os.sep))
-                if os.path.isdir(p):
+            user_data = Path(tdata_path) / "user_data"
+            for p in (user_data / "cache", user_data / "media_cache"):
+                if not _is_link(user_data) and not _is_link(p) and p.is_dir():
                     cache_dirs.append(p)
             if not cache_dirs:
-                self._log.error("tg import: 未找到缓存目录: %s", tdata)
+                self._log.error("tg import: 未找到缓存目录")
                 self._update_tg(
                     status="error", error_code="no_cache", error="未找到缓存目录"
                 )
                 return
             all_files = []
             for cache_dir in cache_dirs:
-                for root, _, files in os.walk(cache_dir):
+                for root, dirs, files in os.walk(cache_dir):
                     self._check_cancel()
+                    dirs[:] = [
+                        name for name in dirs if not _is_link(Path(root) / name)
+                    ]
                     for name in files:
                         if name in ("version", "binlog", "maps", "maps0", "maps1"):
                             continue
-                        all_files.append(os.path.join(root, name))
+                        path = os.path.join(root, name)
+                        if not _is_link(path) and os.path.isfile(path):
+                            all_files.append(path)
             total_files = len(all_files)
             self._t0 = time.monotonic()
             self._update_tg(
@@ -698,9 +658,15 @@ class TelegramProvider:
                 )
                 return
             convert_failed = 0
-            if convert_webm:
-                webm_count = sum(1 for p in decrypted_paths if p.endswith(".webm"))
-                if webm_count and not _check_ffmpeg(self._ffmpeg_path):
+            if convert_webm and any(p.endswith(".webm") for p in decrypted_paths):
+                grant = self._context.settings.get("ffmpeg_path", "")
+                try:
+                    self._ffmpeg_path = (
+                        self._context.resolve_path(grant, "execute") if grant else ""
+                    )
+                except (RpcError, ValueError, KeyError):
+                    self._ffmpeg_path = ""
+                if not _check_ffmpeg(self._ffmpeg_path):
                     self._log.error("tg import: 未配置可用 ffmpeg")
                     self._update_tg(
                         status="error",
@@ -896,8 +862,6 @@ class TelegramProvider:
         self._context = context
         try:
             self._reset_state()
-            ffmpeg = context.settings.get("ffmpeg_path", "")
-            self._ffmpeg_path = context.resolve_path(ffmpeg, "execute") if ffmpeg else ""
             tdata = context.resolve_path(context.settings.get("tdata_path", ""), "read")
             self._tg_worker(
                 self._submit,

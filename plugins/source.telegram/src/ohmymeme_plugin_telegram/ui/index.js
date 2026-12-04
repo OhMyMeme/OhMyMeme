@@ -7,6 +7,11 @@ let taskId = null;
 let pollTimer = null;
 let polling = false;
 let busy = false;
+let detecting = false;
+let revision = 0;
+let validDirectory = false;
+let toolNeeded = false;
+const changes = {};
 const terminal = new Set(['completed', 'failed', 'cancelled', 'succeeded', 'done', 'error']);
 
 // 每个请求只匹配自己的返回值，不调用旧的专属 Bridge。
@@ -24,6 +29,9 @@ const call = (name, args = {}) => request('call', { name, arguments: args });
 function updateControls() {
   el('config').disabled = !initialized || busy || taskId !== null;
   el('cancel').disabled = taskId === null;
+  el('inspect').disabled = detecting;
+  el('start').disabled = detecting || !validDirectory;
+  el('tool-settings').hidden = !toolNeeded || !el('convert').checked;
 }
 
 // 只将可信文本写入 textContent，密码不会放入配置或进度。
@@ -37,7 +45,6 @@ function showProgress(progress) {
   el('progress').value = pct;
   el('status').textContent = progress.message || progress.status || '准备中';
   el('error').textContent = progress.error ? (progress.error_code ? '[' + progress.error_code + '] ' : '') + progress.error : '';
-  el('retry').hidden = !['no_tdata', 'invalid_tdata', 'no_cache'].includes(progress.error_code);
   const elapsed = Number(progress.elapsed_s) || 0;
   el('elapsed').textContent = elapsed ? '已用 ' + duration(elapsed) + (pct > 0 && pct < 100 && !['done', 'error', 'cancelled'].includes(progress.status) ? ' · 预计剩余 ' + duration((100 - pct) / pct * elapsed) : '') : '';
 }
@@ -51,8 +58,11 @@ async function poll() {
   try {
     const task = await request('task.get', { task_id: current });
     if (current !== taskId) return;
-    showProgress(task.result || task.progress || {});
+    const progress = task.result || task.progress || {};
+    showProgress(progress);
     if (terminal.has(task.state)) {
+      toolNeeded = progress.error_code === 'no_ffmpeg';
+      if (['no_tdata', 'invalid_tdata'].includes(progress.error_code)) validDirectory = false;
       if (task.state === 'cancelled') el('status').textContent = '已取消';
       if (task.error && !el('error').textContent) failure(new Error('任务失败：' + task.error));
       taskId = null;
@@ -71,7 +81,7 @@ async function poll() {
 
 // 配置操作保持顺序，防止选择、保存与启动互相覆盖。
 async function configured(operation) {
-  if (busy || taskId) return;
+  if (!initialized || busy || taskId) return;
   busy = true;
   el('error').textContent = '';
   updateControls();
@@ -81,31 +91,70 @@ async function configured(operation) {
 async function pickPath() {
   const result = await call('pick-path');
   if (result.cancelled) return;
-  if (result.valid) { el('tdata').value = result.display_path || '已授权'; el('status').textContent = 'tdata 目录已验证并保存'; }
-  else failure(new Error(result.error || '目录无效'));
+  if (!result.grant_id) throw new Error(result.error || '请选择有效目录。');
+  changes.tdata_path = result.grant_id;
+  el('tdata').value = result.display_path || '已授权';
+  el('passcode').value = '';
+  toolNeeded = false;
+  void inspect();
 }
 
+async function inspect() {
+  const current = ++revision;
+  detecting = true;
+  validDirectory = false;
+  el('suggestions').hidden = true;
+  el('status').textContent = '正在检测 tdata 目录…';
+  el('error').textContent = '';
+  updateControls();
+  try {
+    const result = await call('inspect', changes.tdata_path ? { tdata_path: changes.tdata_path } : {});
+    if (current !== revision) return;
+    validDirectory = result.valid;
+    if (validDirectory) el('tdata').value = result.path;
+    el('status').textContent = validDirectory ? 'tdata 目录已就绪。' : result.error;
+    el('candidates').replaceChildren();
+    for (const path of result.candidates || []) {
+      const item = document.createElement('li');
+      item.textContent = path;
+      el('candidates').appendChild(item);
+    }
+    el('suggestions').hidden = !result.candidates?.length;
+  } catch {
+    if (current !== revision) return;
+    el('status').textContent = '无法检测当前目录。';
+    failure('请重新选择 tdata 目录。');
+  } finally {
+    if (current === revision) { detecting = false; updateControls(); }
+  }
+}
 el('pick').addEventListener('click', () => configured(pickPath));
-el('retry').addEventListener('click', () => configured(pickPath));
-el('inspect').addEventListener('click', () => configured(async () => {
-  const result = await call('inspect');
-  if (result.valid) { el('tdata').value = result.path; el('status').textContent = '有效的 tdata 目录'; }
-  else failure(new Error(result.error));
-}));
+el('inspect').addEventListener('click', () => {
+  if (initialized && !busy && !taskId) return inspect();
+});
+el('convert').addEventListener('change', updateControls);
 el('tool').addEventListener('click', () => configured(async () => {
+  if (!toolNeeded || !el('convert').checked) return;
   const result = await call('pick-tool');
-  if (result.grant_id) el('ffmpeg').value = result.display_path || '已授权';
+  if (result.grant_id) {
+    changes.ffmpeg_path = result.grant_id;
+    el('ffmpeg').value = result.display_path || '已授权';
+    el('status').textContent = '已选中 ffmpeg。请重新开始导入。';
+  }
   if (result.error) failure(new Error(result.error));
 }));
 el('start').addEventListener('click', () => configured(async () => {
+  if (!validDirectory || detecting) return;
   let passcode = el('passcode').value;
   el('passcode').value = '';
   try {
-    await call('save-settings', { convert_webm: el('convert').checked });
+    await call('save-settings', { ...changes, convert_webm: el('convert').checked });
+    for (const key of Object.keys(changes)) delete changes[key];
     const task = await call('import', { passcode });
+    if (!task.task_id) throw new Error('宿主未返回任务编号');
     taskId = task.task_id;
+    toolNeeded = false;
     el('status').textContent = '准备导入';
-    el('retry').hidden = true;
     el('progress').value = 0;
     el('elapsed').textContent = '';
     void poll();
@@ -113,10 +162,16 @@ el('start').addEventListener('click', () => configured(async () => {
 }));
 el('cancel').addEventListener('click', async () => {
   if (!taskId) return;
+  const current = taskId;
   el('cancel').disabled = true;
-  try { await request('task.cancel', { task_id: taskId }); el('status').textContent = '正在取消，等待转换进程退出…'; }
-  catch (error) { failure(error); }
-  finally { updateControls(); clearTimeout(pollTimer); void poll(); }
+  try {
+    await request('task.cancel', { task_id: current });
+    if (current === taskId) el('status').textContent = '正在取消，等待转换进程退出…';
+  } catch (error) {
+    if (current === taskId) failure(error);
+  } finally {
+    if (current === taskId) { updateControls(); clearTimeout(pollTimer); void poll(); }
+  }
 });
 el('reconnect').addEventListener('click', () => { clearTimeout(pollTimer); void poll(); });
 
@@ -131,7 +186,7 @@ window.addEventListener('message', event => {
     el('convert').checked = settings.convert_webm !== false;
     el('ffmpeg').value = settings.ffmpeg_path ? '已选择，重新选择可更改' : '';
     document.documentElement.style.colorScheme = data.theme?.colorScheme === 'light' ? 'light' : 'dark';
-    el('status').textContent = '准备就绪';
+    void inspect();
     updateControls();
     return;
   }

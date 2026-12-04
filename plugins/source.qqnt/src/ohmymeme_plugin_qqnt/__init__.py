@@ -94,13 +94,24 @@ def get_userdata_save_path(ini_path=DEFAULT_INI_PATH):
         return None
 
 
+def _is_link(path):
+    # 跳过可能将扫描重定向到授权根之外的链接和 Windows junction。
+    path = Path(path)
+    return path.is_symlink() or path.is_junction()
+
+
 def get_numeric_subdirectories(parent_dir):
     """返回目录下纯数字命名的子目录列表"""
+    if _is_link(parent_dir):
+        return []
     try:
         return [
             name
             for name in os.listdir(parent_dir)
-            if os.path.isdir(os.path.join(parent_dir, name)) and name.isdigit()
+            if name.isascii()
+            and name.isdigit()
+            and not _is_link(Path(parent_dir) / name)
+            and (Path(parent_dir) / name).is_dir()
         ]
     except OSError:
         return []
@@ -130,8 +141,21 @@ def get_available_qq_numbers(userdata_save_path=None, ini_path=DEFAULT_INI_PATH)
     return [
         name
         for name in get_numeric_subdirectories(userdata_save_path)
-        if os.path.isdir(get_emoji_dir(userdata_save_path, name))
+        if _local_emoji_dir(userdata_save_path, name)
     ]
+
+
+def _local_emoji_dir(root, qq_number):
+    # 逐段拒绝目录链接，防止检查授权目录外的账号或缓存。
+    path = Path(get_emoji_dir(root, qq_number))
+    current = Path(root)
+    if _is_link(current):
+        return None
+    for part in path.relative_to(current).parts:
+        current /= part
+        if _is_link(current) or not current.is_dir():
+            return None
+    return path
 
 
 def get_extract_status(
@@ -148,7 +172,7 @@ def get_extract_status(
             "userdata_save_path": "",
             "accounts": [],
         }
-    if not os.path.isdir(userdata_save_path):
+    if _is_link(userdata_save_path) or not os.path.isdir(userdata_save_path):
         return {
             "ok": False,
             "error": "path_missing",
@@ -158,13 +182,13 @@ def get_extract_status(
         }
     accounts = []
     for qq in get_numeric_subdirectories(userdata_save_path):
-        emoji_dir = get_emoji_dir(userdata_save_path, qq)
-        if not os.path.isdir(emoji_dir):
+        emoji_dir = _local_emoji_dir(userdata_save_path, qq)
+        if emoji_dir is None:
             continue
         count = sum(
             1
-            for f in os.listdir(emoji_dir)
-            if os.path.isfile(os.path.join(emoji_dir, f))
+            for path in emoji_dir.iterdir()
+            if not _is_link(path) and path.is_file()
         )
         accounts.append(
             {
@@ -208,7 +232,7 @@ def copy_directory_with_progress(
         if should_stop and should_stop():
             return {"total": len(todo), "copied": 0, "failed": 0, "skipped": skipped}
         dirs[:] = [
-            name for name in dirs if not os.path.islink(os.path.join(root, name))
+            name for name in dirs if not _is_link(os.path.join(root, name))
         ]
         for name in fnames:
             if should_stop and should_stop():
@@ -219,7 +243,7 @@ def copy_directory_with_progress(
                     "skipped": skipped,
                 }
             path = os.path.join(root, name)
-            if os.path.islink(path):
+            if _is_link(path):
                 skipped += 1
                 continue
             if image_only and not get_actual_extension(path):
@@ -342,10 +366,10 @@ def extract_qq_emojis(
         userdata_save_path = get_userdata_save_path(ini_path)
     if not userdata_save_path:
         raise RuntimeError("无法从配置文件获取用户数据保存路径: " + ini_path)
-    emoji_dir = get_emoji_dir(userdata_save_path, qq_number)
-    if not os.path.isdir(emoji_dir):
-        raise FileNotFoundError("未找到该账号的表情缓存目录: " + emoji_dir)
-    source = Path(emoji_dir).resolve()
+    emoji_dir = _local_emoji_dir(userdata_save_path, qq_number)
+    if emoji_dir is None:
+        raise FileNotFoundError("未找到该账号的表情缓存目录")
+    source = emoji_dir.resolve()
     target = Path(output_dir).resolve()
     if source == target or source in target.parents or target in source.parents:
         raise ValueError("输出目录不能与源表情目录相同或互为上下级")
@@ -362,7 +386,7 @@ def extract_qq_emojis(
     if on_log:
         on_log("复制表情文件到: " + output_dir)
     copied = copy_directory_with_progress(
-        emoji_dir,
+        str(emoji_dir),
         output_dir,
         image_only,
         should_stop,
@@ -397,7 +421,7 @@ def extract_qq_emojis(
 
 
 # 昵称仅经插件自身网络和命名空间 KV 缓存，不调用宿主专属能力。
-def get_user_nickname(context, qq_number):
+def get_user_nickname(context, qq_number, *, allow_network=False):
     key = "nickname-" + str(qq_number)
     cached = context.call("storage@1", "get", {"key": key}).get("value")
     now = int(time.time())
@@ -408,6 +432,8 @@ def get_user_nickname(context, qq_number):
         and isinstance(cached.get("name"), str)
     ):
         return cached.get("name", "")
+    if not allow_network:
+        return ""
     context.check_cancelled()
     try:
         request = urllib.request.Request(
@@ -448,8 +474,9 @@ class QQNTProvider:
         registrar.action("export", self.run_export)
 
     # 数据目录必须由用户单独授权，INI 中的路径不能自动扩大授权。
-    def _source(self, context):
-        grant = context.settings.get("userdata_path", "")
+    def _source(self, context, grant=None):
+        if grant is None:
+            grant = context.settings.get("userdata_path", "")
         if not grant:
             raise ValueError("migration_required: 请重新选择 QQ 用户数据目录")
         return {
@@ -457,14 +484,17 @@ class QQNTProvider:
             "userdata_save_path": context.resolve_path(grant, "read"),
         }
 
-    # 探测只读取来源目录，昵称查询可显式关闭以离线使用。
+    # 普通探测只读本地；昵称查询只允许显式指定当前授权下的单个账号。
     def inspect(self, context, arguments):
-        lookup = (
-            (lambda qq: get_user_nickname(context, qq))
-            if arguments.get("fetch_nicknames", True)
-            else None
-        )
-        return get_extract_status(**self._source(context), nickname_lookup=lookup)
+        source = self._source(context, arguments.get("userdata_path"))
+        qq_number = arguments.get("qq_number")
+        if arguments.get("fetch_nicknames") is True and qq_number:
+            if not _local_emoji_dir(source["userdata_save_path"], qq_number):
+                raise ValueError("请重新检测并选择授权目录中的账号")
+            return {
+                "nickname": get_user_nickname(context, qq_number, allow_network=True)
+            }
+        return get_extract_status(**source)
 
     # 用户手动选择 INI 或数据根，不将用户路径当宿主路径。
     def pick_path(self, context, arguments):
@@ -486,16 +516,21 @@ class QQNTProvider:
             return {"cancelled": True}
         grant = grants[0]["grant_id"]
         path = Path(context.resolve_path(grant, "read"))
-        if (
-            not path.is_absolute()
-            or (key == "ini_path" and not get_userdata_save_path(str(path)))
-            or (key == "userdata_path" and not path.is_dir())
+        if not path.is_absolute() or _is_link(path):
+            return {"error": "所选配置文件或数据目录无效"}
+        candidate = get_userdata_save_path(str(path)) if key == "ini_path" else ""
+        if (key == "ini_path" and not candidate) or (
+            key == "userdata_path" and not path.is_dir()
         ):
             return {"error": "所选配置文件或数据目录无效"}
-        context.call("config@1", "patch", {"patch": {key: grant}})
-        return {"grant_id": grant, "display_path": grants[0]["display_path"], "field": key}
+        return {
+            "grant_id": grant,
+            "display_path": grants[0]["display_path"],
+            "field": key,
+            "candidate_path": candidate,
+        }
 
-    # 手动编辑配置保留空根回退 INI 的语义。
+    # 由向导确认开始后保存新选的授权。
     def save_settings(self, context, arguments):
         return context.call("config@1", "patch", {"patch": arguments})
 
@@ -625,7 +660,7 @@ class QQNTProvider:
             raise ValueError("导出父目录无效")
         name = (
             get_user_nickname(context, arguments["qq_number"])
-            if arguments.get("fetch_nickname", True)
+            if arguments.get("fetch_nickname") is True
             else ""
         )
         output = get_default_output_dir(base, arguments["qq_number"], name)

@@ -7,7 +7,7 @@ const test = require('node:test');
 // 内存 DOM 与消息桩，无浏览器或真实计时器。
 function harness() {
   const elements = new Map();
-  for (const id of ['config', 'cancel', 'ini', 'userdata', 'nicknames', 'inspect', 'account', 'images', 'overwrite', 'import', 'export', 'progress', 'status', 'error', 'reconnect', 'pick-ini', 'pick-userdata']) elements.set(id, {
+  for (const id of ['config', 'cancel', 'ini', 'userdata', 'nicknames', 'inspect', 'account', 'images', 'overwrite', 'import', 'export', 'progress', 'status', 'error', 'reconnect', 'pick-ini', 'pick-userdata', 'candidate']) elements.set(id, {
     value: '', checked: false, textContent: '', disabled: false, hidden: false, listeners: new Map(), children: [],
     addEventListener(name, callback) { this.listeners.set(name, callback); },
     replaceChildren() { this.children = []; this.value = ''; }, appendChild(value) { this.children.push(value); this.value ||= value.value; }
@@ -29,10 +29,12 @@ function harness() {
   };
 }
 async function settle() { for (let i = 0; i < 10; i++) await Promise.resolve(); }
+const account = (qq) => ({ qq, nickname: '', count: 2 });
 async function start(h, action = 'import') {
-  h.elements.get('account').value = '10001';
-  const operation = h.click(action); const save = h.latest('call', 'save-settings');
-  h.reply(save, {}); await settle();
+  h.initialize({ userdata_path: 'saved-grant' });
+  h.reply(h.latest('call', 'inspect'), { ok: true, accounts: [account('10001')] });
+  await settle();
+  const operation = h.click(action);
   const call = h.latest('call', action); h.reply(call, { task_id: 'owned' }); await operation; await settle();
   return h.latest('task.get');
 }
@@ -46,19 +48,55 @@ test('SDK2 init 仅接受父窗口，旧协议与重复初始化拒绝', async (
   h.initialize({ ini_path: 'fixture', userdata_path: 'data-root' });
   h.initialize({ ini_path: 'duplicate' }); assert.equal(h.elements.get('ini').value, '已选择，重新选择可更改');
 });
-test('检测账号完整消费、安全文本与保存失败不启动', async () => {
-  const h = harness(); h.initialize({});
-  const detection = h.click('inspect'); const saved = h.latest('call', 'save-settings');
-  h.reply(saved, {}, {}); await settle(); assert.equal(h.latest('call', 'inspect'), undefined);
-  h.reply(saved, {}); await settle();
-  h.reply(h.latest('call', 'inspect'), { ok: true, accounts: [{ qq: '10001', nickname: '<img>', count: 2 }] });
-  await detection; assert.match(h.elements.get('account').children[0].textContent, /<img>/);
+test('更换目录自动检测，迟到结果被丢弃，只有启动时保存授权', async () => {
+  const h = harness(); h.initialize({ userdata_path: 'old' });
+  const old = h.latest('call', 'inspect');
+  assert.deepEqual(old.arguments, {});
+  const picking = h.click('pick-userdata');
+  h.reply(h.latest('call', 'pick-path'), { grant_id: 'new', display_path: 'fixture' });
+  await picking;
+  const current = h.latest('call', 'inspect');
+  assert.deepEqual(current.arguments, { userdata_path: 'new' });
+  h.reply(current, { ok: true, accounts: [account('10001')] });
+  h.reply(old, { ok: true, accounts: [account('99999')] });
+  await settle();
+  assert.equal(h.elements.get('account').value, '10001');
+  assert.equal(h.latest('call', 'save-settings'), undefined);
   const starting = h.click('import'); h.reject(h.latest('call', 'save-settings'), '配置保存失败'); await starting;
   assert.equal(h.latest('call', 'import'), undefined); assert.equal(h.elements.get('config').disabled, false);
 });
+test('缺路径只提示授权，多个账号需选择，昵称只在点击后查询', async () => {
+  const h = harness(); h.initialize({});
+  assert.match(h.elements.get('status').textContent, /授权/);
+  assert.equal(h.latest('call'), undefined);
+  let picking = h.click('pick-userdata');
+  h.reply(h.latest('call', 'pick-path'), { cancelled: true });
+  await picking;
+  assert.equal(h.messages.filter(m => m.name === 'pick-path').length, 1);
+  picking = h.click('pick-userdata');
+  h.reply(h.latest('call', 'pick-path'), { grant_id: 'new', display_path: 'fixture' });
+  await picking;
+  h.reply(h.latest('call', 'inspect'), { ok: true, accounts: [account('10001'), account('10002')] });
+  await settle();
+  const select = h.elements.get('account');
+  assert.equal(select.value, '');
+  assert.equal(h.elements.get('import').disabled, true);
+  select.value = '10001'; select.listeners.get('change')();
+  const querying = h.click('nicknames');
+  const lookup = h.latest('call', 'inspect');
+  assert.deepEqual(lookup.arguments, { userdata_path: 'new', fetch_nicknames: true, qq_number: '10001' });
+  select.value = '10002'; select.listeners.get('change')();
+  h.reply(lookup, { nickname: '过期昵称' }); await querying;
+  assert.equal(select.value, '10002');
+  assert.doesNotMatch(select.children[1].textContent, /过期昵称/);
+  const queryingCurrent = h.click('nicknames');
+  h.reply(h.latest('call', 'inspect'), { nickname: '<img>' }); await queryingCurrent;
+  assert.match(select.children[2].textContent, /<img>/);
+  assert.equal(h.latest('call', 'save-settings'), undefined);
+});
 test('库内导入/外部导出仅使用插件动作，进度结果与取消归属正确', async () => {
   for (const action of ['import', 'export']) {
-    const h = harness(); h.initialize({}); const get = await start(h, action);
+    const h = harness(); const get = await start(h, action);
     assert.equal(h.elements.get('config').disabled, true);
     const call = h.latest('call', action); assert.equal(call.arguments.qq_number, '10001'); assert.equal(Object.hasOwn(call.arguments, 'output_dir'), false);
     const cancelling = h.click('cancel'); const cancel = h.latest('task.cancel'); assert.equal(cancel.task_id, 'owned');
@@ -68,7 +106,7 @@ test('库内导入/外部导出仅使用插件动作，进度结果与取消归�
   }
 });
 test('断线保留任务身份，重连到完成后放行', async () => {
-  const h = harness(); h.initialize({}); const get = await start(h);
+  const h = harness(); const get = await start(h);
   h.reject(get, '进度连接失败'); await settle(); assert.equal(h.elements.get('reconnect').hidden, false);
   await h.click('export'); assert.equal(h.latest('call', 'export'), undefined);
   const poll = h.click('reconnect'); h.reply(h.latest('task.get'), { state: 'completed', result: { message: '导入完成', progress: 100, imported_ids: [1], skipped: 2 } });
@@ -76,7 +114,7 @@ test('断线保留任务身份，重连到完成后放行', async () => {
   assert.equal(h.elements.get('config').disabled, false);
 });
 test('优先显示插件诊断，不被 worker 通用错误覆盖', async () => {
-  const h = harness(); h.initialize({}); const get = await start(h);
+  const h = harness(); const get = await start(h);
   h.reply(get, { state: 'failed', error: 'plugin action failed', progress: { status: 'error', error_code: 'qqnt_import_failed', error: '源目录不存在' } });
   await settle(); assert.equal(h.elements.get('error').textContent, '[qqnt_import_failed] 源目录不存在');
   assert.equal(h.elements.get('config').disabled, false);

@@ -28,16 +28,16 @@
   "actions": [
     {
       "id": "inspect", "execution": "request", "uses": ["resource@1"],
-      "input_schema": {"type": "object", "additionalProperties": false, "properties": {}},
-      "result_schema": {"type": "object", "additionalProperties": false, "required": ["path", "valid", "error_code", "error"], "properties": {"path": {"type": "string"}, "valid": {"type": "boolean"}, "error_code": {"type": "string"}, "error": {"type": "string"}}}
+      "input_schema": {"type": "object", "additionalProperties": false, "properties": {"tdata_path": {"type": "string"}}},
+      "result_schema": {"type": "object", "additionalProperties": false, "required": ["path", "valid", "error_code", "error", "candidates"], "properties": {"path": {"type": "string"}, "valid": {"type": "boolean"}, "error_code": {"type": "string"}, "error": {"type": "string"}, "candidates": {"type": "array", "items": {"type": "string"}}}}
     },
     {
-      "id": "pick-path", "execution": "request", "interaction": "dialog", "uses": ["dialog@1", "config@1", "resource@1"],
+      "id": "pick-path", "execution": "request", "interaction": "dialog", "uses": ["dialog@1"],
       "input_schema": {"type": "object", "additionalProperties": false, "properties": {}},
-      "result_schema": {"type": "object", "additionalProperties": false, "properties": {"cancelled": {"type": "boolean"}, "grant_id": {"type": "string"}, "display_path": {"type": "string"}, "valid": {"type": "boolean"}, "error_code": {"type": "string"}, "error": {"type": "string"}}}
+      "result_schema": {"type": "object", "additionalProperties": false, "properties": {"cancelled": {"type": "boolean"}, "grant_id": {"type": "string"}, "display_path": {"type": "string"}}}
     },
     {
-      "id": "pick-tool", "execution": "request", "interaction": "dialog", "uses": ["dialog@1", "config@1", "resource@1"],
+      "id": "pick-tool", "execution": "request", "interaction": "dialog", "uses": ["dialog@1", "resource@1"],
       "input_schema": {"type": "object", "additionalProperties": false, "properties": {}},
       "result_schema": {"type": "object", "additionalProperties": false, "properties": {"cancelled": {"type": "boolean"}, "grant_id": {"type": "string"}, "display_path": {"type": "string"}, "error": {"type": "string"}, "error_code": {"type": "string"}}}
     },

@@ -119,7 +119,12 @@ def test_config_migrations_and_selection(tmp_path):
     ctx.paths = [str(root)]
     selected = provider.pick_path(ctx, {"field": "userdata_path"})
     assert selected["display_path"] == str(root)
-    assert ctx.settings["userdata_path"] == selected["grant_id"] != str(root)
+    assert "userdata_path" not in ctx.settings
+    assert selected["grant_id"] != str(root)
+    assert provider.inspect(ctx, {"userdata_path": selected["grant_id"]})["ok"]
+    assert all(service != "config@1" for service, _, _ in ctx.calls)
+    provider.save_settings(ctx, {"userdata_path": selected["grant_id"]})
+    assert ctx.settings["userdata_path"] == selected["grant_id"]
 
 
 def test_legacy_and_revoked_root_never_fall_back_to_ini(tmp_path):
@@ -152,9 +157,33 @@ def test_environment_three_states_and_explicit_root_precedence(tmp_path):
     assert qq.get_extract_status(userdata_save_path=str(empty))["accounts"] == []
     root, _ = source(tmp_path)
     ctx = Context(tmp_path, {"ini_path": "missing.ini", "userdata_path": str(root)})
-    result = qq.create_plugin().inspect(ctx, {"fetch_nicknames": False})
+    result = qq.create_plugin().inspect(ctx, {})
     assert result["accounts"] == [{"qq": "10001", "nickname": "", "count": 3}]
     assert [call[0] for call in ctx.calls] == ["resource@1"]
+
+
+def test_nickname_action_looks_up_only_explicit_authorized_account(tmp_path, monkeypatch):
+    root, _ = source(tmp_path)
+    ctx = Context(tmp_path, {"userdata_path": str(root)})
+    provider = qq.create_plugin()
+    lookup = Mock(return_value="合成昵称")
+    monkeypatch.setattr(qq, "get_user_nickname", lookup)
+    provider.inspect(ctx, {"fetch_nicknames": True})
+    with pytest.raises(ValueError, match="授权目录"):
+        provider.inspect(ctx, {"fetch_nicknames": True, "qq_number": "99999"})
+    lookup.assert_not_called()
+    assert provider.inspect(ctx, {"fetch_nicknames": True, "qq_number": "10001"}) == {
+        "nickname": "合成昵称"
+    }
+    lookup.assert_called_once_with(ctx, "10001", allow_network=True)
+
+
+def test_linked_account_directory_is_not_a_source(tmp_path, monkeypatch):
+    root, _ = source(tmp_path)
+    monkeypatch.setattr(qq, "_is_link", lambda path: Path(path) == root / "10001")
+    assert qq.get_extract_status(userdata_save_path=str(root))["accounts"] == []
+    with pytest.raises(FileNotFoundError):
+        qq.extract_qq_emojis("10001", str(tmp_path / "out"), str(root))
 
 
 def test_nickname_network_and_one_hour_plugin_storage(tmp_path, monkeypatch):
@@ -163,7 +192,9 @@ def test_nickname_network_and_one_hour_plugin_storage(tmp_path, monkeypatch):
     network = Mock(return_value=response)
     monkeypatch.setattr(qq.urllib.request, "urlopen", network)
     monkeypatch.setattr(qq.time, "time", lambda: 100)
-    assert qq.get_user_nickname(ctx, "10001") == "昵称"
+    assert qq.get_user_nickname(ctx, "10001") == ""
+    network.assert_not_called()
+    assert qq.get_user_nickname(ctx, "10001", allow_network=True) == "昵称"
     assert ctx.kv["nickname-10001"]["username_expire_time"] == 3700
     assert qq.get_user_nickname(ctx, "10001") == "昵称"
     assert network.call_count == 1
@@ -174,7 +205,7 @@ def test_nickname_offline_sentinel(tmp_path, monkeypatch):
     monkeypatch.setattr(
         qq.urllib.request, "urlopen", Mock(side_effect=OSError("offline"))
     )
-    assert qq.get_user_nickname(Context(tmp_path), "10001") == ""
+    assert qq.get_user_nickname(Context(tmp_path), "10001", allow_network=True) == ""
 
 
 def test_workspace_import_result_rejection_and_no_external_output(tmp_path):

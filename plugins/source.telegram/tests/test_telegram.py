@@ -250,18 +250,16 @@ class TestTelegram(unittest.TestCase):
         self.assertEqual(self.provider.get_tg_progress()["elapsed_s"], 0)
         self.assertIsNone(self.provider._t0)
 
-    def test_picker_validates_and_persists_only_valid_directory(self):
+    def test_picker_and_inspect_do_not_persist_or_read_key_bytes(self):
         self.context.paths = [str(self.root)]
-        result = self.provider.pick_path(self.context, {})
-        self.assertFalse(result["valid"])
-        self.assertEqual(len(self.context.calls), 2)
+        selected = self.provider.pick_path(self.context, {})
+        arguments = {"tdata_path": selected["grant_id"]}
+        self.assertFalse(self.provider.inspect(self.context, arguments)["valid"])
         (self.root / "key_data").write_bytes(b"fixture")
-        result = self.provider.pick_path(self.context, {})
-        self.assertTrue(result["valid"])
-        self.assertEqual(
-            self.context.calls[-1],
-            ("config@1", "patch", {"patch": {"tdata_path": result["grant_id"]}}),
-        )
+        with patch.object(tg, "read_local_key", side_effect=AssertionError):
+            self.assertTrue(self.provider.inspect(self.context, arguments)["valid"])
+        self.assertNotIn("tdata_path", self.context.settings)
+        self.assertNotIn("config@1", [call[0] for call in self.context.calls])
         self.context.paths = []
         self.assertTrue(self.provider.pick_path(self.context, {})["cancelled"])
 
@@ -270,6 +268,7 @@ class TestTelegram(unittest.TestCase):
         tool.write_bytes(b"not-executed")
         self.context.paths = [str(tool)]
         self.assertEqual(self.provider.pick_tool(self.context, {})["display_path"], str(tool))
+        self.assertNotIn("ffmpeg_path", self.context.settings)
         self.assertEqual(
             self.context.calls[0], ("dialog@1", "pick_path", {
                 "kind": "file", "mode": "execute", "setting": "ffmpeg_path"})
@@ -277,30 +276,31 @@ class TestTelegram(unittest.TestCase):
         self.provider.save_settings(self.context, {"convert_webm": False})
         self.assertFalse(self.context.settings["convert_webm"])
 
-    def test_inspect_without_grant_never_autodetects(self):
-        (self.root / "key_datas").write_bytes(b"fixture")
-        with patch.object(tg, "find_tdata_path", return_value=str(self.root)) as discover:
+    def test_inspect_without_grant_returns_hints_without_probing(self):
+        with (
+            patch.object(tg.platform, "system", return_value="Linux"),
+            patch.object(tg.os.path, "isdir", side_effect=AssertionError),
+            patch.object(tg.os, "listdir", side_effect=AssertionError),
+        ):
             result = self.provider.inspect(self.context, {})
         self.assertFalse(result["valid"])
-        discover.assert_not_called()
+        self.assertIn("~/.local/share/TelegramDesktop/tdata", result["candidates"])
+        self.assertEqual(self.context.calls, [])
 
     def test_legacy_and_revoked_tdata_require_reselection(self):
         self.context.settings["tdata_path"] = "opaque-revoked"
-        with self.assertRaises(KeyError):
-            self.provider.inspect(self.context, {})
+        self.assertEqual(self.provider.inspect(self.context, {})["error_code"], "invalid_tdata")
         dict.__setitem__(self.context.settings, "tdata_path", str(self.root))
-        with self.assertRaisesRegex(ValueError, "migration_required"):
-            self.provider.inspect(self.context, {})
+        self.assertEqual(self.provider.inspect(self.context, {})["error_code"], "invalid_tdata")
 
     def test_invalid_path_and_empty_detection(self):
         self.context.settings["tdata_path"] = str(self.root / "missing")
         result = self.provider.run_import(self.context, {})
         self.assertEqual(result["error_code"], "invalid_tdata")
         self.context.settings.clear()
-        with patch.object(tg, "find_tdata_path", return_value="") as discover:
+        with patch.object(tg, "tdata_candidates", side_effect=AssertionError):
             with self.assertRaisesRegex(ValueError, "migration_required"):
                 self.provider.run_import(self.context, {})
-        discover.assert_not_called()
 
     def test_bad_key_does_not_emit_transient_password(self):
         self.fixture_tdata()
@@ -327,6 +327,7 @@ class TestTelegram(unittest.TestCase):
 
     def test_import_calls_real_public_shape_with_relative_paths(self):
         self.fixture_tdata()
+        self.context.settings["ffmpeg_path"] = "revoked-unused-tool"
         from PIL import Image
 
         data = io.BytesIO()
@@ -345,6 +346,7 @@ class TestTelegram(unittest.TestCase):
                 "import", self.context, {"passcode": "ephemeral"}
             )
         self.assertEqual(result["status"], "done")
+        self.assertNotIn("execute", [args.get("mode") for _, _, args in self.context.calls])
         self.assertEqual(result["imported"], 1)
         self.assertEqual(
             paths, [{"path": "telegram/tg_0.webp", "original_name": "tg_0"}]
@@ -368,6 +370,15 @@ class TestTelegram(unittest.TestCase):
             result = self.provider.run_import(self.context, {})
         self.assertEqual(result["error_code"], "no_ffmpeg")
         popen.assert_not_called()
+
+    def test_linked_key_marker_is_not_used(self):
+        self.fixture_tdata()
+        with (
+            patch.object(tg, "_is_link", side_effect=lambda path: Path(path).name.startswith("key_data")),
+            patch.object(tg, "read_local_key", side_effect=AssertionError),
+        ):
+            self.assertFalse(self.provider.inspect(self.context, {})["valid"])
+            self.assertEqual(self.provider.run_import(self.context, {})["error_code"], "invalid_tdata")
 
     def test_cancel_before_and_during_decrypt_never_imports(self):
         self.context = FakeContext(self.workspace, cancelled=lambda: True)

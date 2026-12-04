@@ -9,16 +9,19 @@
   <title>Telegram 缓存导入</title>
 </head>
 <body>
-  <p>从 Telegram Desktop 本地缓存解密提取 WebP 表情。WebM 转换使用有损 q80 并保留透明动画，需显式选择 ffmpeg。</p>
+  <p>从 Telegram Desktop 本地缓存中提取表情。</p>
   <fieldset id="config" disabled>
     <label for="tdata">tdata 目录</label>
-    <div class="row"><input id="tdata" type="text" readonly placeholder="请先选择目录"><button id="pick" type="button">选择目录</button><button id="inspect" type="button">验证</button></div>
+    <div class="row"><input id="tdata" type="text" readonly placeholder="尚未授权"><button id="pick" type="button">选择并授权目录</button><button id="inspect" type="button">重新检测</button></div>
+    <div id="suggestions" hidden><p>可在以下常见位置查找 tdata：</p><ul id="candidates"></ul></div>
     <label for="passcode">本地密码（仅本次使用，不保存）</label>
     <input id="passcode" type="password" autocomplete="off" placeholder="设置了 Telegram 本地密码时填写">
     <label class="row"><input id="convert" type="checkbox" checked>WebM 转 WebP（未转换的 WebM 无法作为图片入库）</label>
-    <label for="ffmpeg">ffmpeg 工具路径（不读取系统 PATH，不安装或下载）</label>
-    <div class="row"><input id="ffmpeg" type="text" readonly placeholder="尚未选择，默认不可用"><button id="tool" type="button">选择工具</button></div>
-    <button id="start" type="button">保存选项并开始导入</button>
+    <div id="tool-settings" hidden>
+      <label for="ffmpeg">ffmpeg 工具路径</label>
+      <div class="row"><input id="ffmpeg" type="text" readonly placeholder="尚未授权"><button id="tool" type="button">选择 ffmpeg 文件</button></div>
+    </div>
+    <button id="start" type="button">开始导入</button>
   </fieldset>
   <section aria-live="polite">
     <p id="status" role="status">等待宿主初始化</p>
@@ -26,6 +29,6 @@
     <p id="elapsed"></p>
     <p id="error" role="alert"></p>
   </section>
-  <div class="row"><button id="cancel" type="button" disabled>取消任务</button><button id="retry" type="button" hidden>重新选择 tdata</button><button id="reconnect" type="button" hidden>重新获取任务状态</button></div>
+  <div class="row"><button id="cancel" type="button" disabled>取消任务</button><button id="reconnect" type="button" hidden>重新获取任务状态</button></div>
 </body>
 </html>
