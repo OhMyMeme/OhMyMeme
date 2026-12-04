@@ -211,11 +211,13 @@ class TestConfig(unittest.TestCase):
         cfg = Config(self.config_path)
         custom = self.tmp_dir / "my_memes"
         cfg.set("cache_dir", str(custom))
-        self.assertEqual(cfg.cache_dir, custom)
+        # cache_dir 返回的是 resolve() 后的真实路径：macOS 上 /var 是指向
+        # /private/var 的符号链接，直接比对未解析的 tmp_dir 会失败
+        self.assertEqual(cfg.cache_dir, custom.resolve())
         self.assertTrue(custom.exists())
         cfg.save()
         cfg2 = Config(self.config_path)
-        self.assertEqual(cfg2.cache_dir, custom)
+        self.assertEqual(cfg2.cache_dir, custom.resolve())
 
     def test_cache_dir_resolve(self):
         cfg = Config(self.config_path)
@@ -241,7 +243,7 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(cfg.cache_dir, first)
             self.assertEqual(cfg.cache_dir, first)
 
-        self.assertEqual(first, custom)
+        self.assertEqual(first, custom.resolve())
         self.assertEqual(len(calls), 1)
 
     def test_dir_properties_mkdir_once(self):
@@ -712,6 +714,9 @@ class TestHotkeyWatchdog(unittest.TestCase):
         from src.hotkey import GlobalHotkey
 
         hk = GlobalHotkey()
+        # 用例结束即注销：否则实例被 GC 时 __del__ 会在后续用例里再调一次
+        # remove_hotkey，让「恰好一次」的断言随机失败
+        self.addCleanup(hk.unregister)
         hk._hotkey = "Ctrl+Alt+N"
         hk._safe_callback = lambda: None
         hk._backend = "keyboard"
@@ -1282,13 +1287,16 @@ class TestHotkeyWatchdog(unittest.TestCase):
         with mock.patch.dict("sys.modules", {"keyboard": fake_mod}):
             stop = mock.MagicMock()
             hk._watchdog_stop = stop
+            # 别处遗留的 GlobalHotkey 实例可能在此期间被 GC，其 __del__ 也会调
+            # remove_hotkey，所以只比较本次 unregister 的增量
+            before = fake_mod.remove_calls
             hk.unregister()
 
         # watchdog 应被停止，safe_callback 清空，remove_hotkey 被调用
         stop.set.assert_called_once()
         self.assertIsNone(hk._watchdog_stop)
         self.assertIsNone(hk._safe_callback)
-        self.assertEqual(fake_mod.remove_calls, 1)
+        self.assertEqual(fake_mod.remove_calls - before, 1)
 
 
 class TestBackup(unittest.TestCase):
