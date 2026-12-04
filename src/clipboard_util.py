@@ -1003,30 +1003,47 @@ def _copy_png_windows(png_path: str) -> bool:
 
 
 def _copy_image_macos(image_path: str, ext: str) -> bool:
-    """macOS: 使用 osascript"""
+    """macOS: 写入原生图片表示，GIF 同时保留动画数据"""
     try:
-        import subprocess
-
-        abs_path = os.path.abspath(image_path)
-        subprocess.run(
-            [
-                "osascript",
-                "-e",
-                f'set theImage to (load image POSIX file "{abs_path}")',
-                "-e",
-                "set the clipboard to theImage",
-            ],
-            capture_output=True,
-            timeout=10,
+        import objc
+        from AppKit import (
+            NSPasteboard,
+            NSPasteboardItem,
+            NSPasteboardTypePNG,
+            NSPasteboardTypeTIFF,
         )
-        return True
-    except Exception:
-        if HAS_PYPERCLIP:
-            try:
-                pyperclip.copy(str(image_path))
-                return True
-            except Exception:
-                pass
+        from Foundation import NSData
+
+        representations = []
+        with PILImage.open(image_path) as image:
+            # 模式 4 只改后缀，必须按内容识别真实格式。
+            if image.format == "GIF":
+                with open(image_path, "rb") as source:
+                    representations.append(("com.compuserve.gif", source.read()))
+            with image.convert("RGBA") as frame:
+                for fmt, pasteboard_type in (
+                    ("PNG", NSPasteboardTypePNG),
+                    ("TIFF", NSPasteboardTypeTIFF),
+                ):
+                    with io.BytesIO() as buffer:
+                        frame.save(buffer, format=fmt)
+                        representations.append((pasteboard_type, buffer.getvalue()))
+
+        with objc.autorelease_pool():
+            item = NSPasteboardItem.alloc().init()
+            for pasteboard_type, content in representations:
+                data = NSData.dataWithBytes_length_(content, len(content))
+                if not item.setData_forType_(data, pasteboard_type):
+                    logger.warning("macOS 剪贴板图片表示创建失败: %s", pasteboard_type)
+                    return False
+            pasteboard = NSPasteboard.generalPasteboard()
+            pasteboard.clearContents()
+            if not pasteboard.writeObjects_([item]):
+                logger.warning("macOS 剪贴板图片写入失败")
+                return False
+            return True
+    except Exception as e:
+        logger.warning("macOS 剪贴板图片复制失败: %s", e)
         return False
 
 
