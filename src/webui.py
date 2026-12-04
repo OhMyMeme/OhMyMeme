@@ -5240,7 +5240,6 @@ class WebUI:
         self._visible = False
         self._started = False
         self._pending_hide = False
-        self._hotkey_session = False
         # 可见状态代次：每次 show/hide/最小化都自增，用于判断热键定位期间
         # 是否发生过更新的一次显示/隐藏请求。
         self._window_state_gen = 0
@@ -5441,7 +5440,7 @@ class WebUI:
             logger.warning("hotkey window position error: %s", e)
             return None
 
-    # 显示主窗口并清理非热键会话状态
+    # 显示主窗口并清理待隐藏状态
     def show(self):
         """显示主窗口（线程安全：持锁完成状态更新 + 原生窗口操作）"""
         if self._window is None:
@@ -5449,7 +5448,6 @@ class WebUI:
         with self._window_state_lock:
             self._visible = True
             self._window_state_gen += 1
-            self._hotkey_session = False
             self._pending_hide = False
             self._show_on_gui()
             win = self._window
@@ -5601,7 +5599,6 @@ class WebUI:
         with self._window_state_lock:
             self._visible = False
             self._window_state_gen += 1
-            self._hotkey_session = False
 
     def hide(self):
         """隐藏主窗口（线程安全：持锁完成状态更新 + 原生窗口操作）"""
@@ -5610,7 +5607,6 @@ class WebUI:
         with self._window_state_lock:
             self._visible = False
             self._window_state_gen += 1
-            self._hotkey_session = False
             self._pending_hide = False
             self._hide_on_gui()
 
@@ -5707,7 +5703,7 @@ class WebUI:
             return False
 
     def toggle_hotkey_safe(self):
-        """热键仅隐藏前台主窗口，否则显示并激活（去抖 + 状态代次校验）"""
+        """热键隐藏前台窗口，否则显示并激活（去抖 + 状态代次校验）"""
         if not self._window:
             return
         now = time.monotonic()
@@ -5715,10 +5711,10 @@ class WebUI:
             if now - self._last_toggle_ms < self._HOTKEY_DEBOUNCE_S:
                 return
             self._last_toggle_ms = now
-            if self._visible and self._is_main_window_foreground():
+            if self._is_main_window_foreground():
                 self._visible = False
                 self._window_state_gen += 1
-                self._hotkey_session = False
+                self._pending_hide = False
                 self._hide_on_gui()
                 return
             generation = self._window_state_gen
@@ -5737,10 +5733,10 @@ class WebUI:
             # 请求即已过期，必须放弃；否则会把用户刚隐藏的窗口重新弹出来。
             if self._window_state_gen != generation:
                 return
-            if was_visible and self._is_main_window_foreground():
+            if self._is_main_window_foreground():
                 self._visible = False
                 self._window_state_gen += 1
-                self._hotkey_session = False
+                self._pending_hide = False
                 self._hide_on_gui()
                 return
             if position is not None:
@@ -5752,8 +5748,6 @@ class WebUI:
             self._window_state_gen += 1
             self._pending_hide = False
             self._show_on_gui()
-            if not was_visible:
-                self._hotkey_session = True
             win = self._window
         # 聚焦搜索框放到锁外：evaluate_js 可能阻塞，不能占着窗口状态锁
         self._focus_search_async(win)
@@ -5762,8 +5756,6 @@ class WebUI:
         if self._cfg.get("disable_auto_hide", False):
             return False
         with self._window_state_lock:
-            if not self._hotkey_session:
-                return False
             self._pending_hide = True
         if self._window:
             self._run_on_gui(0.1, self._process_pending_hide)
@@ -5775,7 +5767,6 @@ class WebUI:
                 return
             self._visible = False
             self._window_state_gen += 1
-            self._hotkey_session = False
             self._pending_hide = False
             self._hide_on_gui()
 

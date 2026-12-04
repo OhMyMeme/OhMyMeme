@@ -144,8 +144,8 @@ tests/
 - macOS 的 `pynput` 依赖通过 `requirements.txt` 和 `setup.py` 的平台条件声明；`scripts/build.py` 显式包含键盘及鼠标的 `_darwin` 动态后端；构建后应手动检查 PyInstaller 归档包含这些模块并验证快捷键，避免缺失依赖而退回不可用的 `keyboard` 轮询。
 - WSL 无法捕获全局快捷键
 - 配置 `hotkey_show_at_mouse` 默认 `false`；仅 Windows 生效。开启后仅在全局热键将隐藏主面板显示时，按鼠标所在显示器工作区依次尝试 `(cursor_x, cursor_y)`、`(right-width, cursor_y)`、`(cursor_x, bottom-height)`、`(right-width, bottom-height)`，仅使用首个完整容纳窗口的候选位置；出错或没有可用位置时不移动。托盘保持普通切换，热键回调仍为零参数。
-- WebUI 维护非持久的快捷键显示会话状态：仅主窗口被全局快捷键从隐藏状态显示后，成功复制或成功原生向外文件拖拽才会自动隐藏；任意 hide、普通/托盘显示、后台窗口被快捷键激活、LAN/其他 show、内部排序拖拽及失败交互均不会触发该自动隐藏。配置 `disable_auto_hide` 默认 `false`，开启后 `schedule_hide()` 入口直接返回 False（复制与拖拽成功均不自动隐藏，会话状态保留），设置页「基础设置 → 全局快捷键」区块复选框 `s-disable-auto-hide`。
-- 快捷键隐藏条件为 `_visible` 且 `_is_main_window_foreground()`；Windows 比较原生 HWND 与 `GetForegroundWindow`，macOS 查询应用活动/隐藏状态及主窗口 `isKeyWindow`，GTK 查询主窗口 `is_active`。Cocoa/GTK 查询在 GUI 线程执行，窗口状态锁内最多等待 0.5 秒；失败或超时按后台处理，显示并激活。已可见的后台窗口保留位置，显示前再次确认前台状态，显示后清除待执行的自动隐藏请求且不进入热键会话；托盘保持原切换规则。
+- 自动隐藏由 `disable_auto_hide` 配置控制：开启自动隐藏时，复制成功或成功原生向外文件拖拽均会隐藏窗口；关闭时两者均保持窗口可见。`schedule_hide()` 不区分快捷键、托盘或其他显示来源。
+- 快捷键按当前前台状态切换：主窗口在前台时隐藏，否则显示并激活；Windows 比较原生 HWND 与 `GetForegroundWindow`，macOS 查询应用活动/隐藏状态及主窗口 `isKeyWindow`，GTK 查询主窗口 `is_active`。Cocoa/GTK 查询在 GUI 线程执行，窗口状态锁内最多等待 0.5 秒；失败或超时按后台处理。后台窗口显示时保留原位置，显示前再次确认前台状态；托盘保持原切换规则。
 
 ### 窗口
 - 主题配置 `theme` 默认 `dark`，可在设置页「基础设置 → 窗口」切换 `light`；`get_init_data`、两套 `get_settings`/`reset_settings` 返回主题，保存经 `refreshMemes` 更新主窗口；`_theme_html` 在 HTML 首屏注入主题和底色，前端 `applyTheme` 同步 `data-theme`、底色与 `color-scheme`，CSS 变量覆盖主窗口和设置窗口配色。 主题保存与重置共用 settingsQueue；SettingsApi.save_settings 返回 `{ok,theme}`，成功才应用主题。主窗口 refreshMemes 接受已保存的界面设置快照，并用请求代次丢弃过期响应；快捷键与开机自启未改变时跳过重复设置。旧版 index.html 同样注入主题，index.css 提供浅色变量。
@@ -201,7 +201,7 @@ tests/
 - 密钥字段 (ftp_password, s3_secret_key 等) 用 Fernet 加密存储
 - 全局单例: `get_config()`, `get_db()`
 - `hotkey_show_at_mouse` 默认 `false`，控制 Windows 上全局热键显示隐藏主面板时是否按鼠标位置放置
-- `disable_auto_hide` 默认 `false`，关闭热键会话的自动隐藏（复制/拖拽成功后保持窗口可见）；设置页「基础设置 → 全局快捷键」区块复选框 `s-disable-auto-hide`（`get_settings`/`save_settings`/`reset_settings` 透传，门控在 `WebUI.schedule_hide()` 入口）
+- `disable_auto_hide` 默认 `false`，关闭复制和成功外部拖拽后的自动隐藏；设置页「基础设置 → 全局快捷键」区块复选框 `s-disable-auto-hide`（`get_settings`/`save_settings`/`reset_settings` 透传，门控在 `WebUI.schedule_hide()` 入口）
 - `hover_zoom` 默认 `true`，控制主界面悬停卡片放大预览是否启用；设置页「基础设置 → 悬停预览」区块复选框 `s-hover-zoom`（`get_settings`/`save_settings`/`reset_settings` 与 `get_init_data` 均透传）
 - `import_no_limit` 默认 `false`，关闭导入大小/分辨率限制（本地导入/云端拉取/局域网接收）；设置页「基础设置 → 导入限制」区块复选框 `s-import-no-limit`（`SettingsApi.get_settings`/`save_settings`/`reset_settings` 透传，判定经 `config.import_limits()`/`exceeds_import_limit()`）
 - `window_resize_enabled` 默认 `false`，设置页「窗口」区块 `#s-window-resize`，开启后主窗/设置窗可拖 8 向边框调整（见「窗口」节）；`settings_window_width`/`settings_window_height` 默认 `0`（=默认 720×560），`SettingsApi.resize_window(..., persist=True)` 与设置窗关闭/重建时写入，下次创建恢复；三键均在 `get_settings`/`save_settings`/`reset_settings` 透传，`window_resize_enabled` 另经 `get_init_data`/`JsApi.get_settings` 下发主窗口

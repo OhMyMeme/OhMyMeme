@@ -321,44 +321,44 @@ def test_toggle_hotkey_safe_moves_then_shows_hidden_window(monkeypatch):
 
     assert ui._window.calls == [("move", 40, 50), ("show",), ("focus",)]
     assert ui._visible
-    assert ui._hotkey_session
 
 
-def test_hide_clears_hotkey_session():
+def test_hide_clears_pending_hide():
     ui = _fake_webui(True)
     ui.toggle_hotkey_safe()
+    ui.schedule_hide()
 
     ui.hide()
 
-    assert not ui._hotkey_session
+    assert not ui._pending_hide
 
 
-def test_tray_toggle_show_does_not_mark_hotkey_session():
+def test_tray_toggle_show_clears_pending_hide():
     ui = _fake_webui(True)
+    ui._pending_hide = True
 
     ui.toggle_safe()
 
     assert ui._visible
-    assert not ui._hotkey_session
+    assert not ui._pending_hide
 
 
-def test_ordinary_show_clears_existing_hotkey_session():
+def test_ordinary_show_clears_pending_hide():
     ui = _fake_webui(True)
-    ui.toggle_hotkey_safe()
+    ui._pending_hide = True
 
     ui.show()
 
-    assert not ui._hotkey_session
+    assert not ui._pending_hide
 
 
-def test_schedule_hide_only_hides_hotkey_session():
+def test_schedule_hide_hides_when_auto_hide_enabled():
     ui = _fake_webui(True, visible=True)
     ui.schedule_hide()
     ui._process_pending_hide()
-    assert ui._visible is True
+    assert ui._visible is False
 
     ui = _fake_webui(True)
-    ui.toggle_hotkey_safe()
     ui.schedule_hide()
     ui._process_pending_hide()
     assert ui._visible is False
@@ -402,9 +402,8 @@ def test_toggle_hotkey_safe_activates_visible_background_window(monkeypatch):
     get_position.assert_not_called()
     assert ui._window.calls == [("show",), ("focus",)]
     assert ui._visible
-    assert not ui._hotkey_session
     assert not ui._pending_hide
-    assert ui.schedule_hide() is False
+    assert ui.schedule_hide() is True
 
 
 def test_toggle_hotkey_safe_rechecks_foreground_before_showing(monkeypatch):
@@ -449,7 +448,7 @@ def test_toggle_hotkey_safe_placement_exception_still_shows(monkeypatch):
     assert ui._visible
 
 
-def test_successful_native_drag_requests_hide_only_for_hotkey_session(monkeypatch):
+def test_successful_native_drag_respects_auto_hide_setting(monkeypatch):
     import src.native_drag as native_drag
     from src.webui import JsApi
 
@@ -462,15 +461,15 @@ def test_successful_native_drag_requests_hide_only_for_hotkey_session(monkeypatc
 
     ui.show()
     assert ui._api.start_native_drag(1)
-    assert ui._visible is True
-
-    ui.hide()
-    ui.toggle_hotkey_safe()
-    assert ui._api.start_native_drag(1)
     assert ui._visible is False
 
+    ui._cfg.disable_auto_hide = True
+    ui.show()
+    assert ui._api.start_native_drag(1)
+    assert ui._visible is True
 
-def test_successful_copy_requests_hide_only_for_hotkey_session(monkeypatch):
+
+def test_successful_copy_respects_auto_hide_setting(monkeypatch):
     import src.webui as webui_module
     from src.webui import JsApi
 
@@ -485,12 +484,12 @@ def test_successful_copy_requests_hide_only_for_hotkey_session(monkeypatch):
     result = ui._api.copy_meme(1)
     assert result["ok"]
     assert result["status"] == "copied"
-    assert ui._visible is True
-
-    ui.hide()
-    ui.toggle_hotkey_safe()
-    assert ui._api.copy_meme(1)
     assert ui._visible is False
+
+    ui._cfg.disable_auto_hide = True
+    ui.show()
+    assert ui._api.copy_meme(1)
+    assert ui._visible is True
 
 
 def _start_fake_webui(monkeypatch, silent_start):
