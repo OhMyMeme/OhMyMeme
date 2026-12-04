@@ -374,15 +374,49 @@ def test_schedule_hide_respects_disable_auto_hide():
 
 
 def test_toggle_hotkey_safe_hides_visible_window_without_placement(monkeypatch):
+    from unittest.mock import Mock
+
     ui = _fake_webui(True, visible=True)
-
-    def fail_if_called():
-        raise AssertionError("visible hotkey toggle must not calculate placement")
-
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", fail_if_called)
+    monkeypatch.setattr(ui, "_is_main_window_foreground", lambda: True)
+    get_position = Mock(return_value=None)
+    monkeypatch.setattr(ui, "_get_hotkey_window_position", get_position)
 
     ui.toggle_hotkey_safe()
 
+    get_position.assert_not_called()
+    assert ui._window.calls == [("hide",)]
+    assert not ui._visible
+
+
+def test_toggle_hotkey_safe_activates_visible_background_window(monkeypatch):
+    from unittest.mock import Mock
+
+    ui = _fake_webui(True, visible=True)
+    ui._pending_hide = True
+    monkeypatch.setattr(ui, "_is_main_window_foreground", lambda: False)
+    get_position = Mock(return_value=None)
+    monkeypatch.setattr(ui, "_get_hotkey_window_position", get_position)
+
+    ui.toggle_hotkey_safe()
+
+    get_position.assert_not_called()
+    assert ui._window.calls == [("show",), ("focus",)]
+    assert ui._visible
+    assert not ui._hotkey_session
+    assert not ui._pending_hide
+    assert ui.schedule_hide() is False
+
+
+def test_toggle_hotkey_safe_rechecks_foreground_before_showing(monkeypatch):
+    from unittest.mock import Mock
+
+    ui = _fake_webui(True, visible=True)
+    foreground = Mock(side_effect=[False, True])
+    monkeypatch.setattr(ui, "_is_main_window_foreground", foreground)
+
+    ui.toggle_hotkey_safe()
+
+    assert foreground.call_count == 2
     assert ui._window.calls == [("hide",)]
     assert not ui._visible
 
@@ -499,6 +533,7 @@ def test_webui_start_normal_visibility_hides_without_placement(monkeypatch):
     assert created[0][1]["width"] == 960
     assert created[0][1]["height"] == 640
     assert ui._visible is True
+    monkeypatch.setattr(ui, "_is_main_window_foreground", lambda: True)
 
     def fail_if_called():
         raise AssertionError("visible hotkey toggle must not calculate placement")

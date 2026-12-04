@@ -827,6 +827,8 @@ def build_pyinstaller(target=None, ffmpeg=None):
     elif target == "Darwin":
         icon_icns = _ensure_icns()
         cmd += ["--windowed"]
+        cmd += ["--hidden-import", "pynput.keyboard._darwin"]
+        cmd += ["--hidden-import", "pynput.mouse._darwin"]
         if icon_icns:
             cmd += ["--icon=" + str(icon_icns)]
 

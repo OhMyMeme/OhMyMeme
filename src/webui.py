@@ -5646,8 +5646,68 @@ class WebUI:
 
     _HOTKEY_DEBOUNCE_S = 0.25
 
+    def _is_main_window_foreground(self):
+        try:
+            native = self._window.native
+            system = platform.system()
+            if system == "Windows":
+                from ctypes import wintypes
+
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                user32.GetForegroundWindow.argtypes = ()
+                user32.GetForegroundWindow.restype = wintypes.HWND
+                return user32.GetForegroundWindow() == native.Handle.ToInt64()
+
+            if system == "Darwin":
+                from AppKit import NSApplication
+                from PyObjCTools import AppHelper
+
+                def query():
+                    app = NSApplication.sharedApplication()
+                    return (
+                        app.isActive()
+                        and not app.isHidden()
+                        and native.isVisible()
+                        and not native.isMiniaturized()
+                        and native.isKeyWindow()
+                    )
+
+                dispatch = AppHelper.callAfter
+            elif system == "Linux":
+                from gi.repository import GLib
+
+                def query():
+                    return native.is_visible() and native.is_active()
+
+                dispatch = GLib.idle_add
+            else:
+                return False
+
+            if threading.current_thread() is threading.main_thread():
+                return bool(query())
+            ready = threading.Event()
+            result = [False]
+
+            def read_on_gui():
+                try:
+                    result[0] = bool(query())
+                except Exception as e:
+                    logger.debug("main window foreground query: %s", e)
+                finally:
+                    ready.set()
+                return False
+
+            dispatch(read_on_gui)
+            if not ready.wait(0.5):
+                logger.debug("main window foreground query timed out")
+                return False
+            return result[0]
+        except Exception as e:
+            logger.debug("main window foreground query: %s", e)
+            return False
+
     def toggle_hotkey_safe(self):
-        """按热键专用定位规则安全切换窗口（去抖 + 持锁 + 状态与窗口操作原子化）"""
+        """热键仅隐藏前台主窗口，否则显示并激活（去抖 + 状态代次校验）"""
         if not self._window:
             return
         now = time.monotonic()
@@ -5655,18 +5715,19 @@ class WebUI:
             if now - self._last_toggle_ms < self._HOTKEY_DEBOUNCE_S:
                 return
             self._last_toggle_ms = now
-            if self._visible:
+            if self._visible and self._is_main_window_foreground():
                 self._visible = False
                 self._window_state_gen += 1
                 self._hotkey_session = False
                 self._hide_on_gui()
                 return
             generation = self._window_state_gen
+            was_visible = self._visible
         # 定位放在锁外：_get_hotkey_window_position 会读 WinForms Handle 并调
         # GetDpiForWindow，属于原生调用；持锁时若 UI 线程正需要 _window_state_lock
         # （hide/schedule_hide），会形成"worker 等 UI、UI 等锁"的死锁。
         position = None
-        if self._cfg.get("hotkey_show_at_mouse", False):
+        if not was_visible and self._cfg.get("hotkey_show_at_mouse", False):
             try:
                 position = self._get_hotkey_window_position()
             except Exception:
@@ -5676,6 +5737,12 @@ class WebUI:
             # 请求即已过期，必须放弃；否则会把用户刚隐藏的窗口重新弹出来。
             if self._window_state_gen != generation:
                 return
+            if was_visible and self._is_main_window_foreground():
+                self._visible = False
+                self._window_state_gen += 1
+                self._hotkey_session = False
+                self._hide_on_gui()
+                return
             if position is not None:
                 try:
                     self._window.move(*position)
@@ -5683,8 +5750,10 @@ class WebUI:
                     pass
             self._visible = True
             self._window_state_gen += 1
+            self._pending_hide = False
             self._show_on_gui()
-            self._hotkey_session = True
+            if not was_visible:
+                self._hotkey_session = True
             win = self._window
         # 聚焦搜索框放到锁外：evaluate_js 可能阻塞，不能占着窗口状态锁
         self._focus_search_async(win)
@@ -5704,8 +5773,11 @@ class WebUI:
         with self._window_state_lock:
             if not self._pending_hide:
                 return
+            self._visible = False
+            self._window_state_gen += 1
+            self._hotkey_session = False
             self._pending_hide = False
-        self.hide()
+            self._hide_on_gui()
 
     def _run_on_gui(self, delay: float, func):
         """延时在 GUI 线程执行（pywebview Window 无 after 方法）"""

@@ -36,10 +36,14 @@ setup(
         "bottle>=0.13.0",
     ],
     extras_require={
-        "hotkey": ["keyboard>=0.13.5"],
+        "hotkey": [
+            "keyboard>=0.13.5",
+            "pynput>=1.8.2; sys_platform == 'darwin'",
+        ],
         "crypto": ["cryptography>=41.0.0"],
         "full": [
             "keyboard>=0.13.5",
+            "pynput>=1.8.2; sys_platform == 'darwin'",
             "cryptography>=41.0.0",
         ],
         "dev": [
