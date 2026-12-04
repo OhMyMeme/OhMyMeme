@@ -211,11 +211,13 @@ class TestConfig(unittest.TestCase):
         cfg = Config(self.config_path)
         custom = self.tmp_dir / "my_memes"
         cfg.set("cache_dir", str(custom))
-        self.assertEqual(cfg.cache_dir, custom)
+        # cache_dir 返回的是 resolve() 后的真实路径：macOS 上 /var 是指向
+        # /private/var 的符号链接，直接比对未解析的 tmp_dir 会失败
+        self.assertEqual(cfg.cache_dir, custom.resolve())
         self.assertTrue(custom.exists())
         cfg.save()
         cfg2 = Config(self.config_path)
-        self.assertEqual(cfg2.cache_dir, custom)
+        self.assertEqual(cfg2.cache_dir, custom.resolve())
 
     def test_cache_dir_resolve(self):
         cfg = Config(self.config_path)
@@ -241,7 +243,7 @@ class TestConfig(unittest.TestCase):
             self.assertEqual(cfg.cache_dir, first)
             self.assertEqual(cfg.cache_dir, first)
 
-        self.assertEqual(first, custom)
+        self.assertEqual(first, custom.resolve())
         self.assertEqual(len(calls), 1)
 
     def test_dir_properties_mkdir_once(self):
