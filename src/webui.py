@@ -5647,7 +5647,6 @@ class WebUI:
     _HOTKEY_DEBOUNCE_S = 0.25
 
     def _is_main_window_foreground(self):
-        """查询原生主窗口前台状态；查询失败或超时按后台处理"""
         try:
             native = self._window.native
             system = platform.system()
@@ -5711,13 +5710,12 @@ class WebUI:
         """热键仅隐藏前台主窗口，否则显示并激活（去抖 + 状态代次校验）"""
         if not self._window:
             return
-        foreground = self._is_main_window_foreground()
         now = time.monotonic()
         with self._window_state_lock:
             if now - self._last_toggle_ms < self._HOTKEY_DEBOUNCE_S:
                 return
             self._last_toggle_ms = now
-            if self._visible and foreground:
+            if self._visible and self._is_main_window_foreground():
                 self._visible = False
                 self._window_state_gen += 1
                 self._hotkey_session = False
@@ -5739,6 +5737,12 @@ class WebUI:
             # 请求即已过期，必须放弃；否则会把用户刚隐藏的窗口重新弹出来。
             if self._window_state_gen != generation:
                 return
+            if was_visible and self._is_main_window_foreground():
+                self._visible = False
+                self._window_state_gen += 1
+                self._hotkey_session = False
+                self._hide_on_gui()
+                return
             if position is not None:
                 try:
                     self._window.move(*position)
@@ -5748,7 +5752,8 @@ class WebUI:
             self._window_state_gen += 1
             self._pending_hide = False
             self._show_on_gui()
-            self._hotkey_session = True
+            if not was_visible:
+                self._hotkey_session = True
             win = self._window
         # 聚焦搜索框放到锁外：evaluate_js 可能阻塞，不能占着窗口状态锁
         self._focus_search_async(win)
@@ -5768,8 +5773,11 @@ class WebUI:
         with self._window_state_lock:
             if not self._pending_hide:
                 return
+            self._visible = False
+            self._window_state_gen += 1
+            self._hotkey_session = False
             self._pending_hide = False
-        self.hide()
+            self._hide_on_gui()
 
     def _run_on_gui(self, delay: float, func):
         """延时在 GUI 线程执行（pywebview Window 无 after 方法）"""
