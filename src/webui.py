@@ -5711,14 +5711,18 @@ class WebUI:
             if now - self._last_toggle_ms < self._HOTKEY_DEBOUNCE_S:
                 return
             self._last_toggle_ms = now
-            if self._is_main_window_foreground():
+            generation = self._window_state_gen
+            was_visible = self._visible
+        foreground = self._is_main_window_foreground()
+        with self._window_state_lock:
+            if self._window_state_gen != generation:
+                return
+            if foreground:
                 self._visible = False
                 self._window_state_gen += 1
                 self._pending_hide = False
                 self._hide_on_gui()
                 return
-            generation = self._window_state_gen
-            was_visible = self._visible
         # 定位放在锁外：_get_hotkey_window_position 会读 WinForms Handle 并调
         # GetDpiForWindow，属于原生调用；持锁时若 UI 线程正需要 _window_state_lock
         # （hide/schedule_hide），会形成"worker 等 UI、UI 等锁"的死锁。
@@ -5728,12 +5732,13 @@ class WebUI:
                 position = self._get_hotkey_window_position()
             except Exception:
                 position = None
+        foreground = self._is_main_window_foreground()
         with self._window_state_lock:
             # 计算期间只要发生过任何显示/隐藏（例如"显示后又隐藏"），本次热键
             # 请求即已过期，必须放弃；否则会把用户刚隐藏的窗口重新弹出来。
             if self._window_state_gen != generation:
                 return
-            if self._is_main_window_foreground():
+            if foreground:
                 self._visible = False
                 self._window_state_gen += 1
                 self._pending_hide = False
