@@ -1579,7 +1579,10 @@ class JsApi:
         # 模式 4 要求字节完全不变，不参与该兜底
         if avoid_webp and resize_mode != 4:
             path = convert_avoid_webp(path, resize_max)
-        ok = copy_image_to_clipboard(path)
+        if platform.system() == "Darwin":
+            ok = copy_image_to_clipboard(path, resize_mode == 4)
+        else:
+            ok = copy_image_to_clipboard(path)
         if not ok:
             return {"ok": False, "status": "copy_failed"}
         if self._cfg.get("record_recent_use", True):
