@@ -7,8 +7,10 @@ import os
 import shutil
 import struct
 import tempfile
+import threading
 
 logger = logging.getLogger(__name__)
+_MACOS_CLIPBOARD_LOCK = threading.Lock()
 
 try:
     from PIL import Image as PILImage
@@ -1003,6 +1005,12 @@ def _copy_png_windows(png_path: str) -> bool:
 
 
 def _copy_image_macos(image_path: str, ext: str) -> bool:
+    # 串行执行 macOS 剪贴板写入，避免并发复制交错
+    with _MACOS_CLIPBOARD_LOCK:
+        return _copy_image_macos_locked(image_path, ext)
+
+
+def _copy_image_macos_locked(image_path, ext):
     """macOS: 写入原生图片表示，GIF 同时保留动画数据"""
     try:
         import subprocess
@@ -1108,12 +1116,28 @@ end run
                 if previous_representations:
                     previous_items.append(previous_representations)
             try:
+                change_count = pasteboard.clearContents()
+                logger.debug(
+                    "macOS 剪贴板已清空，阶段=clearContents，变更计数=%s",
+                    change_count,
+                )
+            except Exception as e:
+                logger.warning("macOS 剪贴板清空失败，阶段=clearContents: %s", e)
+                return False
+            try:
                 write_succeeded = bool(pasteboard.writeObjects_([item]))
             except Exception as e:
-                logger.warning("macOS 剪贴板图片写入异常: %s", e)
+                logger.warning(
+                    "macOS 剪贴板图片写入异常，阶段=writeObjects，表示数=%d: %s",
+                    len(representations),
+                    e,
+                )
                 write_succeeded = False
             if not write_succeeded:
-                logger.warning("macOS 剪贴板图片写入失败")
+                logger.warning(
+                    "macOS 剪贴板图片写入失败，阶段=writeObjects，表示数=%d",
+                    len(representations),
+                )
                 restored_items = []
                 for previous_representations in previous_items:
                     restored_item = NSPasteboardItem.alloc().init()
