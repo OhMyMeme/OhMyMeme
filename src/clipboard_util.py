@@ -407,7 +407,7 @@ def convert_image_mode_4(image_path: str, resize_max: int = 0) -> str:
         return ""
 
 
-def copy_image_to_clipboard(image_path: str, preserve_file_name=False) -> bool:
+def copy_image_to_clipboard(image_path: str) -> bool:
     if not os.path.isfile(image_path):
         logger.warning(f"copy_image_to_clipboard: file not found {image_path}")
         return False
@@ -419,7 +419,7 @@ def copy_image_to_clipboard(image_path: str, preserve_file_name=False) -> bool:
         import platform
 
         if platform.system() == "Darwin":
-            return _copy_image_macos(image_path, ext, preserve_file_name)
+            return _copy_image_macos(image_path, ext)
         else:
             return _copy_image_linux(image_path, ext)
     return False
@@ -1004,13 +1004,13 @@ def _copy_png_windows(png_path: str) -> bool:
     return False
 
 
-def _copy_image_macos(image_path: str, ext: str, preserve_file_name=False) -> bool:
+def _copy_image_macos(image_path: str, ext: str) -> bool:
     # 串行执行 macOS 剪贴板写入，避免并发复制交错
     with _MACOS_CLIPBOARD_LOCK:
-        return _copy_image_macos_locked(image_path, ext, preserve_file_name)
+        return _copy_image_macos_locked(image_path, ext)
 
 
-def _copy_image_macos_locked(image_path, ext, preserve_file_name):
+def _copy_image_macos_locked(image_path, ext):
     """macOS: 写入原生图片表示，GIF 同时保留动画数据"""
     try:
         import subprocess
@@ -1022,7 +1022,7 @@ def _copy_image_macos_locked(image_path, ext, preserve_file_name):
         except Exception:
             pass
 
-        if not preserve_file_name and actual_format != "GIF":
+        if ext != ".gif" and actual_format != "GIF":
             script = """
 on run argv
     set theImage to (load image POSIX file (item 1 of argv))
@@ -1055,7 +1055,7 @@ end run
         from PIL import ImageCms, ImageOps
 
         representations = []
-        if not preserve_file_name:
+        if ext != ".gif":
             with PILImage.open(image_path) as image:
                 # 非模式 4 路径按实际内容生成静态图片表示。
                 if image.format == "GIF":
@@ -1102,7 +1102,7 @@ end run
                         oriented.close()
 
         with objc.autorelease_pool():
-            if preserve_file_name:
+            if ext == ".gif":
                 from Foundation import NSURL
 
                 pasteboard_objects = [
