@@ -42,6 +42,7 @@ FFMPEG_LOCAL_OUT = (
 
 PYTHON = sys.executable
 IS_WINDOWS = platform.system() == "Windows"
+IS_LINUX = platform.system() == "Linux"
 
 # --- i18n ---
 _MSGS = {
@@ -116,11 +117,11 @@ _MSGS = {
     },
     "keyfinder_required": {
         "zh": "错误: 构建 wechat_keyfinder 失败。helper 随包内置，缺失会导致微信导入不可用，"
-        "故中止打包。请安装 cmake + MSVC（VS BuildTools 即可）后重试；"
+        "故中止打包。请安装 cmake 与 C++ 编译器（Windows 需 MSVC / Linux 需 g++ 或 clang++）后重试；"
         "仅本地开发可加 --allow-missing-keyfinder 跳过此检查。",
         "en": "ERROR: building wechat_keyfinder failed. The helper ships inside the installer, "
         "so packaging aborts to avoid producing a build without WeChat import support. "
-        "Install cmake + MSVC (VS BuildTools is enough) and retry; "
+        "Install cmake and a C++ compiler (MSVC on Windows / g++ or clang++ on Linux) and retry; "
         "local development only may pass --allow-missing-keyfinder to skip this check.",
     },
     "keyfinder_no_cmake": {
@@ -144,8 +145,8 @@ _MSGS = {
         "en": "ERROR: build output directory not found: %s (run the build first)",
     },
     "verify_missing": {
-        "zh": "错误: 产物中未找到 wechat_keyfinder.exe（微信导入功能将不可用），已搜索 %s",
-        "en": "ERROR: wechat_keyfinder.exe missing from build output "
+        "zh": "错误: 产物中未找到 wechat_keyfinder（微信导入功能将不可用），已搜索 %s",
+        "en": "ERROR: wechat_keyfinder missing from build output "
         "(WeChat import would be unavailable); searched %s",
     },
     "verify_found": {
@@ -350,19 +351,20 @@ def set_build_sha(v: str):
 
 
 def build_keyfinder_helper(allow_missing=False):
-    """编译 wechat_keyfinder helper（Windows 专用，cmake + MSVC）
+    """编译 wechat_keyfinder helper（Windows / Linux，cmake）
 
     helper 不再随 Release 单独分发，改为随安装包内置，故必须在打包前构建。
-    每次都重新配置并构建 Release 产物：不复用已存在的 exe，也不按修改时间挑选
+    每次都重新配置并构建 Release 产物：不复用已存在的可执行文件，也不按修改时间挑选
     输出——否则可能把 Debug 或带 WKF_ENABLE_TEST_KEY 的开发产物打进发布包。
     cmake 缺失或构建失败时默认中止（静默产出一个微信导入不可用的安装包比构建
     失败更糟）；仅本地开发可用 allow_missing 显式放行。返回可执行文件路径，
     allow_missing 且无法构建时返回 None。
     """
-    if not IS_WINDOWS:
+    if not (IS_WINDOWS or IS_LINUX):
         return None
+    bin_name = "wechat_keyfinder.exe" if IS_WINDOWS else "wechat_keyfinder"
     src_dir = SRC_DIR / "wechat_keyfinder"
-    exe = src_dir / "wechat_keyfinder.exe"
+    exe = src_dir / bin_name
 
     def give_up(reason):
         print(reason)
@@ -376,17 +378,19 @@ def build_keyfinder_helper(allow_missing=False):
 
     build_dir = PROJECT_ROOT / "build" / "wechat_keyfinder"
     print(L("keyfinder_building"))
-    # 不指定 -G：由 cmake 选用本机最新 Visual Studio 生成器（CI/local 均可）
     configure = [
         "cmake",
         "-S",
         str(src_dir),
         "-B",
         str(build_dir),
-        "-A",
-        "x64",
-        "-DWKF_ENABLE_TEST_KEY=OFF",
     ]
+    if IS_WINDOWS:
+        # 不指定 -G：由 cmake 选用本机最新 Visual Studio 生成器（CI/local 均可）
+        configure += ["-A", "x64"]
+    else:
+        configure += ["-DCMAKE_BUILD_TYPE=Release"]
+    configure += ["-DWKF_ENABLE_TEST_KEY=OFF"]
     result = subprocess.run(configure, cwd=str(PROJECT_ROOT))
     if result.returncode == 0:
         result = subprocess.run(
@@ -397,33 +401,38 @@ def build_keyfinder_helper(allow_missing=False):
         return give_up(L("keyfinder_build_failed"))
 
     # 只认本次构建的确定路径（VS 生成器为 <build>/Release/，单配置生成器为 <build>/）
-    produced = build_dir / "Release" / "wechat_keyfinder.exe"
+    produced = build_dir / "Release" / bin_name
     if not produced.is_file():
-        produced = build_dir / "wechat_keyfinder.exe"
+        produced = build_dir / bin_name
     if not produced.is_file():
         return give_up(L("keyfinder_build_failed"))
     shutil.copy2(produced, exe)
     return exe
 
 
-def pin_keyfinder_hash(exe_path):
+def pin_keyfinder_hash(exe_path, target=None):
     """把 helper 实际 SHA-256 写入 wechat_probe.py，返回原文本用于还原
 
-    MSVC 构建非确定性（嵌入时间戳），CI 每次重编译的产物哈希都不同，
-    因此哈希必须在打包时按实际产物注入 —— 校验的意义在于检测安装后被篡改，
-    而非绑定某一个特定构建。传入 exe 为 None 时返回 None（无需还原）。
+    不同编译器/时间戳会导致每次构建产物哈希不同，因此哈希必须在打包时按实际产物
+    注入 —— 校验的意义在于检测安装后被篡改，而非绑定某一个特定构建。传入 exe 为
+    None 时返回 None（无需还原）。
     """
     import hashlib
 
     if exe_path is None:
         return None
+    key = target or ("Windows" if IS_WINDOWS else platform.system())
     probe = SRC_DIR / "wechat_probe.py"
     original = probe.read_text(encoding="utf-8")
     digest = hashlib.sha256(exe_path.read_bytes()).hexdigest()
-    pattern = r'(_WECHAT_KEYFINDER_SHA256 = \{)(\s*"Windows": ")[0-9a-fA-F]{64}(")'
+    pattern = (
+        r'("'
+        + re.escape(key)
+        + r'": ")(?:[0-9a-fA-F]{64}|PLACEHOLDER_UPDATE_ON_RELEASE)(")'
+    )
     patched = re.sub(
         pattern,
-        lambda m: m.group(1) + m.group(2) + digest + m.group(3),
+        lambda m: m.group(1) + digest + m.group(2),
         original,
         count=1,
     )
@@ -527,7 +536,7 @@ def verify_keyfinder_bundle():
     print(L("verify_found", helper, helper.stat().st_size))
 
     errors = []
-    if IS_WINDOWS:
+    if IS_WINDOWS or IS_LINUX:
         try:
             proc = subprocess.run(
                 [str(helper), "--help"], capture_output=True, timeout=30
@@ -541,6 +550,7 @@ def verify_keyfinder_bundle():
         except OSError as e:
             errors.append(L("verify_run_error", e))
 
+    if IS_WINDOWS:
         company = read_pe_version_strings(helper).get("CompanyName", "")
         if company != APP_NAME:
             errors.append(L("verify_no_version", company or "(空)"))
@@ -778,8 +788,11 @@ def build_pyinstaller(target=None, ffmpeg=None):
         "--add-data",
         str(PROJECT_ROOT / "config" / "offsets.json") + sep + "config",
     ]
-    keyfinder = SRC_DIR / "wechat_keyfinder" / "wechat_keyfinder.exe"
-    if IS_WINDOWS and target in (None, "Windows"):
+    keyfinder_name = "wechat_keyfinder.exe" if IS_WINDOWS else "wechat_keyfinder"
+    keyfinder = SRC_DIR / "wechat_keyfinder" / keyfinder_name
+    if (IS_WINDOWS and target in (None, "Windows")) or (
+        IS_LINUX and target in (None, "Linux")
+    ):
         if keyfinder.is_file():
             cmd += [
                 "--add-binary",
@@ -787,8 +800,8 @@ def build_pyinstaller(target=None, ffmpeg=None):
             ]
         else:
             print(L("keyfinder_missing", keyfinder))
-        if ffmpeg is not None:
-            cmd += ["--add-binary", str(ffmpeg) + sep + FFMPEG_DEST]
+    if IS_WINDOWS and target in (None, "Windows") and ffmpeg is not None:
+        cmd += ["--add-binary", str(ffmpeg) + sep + FFMPEG_DEST]
     cmd += [
         "--hidden-import",
         "src.main",
@@ -1433,12 +1446,13 @@ if __name__ == "__main__":
         else:
             # helper/ffmpeg 随包分发：先编译/定位，再打包（helper 按实际产物注入哈希）
             ffmpeg = None
-            if target == "Windows":
+            if (target == "Windows" and IS_WINDOWS) or (target == "Linux" and IS_LINUX):
                 keyfinder = build_keyfinder_helper(
                     allow_missing=args.allow_missing_keyfinder
                 )
                 if keyfinder:
-                    keyfinder_original = pin_keyfinder_hash(keyfinder)
+                    keyfinder_original = pin_keyfinder_hash(keyfinder, target=target)
+            if target == "Windows":
                 ffmpeg = ensure_ffmpeg(allow_missing=args.allow_missing_ffmpeg)
             version = build_pyinstaller(target=target, ffmpeg=ffmpeg)
             if args.build_only:

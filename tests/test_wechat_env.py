@@ -8,9 +8,10 @@ import pytest
 from src import wechat_probe
 
 # 仅平台相关的用例需要跳过；helper 分发 / 完整性 / 下载判定等用例与平台无关，
-# 通过 mock 平台与冻结态后可在 Ubuntu CI 上真实执行（此前整模块跳过导致零覆盖）。
-windows_only = pytest.mark.skipif(
-    platform.system() != "Windows", reason="微信导入仅支持 Windows"
+# 通过 mock 平台与冻结态后可在任意 CI 平台真实执行。
+supported_os_only = pytest.mark.skipif(
+    platform.system() not in ("Windows", "Linux"),
+    reason="微信导入仅支持 Windows 和 Linux",
 )
 
 
@@ -24,7 +25,7 @@ def _make_account(root, name, with_db=True, plaintext=True):
             f.write(header + b"\x00" * 32)
 
 
-@windows_only
+@supported_os_only
 def test_account_without_wxid_prefix_detected(tmp_path):
     _make_account(tmp_path, "custom_nickname")
     r = wechat_probe.inspect_wechat_environment(str(tmp_path))
@@ -32,7 +33,7 @@ def test_account_without_wxid_prefix_detected(tmp_path):
     assert [a["id"] for a in r["accounts"]] == ["custom_nickname"]
 
 
-@windows_only
+@supported_os_only
 def test_wxid_prefix_account_still_detected(tmp_path):
     _make_account(tmp_path, "wxid_abc123")
     r = wechat_probe.inspect_wechat_environment(str(tmp_path))
@@ -40,7 +41,7 @@ def test_wxid_prefix_account_still_detected(tmp_path):
     assert [a["id"] for a in r["accounts"]] == ["wxid_abc123"]
 
 
-@windows_only
+@supported_os_only
 def test_selected_account_dir_without_wxid_prefix(tmp_path):
     _make_account(tmp_path, "my_account")
     r = wechat_probe.inspect_wechat_environment(str(tmp_path) + os.sep + "my_account")
@@ -48,7 +49,7 @@ def test_selected_account_dir_without_wxid_prefix(tmp_path):
     assert r["accounts"][0]["id"] == "my_account"
 
 
-@windows_only
+@supported_os_only
 def test_dir_without_emoticon_db_not_account(tmp_path):
     os.makedirs(os.path.join(str(tmp_path), "random_folder"))
     r = wechat_probe.inspect_wechat_environment(str(tmp_path))
@@ -56,14 +57,14 @@ def test_dir_without_emoticon_db_not_account(tmp_path):
     assert r["accounts"] == []
 
 
-@windows_only
+@supported_os_only
 def test_encrypted_index_without_wxid_prefix(tmp_path):
     _make_account(tmp_path, "old_wechat", plaintext=False)
     r = wechat_probe.inspect_wechat_environment(str(tmp_path))
     assert r["status"] == "encrypted_index"
 
 
-@windows_only
+@supported_os_only
 def test_non_wxid_dir_without_db_ignored_alongside_valid_account(tmp_path):
     os.makedirs(os.path.join(str(tmp_path), "backup_old"))
     _make_account(tmp_path, "wxid_one")
@@ -71,7 +72,7 @@ def test_non_wxid_dir_without_db_ignored_alongside_valid_account(tmp_path):
     assert [a["id"] for a in r["accounts"]] == ["wxid_one"]
 
 
-@windows_only
+@supported_os_only
 def test_wide_fallback_db_in_other_subdir(tmp_path):
     _make_account(tmp_path, "acc", with_db=False)
     db_dir = os.path.join(str(tmp_path), "acc", "db_storage", "emoticon_backup")
@@ -82,7 +83,7 @@ def test_wide_fallback_db_in_other_subdir(tmp_path):
     assert r["status"] == "supported"
 
 
-@windows_only
+@supported_os_only
 def test_wide_fallback_db_directly_under_db_storage(tmp_path):
     _make_account(tmp_path, "acc", with_db=False)
     storage = os.path.join(str(tmp_path), "acc", "db_storage")
@@ -92,7 +93,7 @@ def test_wide_fallback_db_directly_under_db_storage(tmp_path):
     assert r["status"] == "supported"
 
 
-@windows_only
+@supported_os_only
 def test_no_database_reports_existing_db_files(tmp_path):
     _make_account(tmp_path, "wxid_x", with_db=False)
     fav_dir = os.path.join(str(tmp_path), "wxid_x", "db_storage", "favorite")
@@ -104,7 +105,7 @@ def test_no_database_reports_existing_db_files(tmp_path):
     assert r["accounts"][0]["db_files"] == ["favorite/favorite.db"]
 
 
-@windows_only
+@supported_os_only
 def test_wechat_3x_layout_reports_unsupported(tmp_path):
     acc = os.path.join(str(tmp_path), "wxid_old")
     os.makedirs(os.path.join(acc, "Msg", "Multi"))
@@ -113,7 +114,7 @@ def test_wechat_3x_layout_reports_unsupported(tmp_path):
     assert r["reason"] == "wechat_3x_unsupported"
 
 
-@windows_only
+@supported_os_only
 def test_wechat_3x_micromsg_marker_also_unsupported(tmp_path):
     acc = os.path.join(str(tmp_path), "wxid_old2")
     os.makedirs(os.path.join(acc, "Msg"))
@@ -123,7 +124,7 @@ def test_wechat_3x_micromsg_marker_also_unsupported(tmp_path):
     assert r["status"] == "unsupported_version"
 
 
-@windows_only
+@supported_os_only
 def test_msg_emoticon_db_still_supported(tmp_path):
     _make_account(tmp_path, "wxid_m", with_db=False)
     msg_dir = os.path.join(str(tmp_path), "wxid_m", "Msg")
@@ -407,3 +408,120 @@ def test_disallowed_host_rejected(monkeypatch):
     """非白名单主机即便有 aes_key 也拒绝（防 SSRF）"""
     _stub_download(monkeypatch, _png_of_length(64))
     assert wechat_probe._download_sticker("http://evil.example.com/x") is None
+
+
+# --- Linux 平台支持：根目录检测 / helper 解析 / 完整性校验 / 开发态构建 ---
+
+
+def _mock_linux(monkeypatch, frozen=True):
+    """把平台与冻结态固定为「Linux + 发布/开发态」"""
+    monkeypatch.setattr(wechat_probe.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(wechat_probe.sys, "frozen", frozen, raising=False)
+
+
+def test_macos_returns_unsupported_platform(monkeypatch):
+    """非 Windows/Linux 平台应返回 unsupported_platform"""
+    monkeypatch.setattr(wechat_probe.platform, "system", lambda: "Darwin")
+    r = wechat_probe.inspect_wechat_environment()
+    assert r["status"] == "unsupported_platform"
+
+
+def test_linux_find_wechat_root_prefers_xdg_documents(tmp_path, monkeypatch):
+    """Linux 优先解析 user-dirs.dirs 中的 XDG_DOCUMENTS_DIR/xwechat_files"""
+    _mock_linux(monkeypatch, frozen=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    cfg_dir = tmp_path / ".config"
+    cfg_dir.mkdir()
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(cfg_dir))
+    (cfg_dir / "user-dirs.dirs").write_text(
+        'XDG_DOCUMENTS_DIR="$HOME/CustomDocs"\n', encoding="utf-8"
+    )
+    xdg_wx = tmp_path / "CustomDocs" / "xwechat_files"
+    xdg_wx.mkdir(parents=True)
+    (tmp_path / "Documents" / "xwechat_files").mkdir(parents=True)
+    assert wechat_probe._find_wechat_root() == str(xdg_wx)
+
+
+def test_linux_find_wechat_root_fallback_documents(tmp_path, monkeypatch):
+    """无 user-dirs.dirs 时回退到 ~/Documents/xwechat_files"""
+    _mock_linux(monkeypatch, frozen=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "missing_cfg"))
+    docs_wx = tmp_path / "Documents" / "xwechat_files"
+    docs_wx.mkdir(parents=True)
+    assert wechat_probe._find_wechat_root() == str(docs_wx)
+
+
+def test_linux_find_wechat_root_flatpak(tmp_path, monkeypatch):
+    """标准目录不存在时兼容 Flatpak com.tencent.WeChat 目录"""
+    _mock_linux(monkeypatch, frozen=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "missing_cfg"))
+    fp_wx = tmp_path / ".var" / "app" / "com.tencent.WeChat" / "data" / "xwechat_files"
+    fp_wx.mkdir(parents=True)
+    assert wechat_probe._find_wechat_root() == str(fp_wx)
+
+
+def test_linux_bundled_binary_resolved_from_meipass(tmp_path, monkeypatch):
+    """Linux 冻结环境下应从 _MEIPASS 解析无后缀 wechat_keyfinder"""
+    _mock_linux(monkeypatch, frozen=True)
+    fake_meipass = tmp_path / "_internal"
+    target_dir = fake_meipass / "src" / "wechat_keyfinder"
+    target_dir.mkdir(parents=True)
+    exe = target_dir / "wechat_keyfinder"
+    exe.write_bytes(b"\x7fELF")
+    monkeypatch.setattr(wechat_probe.sys, "_MEIPASS", str(fake_meipass), raising=False)
+    assert wechat_probe.detect_wechat_keyfinder() == str(exe)
+
+
+def test_linux_placeholder_hash_fails_closed(tmp_path, monkeypatch):
+    """Linux 发布态占位哈希未注入时必须默认拒绝执行"""
+    _mock_linux(monkeypatch, frozen=True)
+    monkeypatch.delenv("OHMYMEME_INSECURE_SKIP_HELPER_HASH", raising=False)
+    exe = tmp_path / "wechat_keyfinder"
+    exe.write_bytes(b"\x7fELF")
+    monkeypatch.setattr(
+        wechat_probe,
+        "_WECHAT_KEYFINDER_SHA256",
+        {"Linux": "PLACEHOLDER_UPDATE_ON_RELEASE"},
+    )
+    assert wechat_probe.verify_binary_integrity(str(exe)) is False
+
+
+def test_linux_pinned_hash_accepts_matching_binary(tmp_path, monkeypatch):
+    """Linux 发布态固定哈希与产物一致时应放行"""
+    import hashlib
+
+    _mock_linux(monkeypatch, frozen=True)
+    exe = tmp_path / "wechat_keyfinder"
+    payload = b"\x7fELF linux helper"
+    exe.write_bytes(payload)
+    digest = hashlib.sha256(payload).hexdigest()
+    monkeypatch.setattr(wechat_probe, "_WECHAT_KEYFINDER_SHA256", {"Linux": digest})
+    assert wechat_probe.verify_binary_integrity(str(exe)) is True
+
+
+def test_linux_dev_build_uses_release_without_arch_flag(tmp_path, monkeypatch):
+    """Linux 开发态 cmake 配置应传 -DCMAKE_BUILD_TYPE=Release 且不传 -A x64"""
+    cmds = []
+
+    def record(cmd, **kw):
+        cmds.append(cmd)
+        return subprocess.CompletedProcess(cmd, 1, stdout="", stderr="stop")
+
+    _mock_linux(monkeypatch, frozen=False)
+    monkeypatch.delenv("PYTEST_CURRENT_TEST", raising=False)
+    monkeypatch.setattr(wechat_probe, "_DEV_BUILD_DONE", False)
+    stub = tmp_path / "wechat_probe_stub.py"
+    stub.write_text("", encoding="utf-8")
+    (tmp_path / "wechat_keyfinder").mkdir(exist_ok=True)
+    monkeypatch.setattr(wechat_probe, "__file__", str(stub))
+    monkeypatch.setattr(
+        wechat_probe.shutil, "which", lambda name, *a, **k: "/usr/bin/cmake"
+    )
+    monkeypatch.setattr(wechat_probe.subprocess, "run", record)
+    wechat_probe._ensure_dev_helper()
+    assert cmds, "未调用 cmake"
+    assert "-DCMAKE_BUILD_TYPE=Release" in cmds[0]
+    assert "-A" not in cmds[0]
+    assert "-DWKF_ENABLE_TEST_KEY=OFF" in cmds[0]

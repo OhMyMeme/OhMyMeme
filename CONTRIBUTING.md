@@ -80,7 +80,7 @@ python -m pytest tests/ -v
 - `test_core.py` 等为 unittest 风格，`test_startup.py` 为全生命周期集成测试（mock WebUI）
 - 网格拖拽槽位回归探针：`tests/fixtures/grid_slot_probe.cjs`（Node 脚本）
 - 热键测试夹具下通过 `PYTEST_CURRENT_TEST` 环境变量禁用真实文件日志，避免污染 `hotkey.log`
-- 微信 keyfinder 的 C++ 测试在 CI 独立 job 运行（`cmake -DWKF_BUILD_TESTS=ON` + ctest，Windows only）
+- 微信 keyfinder 的 C++ 测试在 CI 独立 job 运行（`cmake -DWKF_BUILD_TESTS=ON` + ctest，覆盖 Windows 与 Linux）
 
 ## 前端
 
@@ -137,7 +137,7 @@ tests/            # 单元/集成测试（见上）
 依赖 **PyInstaller 6.0+**。`build.py` 打包前会自动完成三件事，失败默认中止：
 
 1. 编译 Vue 前端（产物缺失时 `npm ci` + `npx vite build`）
-2. Windows：cmake+MSVC 编译 `wechat_keyfinder` C++ helper 并 SHA-256 注入（本地开发可 `--allow-missing-keyfinder` 放行）
+2. Windows / Linux：cmake 编译 `wechat_keyfinder` C++ helper 并注入对应平台 SHA-256（本地开发可 `--allow-missing-keyfinder` 放行）
 3. Windows：内置裁剪版 ffmpeg（`scripts/ffmpeg/build_win64.sh` 交叉编译，本地可 `--allow-missing-ffmpeg` 放行，运行时回退系统 ffmpeg）
 
 ```bash
@@ -168,7 +168,7 @@ python scripts/build.py --linux --installer-only --package deb  # Linux 包类�
 
 | Workflow | 触发 | 内容 |
 |----------|------|------|
-| `check.yml` | push/PR 到任意分支 | Ubuntu lint + test（含 `keyfinder-tests` C++ 测试 job，Windows） |
+| `check.yml` | push/PR 到任意分支 | Ubuntu lint + test（含 `keyfinder-tests` / `keyfinder-tests-linux` C++ 测试 job，覆盖 Windows 与 Linux） |
 | `ffmpeg-win64.yml` | 被 build/nightly/release 以 `needs` 拉起 | 交叉编译裁剪版 ffmpeg，artifact 上传（按脚本内容哈希缓存） |
 | `build.yml` | 手动 | Windows 安装包（exe + msix，含 ffmpeg/helper 校验）+ Linux 三格式 + macOS 双架构 `.dmg`，各平台产物附 `sha256.txt` 校验和（coreutils 格式，`sha256sum -c` 可校验） |
 | `release.yml` | 手动 | 从 `main` 构建三平台产物、创建正式 Release 并上传全部产物（tag/标题为 `src/__init__.py` 的版本号，正文为下载表格 + `sha256.txt` 链接；另上传单一汇总 `sha256.txt` 作为资产供下载核对） |

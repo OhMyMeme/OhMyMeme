@@ -4,14 +4,16 @@ English（[简体中文](wechat_keyfinder_protocol.md)）
 
 ## Overview
 
-`wechat_keyfinder` is a helper binary that performs Windows process memory forensics
-to extract WeChat's database encryption key.
+`wechat_keyfinder` is a helper binary that performs Windows and Linux process
+memory forensics to extract WeChat's database encryption key.
 
-It is **bundled inside the installer** (no runtime download) and reports version
-information in its PE resources so the file is not an unsigned, metadata-less
-binary. Build it with `cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -A x64`
-(MSVC only; there is no OpenSSL dependency — the required SHA-512 primitives are
-implemented in-tree).
+It is **bundled inside the installer** (no runtime download) and, on Windows,
+reports version information in its PE resources so the file is not an unsigned,
+metadata-less binary. There is no OpenSSL dependency — the required SHA-512
+primitives are implemented in-tree:
+
+- Windows (MSVC): `cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -A x64`
+- Linux (GCC/Clang): `cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -DCMAKE_BUILD_TYPE=Release`
 
 Python calls it via subprocess with command-line arguments and reads JSON from stdout.
 
@@ -23,17 +25,25 @@ wechat_keyfinder --config offsets.json [--db-path <path>] [--pid <pid>]
 
 ### Key Extraction Strategy (priority order)
 
-1. **Mask recovery** (default) — scans process memory for the 99-byte masked
-   `x'<96hex>'` buffer; the 32-byte XOR mask is recovered from the known DB
-   salt (first 16 bytes of emoticon.db). **No RVA offset needed**, robust across
-   WeChat versions.
-2. Legacy RVA pattern scan (fallback) — uses `cipher_literal_rva`/`mask_offset`
-   from offsets.json.
+1. **Mask recovery** (default, shared across Windows and Linux) — scans process
+   memory for the 99-byte masked `x'<96hex>'` buffer (also accepting zero-mask
+   plaintext and 67-byte `x'<64hex>'`); the 32-byte XOR mask is recovered from
+   the known DB salt (first 16 bytes of `emoticon.db`) and verified against
+   page 1's HMAC-SHA512 via PBKDF2-HMAC-SHA512. **No RVA offset needed**, robust
+   across WeChat versions.
+2. Legacy RVA pattern scan (Windows fallback only) — uses
+   `cipher_literal_rva`/`mask_offset` from `offsets.json`.
 
-> **Process selection**: when `--pid` is omitted, all matching `Weixin.exe`
-> processes are enumerated and tried in turn. Only the process running the target
-> account holds the key buffer in memory, so mask recovery naturally selects the
-> correct one; `key_not_found` is reported if none yields a key.
+> **Process selection**: when `--pid` is omitted, Windows enumerates all
+> matching `Weixin.exe` processes while Linux scans `/proc/<pid>` entries
+> matching `linux_process_names` (default `wechat` / `weixin`). On Linux,
+> `/proc/<pid>/maps` is filtered to private `rw-p` regions (skipping read-only
+> code and shared GPU/memfd mappings) and scanned read-only via
+> `process_vm_readv` (with `/proc/<pid>/mem` fallback) in priority order
+> (`[heap]` → 64 MiB-aligned anonymous arenas → small/medium anonymous → large
+> anonymous → file `rw-p`). Only the process running the target account holds
+> the key buffer in memory, so mask recovery + page-1 MAC validation naturally
+> selects the correct one; `key_not_found` is reported if none yields a key.
 >
 > **Test-only `--key`**: a verified 64-hex key may be injected via `--key <hex64>`
 > to skip memory forensics for manual verification. Because it passes the key on
@@ -117,9 +127,9 @@ the associated string constants were the strongest static signal in the binary.
 | `invalid_key` | `--key` is not exactly 64 hex characters (test-only builds) |
 | `config_invalid` | Config file missing, malformed, or failed validation |
 | `wechat_not_running` | WeChat process not found |
-| `process_open_failed` | Cannot open process (permission denied) |
+| `process_open_failed` | Cannot open or read process memory (permission denied; on Linux, check `kernel.yama.ptrace_scope`) |
 | `key_not_found` | Encryption key not found in memory (exit code 1) |
-| `platform_unsupported` | Not running on Windows |
+| `platform_unsupported` | Not running on Windows or Linux |
 
 ## Exit Codes
 
@@ -165,10 +175,11 @@ value causes verification to **fail closed** (the helper is refused).
 Development/testing can opt out explicitly via the
 `OHMYMEME_INSECURE_SKIP_HELPER_HASH=1` environment variable.
 
-MSVC builds are not reproducible (they embed timestamps), so the hash is pinned
-**at build time** rather than committed by hand: `scripts/build.py` compiles the
-helper, computes the digest of the actual artifact, rewrites
-`_WECHAT_KEYFINDER_SHA256`, runs PyInstaller, and then restores the source file.
-The check therefore protects against tampering after installation, which is what
-it is for — it is not a statement about one particular build. `verify_binary_integrity`
-reads the file in 64 KiB chunks and refuses to run anything that does not match.
+Because compiler/timestamp differences vary hashes across builds, the hash is
+pinned **at build time** rather than committed by hand: `scripts/build.py`
+compiles the helper, computes the digest of the actual artifact, rewrites the
+target platform entry in `_WECHAT_KEYFINDER_SHA256`, runs PyInstaller, and then
+restores the source file. The check therefore protects against tampering after
+installation, which is what it is for — it is not a statement about one
+particular build. `verify_binary_integrity` reads the file in 64 KiB chunks and
+refuses to run anything that does not match.

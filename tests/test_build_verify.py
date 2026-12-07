@@ -36,8 +36,9 @@ def _stage(
 
 
 def test_passes_on_wellformed_bundle(tmp_path, monkeypatch, build_mod):
-    """正常产物应通过（非 Windows 仅走存在性检查，故用无后缀二进制名）"""
+    """正常产物应通过（非 Windows/Linux 仅走存在性检查，故用无后缀二进制名）"""
     monkeypatch.setattr(build_mod, "IS_WINDOWS", False)
+    monkeypatch.setattr(build_mod, "IS_LINUX", False)
     _stage(tmp_path, monkeypatch, build_mod, name="wechat_keyfinder")
     assert build_mod.verify_keyfinder_bundle() is True
 
@@ -45,6 +46,7 @@ def test_passes_on_wellformed_bundle(tmp_path, monkeypatch, build_mod):
 def test_fails_when_helper_missing(tmp_path, monkeypatch, build_mod):
     """helper 未随包分发时必须失败（否则用户侧微信导入全废）"""
     monkeypatch.setattr(build_mod, "IS_WINDOWS", False)
+    monkeypatch.setattr(build_mod, "IS_LINUX", False)
     _stage(tmp_path, monkeypatch, build_mod, name="wechat_keyfinder", payload=None)
     assert build_mod.verify_keyfinder_bundle() is False
 
@@ -62,6 +64,7 @@ def test_finds_helper_at_nested_path(tmp_path, monkeypatch, build_mod):
     这样 PyInstaller 调整目录结构时校验仍有效（硬编码路径会静默失效）。
     """
     monkeypatch.setattr(build_mod, "IS_WINDOWS", False)
+    monkeypatch.setattr(build_mod, "IS_LINUX", False)
     root = tmp_path / "OhMyMeme"
     nested = root / "some" / "other" / "layout"
     nested.mkdir(parents=True)
@@ -69,6 +72,72 @@ def test_finds_helper_at_nested_path(tmp_path, monkeypatch, build_mod):
     monkeypatch.setattr(build_mod, "BUILD_DIR", tmp_path)
     monkeypatch.setattr(build_mod, "APP_NAME", "OhMyMeme")
     assert build_mod.verify_keyfinder_bundle() is True
+
+
+def test_linux_wellformed_executable_bundle_passes(tmp_path, monkeypatch, build_mod):
+    """Linux 下 helper 存在且 --help 返回 0 时校验通过"""
+    monkeypatch.setattr(build_mod, "IS_WINDOWS", False)
+    monkeypatch.setattr(build_mod, "IS_LINUX", True)
+    _, helper = _stage(
+        tmp_path,
+        monkeypatch,
+        build_mod,
+        name="wechat_keyfinder",
+        payload=b"#!/bin/sh\nexit 0\n",
+    )
+    helper.chmod(0o755)
+    assert build_mod.verify_keyfinder_bundle() is True
+
+
+def test_linux_rejects_corrupt_or_non_executable_helper(
+    tmp_path, monkeypatch, build_mod
+):
+    """Linux 下损坏或不可执行的 helper 必须失败"""
+    monkeypatch.setattr(build_mod, "IS_WINDOWS", False)
+    monkeypatch.setattr(build_mod, "IS_LINUX", True)
+    _stage(
+        tmp_path,
+        monkeypatch,
+        build_mod,
+        name="wechat_keyfinder",
+        payload=b"\x7fELF" + b"\x00" * 64,
+    )
+    assert build_mod.verify_keyfinder_bundle() is False
+
+
+def test_pin_keyfinder_hash_updates_linux_and_windows_slots(
+    tmp_path, monkeypatch, build_mod
+):
+    """pin_keyfinder_hash 应按目标平台分别注入 Windows/Linux 哈希并可还原"""
+    import hashlib
+
+    src_dir = tmp_path / "src"
+    src_dir.mkdir()
+    probe = src_dir / "wechat_probe.py"
+    original = (
+        "_WECHAT_KEYFINDER_SHA256 = {\n"
+        '    "Windows": "' + "a" * 64 + '",\n'
+        '    "Linux": "PLACEHOLDER_UPDATE_ON_RELEASE",\n'
+        "}\n"
+    )
+    probe.write_text(original, encoding="utf-8")
+    monkeypatch.setattr(build_mod, "SRC_DIR", src_dir)
+
+    linux_bin = tmp_path / "wechat_keyfinder"
+    linux_bin.write_bytes(b"linux-helper-bytes")
+    linux_digest = hashlib.sha256(b"linux-helper-bytes").hexdigest()
+    saved = build_mod.pin_keyfinder_hash(linux_bin, target="Linux")
+    assert saved == original
+    assert f'"Linux": "{linux_digest}"' in probe.read_text(encoding="utf-8")
+    build_mod.unpin_keyfinder_hash(saved)
+    assert probe.read_text(encoding="utf-8") == original
+
+    win_bin = tmp_path / "wechat_keyfinder.exe"
+    win_bin.write_bytes(b"win-helper-bytes")
+    win_digest = hashlib.sha256(b"win-helper-bytes").hexdigest()
+    saved2 = build_mod.pin_keyfinder_hash(win_bin, target="Windows")
+    assert saved2 == original
+    assert f'"Windows": "{win_digest}"' in probe.read_text(encoding="utf-8")
 
 
 def test_rejects_truncated_helper(tmp_path, monkeypatch, build_mod):

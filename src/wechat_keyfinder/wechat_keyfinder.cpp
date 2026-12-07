@@ -32,6 +32,12 @@
 #ifdef _WIN32
 #include <windows.h>
 #include <tlhelp32.h>
+#elif defined(__linux__)
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/uio.h>
+#include <unistd.h>
 #endif
 
 // --- Minimal JSON builder (no external dependency) ---
@@ -411,6 +417,7 @@ struct Config {
   std::string version = "4.1.11.55";
   std::string module_name = "Weixin.dll";
   std::string process_name = "Weixin.exe";
+  std::vector<std::string> linux_process_names = {"wechat", "weixin"};
   std::uintptr_t cipher_literal_rva = 0x8779C8;
   std::uintptr_t mask_offset = 0x5c8;
   int key_length = 99;
@@ -473,6 +480,16 @@ bool load_config(const std::string& path, Config& cfg) {
     if (k == "version") cfg.version = json_as_string(v, cfg.version);
     else if (k == "module_name") cfg.module_name = json_as_string(v, cfg.module_name);
     else if (k == "process_name") cfg.process_name = json_as_string(v, cfg.process_name);
+    else if (k == "linux_process_names") {
+      if (v.type == json::Value::Array) {
+        std::vector<std::string> names;
+        for (const auto& item : v.a_val) {
+          std::string s = json_as_string(item);
+          if (!s.empty()) names.push_back(std::move(s));
+        }
+        if (!names.empty()) cfg.linux_process_names = std::move(names);
+      }
+    }
     else if (k == "cipher_literal_rva") {
       if (v.type == json::Value::String) { auto h = parse_hex(v.s_val); if (h) cfg.cipher_literal_rva = (std::uintptr_t)*h; }
       else if (v.type == json::Value::Number) cfg.cipher_literal_rva = (std::uintptr_t)json_as_int(v, 0x8779C8);
@@ -520,9 +537,7 @@ bool load_config(const std::string& path, Config& cfg) {
   return true;
 }
 
-// --- Platform-specific implementation (Windows only) ---
-
-#ifdef _WIN32
+// --- Platform-neutral key helpers & masked recovery ---
 
 std::string to_hex(const std::vector<unsigned char>& bytes) {
   std::ostringstream o;
@@ -549,6 +564,120 @@ std::optional<std::vector<unsigned char>> decode_hex(std::string_view value) {
   }
   return result;
 }
+
+bool is_hex_char(unsigned char c) {
+  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
+}
+
+struct WechatRawKey {
+  std::vector<unsigned char> key;
+  std::vector<unsigned char> salt;
+};
+
+bool read_first_page(const std::string& db_path, std::array<unsigned char, 4096>& first_page) {
+  std::ifstream db(db_path, std::ios::binary);
+  if (!db) return false;
+  db.read(reinterpret_cast<char*>(first_page.data()), first_page.size());
+  return db.gcount() == static_cast<std::streamsize>(first_page.size());
+}
+
+std::string format_salt_ascii(const std::array<unsigned char, 4096>& first_page) {
+  std::string salt_ascii;
+  salt_ascii.reserve(32);
+  char hex_buf[3];
+  for (int i = 0; i < 16; ++i) {
+    std::snprintf(hex_buf, sizeof(hex_buf), "%02x", first_page[i]);
+    salt_ascii += hex_buf;
+  }
+  return salt_ascii;
+}
+
+bool verify_page1_mac(const std::array<unsigned char, 4096>& first_page,
+                      const std::vector<unsigned char>& key,
+                      const Config& cfg) {
+  if (key.size() != 32 || cfg.mac_digest_length != (int)sha512::kDigestSize) {
+    return false;
+  }
+  std::array<unsigned char, 16> mac_salt{};
+  for (size_t i = 0; i < mac_salt.size(); ++i) {
+    mac_salt[i] = first_page[i] ^ cfg.mac_salt_xor_byte;
+  }
+  std::array<unsigned char, 32> mac_key{};
+  sha512::pbkdf2_hmac(key.data(), key.size(), mac_salt.data(), mac_salt.size(),
+                      cfg.pbkdf2_iterations, mac_key.data(), mac_key.size());
+  std::array<unsigned char, 4020> input{};
+  ::memcpy(input.data(), first_page.data() + 16, 4016);
+  input[4016] = 1;
+  std::array<unsigned char, sha512::kDigestSize> digest{};
+  sha512::hmac(mac_key.data(), mac_key.size(), input.data(), input.size(), digest.data());
+  return std::equal(digest.begin(), digest.begin() + cfg.mac_digest_length,
+                    first_page.end() - cfg.mac_digest_length, first_page.end());
+}
+
+std::optional<WechatRawKey> scan_buffer_for_masked_key(
+    const std::vector<unsigned char>& buffer,
+    const std::string& salt_ascii,
+    const std::array<unsigned char, 4096>& first_page,
+    const Config& cfg) {
+  const std::size_t window = static_cast<std::size_t>(cfg.key_length);
+  if (buffer.size() < 67) return std::nullopt;
+
+  for (std::size_t i = 0; i < buffer.size(); ++i) {
+    // 1) 99 字节掩码/明文 x'<64hex><32hex>' 恢复（明文为 mask==0 的特例）
+    if (i + window <= buffer.size()) {
+      unsigned char m0 = buffer[i + 96] ^ static_cast<unsigned char>(salt_ascii[30]);
+      if ((buffer[i] ^ m0) == static_cast<unsigned char>('x')) {
+        unsigned char m1 = buffer[i + 97] ^ static_cast<unsigned char>(salt_ascii[31]);
+        if ((buffer[i + 1] ^ m1) == static_cast<unsigned char>('\'')) {
+          std::array<unsigned char, 32> mask{};
+          for (int k = 0; k < 32; ++k) {
+            mask[(66 + k) % 32] =
+                buffer[i + 66 + k] ^ static_cast<unsigned char>(salt_ascii[k]);
+          }
+          if ((buffer[i + 98] ^ mask[2]) == static_cast<unsigned char>('\'')) {
+            bool ok = true;
+            for (int k = 2; k < 66; ++k) {
+              if (!is_hex_char(buffer[i + k] ^ mask[k % 32])) {
+                ok = false;
+                break;
+              }
+            }
+            if (ok) {
+              std::string key_hex;
+              key_hex.reserve(64);
+              for (int k = 0; k < 64; ++k) {
+                key_hex += static_cast<char>(buffer[i + 2 + k] ^ mask[(2 + k) % 32]);
+              }
+              auto key = decode_hex(key_hex);
+              if (key && key->size() == 32 && verify_page1_mac(first_page, *key, cfg)) {
+                std::vector<unsigned char> salt(first_page.begin(), first_page.begin() + 16);
+                return WechatRawKey{*key, salt};
+              }
+            }
+          }
+        }
+      }
+    }
+
+    // 2) 兼容 67 字节无 salt 后缀的明文 x'<64hex>' 形式
+    if (i + 67 <= buffer.size() &&
+        buffer[i] == static_cast<unsigned char>('x') &&
+        buffer[i + 1] == static_cast<unsigned char>('\'') &&
+        buffer[i + 66] == static_cast<unsigned char>('\'')) {
+      auto key = decode_hex(
+          std::string_view(reinterpret_cast<const char*>(buffer.data() + i + 2), 64));
+      if (key && key->size() == 32 && verify_page1_mac(first_page, *key, cfg)) {
+        std::vector<unsigned char> salt(first_page.begin(), first_page.begin() + 16);
+        return WechatRawKey{*key, salt};
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+// --- Platform-specific implementation ---
+
+#ifdef _WIN32
 
 std::optional<std::uintptr_t> find_module_base(DWORD pid, const std::string& module_name) {
   HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
@@ -585,19 +714,11 @@ bool readable_protection(DWORD protect) {
          base == PAGE_EXECUTE_READWRITE || base == PAGE_EXECUTE_WRITECOPY;
 }
 
-struct WechatRawKey {
-  std::vector<unsigned char> key;
-  std::vector<unsigned char> salt;
-};
-
 std::optional<WechatRawKey> find_wechat_key(HANDLE process, std::uintptr_t module_base,
                                             const std::string& db_path,
                                             const Config& cfg, std::size_t& scanned) {
-  std::ifstream db(db_path, std::ios::binary);
-  if (!db) return std::nullopt;
   std::array<unsigned char, 4096> first_page{};
-  db.read(reinterpret_cast<char*>(first_page.data()), first_page.size());
-  if (db.gcount() != static_cast<std::streamsize>(first_page.size())) return std::nullopt;
+  if (!read_first_page(db_path, first_page)) return std::nullopt;
 
   std::vector<unsigned char> db_salt(first_page.begin(), first_page.begin() + cfg.salt_length);
   auto mask = read_process_bytes(process, module_base + cfg.cipher_literal_rva + cfg.mask_offset, cfg.key_xor_mask_length);
@@ -666,18 +787,7 @@ std::optional<WechatRawKey> find_wechat_key(HANDLE process, std::uintptr_t modul
           if (!key || !salt || key->size() != 32 || salt->size() != (size_t)cfg.salt_length) continue;
           if (*salt != db_salt) continue;
 
-          std::array<unsigned char, 16> mac_salt{};
-          for (size_t i = 0; i < mac_salt.size(); ++i) mac_salt[i] = first_page[i] ^ cfg.mac_salt_xor_byte;
-          std::array<unsigned char, 32> mac_key{};
-          sha512::pbkdf2_hmac(key->data(), key->size(), mac_salt.data(), mac_salt.size(),
-                              cfg.pbkdf2_iterations, mac_key.data(), mac_key.size());
-          std::array<unsigned char, 4020> input{};
-          ::memcpy(input.data(), first_page.data() + 16, 4016);
-          input[4016] = 1;
-          std::array<unsigned char, sha512::kDigestSize> digest{};
-          sha512::hmac(mac_key.data(), mac_key.size(), input.data(), input.size(), digest.data());
-          if (cfg.mac_digest_length == (int)sha512::kDigestSize &&
-              std::equal(digest.begin(), digest.begin() + cfg.mac_digest_length, first_page.end() - cfg.mac_digest_length, first_page.end())) {
+          if (verify_page1_mac(first_page, *key, cfg)) {
             return WechatRawKey{*key, *salt};
           }
         }
@@ -690,35 +800,21 @@ std::optional<WechatRawKey> find_wechat_key(HANDLE process, std::uintptr_t modul
 
 // --- 掩码恢复式密钥提取（按格式扫描，无需 RVA 偏移） ---
 
-bool is_hex_char(unsigned char c) {
-  return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f');
-}
-
 std::optional<WechatRawKey> find_wechat_key_masked(HANDLE process,
                                                    const std::string& db_path,
                                                    const Config& cfg,
                                                    std::size_t& scanned) {
-  std::ifstream db(db_path, std::ios::binary);
-  if (!db) return std::nullopt;
   std::array<unsigned char, 4096> first_page{};
-  db.read(reinterpret_cast<char*>(first_page.data()), first_page.size());
-  if (db.gcount() != static_cast<std::streamsize>(first_page.size())) return std::nullopt;
+  if (!read_first_page(db_path, first_page)) return std::nullopt;
 
   // db_salt 前 16 字节 -> 32 字符 ASCII hex（掩码恢复的已知明文）
-  std::string salt_ascii;
-  salt_ascii.reserve(32);
-  char hex_buf[3];
-  for (int i = 0; i < 16; ++i) {
-    std::snprintf(hex_buf, sizeof(hex_buf), "%02x", first_page[i]);
-    salt_ascii += hex_buf;
-  }
+  const std::string salt_ascii = format_salt_ascii(first_page);
 
   SYSTEM_INFO si{};
   GetNativeSystemInfo(&si);
   auto address = reinterpret_cast<std::uintptr_t>(si.lpMinimumApplicationAddress);
   auto maximum = reinterpret_cast<std::uintptr_t>(si.lpMaximumApplicationAddress);
   auto started = std::chrono::steady_clock::now();
-  const std::size_t window = static_cast<std::size_t>(cfg.key_length);
 
   while (address < maximum && scanned < cfg.max_cipher_scan_bytes &&
          std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - started).count() < 30) {
@@ -739,36 +835,8 @@ std::optional<WechatRawKey> find_wechat_key_masked(HANDLE process,
           continue;
         scanned += read;
         buffer.resize(read);
-        if (buffer.size() < window) continue;
-        for (std::size_t i = 0; i + window <= buffer.size(); ++i) {
-          // 快速预检：mask[0]/mask[1] 由位置 96/97 与 salt_ascii 尾部推出
-          unsigned char m0 = buffer[i + 96] ^ static_cast<unsigned char>(salt_ascii[30]);
-          if ((buffer[i] ^ m0) != static_cast<unsigned char>('x')) continue;
-          unsigned char m1 = buffer[i + 97] ^ static_cast<unsigned char>(salt_ascii[31]);
-          if ((buffer[i + 1] ^ m1) != static_cast<unsigned char>('\'')) continue;
-          // 完整掩码恢复：(66+k)%32 覆盖全部 32 字节掩码
-          std::array<unsigned char, 32> mask{};
-          for (int k = 0; k < 32; ++k)
-            mask[(66 + k) % 32] = buffer[i + 66 + k] ^ static_cast<unsigned char>(salt_ascii[k]);
-          if ((buffer[i + 98] ^ mask[2]) != static_cast<unsigned char>('\'')) continue;
-          bool ok = true;
-          for (int k = 2; k < 66; ++k) {
-            if (!is_hex_char(buffer[i + k] ^ mask[k % 32])) {
-              ok = false;
-              break;
-            }
-          }
-          if (!ok) continue;
-          std::string key_hex;
-          key_hex.reserve(64);
-          for (int k = 0; k < 64; ++k)
-            key_hex += static_cast<char>(buffer[i + 2 + k] ^ mask[(2 + k) % 32]);
-          auto key = decode_hex(key_hex);
-          if (key && key->size() == 32) {
-            std::vector<unsigned char> salt(first_page.begin(), first_page.begin() + 16);
-            return WechatRawKey{*key, salt};
-          }
-        }
+        auto found = scan_buffer_for_masked_key(buffer, salt_ascii, first_page, cfg);
+        if (found) return found;
       }
     }
     address = next;
@@ -776,12 +844,268 @@ std::optional<WechatRawKey> find_wechat_key_masked(HANDLE process,
   return std::nullopt;
 }
 
-#endif  // _WIN32 platform-specific implementation
+#elif defined(__linux__)
+
+struct LinuxMemRegion {
+  std::uintptr_t start = 0;
+  std::uintptr_t end = 0;
+  int priority = 4;
+};
+
+std::string ascii_lower(std::string s) {
+  for (auto& c : s) {
+    c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+  }
+  return s;
+}
+
+std::string trim_whitespace(std::string s) {
+  while (!s.empty() && (s.back() == '\n' || s.back() == '\r' || s.back() == ' ' || s.back() == '\t')) {
+    s.pop_back();
+  }
+  std::size_t pos = 0;
+  while (pos < s.size() && (s[pos] == ' ' || s[pos] == '\t')) ++pos;
+  return pos ? s.substr(pos) : s;
+}
+
+std::optional<LinuxMemRegion> parse_linux_maps_line(const std::string& line, std::size_t max_region) {
+  std::istringstream iss(line);
+  std::string range, perms, offset, dev, inode;
+  if (!(iss >> range >> perms >> offset >> dev >> inode)) return std::nullopt;
+  // 仅扫描私有可读可写段（堆/匿名 arena/可写数据段），跳过只读代码段与共享显存映射
+  if (perms.size() < 4 || perms[0] != 'r' || perms[1] != 'w' || perms[3] != 'p') {
+    return std::nullopt;
+  }
+  const auto dash = range.find('-');
+  if (dash == std::string::npos) return std::nullopt;
+  std::uintptr_t start = 0, end = 0;
+  try {
+    start = static_cast<std::uintptr_t>(std::stoull(range.substr(0, dash), nullptr, 16));
+    end = static_cast<std::uintptr_t>(std::stoull(range.substr(dash + 1), nullptr, 16));
+  } catch (...) {
+    return std::nullopt;
+  }
+  if (end <= start) return std::nullopt;
+  const std::size_t size = static_cast<std::size_t>(end - start);
+  if (size > max_region) return std::nullopt;
+
+  std::string pathname;
+  std::getline(iss, pathname);
+  pathname = trim_whitespace(pathname);
+
+  if (pathname == "[vvar]" || pathname == "[vdso]" || pathname == "[vsyscall]" ||
+      pathname.rfind("/dev/", 0) == 0 || pathname.rfind("/memfd:", 0) == 0) {
+    return std::nullopt;
+  }
+
+  int priority = 4;
+  constexpr std::size_t kArenaAlignMask = (64ULL * 1024ULL * 1024ULL) - 1ULL;
+  constexpr std::size_t kArenaMaxSize = 64ULL * 1024ULL * 1024ULL;
+  if (pathname == "[heap]") {
+    priority = 0;
+  } else if (pathname.empty() && (start & kArenaAlignMask) == 0 && size <= kArenaMaxSize) {
+    priority = 1;
+  } else if (pathname.empty() || pathname.rfind("[anon:", 0) == 0 || pathname == "[stack]") {
+    priority = (size <= kArenaMaxSize) ? 2 : 3;
+  }
+  return LinuxMemRegion{start, end, priority};
+}
+
+bool read_linux_maps(pid_t pid, std::size_t max_region,
+                     std::vector<LinuxMemRegion>& regions, int& out_errno) {
+  out_errno = 0;
+  const std::string path = "/proc/" + std::to_string(pid) + "/maps";
+  std::ifstream f(path);
+  if (!f) {
+    out_errno = errno;
+    return false;
+  }
+  std::string line;
+  while (std::getline(f, line)) {
+    auto reg = parse_linux_maps_line(line, max_region);
+    if (reg) regions.push_back(*reg);
+  }
+  std::sort(regions.begin(), regions.end(), [](const LinuxMemRegion& a, const LinuxMemRegion& b) {
+    if (a.priority != b.priority) return a.priority < b.priority;
+    const std::size_t sa = static_cast<std::size_t>(a.end - a.start);
+    const std::size_t sb = static_cast<std::size_t>(b.end - b.start);
+    if (sa != sb) return sa < sb;
+    return a.start < b.start;
+  });
+  return true;
+}
+
+ssize_t read_linux_process_memory(pid_t pid, int mem_fd, std::uintptr_t addr,
+                                  unsigned char* dst, std::size_t count, int& out_errno) {
+  out_errno = 0;
+  struct iovec local_iov{dst, count};
+  struct iovec remote_iov{reinterpret_cast<void*>(addr), count};
+  ssize_t n = ::process_vm_readv(pid, &local_iov, 1, &remote_iov, 1, 0);
+  if (n > 0) return n;
+  const int vm_err = errno;
+  if (mem_fd >= 0) {
+    n = ::pread(mem_fd, dst, count, static_cast<off_t>(addr));
+    if (n > 0) return n;
+    out_errno = (n < 0) ? errno : vm_err;
+    return n;
+  }
+  out_errno = vm_err;
+  return -1;
+}
+
+std::string read_proc_exe_path(pid_t pid) {
+  char buf[4096];
+  const std::string link = "/proc/" + std::to_string(pid) + "/exe";
+  ssize_t len = ::readlink(link.c_str(), buf, sizeof(buf) - 1);
+  if (len <= 0) return "";
+  buf[len] = '\0';
+  return std::string(buf, static_cast<std::size_t>(len));
+}
+
+std::uintptr_t find_wechat_module_base_linux(pid_t pid) {
+  const std::string exe_path = read_proc_exe_path(pid);
+  if (exe_path.empty()) return 0;
+  std::ifstream f("/proc/" + std::to_string(pid) + "/maps");
+  if (!f) return 0;
+  std::string line;
+  while (std::getline(f, line)) {
+    std::istringstream iss(line);
+    std::string range, perms, offset, dev, inode;
+    if (!(iss >> range >> perms >> offset >> dev >> inode)) continue;
+    std::string pathname;
+    std::getline(iss, pathname);
+    pathname = trim_whitespace(pathname);
+    if (pathname != exe_path) continue;
+    const auto dash = range.find('-');
+    if (dash == std::string::npos) continue;
+    try {
+      return static_cast<std::uintptr_t>(std::stoull(range.substr(0, dash), nullptr, 16));
+    } catch (...) {
+      return 0;
+    }
+  }
+  return 0;
+}
+
+std::vector<pid_t> find_wechat_pids_linux(const std::vector<std::string>& names) {
+  std::unordered_set<std::string> wanted;
+  for (const auto& n : names) wanted.insert(ascii_lower(n));
+  std::vector<pid_t> pids;
+  DIR* dir = ::opendir("/proc");
+  if (!dir) return pids;
+  const pid_t self_pid = ::getpid();
+  struct dirent* ent = nullptr;
+  while ((ent = ::readdir(dir)) != nullptr) {
+    if (!ent->d_name[0] || !std::isdigit(static_cast<unsigned char>(ent->d_name[0]))) continue;
+    bool all_digits = true;
+    for (const char* c = ent->d_name; *c; ++c) {
+      if (!std::isdigit(static_cast<unsigned char>(*c))) {
+        all_digits = false;
+        break;
+      }
+    }
+    if (!all_digits) continue;
+    pid_t pid = static_cast<pid_t>(std::strtol(ent->d_name, nullptr, 10));
+    if (pid <= 0 || pid == self_pid) continue;
+
+    std::string comm = ascii_lower(trim_whitespace(read_file("/proc/" + std::string(ent->d_name) + "/comm")));
+    bool matched = !comm.empty() && wanted.count(comm) > 0;
+    if (!matched) {
+      std::string exe = read_proc_exe_path(pid);
+      if (!exe.empty()) {
+        auto slash = exe.rfind('/');
+        std::string base = ascii_lower(slash == std::string::npos ? exe : exe.substr(slash + 1));
+        matched = wanted.count(base) > 0;
+      }
+    }
+    if (matched) pids.push_back(pid);
+  }
+  ::closedir(dir);
+  std::sort(pids.begin(), pids.end());
+  return pids;
+}
+
+std::string read_ptrace_scope() {
+  return trim_whitespace(read_file("/proc/sys/kernel/yama/ptrace_scope"));
+}
+
+std::optional<WechatRawKey> find_wechat_key_masked_linux(
+    pid_t pid,
+    const std::string& db_path,
+    const Config& cfg,
+    std::size_t& scanned,
+    bool& opened_any,
+    int& last_errno) {
+  last_errno = 0;
+  std::array<unsigned char, 4096> first_page{};
+  if (!read_first_page(db_path, first_page)) return std::nullopt;
+  const std::string salt_ascii = format_salt_ascii(first_page);
+
+  std::vector<LinuxMemRegion> regions;
+  int maps_errno = 0;
+  if (!read_linux_maps(pid, cfg.max_scan_region, regions, maps_errno)) {
+    last_errno = maps_errno;
+    return std::nullopt;
+  }
+
+  const std::string mem_path = "/proc/" + std::to_string(pid) + "/mem";
+  int mem_fd = ::open(mem_path.c_str(), O_RDONLY);
+  const int open_errno = (mem_fd < 0) ? errno : 0;
+
+  auto started = std::chrono::steady_clock::now();
+  const std::size_t step = (cfg.scan_chunk_size > 128) ? (cfg.scan_chunk_size - 128) : cfg.scan_chunk_size;
+  std::optional<WechatRawKey> found;
+  bool read_any = false;
+  int read_errno = 0;
+
+  for (const auto& reg : regions) {
+    if (scanned >= cfg.max_cipher_scan_bytes) break;
+    if (std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::steady_clock::now() - started).count() >= 30) {
+      break;
+    }
+    const std::size_t region_size = static_cast<std::size_t>(reg.end - reg.start);
+    for (std::size_t offset = 0; offset < region_size && scanned < cfg.max_cipher_scan_bytes;
+         offset += step) {
+      if (std::chrono::duration_cast<std::chrono::seconds>(
+              std::chrono::steady_clock::now() - started).count() >= 30) {
+        break;
+      }
+      const auto remaining = cfg.max_cipher_scan_bytes - scanned;
+      const auto count = (std::min)((std::min)(cfg.scan_chunk_size, region_size - offset), remaining);
+      std::vector<unsigned char> buffer(count);
+      int err = 0;
+      const ssize_t n = read_linux_process_memory(pid, mem_fd, reg.start + offset,
+                                                  buffer.data(), count, err);
+      if (n <= 0) {
+        if (err == EPERM || err == EACCES) {
+          read_errno = err;
+          if (!read_any) break;
+        }
+        continue;
+      }
+      read_any = true;
+      opened_any = true;
+      scanned += static_cast<std::size_t>(n);
+      buffer.resize(static_cast<std::size_t>(n));
+      found = scan_buffer_for_masked_key(buffer, salt_ascii, first_page, cfg);
+      if (found) break;
+    }
+    if (found) break;
+    if (!read_any && (read_errno == EPERM || read_errno == EACCES)) break;
+  }
+
+  if (mem_fd >= 0) ::close(mem_fd);
+  if (!read_any) {
+    last_errno = read_errno ? read_errno : open_errno;
+  }
+  return found;
+}
+
+#endif  // platform-specific implementation
 
 // --- Error reporting ---
 
-#ifdef _WIN32
-
 void emit_error(const std::string& reason, const std::string& detail = "") {
   json::Value obj = json::Value::object();
   obj.add("ok", json::Value::boolean(false));
@@ -790,19 +1114,6 @@ void emit_error(const std::string& reason, const std::string& detail = "") {
   std::cout << obj.dump() << std::endl;
   std::exit(1);
 }
-
-#else  // Non-Windows: stub implementation
-
-void emit_error(const std::string& reason, const std::string& detail = "") {
-  json::Value obj = json::Value::object();
-  obj.add("ok", json::Value::boolean(false));
-  obj.add("reason", json::Value::string(reason));
-  if (!detail.empty()) obj.add("detail", json::Value::string(detail));
-  std::cout << obj.dump() << std::endl;
-  std::exit(1);
-}
-
-#endif  // _WIN32
 
 // --- Main ---
 
@@ -968,8 +1279,91 @@ int main(int argc, char** argv) {
   std::cout << result.dump() << std::endl;
 
   return ok ? 0 : 1;
+#elif defined(__linux__)
+  std::vector<pid_t> pids;
+  if (explicit_pid.has_value()) {
+    pids.push_back(static_cast<pid_t>(explicit_pid.value()));
+  } else {
+    pids = find_wechat_pids_linux(cfg.linux_process_names);
+    if (pids.empty()) {
+      emit_error("wechat_not_running", "No WeChat process found (wechat/weixin)");
+    }
+  }
+
+  std::string key_hex;
+  std::string salt_hex;
+  std::size_t scanned = 0;
+  std::uintptr_t module_base = 0;
+  pid_t pid = pids.front();
+  bool opened_any = false;
+  int last_errno = 0;
+
+#ifdef WKF_ENABLE_TEST_KEY
+  if (!override_key.empty()) {
+    key_hex = override_key;
+    std::ifstream db(db_path, std::ios::binary);
+    if (db) {
+      std::array<unsigned char, 16> db_salt{};
+      db.read(reinterpret_cast<char*>(db_salt.data()), db_salt.size());
+      salt_hex = to_hex(std::vector<unsigned char>(db_salt.begin(), db_salt.end()));
+    }
+    module_base = find_wechat_module_base_linux(pid);
+  } else if (!db_path.empty()) {
 #else
-  emit_error("platform_unsupported", "wechat_keyfinder requires Windows");
+  if (!db_path.empty()) {
+#endif
+    for (pid_t candidate : pids) {
+      pid = candidate;
+      auto key = find_wechat_key_masked_linux(candidate, db_path, cfg, scanned,
+                                              opened_any, last_errno);
+      if (module_base == 0) {
+        module_base = find_wechat_module_base_linux(candidate);
+      }
+      if (key) {
+        key_hex = to_hex(key->key);
+        salt_hex = to_hex(key->salt);
+        module_base = find_wechat_module_base_linux(candidate);
+        break;
+      }
+    }
+    if (!opened_any) {
+      std::string detail = "Cannot read WeChat process memory";
+      if (last_errno != 0) {
+        detail += ": ";
+        detail += std::strerror(last_errno);
+      }
+      std::string scope = read_ptrace_scope();
+      if (!scope.empty() && scope != "0") {
+        detail += " (kernel.yama.ptrace_scope=" + scope + ")";
+      }
+      emit_error("process_open_failed", detail);
+    }
+  } else {
+    module_base = find_wechat_module_base_linux(pid);
+  }
+
+  std::ostringstream base_hex;
+  base_hex << "0x" << std::hex << module_base;
+
+  json::Value result = json::Value::object();
+  bool ok = true;
+  if (!db_path.empty() && key_hex.empty()) {
+    ok = false;
+    result.add("ok", json::Value::boolean(false));
+    result.add("reason", json::Value::string("key_not_found"));
+  } else {
+    result.add("ok", json::Value::boolean(true));
+  }
+  result.add("pid", json::Value::number((std::int64_t)pid));
+  result.add("module_base", json::Value::string(base_hex.str()));
+  if (!key_hex.empty()) result.add("key", json::Value::string(key_hex));
+  if (!salt_hex.empty()) result.add("salt", json::Value::string(salt_hex));
+  result.add("bytes_scanned", json::Value::number((std::int64_t)scanned));
+  std::cout << result.dump() << std::endl;
+
+  return ok ? 0 : 1;
+#else
+  emit_error("platform_unsupported", "wechat_keyfinder requires Windows or Linux");
   return 1;  // unreachable
 #endif
 }
