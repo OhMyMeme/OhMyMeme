@@ -1959,7 +1959,7 @@ const WECHAT_STATUS_TEXT = {
   no_accounts: '未检测到账号目录',
   no_database: '已找到账号目录，但未找到表情库（emoticon.db）',
   wechat_3x_unsupported: '检测到微信 3.x 旧版数据目录（WeChat Files/Msg），暂不支持。请升级微信到 4.x，升级后数据会自动迁移到 xwechat_files，再重新检测',
-  unsupported_platform: '仅 Windows 支持',
+  unsupported_platform: '仅 Windows 和 Linux 支持',
 };
 
 async function inspectWechat() {
@@ -2065,9 +2065,11 @@ async function startWechatImport() {
         const errCode = s.error_code ? ' [' + s.error_code + ']' : '';
         let errMsg = s.error || '未知错误';
         if (s.error_code === 'no_binary') {
-          errMsg += '；请检查网络后重试（需从 GitHub 下载辅助工具）';
+          errMsg += '；请检查安装包完整性或重新安装应用';
         } else if (s.error_code === 'no_key') {
           errMsg += '；请确认微信已登录且为支持的版本';
+        } else if (s.error_code === 'process_open_failed') {
+          errMsg += '；读取微信进程内存权限不足，Linux 下可尝试临时执行 sudo sysctl kernel.yama.ptrace_scope=0';
         }
         el.textContent = '导入失败: ' + errMsg + errCode;
         el.className = 'error';

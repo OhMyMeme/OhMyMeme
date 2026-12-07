@@ -7,7 +7,7 @@
 安全：
   - helper 随安装包分发（不再运行时下载），执行前校验 SHA-256（防篡改）
   - 90s 超时
-  - 仅 Windows 可用
+  - 支持 Windows 与 Linux
 """
 
 import hashlib
@@ -30,9 +30,12 @@ from urllib.parse import urlparse
 
 logger = logging.getLogger(__name__)
 
+_SUPPORTED_PLATFORMS = ("Windows", "Linux")
+
 # helper 二进制完整性校验（重编译 helper 后必须同步更新）
 _WECHAT_KEYFINDER_SHA256 = {
     "Windows": "82732c333e929865fcf645bb98b2a59d85f76fdc008547d289a83f7aa01d9b25",
+    "Linux": "PLACEHOLDER_UPDATE_ON_RELEASE",
 }
 
 _WECHAT_STATE = {
@@ -153,7 +156,8 @@ def _ensure_dev_helper():
     测试期间触发编译（沿用 hotkey.py 的 PYTEST_CURRENT_TEST 守卫）。
     """
     global _DEV_BUILD_DONE
-    if _is_frozen() or platform.system() != "Windows":
+    current_os = platform.system()
+    if _is_frozen() or current_os not in _SUPPORTED_PLATFORMS:
         return
     if "PYTEST_CURRENT_TEST" in os.environ:
         return
@@ -161,26 +165,30 @@ def _ensure_dev_helper():
         if _DEV_BUILD_DONE:
             return
         _DEV_BUILD_DONE = True
+    bin_name = _binary_name()
     src_dir = Path(__file__).resolve().parent / "wechat_keyfinder"
-    if (src_dir / _binary_name()).is_file():
+    if (src_dir / bin_name).is_file():
         return
     if not shutil.which("cmake"):
         logger.warning("wechat_keyfinder 缺失且未找到 cmake，微信导入不可用")
         return
     build_dir = Path(__file__).resolve().parent.parent / "build" / "wechat_keyfinder"
     logger.info("wechat_keyfinder 缺失，尝试用 cmake 构建（开发态）...")
+    configure_cmd = [
+        "cmake",
+        "-S",
+        str(src_dir),
+        "-B",
+        str(build_dir),
+    ]
+    if current_os == "Windows":
+        configure_cmd += ["-A", "x64"]
+    else:
+        configure_cmd += ["-DCMAKE_BUILD_TYPE=Release"]
+    configure_cmd += ["-DWKF_ENABLE_TEST_KEY=OFF"]
     try:
         configured = subprocess.run(
-            [
-                "cmake",
-                "-S",
-                str(src_dir),
-                "-B",
-                str(build_dir),
-                "-A",
-                "x64",
-                "-DWKF_ENABLE_TEST_KEY=OFF",
-            ],
+            configure_cmd,
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -208,13 +216,13 @@ def _ensure_dev_helper():
             )
             return
         # 与 build.py 一致：只认确定的 Release 输出路径，拷回源码目录供后续解析
-        produced = build_dir / "Release" / "wechat_keyfinder.exe"
+        produced = build_dir / "Release" / bin_name
         if not produced.is_file():
-            produced = build_dir / "wechat_keyfinder.exe"
+            produced = build_dir / bin_name
         if not produced.is_file():
             logger.warning("wechat_keyfinder 未产出可执行文件")
             return
-        shutil.copy2(produced, src_dir / _binary_name())
+        shutil.copy2(produced, src_dir / bin_name)
         logger.info("wechat_keyfinder 构建完成")
     except subprocess.TimeoutExpired as e:
         # TimeoutExpired 非 OSError 子类，须单独捕获：否则会穿透到调用方
@@ -270,20 +278,71 @@ def ensure_wechat_keyfinder():
     return ""
 
 
+def _xdg_documents_dir(home):
+    """读取 Linux user-dirs.dirs 中的 XDG_DOCUMENTS_DIR"""
+    cfg_home = os.environ.get("XDG_CONFIG_HOME")
+    cfg_dir = Path(cfg_home) if cfg_home else home / ".config"
+    user_dirs = cfg_dir / "user-dirs.dirs"
+    try:
+        text = user_dirs.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    for raw in text.splitlines():
+        line = raw.strip()
+        if not line.startswith("XDG_DOCUMENTS_DIR="):
+            continue
+        val = line.split("=", 1)[1].strip()
+        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+            val = val[1:-1]
+        if val.startswith("$HOME/"):
+            return home / val[6:]
+        if val == "$HOME":
+            return home
+        p = Path(val)
+        if p.is_absolute():
+            return p
+    return None
+
+
 def _find_wechat_root():
     """自动检测微信文件根目录"""
-    if platform.system() != "Windows":
+    current_os = platform.system()
+    if current_os == "Windows":
+        profile = os.environ.get("USERPROFILE", "")
+        if not profile:
+            return ""
+        candidates = [
+            Path(profile) / "Documents" / "xwechat_files",
+            Path(profile) / "Documents" / "WeChat Files",
+        ]
+    elif current_os == "Linux":
+        home = Path(os.environ.get("HOME", "") or str(Path.home()))
+        candidates = []
+        xdg_docs = _xdg_documents_dir(home)
+        if xdg_docs:
+            candidates.append(xdg_docs / "xwechat_files")
+        candidates += [
+            home / "Documents" / "xwechat_files",
+            home / "文档" / "xwechat_files",
+            home / "xwechat_files",
+            home / ".var" / "app" / "com.tencent.WeChat" / "data" / "xwechat_files",
+            home
+            / ".var"
+            / "app"
+            / "com.tencent.WeChat"
+            / "Documents"
+            / "xwechat_files",
+        ]
+    else:
         return ""
-    profile = os.environ.get("USERPROFILE", "")
-    if not profile:
-        return ""
-    candidates = [
-        Path(profile) / "Documents" / "xwechat_files",
-        Path(profile) / "Documents" / "WeChat Files",
-    ]
+    seen = set()
     for p in candidates:
+        key = str(p)
+        if key in seen:
+            continue
+        seen.add(key)
         if p.is_dir():
-            return str(p)
+            return key
     return ""
 
 
@@ -714,8 +773,8 @@ def _download_sticker(url, aes_key=None):
 
 def inspect_wechat_environment(user_root=None):
     """检测微信环境，返回状态字典（含账号列表）"""
-    if platform.system() != "Windows":
-        return {"status": "unsupported_platform", "reason": "仅支持 Windows"}
+    if platform.system() not in _SUPPORTED_PLATFORMS:
+        return {"status": "unsupported_platform", "reason": "仅支持 Windows 和 Linux"}
     explicit = bool(user_root)
     root = user_root or _find_wechat_root()
     if not root or not os.path.isdir(root):

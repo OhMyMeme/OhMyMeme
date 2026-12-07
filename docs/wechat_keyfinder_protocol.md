@@ -4,9 +4,12 @@
 
 ## 概述
 
-`wechat_keyfinder` 是一个辅助二进制，通过 Windows 进程内存取证提取微信的数据库解密密钥。
+`wechat_keyfinder` 是一个辅助二进制，通过 Windows / Linux 进程内存取证提取微信的数据库解密密钥。
 
-该二进制**打包在安装程序内**（运行时无下载），并在 PE 资源中报告版本信息，使文件不是无签名、无元数据的二进制。使用 `cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -A x64` 构建（仅 MSVC；无 OpenSSL 依赖 —— 所需的 SHA-512 原语在库内实现）。
+该二进制**打包在安装程序内**（运行时无下载），Windows 下在 PE 资源中报告版本信息，使文件不是无签名、无元数据的二进制。无 OpenSSL 依赖 —— 所需的 SHA-512 原语在源码内自包含实现：
+
+- Windows（MSVC）：`cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -A x64`
+- Linux（GCC/Clang）：`cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -DCMAKE_BUILD_TYPE=Release`
 
 Python 通过子进程以命令行参数调用它，并从 stdout 读取 JSON。
 
@@ -18,10 +21,10 @@ wechat_keyfinder --config offsets.json [--db-path <path>] [--pid <pid>]
 
 ### 密钥提取策略（优先级顺序）
 
-1. **掩码恢复**（默认）—— 在进程内存中扫描 99 字节的 `x'<96hex>'` 掩码缓冲；32 字节 XOR 掩码从已知 DB salt（emoticon.db 的前 16 字节）恢复。**无需 RVA 偏移**，跨微信版本稳健。
-2. 旧版 RVA 模式扫描（回退）—— 使用 offsets.json 的 `cipher_literal_rva`/`mask_offset`。
+1. **掩码恢复**（默认，Windows 与 Linux 共用）—— 在进程内存中扫描 99 字节的 `x'<96hex>'` 掩码缓冲（兼容零掩码明文与 67 字节 `x'<64hex>'`）；32 字节 XOR 掩码从已知 DB salt（`emoticon.db` 的前 16 字节）恢复，并用 `PBKDF2-HMAC-SHA512` + `HMAC-SHA512` 校验数据库第 1 页 MAC。**无需 RVA 偏移**，跨微信版本稳健。
+2. 旧版 RVA 模式扫描（仅 Windows 回退）—— 使用 `offsets.json` 的 `cipher_literal_rva`/`mask_offset`。
 
-> **进程选择**：省略 `--pid` 时，枚举所有匹配的 `Weixin.exe` 进程并逐一尝试。只有运行目标账号的进程内存中才持有密钥缓冲，因此掩码恢复会自然选中正确的进程；若无任何进程产出密钥则上报 `key_not_found`。
+> **进程选择**：省略 `--pid` 时，Windows 枚举所有匹配的 `Weixin.exe` 进程，Linux 枚举 `/proc/<pid>` 中匹配 `linux_process_names`（默认 `wechat` / `weixin`）的进程并逐一尝试。Linux 侧通过 `/proc/<pid>/maps` 仅扫描私有可读可写段（`rw-p`，跳过只读代码段与共享显存映射），按 `[heap]` → 64 MiB 对齐匿名 arena → 中小匿名段 → 大匿名段 → 文件 `rw-p` 优先级依次通过 `process_vm_readv`（回退 `/proc/<pid>/mem`）只读扫描。只有运行目标账号的进程内存中才持有密钥缓冲，因此掩码恢复加第 1 页 MAC 校验会自然选中正确的进程；若无任何进程产出密钥则上报 `key_not_found`。
 >
 > **仅测试用 `--key`**：可通过 `--key <hex64>` 注入一个已验证的 64 位十六进制密钥以跳过内存取证，用于人工验证。因为它在命令行上传递密钥（在进程列表中可见），该分支在 release 构建中被整体编译移除：仅当 CMake 配置了 `-DWKF_ENABLE_TEST_KEY=ON`（默认 `OFF`）时才存在。生产调用方先经掩码恢复取密钥，掩码恢复失败时再用旧版 RVA 回退。
 
@@ -96,9 +99,9 @@ wechat_keyfinder --config offsets.json [--db-path <path>] [--pid <pid>]
 | `invalid_key` | `--key` 不是恰好 64 位十六进制（仅测试构建） |
 | `config_invalid` | 配置文件缺失、格式错误或校验失败 |
 | `wechat_not_running` | 未找到微信进程 |
-| `process_open_failed` | 无法打开进程（权限不足） |
+| `process_open_failed` | 无法打开/读取进程内存（权限不足，Linux 下可能受 `kernel.yama.ptrace_scope` 限制） |
 | `key_not_found` | 内存中未找到解密密钥（退出码 1） |
-| `platform_unsupported` | 非 Windows 平台 |
+| `platform_unsupported` | 非 Windows / Linux 平台 |
 
 ## 退出码
 
@@ -130,4 +133,4 @@ wechat_keyfinder --config offsets.json [--db-path <path>] [--pid <pid>]
 
 Python 在执行前校验辅助程序。期望哈希位于 `src/wechat_probe.py` 的 `_WECHAT_KEYFINDER_SHA256`；缺失或占位值会导致校验**失败即拒绝**（拒绝运行该辅助程序）。开发/测试可通过环境变量 `OHMYMEME_INSECURE_SKIP_HELPER_HASH=1` 显式跳过。
 
-MSVC 构建不可复现（内嵌时间戳），因此哈希在**构建时**固定而非手工提交：`scripts/build.py` 编译辅助程序、计算实际产物的摘要、改写 `_WECHAT_KEYFINDER_SHA256`、运行 PyInstaller，然后恢复源文件。因此该校验防范的是安装后的篡改——这正是它的用途——而非对某一次特定构建的陈述。`verify_binary_integrity` 以 64 KiB 分块读取文件，拒绝运行任何不匹配的文件。
+不同编译器与时间戳会导致每次构建产物哈希不同，因此哈希在**构建时**固定而非手工提交：`scripts/build.py` 编译辅助程序、计算实际产物的摘要、改写 `_WECHAT_KEYFINDER_SHA256` 对应平台槽位、运行 PyInstaller，然后恢复源文件。因此该校验防范的是安装后的篡改——这正是它的用途——而非对某一次特定构建的陈述。`verify_binary_integrity` 以 64 KiB 分块读取文件，拒绝运行任何不匹配的文件。

@@ -15,6 +15,9 @@
 
 #include <filesystem>
 #include <fstream>
+#ifdef __linux__
+#include <sys/mman.h>
+#endif
 
 namespace {
 
@@ -282,8 +285,161 @@ int main() {
     std::error_code ec;
     std::filesystem::remove_all(dir, ec);
   }
+#elif defined(__linux__)
+  // ===== 4. Linux 掩码恢复 + MAC 校验端到端（mmap 匿名段 + 自进程读取）=====
+  {
+    // 4a. /proc/<pid>/maps 解析与优先级排序检查
+    {
+      const std::size_t kMax = 512u * 1024 * 1024;
+      auto r_heap = parse_linux_maps_line(
+          "561ce61fa000-561ced8fa000 rw-p 00000000 00:00 0                          [heap]", kMax);
+      expect(r_heap.has_value() && r_heap->priority == 0, "linux maps: [heap] has priority 0");
+
+      auto r_arena = parse_linux_maps_line(
+          "7f7398000000-7f739a3b0000 rw-p 00000000 00:00 0", kMax);
+      expect(r_arena.has_value() && r_arena->priority == 1, "linux maps: 64M-aligned arena has priority 1");
+
+      auto r_small_anon = parse_linux_maps_line(
+          "7f738c02f000-7f738c1ae000 rw-p 00000000 00:00 0", kMax);
+      expect(r_small_anon.has_value() && r_small_anon->priority == 2, "linux maps: small anon has priority 2");
+
+      auto r_big_anon = parse_linux_maps_line(
+          "7f73517e3000-7f7360000000 rw-p 00000000 00:00 0", kMax);
+      expect(r_big_anon.has_value() && r_big_anon->priority == 3, "linux maps: large anon has priority 3");
+
+      auto r_file_rw = parse_linux_maps_line(
+          "561ce5000000-561ce5010000 rw-p 00100000 fd:01 12345                      /opt/wechat/wechat", kMax);
+      expect(r_file_rw.has_value() && r_file_rw->priority == 4, "linux maps: file rw-p has priority 4");
+
+      expect(!parse_linux_maps_line(
+                 "561ce0000000-561ce4000000 r-xp 00000000 fd:01 12345 /opt/wechat/wechat", kMax).has_value(),
+             "linux maps: skips r-xp code");
+      expect(!parse_linux_maps_line(
+                 "561ce4000000-561ce5000000 r--p 00000000 fd:01 12345 /opt/wechat/wechat", kMax).has_value(),
+             "linux maps: skips r--p rodata");
+      expect(!parse_linux_maps_line(
+                 "7f7300000000-7f7301000000 rw-s 00000000 00:01 999 /memfd:wayland-shm", kMax).has_value(),
+             "linux maps: skips rw-s shared mapping");
+      expect(!parse_linux_maps_line(
+                 "7ffd00000000-7ffd00002000 rw-p 00000000 00:00 0 [vdso]", kMax).has_value(),
+             "linux maps: skips [vdso]");
+    }
+
+    const auto salt = unhex("000102030405060708090a0b0c0d0e0f");
+    const auto key = unhex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f");
+    const auto mask = unhex("05101b26313c47525d68737e89949faab5c0cbd6e1ecf7020d18232e39444f5a");
+    const auto digest = unhex("c6c6978fb3329b2b6d42dbfe41f1ef810860f99b9b5d6e75e72390d59ce5ee932b0f9dbab11533aa5caf5f80dfe285f1ccc23f4920ea0b46562d31eb19aa6bd9");
+    const auto bad_digest = unhex("c6c6978fb3329b2b6d42dbfe41f1ef810860f99b9b5d6e75e72390d59ce5ee932b0f9dbab11533aa5caf5f80dfe285f1ccc23f4920ea0b46562d31eb19aa6bd8");
+    auto masked = unhex("7d372b16010d77606d5b434ab9a1af9c85f7fbeed1d5c7633d7a134d09207f3f35762a16000d76606c5b424ab8a1ae9c84f7faeed0d5c6633c7a124d08207e3f34762b16010d77606d5b434ab9a1af9c85f7fbeed1d5c7633d7a134d09207f3f35763c");
+
+    auto dir = std::filesystem::temp_directory_path() / ("wk_test_artifacts_" + std::to_string(::getpid()));
+    std::filesystem::create_directories(dir);
+    const auto page_good = (dir / "page1.bin").string();
+    const auto page_bad = (dir / "page1_bad.bin").string();
+    {
+      unsigned char page[4096];
+      std::ofstream o1(page_good, std::ios::binary);
+      build_page(page, salt.data(), digest.data());
+      o1.write((const char*)page, sizeof(page));
+      std::ofstream o2(page_bad, std::ios::binary);
+      build_page(page, salt.data(), bad_digest.data());
+      o2.write((const char*)page, sizeof(page));
+    }
+
+    const std::size_t kRegion = 0x100000;
+    void* mem = ::mmap(nullptr, kRegion, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    expect(mem != MAP_FAILED, "mmap for Linux fixture region");
+    if (mem == MAP_FAILED) return 1;
+    auto* p = static_cast<unsigned char*>(mem);
+    ::memset(p, 0, kRegion);
+
+    const std::uintptr_t kRawOff = 0x4000;
+    ::memcpy(p + kRawOff, masked.data(), masked.size());
+    // 清空堆上的夹具副本，避免 4b 篡改校验时自扫命中原始 vector
+    std::fill(masked.begin(), masked.end(), static_cast<unsigned char>(0));
+    masked.clear();
+    masked.shrink_to_fit();
+
+    Config cfg;
+    cfg.key_length = 99;
+    cfg.salt_length = 16;
+    cfg.key_xor_mask_length = 32;
+    cfg.mac_salt_xor_byte = 0x3a;
+    cfg.pbkdf2_iterations = 2;
+    cfg.mac_digest_length = 64;
+    cfg.max_cipher_scan_bytes = 512u * 1024 * 1024;
+    cfg.max_scan_region = 512u * 1024 * 1024;
+    cfg.scan_chunk_size = 4u * 1024 * 1024;
+
+    const pid_t self = ::getpid();
+
+    // 4b. 先验证篡改密钥缓冲必被 MAC 校验拦截（须在首次合法读取前执行，避免堆缓冲残留旧副本）
+    {
+      auto* raw_buf = p + kRawOff;
+      const unsigned char saved = raw_buf[2];
+      raw_buf[2] = static_cast<unsigned char>('1' ^ mask[2]);
+      std::size_t scanned = 0;
+      bool opened = false;
+      int err = 0;
+      auto tampered = find_wechat_key_masked_linux(self, page_good, cfg, scanned, opened, err);
+      expect(opened, "linux masked recovery: opened self process memory");
+      expect(!tampered.has_value(), "linux masked recovery: tampered key buffer rejected by MAC check");
+      raw_buf[2] = saved;
+    }
+
+    // 4c. 还原后掩码恢复 + MAC 校验应命中真实密钥与 salt
+    {
+      std::size_t scanned = 0;
+      bool opened = false;
+      int err = 0;
+      auto got = find_wechat_key_masked_linux(self, page_good, cfg, scanned, opened, err);
+      expect(got.has_value(), "linux masked recovery: found key (PBKDF2 + HMAC verified)");
+      if (got) {
+        expect(got->key == key, "linux masked recovery: key matches Python reference");
+        expect(got->salt == salt, "linux masked recovery: salt matches Python reference");
+      }
+    }
+
+    // 4d. 篡改 DB 页 MAC 必须被拒
+    {
+      std::size_t scanned = 0;
+      bool opened = false;
+      int err = 0;
+      auto bad = find_wechat_key_masked_linux(self, page_bad, cfg, scanned, opened, err);
+      expect(!bad.has_value(), "linux masked recovery: tampered MAC rejected");
+    }
+
+    // 4e. 明文 x'<64hex><32hex>'（零掩码，兼容老版本 4.0.x）与明文 67 字节 x'<64hex>' 均应通过
+    {
+      std::array<unsigned char, 4096> good_page{};
+      expect(read_first_page(page_good, good_page), "linux fixture: read page_good");
+      const std::string salt_ascii = format_salt_ascii(good_page);
+
+      const std::string plain99 =
+          "prefix"
+          "x'000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f"
+          "000102030405060708090a0b0c0d0e0f'"
+          "suffix";
+      std::vector<unsigned char> buf99(plain99.begin(), plain99.end());
+      auto got = scan_buffer_for_masked_key(buf99, salt_ascii, good_page, cfg);
+      expect(got.has_value() && got->key == key, "linux plaintext 99B x'<key><salt>' recovery");
+
+      const std::string plain67 =
+          "prefix"
+          "x'000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f'"
+          "suffix";
+      std::vector<unsigned char> buf67(plain67.begin(), plain67.end());
+      auto got2 = scan_buffer_for_masked_key(buf67, salt_ascii, good_page, cfg);
+      expect(got2.has_value() && got2->key == key, "linux plaintext 67B x'<key>' recovery");
+    }
+
+    ::munmap(mem, kRegion);
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+  }
 #else
-  std::printf("[SKIP] key extraction paths require Windows\n");
+  std::printf("[SKIP] key extraction paths require Windows or Linux\n");
 #endif
 
   std::printf("\n%s (fails=%d)\n",

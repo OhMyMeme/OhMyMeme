@@ -4,8 +4,8 @@ project(wechat_keyfinder LANGUAGES CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
-if(NOT WIN32)
-    message(FATAL_ERROR "wechat_keyfinder is Windows-only")
+if(NOT WIN32 AND NOT CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    message(FATAL_ERROR "wechat_keyfinder requires Windows or Linux")
 endif()
 
 add_executable(wechat_keyfinder wechat_keyfinder.cpp)
@@ -28,6 +28,8 @@ endif()
 if(MSVC)
     # 源码为 UTF-8：强制 /utf-8，避免代码页(如 936)误读中文注释为 \ 续行吞掉代码
     target_compile_options(wechat_keyfinder PRIVATE /utf-8)
+else()
+    target_compile_options(wechat_keyfinder PRIVATE -Wall -Wextra)
 endif()
 
 # 单元测试：SHA-512/HMAC/PBKDF2 已知答案向量 + 密钥提取路径端到端。
@@ -39,6 +41,8 @@ if(WKF_BUILD_TESTS)
     add_executable(wechat_keyfinder_test test_wechat_keyfinder.cpp)
     if(MSVC)
         target_compile_options(wechat_keyfinder_test PRIVATE /utf-8)
+    else()
+        target_compile_options(wechat_keyfinder_test PRIVATE -Wall -Wextra)
     endif()
     add_test(NAME wechat_keyfinder_test COMMAND wechat_keyfinder_test)
 endif()
