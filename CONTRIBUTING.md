@@ -18,6 +18,7 @@ python -m src
 - 源码运行时若前端产物缺失会自动执行一次 `npx vite build`；**修改前端后手动重新构建**：`npx vite build`
 - 设置窗口为 vanilla 前端（`src/webui/settings.*`，独立 webview，无需构建）
 - 旧主窗口（`src/webui/index.*`）已备份至 `src/webui-backup/`，不再使用
+- macOS 图片复制使用 PyObjC `NSPasteboardItem`，按 Pillow 识别的实际格式生成 PNG/TIFF，真实 GIF 额外写入原始动画数据；先准备数据再清空剪贴板，检查原生写入结果，失败记录日志并返回 False。PyObjC 已由 macOS 的 pywebview 依赖提供。
 
 ### Linux GTK 后端
 
