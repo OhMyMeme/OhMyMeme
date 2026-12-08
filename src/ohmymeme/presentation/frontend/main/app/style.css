@@ -772,9 +772,8 @@ body {
 
 /* ── 多选批量删除（整理模式） ── */
 
-/* 整理状态共享一圈加宽边框，选中和键盘焦点改变同一条边框的颜色。 */
+/* 整理状态通过边框颜色区分悬停、选中和键盘焦点。 */
 #meme-grid.select-enabled .meme-card:not(.skeleton) {
-  border-width: 4px;
   border-color: var(--gray-8);
 }
 

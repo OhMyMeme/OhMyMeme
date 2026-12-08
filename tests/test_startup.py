@@ -881,11 +881,13 @@ def test_sorting_visual_feedback_static_contract():
     )
     assert re.search(r"column-gap\s*:\s*10px", virtual_row)
 
-    # 排序模式卡片使用一层加宽边框。
+    # 整理模式沿用普通卡片的边框宽度。
     sorting_rule = rule("#meme-grid.sort-enabled .meme-card")
     assert re.search(r"transform\s*:\s*scale\(0\.95\)", sorting_rule)
     assert "outline" not in sorting_rule
-    assert "border-width: 4px" in rule("#meme-grid.select-enabled .meme-card:not(.skeleton)")
+    assert re.search(r"border\s*:\s*2px\s+solid", rule(".meme-card"))
+    organize_rule = rule("#meme-grid.select-enabled .meme-card:not(.skeleton)")
+    assert not re.search(r"border(?:-width)?\s*:", organize_rule)
 
     # 稳定卡晃动：排除拖拽/FLIP/入场态，用独立 rotate 属性（不得用 transform）
     shake_selector = (
