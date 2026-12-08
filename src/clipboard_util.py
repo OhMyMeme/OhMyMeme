@@ -1168,7 +1168,7 @@ end run
                             logger.warning("macOS 剪贴板旧内容恢复失败")
                             return False
                     restored_items.append(restored_item)
-                if pasteboard.changeCount != change_count:
+                if pasteboard.changeCount() != change_count:
                     logger.warning(
                         "macOS 剪贴板写入失败后检测到外部内容变更，跳过旧内容恢复"
                     )
@@ -1179,7 +1179,7 @@ end run
                         "macOS 剪贴板恢复期间检测到外部内容变更，跳过旧内容写回"
                     )
                     return False
-                if pasteboard.changeCount != restore_change_count:
+                if pasteboard.changeCount() != restore_change_count:
                     logger.warning(
                         "macOS 剪贴板旧内容写回前检测到外部内容变更，跳过恢复"
                     )
