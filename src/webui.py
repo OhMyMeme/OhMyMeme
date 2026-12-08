@@ -5462,7 +5462,11 @@ class WebUI:
         # 最小化后只 show 会让窗口"以最小化状态显示"，屏幕上永远看不到内容
         try:
             shown = getattr(getattr(win, "events", None), "shown", None)
-            if hasattr(win, "restore") and (shown is None or shown.is_set()):
+            if (
+                hasattr(win, "restore")
+                and getattr(win, "minimized", False)
+                and (shown is None or shown.is_set())
+            ):
                 win.restore()
         except Exception as e:
             logger.debug("restore window: %s", e)

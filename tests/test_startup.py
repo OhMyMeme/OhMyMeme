@@ -421,15 +421,15 @@ def test_toggle_hotkey_safe_rechecks_foreground_before_showing(monkeypatch):
 
 
 def test_toggle_hotkey_safe_disabled_shows_without_placement(monkeypatch):
+    from unittest.mock import Mock
+
     ui = _fake_webui(False)
-
-    def fail_if_called():
-        raise AssertionError("disabled placement must not be calculated")
-
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", fail_if_called)
+    get_position = Mock()
+    monkeypatch.setattr(ui, "_get_hotkey_window_position", get_position)
 
     ui.toggle_hotkey_safe()
 
+    get_position.assert_not_called()
     assert ui._window.calls == [("show",), ("focus",)]
     assert ui._visible
 
