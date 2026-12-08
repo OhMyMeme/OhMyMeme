@@ -37,7 +37,7 @@ function onMoreClick(e: MouseEvent) {
     <div
       class="tree-row"
       :class="{ active: activeId === node.id }"
-      :style="{ paddingLeft: (3 + depth * 11) + 'px' }"
+      :style="{ paddingInlineStart: (3 + Math.min(depth, 5) * 11) + 'px' }"
       role="treeitem"
       tabindex="0"
       :aria-selected="activeId === node.id"
@@ -58,6 +58,7 @@ function onMoreClick(e: MouseEvent) {
         @keydown.enter.prevent="toggleExpand"
         @keydown.space.prevent="toggleExpand"
       ><ChevronRight :size="12" /></span>
+      <span v-else class="tree-toggle-space" aria-hidden="true"></span>
       <span class="tree-icon">
         <Inbox v-if="node.id === -4" :size="16" :stroke-width="1.75" />
         <Folder v-else :size="16" :stroke-width="1.75" />
@@ -112,8 +113,12 @@ function onMoreClick(e: MouseEvent) {
   color: var(--blue-11);
 }
 
+.tree-toggle,
+.tree-toggle-space {
+  flex: 0 0 12px;
+}
+
 .tree-toggle {
-  width: 12px;
   height: 14px;
   font-size: 9px;
   color: var(--gray-11);
@@ -121,7 +126,6 @@ function onMoreClick(e: MouseEvent) {
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
   transition: transform 0.15s ease;
   user-select: none;
 }

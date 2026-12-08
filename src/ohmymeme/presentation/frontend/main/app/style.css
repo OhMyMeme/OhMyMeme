@@ -189,11 +189,24 @@ body {
   width: 0;
 }
 
+#sidebar::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 100%;
+  width: 1px;
+  z-index: 1;
+  transform: translateX(-50%);
+  background: var(--gray-6);
+  pointer-events: none;
+}
+
 .sidebar-toggle {
   position: absolute;
   top: 4px;
   left: 100%;
   z-index: 5;
+  display: grid;
+  place-items: center;
   width: 24px;
   height: 28px;
   padding: 0;
@@ -201,24 +214,22 @@ body {
   background: transparent;
   color: var(--gray-11);
   cursor: pointer;
-  transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+  transform: translateX(-50%);
+}
+
+.sidebar-toggle::before,
+.sidebar-toggle svg {
+  grid-area: 1 / 1;
 }
 
 .sidebar-toggle::before {
   content: '';
-  position: absolute;
-  left: 0;
-  top: 5px;
   width: var(--sidebar-toggle-size);
   height: var(--sidebar-toggle-size);
   border: 1px solid var(--gray-9);
   border-radius: 50%;
   background: var(--gray-3);
   pointer-events: none;
-}
-
-#sidebar.collapsed .sidebar-toggle {
-  transform: translateX(calc(var(--sidebar-toggle-size) / -2));
 }
 
 @media (hover: hover) {
@@ -234,9 +245,6 @@ body {
 }
 
 .sidebar-toggle svg {
-  position: absolute;
-  left: 4px;
-  top: 9px;
   transform: rotate(180deg);
   transition: transform 0.18s ease;
 }
@@ -247,25 +255,27 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   #sidebar,
-  .sidebar-toggle,
   .sidebar-toggle svg {
     transition: none;
   }
 }
 
 .sidebar-viewport {
+  position: relative;
   height: 100%;
   overflow: hidden;
 }
 
 #tree {
+  position: absolute;
+  top: 0;
+  right: 0;
   width: var(--sidebar-width);
   height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 5px 4px 8px;
+  padding: 5px 9px 8px 4px;
   background: var(--gray-2);
-  border-right: 1px solid var(--gray-6);
 }
 
 .tree-divider {

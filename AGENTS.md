@@ -237,7 +237,7 @@ tests/
 - 增量回退（Windows/macOS）用 `screenX/screenY`（**勿改 `clientX/clientY`** — clientX 是相对窗口坐标，窗口自身滞后位移会被下一次 mousemove 当作反向增量回传，形成反馈振荡导致高频抖动）；Linux 走合成器原生拖动不经过此路径
 - **Linux 拖拽必须走合成器**：`w.move()` 在 Wayland 下无效（合成器不允许客户端自定位），mousedown 时 JS 调 `start_window_drag()` → 后端 `GLib.idle_add(native.begin_move_drag, ...)` 交给合成器交互式拖动；时间戳用 `Gdk.CURRENT_TIME`（GDK 文档允许未知时间时用它，X11 回填最近输入事件时间、Wayland 不参与）
 - `#titlebar` 支持拖拽窗口，搜索区和动作按钮可独立交互。
-- 侧边栏圆形按钮 `.sidebar-toggle` 附在面板右上边缘。侧边栏由 180px 收到 0，分组树保持固定宽度，由外层裁切并在收起时设为 `inert`。窗口左缘只露出右向箭头的半圆按钮。系统减少动态效果时直接切换宽度。
+- 侧边栏圆形按钮 `.sidebar-toggle` 的圆心位于面板右侧分隔线上，分隔线和圆心随侧栏宽度一起移动。侧边栏由 180px 收到 0，分组树保持固定宽度，由外层裁切并在收起时设为 `inert`。窗口左缘只露出右向箭头的半圆按钮。系统减少动态效果时直接切换宽度。
 
 ### 数据库
 - 7 表: `memes`, `tags`, `meme_tags`, `collections`, `meme_collections`, `favorites`, `recent_uses`
@@ -439,7 +439,7 @@ tests/
 - **功能发现性**：meme 卡左上 `.fav-btn` 心形快捷收藏（hover/active/focus-visible 显示，selectMode/sortEnabled 时隐藏，`@click.stop`+`@pointerdown.stop`，调 `JsApi.toggle_favorite` 并本地翻转 `meme.favorited` 后 `refreshCollections`）；侧边栏树行 hover 显示 `.tree-more`「⋯」按钮（展开态，`@click.stop` 发 folder-context 复用右键菜单）
 - **空状态**：`#empty` 从 kaomoji 改为 SVG 插画（`.empty-svg`）+「导入表情包」按钮（`showImportMenu`）
 - **标题栏搜索**：常规标题栏高 44px，搜索框最大宽 520px，窄窗口时在标题栏内独占第二行。搜索区可聚焦和选中文字，排除在标题栏拖拽区域外。点击右侧清除按钮会清空搜索、立即刷新并归还焦点。
-- **侧栏与面包屑**：18px 圆形按钮位于侧栏边缘外侧。固定分类与普通分组之间有分割线。空白区右键可新建顶层目录分组。面包屑常驻，右侧显示数量、加载状态或重试入口。
+- **侧栏与面包屑**：18px 圆形按钮居中贴合侧栏分隔线。固定分类与普通分组之间有分割线，同层分组统一预留 12px 的展开箭头列。空白区右键可新建顶层目录分组。面包屑常驻，右侧显示数量、加载状态或重试入口。
 - **卡片图片**：静态图和动图在固定方形内容区域内按原比例完整显示，使用 `object-fit: scale-down` 避免裁切和放大小图。
 - **标题栏统一**：主/设置窗口关闭按钮均为 `×`；整理模式图标为上下箭头（非汉堡线）
 - **右键菜单为 Naive `NDropdown`**：`ContextMenu.vue` 以 `trigger="manual"` + `:x/:y` 定位，菜单项映射为 `options`（子菜单用 `children`，危险项经 `render-label` 红字，禁用项 `disabled`，越界自动翻转）；打开期间拦截系统右键菜单，选择/点外/键盘关闭统一经 `update:show`/`onClickoutside` 回传 `ctx.hide()`
