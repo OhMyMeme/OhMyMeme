@@ -612,8 +612,8 @@ body {
 
 .drag-count {
   position: fixed;
-  top: clamp(4px, calc(var(--drag-y) + 12px), calc(100% - 28px));
-  left: clamp(4px, calc(var(--drag-x) + 12px), calc(100% - 72px));
+  right: max(4px, calc(100% - var(--drag-x) + 12px));
+  bottom: calc(100% - var(--drag-y) + 12px);
   z-index: 19;
   padding: 3px 8px;
   border-radius: var(--radius-sm);
@@ -622,7 +622,20 @@ body {
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+  line-height: 14px;
+  white-space: nowrap;
   pointer-events: none;
+}
+
+/* 边缘空间不足时向窗口内翻转，并与指针保持距离。 */
+.drag-count-near-top {
+  top: max(4px, calc(var(--drag-y) + 12px));
+  bottom: auto;
+}
+
+.drag-count-near-left {
+  right: auto;
+  left: max(4px, calc(var(--drag-x) + 12px));
 }
 
 /* 参与拖拽的槽位保留尺寸，内容只在预览中显示。 */

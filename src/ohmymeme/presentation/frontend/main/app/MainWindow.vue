@@ -48,6 +48,9 @@ const message = useMessage()
 const connectionState = useConnectionState()
 const canSync = connectionState.canUse
 const activePanel = ref<'settings' | 'plugins' | null>(null)
+const dragCountBadge = ref<HTMLElement | null>(null)
+const dragCountWidth = ref(0)
+watch(dragCountBadge, badge => { dragCountWidth.value = badge?.offsetWidth ?? 0 }, { flush: 'post' })
 
 // ── 虚拟网格：固定卡片尺寸 + 行级 Virtualizer（folder-grid 不虚拟化，作为头块计入 startMargin） ──
 // 卡片等宽等高：列数由容器宽按最小卡宽 112px / 间隙 10px 推导，卡高先用几何推导再由真实卡尺寸校准
@@ -2485,7 +2488,12 @@ watch(folderCards, () => {
     </div>
     <span
       v-if="drag.dragState.ids.size > 1"
+      ref="dragCountBadge"
       class="drag-count"
+      :class="{
+        'drag-count-near-top': drag.ghost.pointerY < 36,
+        'drag-count-near-left': drag.ghost.pointerX < (dragCountWidth || 72) + 16,
+      }"
       role="status"
       :style="{ '--drag-x': `${drag.ghost.pointerX}px`, '--drag-y': `${drag.ghost.pointerY}px` }"
     >{{ drag.dragState.ids.size }} 张</span>
