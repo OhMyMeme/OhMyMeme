@@ -77,7 +77,10 @@ export async function save(): Promise<void> {
     ...sync,
   }
   try {
-    await api('save_settings', patch)
+    if (await api('save_settings', patch) !== true) {
+      showToast('保存失败，请重试')
+      return
+    }
   } catch {
     showToast('保存失败，请重试')
     return
@@ -90,8 +93,11 @@ export async function save(): Promise<void> {
 // 恢复公共默认设置，不识别或控制具体扩展任务。
 export const resetSignal = ref(0)
 export async function reset(): Promise<void> {
-  const resolved = await api('reset_settings')
-  if (!resolved || typeof resolved.hotkey !== 'string') return
+  const resolved = await api('reset_settings').catch(() => null)
+  if (!resolved || typeof resolved.hotkey !== 'string') {
+    showToast('恢复默认设置失败，请重试')
+    return
+  }
   replaceSettings(resolved as SettingsData)
   resetSignal.value++
   notifyExtensionsChanged()

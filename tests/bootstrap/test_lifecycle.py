@@ -24,8 +24,14 @@ class _Hotkey:
         self._events = events
         self._fail = fail
 
-    def register(self, hotkey: str, callback: object) -> None:
+    def register(self, hotkey: str, callback: object) -> bool:
         self._events.add(f"register:{hotkey}")
+        return True
+
+    def change(self, hotkey, persist):
+        persist()
+        self._events.add(f"change:{hotkey}")
+        return True
 
     def unregister(self) -> None:
         self._events.add("hotkey")
@@ -106,6 +112,7 @@ class _Container:
         return self._window
 
     def create_hotkey(self) -> _Hotkey:
+        self._events.add("create-hotkey")
         return self._hotkey
 
     def create_tray(
@@ -179,11 +186,15 @@ def test_bootstrap_shutdown_races_with_long_running_window_without_duplicate_clo
     runner = threading.Thread(target=app.run)
     runner.start()
     assert window.started.wait(timeout=2)
+    assert app._on_hotkey_change("Ctrl+K", lambda: events.add("persist-hotkey"))
     app.shutdown()
     runner.join(timeout=2)
 
     # Then: the application exits and each owned resource closes once
     assert not runner.is_alive()
+    assert events.values.count("create-hotkey") == 1
+    assert events.values.index("persist-hotkey") < events.values.index("change:Ctrl+K")
+    assert app._on_hotkey_change("Ctrl+L", lambda: pytest.fail("closed")) is False
     assert events.values.count("hotkey") == 1
     assert events.values.count("window") == 1
     assert events.values.count("database") == 1

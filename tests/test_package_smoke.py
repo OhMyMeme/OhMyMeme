@@ -328,6 +328,36 @@ def test_macos_packaging_copies_bundle_id_build_input(monkeypatch, tmp_path):
     assert (contents / "Info.plist").read_text(encoding="utf-8") == "bundle input"
 
 
+def test_linux_freeze_explicitly_includes_pynput_x11_backends(monkeypatch, tmp_path):
+    from scripts import build
+
+    commands = []
+
+    class Result:
+        returncode = 0
+
+    monkeypatch.setattr(build, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(build, "BUILD_DIR", tmp_path / "dist")
+    monkeypatch.setattr(build, "check_pyinstaller", lambda: None)
+    monkeypatch.setattr(build, "ensure_vue_frontend", lambda: None)
+    monkeypatch.setattr(build, "clean", lambda: None)
+    monkeypatch.setattr(build, "get_version", lambda: "0.6.2")
+    monkeypatch.setattr(build, "_add_linux_gi_flags", lambda cmd, sep: None)
+
+    def record(command, **kwargs):
+        commands.append(command)
+        return Result()
+
+    monkeypatch.setattr(build, "_run_bounded", record)
+
+    assert build.build_pyinstaller(target="Linux") == "0.6.2"
+    (command,) = commands
+    hidden_imports = {
+        value for flag, value in zip(command, command[1:]) if flag == "--hidden-import"
+    }
+    assert {"pynput.keyboard._xorg", "pynput.mouse._xorg"} <= hidden_imports
+
+
 def test_contract_rejects_wrong_architecture():
     """Given an AppImage artifact, when architecture drifts, then validation fails."""
 

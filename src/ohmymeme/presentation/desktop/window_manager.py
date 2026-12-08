@@ -405,9 +405,11 @@ class WebUI:
     def _do_import(self, file_paths, names=None):
         return import_paths(self, file_paths, names)
 
-    def _on_hotkey_change(self, new_hotkey: str):
-        if self._on_hotkey_change_cb:
-            self._on_hotkey_change_cb(new_hotkey)
+    def _on_hotkey_change(self, new_hotkey, persist):
+        if self._on_hotkey_change_cb is not None:
+            return self._on_hotkey_change_cb(new_hotkey, persist)
+        persist()
+        return True
 
     # --- Bottle 路由 ---
 

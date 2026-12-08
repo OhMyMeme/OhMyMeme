@@ -187,7 +187,7 @@ class Container:
 
         return SettingsController(
             settings,
-            lambda hotkey: webui._on_hotkey_change(hotkey),
+            lambda hotkey, persist: webui._on_hotkey_change(hotkey, persist),
             storage,
             lambda: self.backups,
             lambda kind, **options: _webview_adapter(webui).file_dialog(

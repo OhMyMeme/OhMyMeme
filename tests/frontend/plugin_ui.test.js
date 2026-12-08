@@ -158,6 +158,48 @@ describe('通用连接与公共同步面板', () => {
 })
 
 describe('基础设置不依赖固定投影或扩展状态', () => {
+  it('keeps settings edits and reset generation when reset is rejected', async () => {
+    const { store } = await loadFresh()
+    const reset = vi.fn().mockRejectedValueOnce(new Error('reset failed'))
+      .mockResolvedValueOnce({ hotkey: 'Ctrl+Alt+N' })
+    bridgeStub({ reset_settings: reset })
+    const info = vi.fn()
+    store.registerMessage({ info })
+    store.settings.hotkey = 'Ctrl+Shift+X'
+    store.markDirty()
+    const generation = store.resetSignal.value
+
+    await store.reset()
+    expect(store.settings.hotkey).toBe('Ctrl+Shift+X')
+    expect(store.dirty.value).toBe(true)
+    expect(store.resetSignal.value).toBe(generation)
+    expect(info).toHaveBeenLastCalledWith('恢复默认设置失败，请重试', expect.anything())
+
+    await store.reset()
+    expect(store.settings.hotkey).toBe('Ctrl+Alt+N')
+    expect(store.dirty.value).toBe(false)
+    expect(store.resetSignal.value).toBe(generation + 1)
+    expect(info).toHaveBeenLastCalledWith('已恢复默认设置', expect.anything())
+  })
+
+  it('keeps rejected hotkey edits dirty until a successful save', async () => {
+    const ui = await loadFresh()
+    const save = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    bridgeStub({ save_settings: save })
+    const info = vi.fn()
+    ui.store.registerMessage({ info })
+    ui.store.settings.hotkey = 'Ctrl+Shift+X'
+    ui.store.markDirty()
+
+    await ui.store.save()
+    expect(ui.store.dirty.value).toBe(true)
+    expect(info).toHaveBeenLastCalledWith('保存失败，请重试', expect.anything())
+
+    await ui.store.save()
+    expect(ui.store.dirty.value).toBe(false)
+    expect(info).toHaveBeenLastCalledWith('设置已保存', expect.anything())
+  })
+
   it('mounts the base shell after settings load even when extension queries fail', async () => {
     await loadFresh()
     const calls = bridgeStub()

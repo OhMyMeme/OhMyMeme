@@ -1,4 +1,4 @@
-"""全局快捷键 - 跨平台热键注册，自动降级容错"""
+"""通过 pynput 监听桌面全局快捷键。"""
 
 import logging
 import os
@@ -6,58 +6,137 @@ import sys
 import threading
 import time
 from pathlib import Path
+from queue import Empty, Full, Queue
 
 logger = logging.getLogger(__name__)
 
-# keyboard 库监听线程存活检查周期（秒）
-KEYBOARD_WATCH_INTERVAL = 5.0
+_START_GRACE = 0.1
+_STOP_TIMEOUT = 0.5
+_CHECK_INTERVAL = 0.25
+_RESTART_LIMIT = 3
+_STABLE_INTERVAL = 10
+_KEY_NAMES = {
+    "control": "ctrl",
+    "ctrl_l": "ctrl",
+    "ctrl_r": "ctrl",
+    "alt_l": "alt",
+    "alt_r": "alt",
+    "shift_l": "shift",
+    "shift_r": "shift",
+    "cmd_l": "cmd",
+    "cmd_r": "cmd",
+    "win": "cmd",
+    "meta": "cmd",
+    "super": "cmd",
+    "escape": "esc",
+    "return": "enter",
+    "spacebar": "space",
+    "arrowup": "up",
+    "arrowdown": "down",
+    "arrowleft": "left",
+    "arrowright": "right",
+    "pageup": "page_up",
+    "pagedown": "page_down",
+    "capslock": "caps_lock",
+    "numlock": "num_lock",
+    "scrolllock": "scroll_lock",
+    "printscreen": "print_screen",
+    "altgraph": "alt_gr",
+    "altgr": "alt_gr",
+    "contextmenu": "menu",
+    "plus": "+",
+}
 
-# Windows 可能静默移除钩子。长时间未观察到按键而系统有新输入时，延迟复核后刷新钩子。
-KEYBOARD_HOOK_QUIET_INTERVAL = 30.0
-KEYBOARD_HOOK_ACTIVITY_GRACE = 15.0
+
+def _parse(keyboard, shortcut):
+    # 设置页用末尾的两个加号表示组合键中的字面加号。
+    if not isinstance(shortcut, str):
+        raise ValueError("快捷键必须是字符串")
+    shortcut = shortcut.strip()
+    if shortcut == "+":
+        parts = ["+"]
+    elif shortcut.endswith("++"):
+        parts = [*shortcut[:-2].split("+"), "+"]
+    else:
+        parts = shortcut.split("+")
+    names = []
+    for part in parts:
+        name = part.strip()
+        if len(name) == 1:
+            names.append(name)
+        else:
+            name = _KEY_NAMES.get(name.lower(), name.lower())
+            if name == "+":
+                names.append(name)
+            elif name in keyboard.Key.__members__:
+                names.append(f"<{name}>")
+            else:
+                raise ValueError("未知快捷键名称")
+    return frozenset(keyboard.HotKey.parse("+".join(names)))
 
 
-def _get_last_input_tick():
-    # GetLastInputInfo 只读取当前会话的输入时间戳，包含鼠标和键盘活动。
-    import ctypes
-    from ctypes import wintypes
+def _listener_type(listener_type):
+    # pynput 1.8.2 的公开 Xorg 回调会丢失物理键码和事件时间戳。
+    if listener_type.__module__ != "pynput.keyboard._xorg":
+        return listener_type
+    key_press, key_release = listener_type._EVENTS
 
-    class LastInputInfo(ctypes.Structure):
-        _fields_ = [("cbSize", wintypes.UINT), ("dwTime", wintypes.DWORD)]
+    class XorgListener(listener_type):
+        detail = None
+        _pending_release = None
 
-    info = LastInputInfo(cbSize=ctypes.sizeof(LastInputInfo))
-    if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(info)):
-        return info.dwTime
-    return None
+        def _handle_message(self, display, event, injected):
+            # X11 传统自动重复以相邻且同时间戳、同键码的 release/press 表示。
+            pending = self._pending_release
+            self._pending_release = None
+            if pending is not None:
+                old_display, release = pending
+                if (
+                    not injected
+                    and event.type == key_press
+                    and event.detail == release.detail
+                    and event.time == release.time
+                ):
+                    return
+                self._forward(old_display, release, False)
+            if not injected and event.type == key_release:
+                self._pending_release = display, event
+            else:
+                self._forward(display, event, injected)
+
+        def _forward(self, display, event, injected):
+            # 沿用 pynput 的事件转换与同线程回调，只在分派期间公开物理键码。
+            self.detail = event.detail
+            try:
+                super()._handle_message(display, event, injected)
+            finally:
+                self.detail = None
+
+    return XorgListener
 
 
 class GlobalHotkey:
-    """全局快捷键管理器，自动尝试多种后端"""
+    """持有一份监听者，设置改键只替换匹配器。"""
 
     def __init__(self, log_dir=None):
         self._log_dir = Path(log_dir) if log_dir is not None else None
         self._file_logger = None
         self._file_logger_tried = False
         self._file_logger_lock = threading.Lock()
+        self._change_lock = threading.Lock()
+        self._lock = threading.Lock()
+        self._closed = threading.Event()
+        self._pending = Queue(maxsize=1)
         self._listener = None
-        self._thread = None
-        self._active = False
+        self._listener_usable = False
+        self._stop_worker = None
+        self._worker = None
+        self._monitor_worker = None
+        self._binding = None
         self._callback = None
-        self._hotkey = None
-        self._backend = None
-        self._polling = False
-        self._watchdog_stop = None
-        self._safe_callback = None
-        self._reregister_pending = False
-        # 序列化 _reregister_keyboard 与 unregister，避免注销与重注册并发交错
-        self._reregister_lock = threading.Lock()
-        # 代次 token：register/unregister 递增，使旧 watchdog 的重注册操作失效
-        self._watchdog_gen = 0
-        # Windows 钩子观测状态，仅以系统输入变化作为刷新线索。
-        self._hook_last_seen = 0.0
-        self._last_input_tick = None
-        self._input_pending_at = None
-        self._hook_observer = None
+        self._registered = None
+        self._restart_attempts = 0
+        self._listener_started_at = 0
 
     def _get_file_logger(self):
         # 每个实例只使用显式注入的日志目录，pytest 中不写文件。
@@ -84,460 +163,314 @@ class GlobalHotkey:
                 )
                 target.addHandler(handler)
                 self._file_logger = target
-                logger.info("热键事件日志将写入 %s", path)
                 return target
-            except Exception as error:
-                logger.warning("热键事件日志初始化失败（忽略）: %s", error)
+            except OSError as error:
+                logger.warning("热键日志初始化失败: %s", error)
                 return logger
 
     def _log_hotkey_event(self, level, msg):
-        # 写入实例日志，并始终向常规日志报告。
+        # 将注册和失败写入常规日志及实例日志。
         target = self._get_file_logger()
         if target is not logger:
             getattr(target, level)(msg)
         getattr(logger, level)(msg)
 
-    def register(self, hotkey: str, callback) -> bool:
-        """注册全局快捷键，自动尝试 keyboard → pynput → 轮询降级"""
-        self._callback = callback
-        self._hotkey = hotkey
+    def register(self, hotkey, callback):
+        """启动监听并设置零参数回调。"""
+        with self._lock:
+            if self._callback is not None or self._closed.is_set():
+                return False
+            self._callback = callback
+        return self.change(hotkey, lambda: None)
 
-        # 尝试 keyboard 库（最快，但Windows hook可能崩溃）
-        if self._try_keyboard(hotkey, callback):
+    def change(self, hotkey, persist):
+        """验证热键，持久化成功后再启用候选匹配器。"""
+        # 改键事务串行，监听状态锁只覆盖准入和提交，关闭可独立撤销监听。
+        with self._change_lock:
+            if self._closed.is_set() or self._callback is None:
+                return False
+            try:
+                from pynput import keyboard
+
+                keys = _parse(keyboard, hotkey)
+                binding = self._make_binding(keyboard, keys)
+            except (ImportError, NotImplementedError) as error:
+                platform = (
+                    "X11 键盘监听" if sys.platform.startswith("linux") else "键盘监听"
+                )
+                self._log_hotkey_event("warning", f"pynput {platform}不可用: {error}")
+                return False
+            except (ValueError, OSError) as error:
+                self._log_hotkey_event("warning", f"热键验证失败: {error}")
+                return False
+            with self._lock:
+                if self._closed.is_set() or not self._ensure_listener(keyboard, hotkey):
+                    return False
+                if self._closed.is_set():
+                    return False
+            persist()
+            with self._lock:
+                if not self._closed.is_set():
+                    self._registered = hotkey, keys
+                    self._restart_attempts = 0
+                    self._replace_binding(binding)
+                    self._log_hotkey_event(
+                        "info", f"热键匹配器已配置 (pynput): {hotkey}"
+                    )
             return True
 
-        # 备选：pynput
-        if self._try_pynput(hotkey, callback):
-            return True
+    def _make_binding(self, keyboard, keys):
+        # 每份匹配器携带独立代次，排队中的旧激活会自动失效。
+        token = object()
 
-        # 最终降级：轮询检测（每200ms检查一次，低占用）
-        logger.warning("全局快捷键库均不可用，启用轮询降级模式 (每200ms)")
-        self._start_polling(hotkey, callback)
+        def activate():
+            binding = self._binding
+            if binding is None or binding[0] is not token or self._closed.is_set():
+                return
+            try:
+                self._pending.put_nowait(token)
+            except Full:
+                pass
+
+        return token, keys, keyboard.HotKey(keys, activate)
+
+    def _replace_binding(self, binding):
+        # 丢弃上一代未消费的激活，为新匹配器留出投递位置。
+        self._binding = None
+        try:
+            self._pending.get_nowait()
+        except Empty:
+            pass
+        self._binding = binding
+
+    def _ensure_listener(self, keyboard, hotkey):
+        # 只在上一份监听已退出时允许安装新监听。
+        if self._listener is not None and self._listener.is_alive():
+            return self._listener_usable
+        self._binding = None
+        if not self._start_listener(keyboard, hotkey):
+            return False
+        self._restart_attempts = 0
+        if self._registered is not None:
+            # 改键抢先恢复了监听线程时，先接回已提交的快捷键。
+            _, keys = self._registered
+            self._replace_binding(self._make_binding(keyboard, keys))
+        if self._worker is None or not self._worker.is_alive():
+            self._worker = threading.Thread(
+                target=self._dispatch,
+                name="hotkey-dispatch",
+                daemon=True,
+            )
+            self._worker.start()
+        if self._monitor_worker is None:
+            self._monitor_worker = threading.Thread(
+                target=self._monitor,
+                args=(keyboard,),
+                name="hotkey-monitor",
+                daemon=True,
+            )
+            self._monitor_worker.start()
         return True
 
-    def _try_keyboard(self, hotkey: str, callback) -> bool:
-        # macOS: keyboard 库 darwin 后端需 root 权限，改用 pynput（CGEventTap）
-        if sys.platform == "darwin":
+    def _start_listener(self, keyboard, hotkey):
+        # 键盘事件只更新匹配器并投递信号，不访问配置、日志或窗口。
+        if self._closed.is_set():
             return False
-        try:
-            import keyboard
-
-            def make_safe(fn):
-                def _safe_callback():
-                    # keyboard 在处理线程调用该回调；若此处抛异常，keyboard 的
-                    # processing_thread（pre_process_event 无保护）会崩溃退出，
-                    # 导致所有热键在运行期永久失效（进程仍存活、需重启软件恢复）。
-                    try:
-                        fn()
-                    except Exception:
-                        logger.exception("全局快捷键回调异常（已吞掉避免杀死处理线程）")
-                        self._log_hotkey_event(
-                            "error", "热键回调异常（已吞掉，未杀死处理线程）"
-                        )
-
-                return _safe_callback
-
-            self._safe_callback = make_safe(callback)
-
-            # 仅观察组合键，保留按键的正常投递。
-            keyboard.add_hotkey(hotkey, self._safe_callback, suppress=False)
-            self._backend = "keyboard"
-            self._active = True
-            if sys.platform == "win32":
-                # 钩子观察者仅记录事件时间戳，并允许按键按原有路径投递。
-                # hook 失败时降级保留 keyboard 后端（仅失去心跳自愈），绝不返回 False
-                # 走 pynput 回退——否则已注册的键盘热键与回退后端并存导致回调重复触发
-                self._hook_last_seen = time.monotonic()
-                self._last_input_tick = None
-                self._input_pending_at = None
-
-                try:
-
-                    def _on_any_event(_event):
-                        self._hook_last_seen = time.monotonic()
-
-                    self._hook_observer = _on_any_event
-                    keyboard.hook(self._hook_observer, suppress=False)
-                except Exception as e:
-                    logger.warning(f"热键心跳观察者注册失败（心跳自愈降级）: {e}")
-                    self._hook_observer = None
-            self._start_keyboard_watchdog()
-            logger.info(f"全局快捷键已注册 (keyboard): {hotkey}")
-            self._log_hotkey_event("info", "热键已注册 (keyboard): %s" % hotkey)
-            return True
-        except ImportError:
-            return False
-        except Exception as e:
-            logger.warning(f"keyboard 库注册失败: {e}")
-            return False
-
-    def _start_keyboard_watchdog(self):
-        """启动监听线程存活守护：检测 keyboard 内部监听/处理线程死亡并自动重注册。
-
-        keyboard 0.13.5 的 GenericListener 处理线程一旦因未捕获异常崩溃即永久失效
-        （进程仍存活、界面正常，但热键无响应，需重启软件才能恢复）。此守护周期性
-        检查两个内部线程存活，死后自动重新注册热键，避免用户手动重启。
-        """
-        if self._watchdog_stop is not None:
-            return  # 已在监控运行，避免重复
-        stop = threading.Event()
-        self._watchdog_stop = stop
-        # 捕获当前代次：仅当代次仍匹配时才允许重注册，阻止旧 watchdog 在新生命周期操作
-        gen = self._watchdog_gen
-
-        def watch():
-            while not stop.wait(KEYBOARD_WATCH_INTERVAL):
-                try:
-                    import keyboard
-
-                    listener = getattr(keyboard, "_listener", None)
-                    if listener is None:
-                        continue
-                    self._watchdog_tick(listener, gen)
-                except Exception:
-                    logger.exception("快捷键守护线程检查异常")
-
-        t = threading.Thread(target=watch, daemon=True)
-        t.start()
-
-    def _watchdog_tick(self, listener, gen):
-        """看门狗单轮检查，按优先级分派恢复动作：
-
-        1. 监听/处理线程死亡 → _reregister_keyboard 补齐线程并重挂热键
-        2. 上次恢复 add_hotkey 失败（_reregister_pending）→ 线程已补齐，重试重挂；
-           否则线程存活、钩子心跳正常时 pending 永远不会被消费，热键将永久失效
-        3. （Windows）系统有输入但钩子长时间没有按键记录 → 尝试刷新钩子
-        """
-        if gen != self._watchdog_gen:
-            return
-        lt = getattr(listener, "listening_thread", None)
-        pt = getattr(listener, "processing_thread", None)
-        dead = (lt is not None and not lt.is_alive()) or (
-            pt is not None and not pt.is_alive()
+        held = {}
+        windows_alt_gr = (
+            getattr(keyboard.Key, "alt_gr", None) if sys.platform == "win32" else None
         )
-        if dead and self._backend == "keyboard" and self._safe_callback:
-            logger.error("全局快捷键监听/处理线程已退出，尝试自动重新注册热键")
-            self._log_hotkey_event("error", "监听/处理线程已退出，尝试自动重新注册热键")
-            # 与 unregister 用同一锁互斥：若注销已完成则停止标志已置位，
-            # 重注册函数会因该标志/代次不符而直接返回，避免注销后被重新挂上
-            self._reregister_keyboard(listener, gen)
-        elif (
-            self._backend == "keyboard"
-            and self._safe_callback
-            and (self._reregister_pending)
-        ):
-            logger.warning("上次自动重注册未完成（_reregister_pending），重试重挂热键")
-            self._log_hotkey_event("info", "重试上次未完成的热键重注册")
-            self._reregister_keyboard(listener, gen)
-        elif (
-            sys.platform == "win32"
-            and self._backend == "keyboard"
-            and self._safe_callback
-            and self._hook_observer is not None
-            and self._hook_health_check(time.monotonic())
-        ):
-            self._log_hotkey_event("info", "系统有输入，长时间未收到按键，刷新键盘钩子")
-            self._restart_keyboard_listener(listener, gen)
+        macos = sys.platform == "darwin"
+        modifiers = (
+            keyboard.Key.ctrl,
+            keyboard.Key.alt,
+            keyboard.Key.shift,
+            keyboard.Key.cmd,
+        )
 
-    def _reregister_keyboard(self, listener, gen=0):
-        """重置 keyboard 监听状态并重新注册热键，返回是否成功。
+        def update(key, injected, pressed):
+            binding = self._binding
+            if injected or self._closed.is_set() or self._listener is not listener:
+                return
+            detail = getattr(listener, "detail", None)
+            if key is None and (pressed or detail is None):
+                return
+            canonical = listener.canonical(key) if key is not None else None
+            physical = key
+            if detail is not None:
+                physical = detail
+            elif isinstance(key, keyboard.KeyCode):
+                physical = key.vk if key.vk is not None else canonical
+            if pressed:
+                if physical in held:
+                    return
+                matched = canonical
+                if binding is not None:
+                    if key is windows_alt_gr:
+                        matched = key if key in binding[1] else keyboard.Key.alt
+                    # Windows 返回未修改字符，原始字符可匹配 Shift/AltGr 标点。
+                    char = getattr(key, "char", None)
+                    if char and char.isprintable():
+                        raw = keyboard.KeyCode.from_char(char.lower())
+                        if raw in binding[1]:
+                            matched = raw
+                held[physical] = (binding, matched)
+                if binding is not None:
+                    binding[2].press(matched)
+            else:
+                state = held.pop(physical, None)
+                if macos and canonical in modifiers:
+                    # Quartz 仅在最后一侧释放时报告修饰键松开。
+                    for identity, (owner, matched) in tuple(held.items()):
+                        if matched == canonical:
+                            del held[identity]
+                            if owner is binding:
+                                state = owner, matched
+                if (
+                    detail is None
+                    and state is None
+                    and isinstance(key, keyboard.KeyCode)
+                ):
+                    # 某些后端仅给字符的符号码，按 canonical 值补一次匹配。
+                    for identity, (_, matched) in held.items():
+                        if matched == canonical:
+                            state = held.pop(identity)
+                            break
+                if state is not None:
+                    owner, matched = state
+                    if (
+                        owner is binding
+                        and owner is not None
+                        and not any(
+                            other is owner and value == matched
+                            for other, value in held.values()
+                        )
+                    ):
+                        owner[2].release(matched)
 
-        与 unregister 持同一 `_reregister_lock`，并在锁内复查代次与停止状态：
-        - 若调用方代次 `gen` 不等于当前 `_watchdog_gen`（旧 watchdog/旧生命周期），
-          直接返回 False，不操作新注册的热键；
-        - 若注销已启动（回调已清空，或停止事件已置位），直接返回 False，不重新挂热键；
-        - 若 `add_hotkey` 失败，置 `_reregister_pending=True` 并返回 False，守护线程
-          下一周期会继续重试，而不是误报成功后就再也不重试。
-        """
-        with self._reregister_lock:
-            # 生命周期不匹配或已注销：不允许重新挂热键，也避免把已清空的回调传进去
-            if gen != self._watchdog_gen:
-                return False
-            stopped = self._safe_callback is None or (
-                self._watchdog_stop is not None
-                and getattr(self._watchdog_stop, "is_set", lambda: False)()
-            )
-            if stopped:
-                return False
-            try:
-                import keyboard
+        def on_press(key, injected):
+            update(key, injected, True)
 
-                if self._hotkey:
-                    try:
-                        keyboard.remove_hotkey(self._hotkey)
-                    except Exception:
-                        pass
-                # 按单线程死亡场景补齐线程，不重建仍存活的线程
-                try:
-                    self._ensure_listener_threads(listener)
-                except Exception as e:
-                    logger.warning("keyboard 监听可能无法直接重启，改用重新 add: %s", e)
-                try:
-                    keyboard.add_hotkey(
-                        self._hotkey, self._safe_callback, suppress=False
-                    )
-                except Exception as e:
-                    self._reregister_pending = True
-                    logger.warning("自动重新注册快捷键失败: %s", e)
-                    self._log_hotkey_event("error", "自动重新注册快捷键失败: %s" % e)
-                    return False
-                self._reregister_pending = False
-                logger.info(f"全局快捷键已自动重新注册: {self._hotkey}")
-                self._log_hotkey_event("info", "热键已自动重新注册: %s" % self._hotkey)
-                self._hook_last_seen = time.monotonic()
-                self._input_pending_at = None
-                return True
-            except Exception:
-                logger.exception("自动重新注册快捷键失败")
-                return False
+        def on_release(key, injected):
+            update(key, injected, False)
 
-    def _ensure_listener_threads(self, listener):
-        """按 keyboard 监听/处理线程的存活状态补齐缺失线程，不重建仍存活的线程。
-
-        - 两者都存活：无需处理
-        - 仅监听线程死：保留处理线程，单独启动新监听线程（listen 会重装钩子）
-        - 仅处理线程死：保留监听线程（钩子仍在），单独启动新处理线程
-        - 两者都死：listening=False + start_if_necessary() 全量重启
-
-        避免重建仍存活的线程：重建监听线程会造成双钩子（每个按键处理两次、
-        热键触发两次），重建处理线程会泄漏重复的队列消费者。
-        """
-        lt = getattr(listener, "listening_thread", None)
-        pt = getattr(listener, "processing_thread", None)
-        lt_alive = lt is not None and lt.is_alive()
-        pt_alive = pt is not None and pt.is_alive()
-        if lt_alive and pt_alive:
-            return
-        if not lt_alive and not pt_alive:
-            listener.listening = False
-            listener.start_if_necessary()
-            return
-        if not lt_alive:
-            listener.listening = True
-            new_lt = threading.Thread(target=listener.listen)
-            new_lt.daemon = True
-            listener.listening_thread = new_lt
-            new_lt.start()
-        else:
-            new_pt = threading.Thread(target=listener.process)
-            new_pt.daemon = True
-            listener.processing_thread = new_pt
-            new_pt.start()
-
-    def _hook_health_check(self, now) -> bool:
-        # 只在系统出现新输入时开始复核。鼠标活动同样可能触发保守刷新。
-        if self._hook_observer is None:
-            return False
-        previous_tick = self._last_input_tick
-        self._last_input_tick = _get_last_input_tick()
-        if (
-            self._last_input_tick is None
-            or now - self._hook_last_seen < KEYBOARD_HOOK_QUIET_INTERVAL
-        ):
-            self._input_pending_at = None
-            return False
-        if self._input_pending_at is not None:
-            if now - self._input_pending_at >= KEYBOARD_HOOK_ACTIVITY_GRACE:
-                self._input_pending_at = None
-                return True
-        elif previous_tick is not None and previous_tick != self._last_input_tick:
-            self._input_pending_at = now
-        return False
-
-    def _kill_listening_thread(self, listener):
-        """让旧监听线程退出：其安装的钩子已失效但 GetMessage 仍在泵消息，
-        必须唤醒消息循环并确认线程退出后才能重装钩子，否则会出现双钩子
-        导致每个按键事件被处理两次。线程未退出时抛异常由调用方中止本次重启。
-        """
-        lt = getattr(listener, "listening_thread", None)
-        if lt is None or not lt.is_alive():
-            return
+        self._listener_usable = False
+        listener = None
         try:
-            import ctypes
-
-            # keyboard 0.13.5 的 Windows listen 循环为 while not GetMessage(...)。
-            # 投递 WM_NULL 到该线程可结束循环，且不向前台窗口发送消息。
-            ctypes.windll.user32.PostThreadMessageW(lt.native_id, 0, 0, 0)
-            lt.join(timeout=3)
-        except Exception as e:
-            logger.warning("结束旧监听线程失败: %s", e)
-        if lt.is_alive():
-            raise RuntimeError("旧监听线程未能退出，中止重启避免双钩子")
-
-    def _restart_keyboard_listener(self, listener, gen=0) -> bool:
-        """钩子失效但线程存活时的完整重启：结束旧线程→重装钩子→重挂热键。
-
-        与 unregister/_reregister_keyboard 共用 _reregister_lock 与代次/停止校验；
-        失败置 _reregister_pending，守护线程下轮重试注册。
-        """
-        with self._reregister_lock:
-            if gen != self._watchdog_gen:
-                return False
-            stopped = self._safe_callback is None or (
-                self._watchdog_stop is not None
-                and getattr(self._watchdog_stop, "is_set", lambda: False)()
-            )
-            if stopped:
-                return False
-            try:
-                import keyboard
-
-                self._kill_listening_thread(listener)
-                if self._hotkey:
-                    try:
-                        keyboard.remove_hotkey(self._hotkey)
-                    except Exception:
-                        pass
-                self._ensure_listener_threads(listener)
-                keyboard.add_hotkey(self._hotkey, self._safe_callback, suppress=False)
-                self._reregister_pending = False
-                self._hook_last_seen = time.monotonic()
-                self._input_pending_at = None
-                logger.info(f"键盘钩子已重启并重新注册: {self._hotkey}")
-                self._log_hotkey_event(
-                    "info", "钩子已重启并重新注册: %s" % self._hotkey
-                )
-                return True
-            except Exception as e:
-                self._reregister_pending = True
-                logger.warning("钩子重启失败: %s", e)
-                self._log_hotkey_event("error", "钩子重启失败: %s" % e)
-                return False
-
-    def _try_pynput(self, hotkey: str, callback) -> bool:
-        try:
-            from pynput import keyboard as pynput_keyboard
-
-            parts = [p.strip().lower() for p in hotkey.split("+")]
-            required_keys = set()
-            main_key = None
-            key_map = {
-                "ctrl": pynput_keyboard.Key.ctrl,
-                "alt": pynput_keyboard.Key.alt,
-                "shift": pynput_keyboard.Key.shift,
-                "win": pynput_keyboard.Key.cmd,
-                "cmd": pynput_keyboard.Key.cmd,
-            }
-            for p in parts:
-                if p in key_map:
-                    required_keys.add(key_map[p])
-                else:
-                    main_key = p
-
-            pressed = set()
-
-            def on_press(key):
-                try:
-                    pressed.add(key)
-                    if all(mod in pressed for mod in required_keys):
-                        if main_key:
-                            if isinstance(key, pynput_keyboard.Key):
-                                key_name = key.name
-                            else:
-                                key_name = key.char
-                            if key_name and key_name.lower() == main_key.lower():
-                                callback()
-                except Exception:
-                    pass
-
-            def on_release(key):
-                try:
-                    pressed.discard(key)
-                except Exception:
-                    pass
-
-            self._listener = pynput_keyboard.Listener(
+            listener = _listener_type(keyboard.Listener)(
                 on_press=on_press, on_release=on_release
             )
-            self._listener.daemon = True
-            self._listener.start()
-            self._backend = "pynput"
-            self._active = True
-            logger.info(f"全局快捷键已注册 (pynput): {hotkey}")
-            self._log_hotkey_event("info", "热键已注册 (pynput): %s" % hotkey)
-            return True
-        except ImportError:
+            if self._closed.is_set():
+                return False
+            self._listener = listener
+            listener.start()
+            # 有界观察线程是否提前退出，is_alive() 无法验证系统钩子的安装或可达性。
+            listener.join(timeout=_START_GRACE)
+            if sys.platform == "darwin" and not getattr(listener, "IS_TRUSTED", True):
+                raise RuntimeError("macOS 尚未授予辅助功能权限")
+            if not listener.is_alive():
+                raise RuntimeError("键盘监听在启动期间退出")
+        except Exception as error:
+            backend = "X11" if sys.platform.startswith("linux") else "pynput"
+            self._log_hotkey_event(
+                "warning", f"{backend} 监听初始化失败 ({hotkey}): {error}"
+            )
+            if listener is not None and listener.is_alive():
+                self._stop_listener(listener)
             return False
-        except Exception as e:
-            logger.warning(f"pynput 注册失败: {e}")
-            return False
+        self._listener_usable = True
+        self._listener_started_at = time.monotonic()
+        return True
 
-    def _start_polling(self, hotkey: str, callback):
-        """轮询模式：模拟检测热键，每200ms一次"""
-        self._backend = "polling"
-        self._polling = True
-        self._active = True
+    def _monitor(self, keyboard):
+        # 只依据监听线程退出进行有限重试，独立于可能阻塞的窗口回调。
+        while not self._closed.wait(_CHECK_INTERVAL):
+            with self._lock:
+                if self._closed.is_set():
+                    return
+                listener = self._listener
+                if listener is None or self._registered is None:
+                    continue
+                if listener.is_alive():
+                    if time.monotonic() - self._listener_started_at >= _STABLE_INTERVAL:
+                        self._restart_attempts = 0
+                    continue
+                if self._restart_attempts >= _RESTART_LIMIT:
+                    if self._binding is not None:
+                        self._replace_binding(None)
+                        self._log_hotkey_event("warning", "热键监听恢复次数已用尽")
+                    continue
+                self._replace_binding(None)
+                if self._restart_attempts == 0:
+                    try:
+                        listener.join(timeout=0)
+                    except Exception as error:
+                        self._log_hotkey_event("warning", f"热键监听退出异常: {error}")
+                    self._log_hotkey_event("warning", "热键监听已退出，尝试恢复")
+                self._restart_attempts += 1
+                hotkey, keys = self._registered
+                if self._start_listener(keyboard, hotkey):
+                    self._replace_binding(self._make_binding(keyboard, keys))
+                    self._log_hotkey_event("info", "pynput 监听线程已重启")
+                elif self._restart_attempts == _RESTART_LIMIT:
+                    self._log_hotkey_event("warning", "热键监听恢复次数已用尽")
 
-        # 解析热键
-        parts = [p.strip().lower() for p in hotkey.split("+")]
-        main_key = parts[-1] if parts else ""
-        mod_keys = set(parts[:-1])
-
-        import keyboard as kb_module
-
-        def poll():
-            while self._polling:
+    def _dispatch(self):
+        # 只消费仍属于当前代次的激活，窗口回调始终在独立线程执行。
+        while not self._closed.is_set():
+            try:
+                token = self._pending.get(timeout=_CHECK_INTERVAL)
+            except Empty:
+                continue
+            binding = self._binding
+            listener = self._listener
+            if (
+                binding is not None
+                and token is binding[0]
+                and listener is not None
+                and listener.is_alive()
+                and binding is self._binding
+                and not self._closed.is_set()
+            ):
                 try:
-                    all_pressed = True
-                    for mod in mod_keys:
-                        try:
-                            if not kb_module.is_pressed(mod):
-                                all_pressed = False
-                                break
-                        except Exception:
-                            all_pressed = False
-                            break
-                    if all_pressed and main_key:
-                        try:
-                            if kb_module.is_pressed(main_key):
-                                callback()
-                                time.sleep(0.3)
-                        except Exception:
-                            pass
-                except Exception:
-                    pass
-                time.sleep(0.2)
+                    self._callback()
+                except Exception as error:
+                    self._log_hotkey_event("warning", f"热键激活失败: {error}")
 
-        self._thread = threading.Thread(target=poll, daemon=True)
-        self._thread.start()
-        logger.info(f"全局快捷键轮询模式已启动: {hotkey}")
-        self._log_hotkey_event("info", "热键轮询降级模式已启动: %s" % hotkey)
+    def _stop_listener(self, listener):
+        # X11 的 stop 在初始化期间可能内部等待 ready，因此也放到有界等待之外。
+        def stop():
+            try:
+                listener.stop()
+            except Exception as error:
+                self._log_hotkey_event("warning", f"停止热键监听失败: {error}")
+
+        deadline = time.monotonic() + _STOP_TIMEOUT
+        current = self._stop_worker
+        if current is None or current[0] is not listener or not current[1].is_alive():
+            worker = threading.Thread(target=stop, name="hotkey-stop", daemon=True)
+            self._stop_worker = listener, worker
+            worker.start()
+        else:
+            _, worker = current
+        worker.join(timeout=_STOP_TIMEOUT)
+        try:
+            listener.join(timeout=max(0, deadline - time.monotonic()))
+        except Exception as error:
+            self._log_hotkey_event("warning", f"热键监听退出异常: {error}")
 
     def unregister(self):
-        """注销全局快捷键"""
-        # 与 _reregister_keyboard 持同一锁：等待进行中的重注册完成后再注销。
-        # 置位停止标志 + 清空回调，使未开始的重注册会因标志/回调被清而直接返回，
-        # 避免注销后被守护线程重新挂上或传入已清空的回调。
-        with self._reregister_lock:
-            # 递增代次，使旧 watchdog 捕获的代次失效，禁止其操作新注册状态
-            self._watchdog_gen += 1
-            if self._watchdog_stop is not None:
-                self._watchdog_stop.set()
-                self._watchdog_stop = None
-            if self._backend == "keyboard":
-                try:
-                    import keyboard
-
-                    if self._hotkey:
-                        keyboard.remove_hotkey(self._hotkey)
-                    if self._hook_observer is not None:
-                        keyboard.unhook(self._hook_observer)
-                except Exception:
-                    pass
-                self._hook_observer = None
-            elif self._backend == "pynput":
-                if self._listener:
-                    try:
-                        self._listener.stop()
-                    except Exception:
-                        pass
-                    self._listener = None
-            elif self._backend == "polling":
-                self._polling = False
-                if self._thread:
-                    self._thread = None
-            self._active = False
-            self._safe_callback = None
-
-    def __del__(self):
-        self.unregister()
+        """撤销当前代次并有界退出监听。"""
+        self._closed.set()
+        with self._lock:
+            self._binding = None
+            listener = self._listener
+            workers = self._worker, self._monitor_worker
+            if listener is not None and listener.is_alive():
+                self._stop_listener(listener)
+                if listener.is_alive():
+                    self._log_hotkey_event("warning", "热键监听未在规定时间内退出")
+        deadline = time.monotonic() + _STOP_TIMEOUT
+        for worker in workers:
+            if worker is not None and worker is not threading.current_thread():
+                worker.join(timeout=max(0, deadline - time.monotonic()))

@@ -217,6 +217,11 @@ def build_pyinstaller(target=None, worker_runtime=None):
             icon_png = SRC_DIR / "resources" / "icon.png"
             if icon_png.exists():
                 cmd += ["--icon=" + str(icon_png)]
+            # pynput 的收集钩子需要导入包，无 X11 显示的构建机无法自动发现后端。
+            cmd += [
+                "--hidden-import", "pynput.keyboard._xorg",
+                "--hidden-import", "pynput.mouse._xorg",
+            ]
             _add_linux_gi_flags(cmd, sep)
         elif target == "Darwin":
             icon_icns = _ensure_icns()

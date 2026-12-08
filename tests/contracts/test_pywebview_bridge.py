@@ -17,14 +17,13 @@ from ohmymeme.presentation.desktop.api.facades import JsApi, SettingsApi
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_disable_auto_hide_round_trips_through_settings_bridge(monkeypatch, tmp_path):
+def test_disable_auto_hide_round_trips_through_settings_bridge(tmp_path):
     from ohmymeme.adapters.config_store import Config
     from ohmymeme.application.settings import Settings
     from ohmymeme.composition.container import Container
 
     container = Container(tmp_path)
     ui = container.create_webui()
-    monkeypatch.setattr(ui, "_on_hotkey_change", lambda _hotkey: None)
     settings = Settings(container.config, lambda: False, lambda _enabled: None)
     api = SettingsApi(ui, settings)
 
@@ -505,7 +504,8 @@ def test_facade_projects_typed_settings_patch_and_rejects_unknown_fields():
 
     settings = Mock()
     settings.save_settings.return_value = None
-    controller = SettingsController(settings, Mock(), Mock(), Mock(), Mock())
+    change_hotkey = Mock()
+    controller = SettingsController(settings, change_hotkey, Mock(), Mock(), Mock())
     container = SimpleNamespace(
         sync=None,
         create_media_controller=Mock(),
@@ -519,7 +519,7 @@ def test_facade_projects_typed_settings_patch_and_rejects_unknown_fields():
         SimpleNamespace(_cfg=Mock(), _library=Mock(), _container=container), settings
     )
     assert facade.save_settings({"hotkey": "Ctrl+Shift+X"})["data"] is True
-    settings.save_settings.assert_called_once_with({"hotkey": "Ctrl+Shift+X"})
+    settings.save_settings.assert_called_once_with({"hotkey": "Ctrl+Shift+X"}, change_hotkey)
     assert (
         facade.save_settings({"unknown": True})["error"]["code"] == "contract_violation"
     )

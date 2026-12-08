@@ -138,7 +138,7 @@ def build_nuitka(onefile=False, use_clang=False, target=None, worker_runtime=Non
             "--include-package=pystray",
             "--include-package=pyperclip",
             "--include-package=cryptography",
-            "--include-package=keyboard",
+            "--include-package=pynput",
             "--include-package=bottle",
             "--include-package=watchdog",
             "--disable-plugin=pywebview",

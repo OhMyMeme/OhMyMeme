@@ -112,16 +112,24 @@ def test_database_operations(tmp_path):
 
 def test_hotkey_init(monkeypatch):
     # 单元只校验注册与注销边界，不安装真实系统热键。
+    from types import SimpleNamespace
+
     keyboard = Mock()
-    monkeypatch.setitem(sys.modules, "keyboard", keyboard)
+    keyboard.Key.__members__ = {"ctrl": object(), "alt": object()}
+    keyboard.HotKey.parse.return_value = [object(), object(), "n"]
+    listener = keyboard.Listener.return_value
+    listener.is_alive.return_value = True
+    listener.stop.side_effect = lambda: setattr(listener.is_alive, "return_value", False)
+    monkeypatch.setitem(sys.modules, "pynput", SimpleNamespace(keyboard=keyboard))
     monkeypatch.setattr(sys, "platform", "win32")
     hk = GlobalHotkey()
-    monkeypatch.setattr(hk, "_start_keyboard_watchdog", lambda: None)
-    result = hk.register("Ctrl+Alt+N", lambda: None)
-    assert result
-    keyboard.add_hotkey.assert_called_once()
-    hk.unregister()
-    keyboard.remove_hotkey.assert_called_once()
+    try:
+        assert hk.register("Ctrl+Alt+N", lambda: None)
+        keyboard.HotKey.parse.assert_called_once_with("<ctrl>+<alt>+N")
+        listener.start.assert_called_once()
+    finally:
+        hk.unregister()
+    listener.stop.assert_called_once()
 
 
 def test_tray_icon():
@@ -451,6 +459,7 @@ def test_app_routes_hotkey_and_tray_to_separate_zero_argument_methods():
             self.calls.append("tray")
 
     app = OhMyMemeApp.__new__(OhMyMemeApp)
+    app._running = True
     app._webui = FakeWebUI()
 
     app._on_hotkey()

@@ -17,7 +17,7 @@
 
 ## 架构
 ```
-系统托盘 (pystray) ↔ 全局快捷键 (keyboard/pynput/轮询)
+系统托盘 (pystray) ↔ 全局快捷键 (pynput)
         ↓ show/hide
 WebView 窗口 (pywebview) → Bottle HTTP 服务器 (localhost)
         ↓ JS API 桥 (pywebview.api.method)
@@ -222,11 +222,9 @@ tests/
 - macOS 跳过托盘：pystray 在 macOS 需在主线程抢占 NSApplication runloop，与 pywebview 主循环冲突（会导致窗口无法启动或段错误），与 Linux GTK 冲突同理
 
 ### 全局快捷键
-- 三级降级: `keyboard` → `pynput` → 200ms 轮询 (`keyboard.is_pressed`)
-- **运行期失效自愈**：回调包装器隔离异常，守护线程定期检查监听线程和处理线程。Windows 下 `_hook_health_check` 结合 `GetLastInputInfo` 与观察到的键盘事件，在近期有系统输入但钩子持续无上报时刷新监听；只有鼠标活动也可能触发刷新。空闲时不发送合成按键。
-- **热键恢复与注销**：重启前等待旧监听线程退出，避免重复触发。`_reregister_keyboard` 与 `unregister` 共用 `_reregister_lock`，按 `_watchdog_gen` 拒绝旧守护线程的操作。注册失败保留 pending 状态，下轮重试。注册、异常和恢复事件追加至 `data_dir/hotkey.log`，pytest 期间禁用文件日志。
-- macOS 跳过 `keyboard` 库（darwin 后端需 root 权限，报 `Error 13` 且 root 下会段错误），直接走 `pynput`（CGEventTap，需辅助功能权限）
-- WSL 无法捕获全局快捷键
+- `pynput` 是唯一监听后端。进程持有一个 `Listener`，用 `HotKey` 处理组合键与长按去重，设置改键时替换匹配器。默认组合键为 `Ctrl+Alt+N`。
+- 改键先校验候选组合，公共配置经 `Config.save_patch()` 原子保存后才更新监听匹配器。保存失败时，其他配置写入也不会带上失败的候选键。
+- macOS 监听需要系统授权。Linux 支持 X11。Wayland 下的 XWayland 监听只能收到 XWayland 应用的部分事件。监听不可用时图库仍可启动，诊断信息见 `data_dir/hotkey.log`。
 - 配置 `hotkey_show_at_mouse` 默认 `false`；仅 Windows 生效。开启后仅在全局热键将隐藏主面板显示时，按鼠标所在显示器工作区依次尝试 `(cursor_x, cursor_y)`、`(right-width, cursor_y)`、`(cursor_x, bottom-height)`、`(right-width, bottom-height)`，仅使用首个完整容纳窗口的候选位置；出错或没有可用位置时不移动。托盘保持普通切换，热键回调仍为零参数。
 - WebUI 维护非持久的快捷键显示会话状态。隐藏主窗口由全局快捷键显示后，成功复制或成功原生向外拖拽默认会自动隐藏。用户可在设置中关闭这一行为。普通显示、托盘显示、内部排序和失败交互均不触发自动隐藏。
 

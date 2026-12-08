@@ -106,9 +106,11 @@ class Config:
     def __init__(self, path: Path = None, data_dir: Path = None):
         self._path = path or (_get_config_dir() / "config.json")
         self._data_dir = data_dir
+        self._state_lock = threading.Lock()
         self._data = dict(self.DEFAULTS)
         self._dirty = False
-        self._changes = set()
+        # 每次内存写入都有标记，同值重写也会推迟到下一次提交。
+        self._changes = {}
         self._cache_dir = None
         self._cache_dir_source = None
         self._ready_directories = {}
@@ -120,9 +122,10 @@ class Config:
         return self._data.get(key, default)
 
     def set(self, key: str, value):
-        self._data[key] = value
-        self._changes.add(key)
-        self._dirty = True
+        with self._state_lock:
+            self._data[key] = value
+            self._changes[key] = object()
+            self._dirty = True
 
     def __getattr__(self, key):
         if key.startswith("_"):
@@ -147,9 +150,10 @@ class Config:
 
     def reset(self):
         """恢复出厂默认值"""
-        self._data = dict(self.DEFAULTS)
-        self._changes.update(self.DEFAULTS)
-        self._dirty = True
+        with self._state_lock:
+            self._data = dict(self.DEFAULTS)
+            self._changes = dict.fromkeys(self.DEFAULTS, object())
+            self._dirty = True
 
     # --- 持久化 ---
 
@@ -178,9 +182,7 @@ class Config:
                 self._data["copy_resize_mode"] = 3
             elif raw.get("copy_resize_enabled") is False:
                 self._data["copy_resize_mode"] = 0
-        self._data["version"] = _CONFIG_VERSION
-        self._changes.add("version")
-        self._dirty = True
+        self.set("version", _CONFIG_VERSION)
 
     def _read_raw(self):
         try:
@@ -199,27 +201,48 @@ class Config:
         for key, value in self.DEFAULTS.items():
             if key not in saved or key in self._changes:
                 saved[key] = self._data[key]
-        for key in self._changes - self.DEFAULTS.keys():
+        for key in self._changes.keys() - self.DEFAULTS.keys():
             saved[key] = self._data[key]
         return saved
 
     def save(self):
         """持久化到磁盘（加锁，防止 pywebview 多线程并发写坏文件）"""
+        self._save({})
+
+    def save_patch(self, values):
+        """原子保存公共配置补丁，成功后发布到内存。"""
+        self._save(
+            {key: value for key, value in values.items() if key in self.DEFAULTS}
+        )
+
+    def _save(self, patch):
+        # 文件锁序列化提交，状态锁只保护快照与发布，不跨文件 I/O。
         with _config_lock(self._path):
             self._path.parent.mkdir(parents=True, exist_ok=True)
             tmp = self._path.with_name(self._path.name + ".tmp")
             try:
                 current = self._read_raw() if self._path.exists() else {}
+                with self._state_lock:
+                    revisions = {
+                        key: self._changes.get(key)
+                        for key in self._changes.keys() | patch.keys()
+                    }
+                    snapshot = self._snapshot(current) | patch
                 with open(tmp, "w", encoding="utf-8") as f:
-                    json.dump(self._snapshot(current), f, ensure_ascii=False, indent=2)
+                    json.dump(snapshot, f, ensure_ascii=False, indent=2)
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp, self._path)
             finally:
                 if tmp.exists():
                     tmp.unlink()
-            self._dirty = False
-            self._changes.clear()
+            with self._state_lock:
+                for key, revision in revisions.items():
+                    if self._changes.get(key) is revision:
+                        if key in patch:
+                            self._data[key] = patch[key]
+                        self._changes.pop(key, None)
+                self._dirty = bool(self._changes)
 
     @property
     def config_dir(self) -> Path:
