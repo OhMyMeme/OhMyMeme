@@ -24,11 +24,30 @@ vi.mock('naive-ui', async (importOriginal) => ({
 const networkConnection = ref({ plugin_id: 'store.one', service_id: 'object' })
 
 describe('presentation block contracts', () => {
-  it('forwards startup video completion and click to the parent', async () => {
-    const wrapper = shallowMount(StartupOverlay, { props: { visible: true, videoReady: true, videoSrc: '/video.mp4', background: '#000' } })
-    await wrapper.get('video').trigger('ended')
-    await wrapper.get('#startup-anim').trigger('click')
-    expect(wrapper.emitted('dismiss')).toHaveLength(2)
+  it.each([false, true])('hides the startup animation immediately on click (fading=%s)', async (fading) => {
+    const wrapper = shallowMount(StartupOverlay, {
+      props: { visible: true, videoReady: true, videoSrc: '/video.mp4', background: '#000' },
+      global: { stubs: { transition: false } },
+    })
+    const overlay = wrapper.get<HTMLElement>('#startup-anim')
+    try {
+      if (fading) {
+        await wrapper.get('video').trigger('ended')
+        expect(wrapper.emitted('dismiss')).toHaveLength(1)
+        await wrapper.setProps({ visible: false })
+        expect(overlay.classes()).toContain('startup-fade-leave-active')
+      }
+
+      await overlay.trigger('click')
+      expect(overlay.element.style.display).toBe('none')
+      expect(wrapper.emitted('dismiss')).toHaveLength(fading ? 2 : 1)
+      if (!fading) {
+        await wrapper.setProps({ visible: false })
+        expect(wrapper.find('#startup-anim').exists()).toBe(false)
+      }
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('emits import actions and group changes without owning state', async () => {

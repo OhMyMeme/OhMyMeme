@@ -238,7 +238,7 @@ manifest 构建协调位于 `application/library/manifest.py`，组合根注入�
 
 插件 iframe 的构建期 HTML 校验和宿主样式 CSP 摘要共用 SDK 的 `ui_policy.validate_ui_html`，不放宽 sandbox；浏览器和原生 WebView 验证不在当前单元测试范围内。
 
-主窗口启动时播放 `src/resources/OhMyMeme.mp4` 启动动画（全屏遮罩，视频结束或 6s 兜底后淡出），仅启动时播放一次，快捷键/托盘呼出不重播。设置页「显示启动动画」开关（配置 `show_startup_animation`，默认开）可关闭动画：关闭时不播放视频，降级为 300ms 延时后加载后续内容；开启时动画播放期间即并行加载（无 300ms 延时，动画天然覆盖桥接稳定时间）。
+主窗口启动时播放 `src/resources/OhMyMeme.mp4`。点击全屏遮罩会立即跳过，视频自然结束或达到 6s 兜底时淡出。快捷键或托盘呼出不会重播。设置页「显示启动动画」开关（配置 `show_startup_animation`，默认开）关闭时，后续内容延时 300ms 加载。开启时，后续内容在播放期间并行加载。
 
 可用调试参数：
 
