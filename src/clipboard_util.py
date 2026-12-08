@@ -1069,8 +1069,8 @@ end run
                     srgb_profile = ImageCms.ImageCmsProfile(
                         ImageCms.createProfile("sRGB")
                     )
-                    icc_profile = srgb_profile.tobytes()
                     source_profile = image.info.get("icc_profile")
+                    output_icc_profile = source_profile
                     if source_profile:
                         try:
                             transformed = ImageCms.profileToProfile(
@@ -1081,6 +1081,7 @@ end run
                             )
                             frame.close()
                             frame = transformed
+                            output_icc_profile = srgb_profile.tobytes()
                         except Exception as e:
                             logger.warning(
                                 "macOS 剪贴板 ICC 转换失败，使用原始像素: %s", e
@@ -1092,7 +1093,10 @@ end run
                         ("TIFF", NSPasteboardTypeTIFF),
                     ):
                         with io.BytesIO() as buffer:
-                            frame.save(buffer, format=fmt, icc_profile=icc_profile)
+                            save_kwargs = {}
+                            if output_icc_profile:
+                                save_kwargs["icc_profile"] = output_icc_profile
+                            frame.save(buffer, format=fmt, **save_kwargs)
                             representations.append((pasteboard_type, buffer.getvalue()))
                     frame.close()
                     alpha.close()
@@ -1164,7 +1168,22 @@ end run
                             logger.warning("macOS 剪贴板旧内容恢复失败")
                             return False
                     restored_items.append(restored_item)
-                pasteboard.clearContents()
+                if pasteboard.changeCount != change_count:
+                    logger.warning(
+                        "macOS 剪贴板写入失败后检测到外部内容变更，跳过旧内容恢复"
+                    )
+                    return False
+                restore_change_count = pasteboard.clearContents()
+                if restore_change_count != change_count + 1:
+                    logger.warning(
+                        "macOS 剪贴板恢复期间检测到外部内容变更，跳过旧内容写回"
+                    )
+                    return False
+                if pasteboard.changeCount != restore_change_count:
+                    logger.warning(
+                        "macOS 剪贴板旧内容写回前检测到外部内容变更，跳过恢复"
+                    )
+                    return False
                 try:
                     restored = bool(pasteboard.writeObjects_(restored_items))
                 except Exception as e:
