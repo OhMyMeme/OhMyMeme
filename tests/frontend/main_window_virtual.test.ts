@@ -10,13 +10,14 @@ import type { Meme } from '../../src/ohmymeme/presentation/frontend/main/shared/
 // 覆盖：全局槽位数学（非 0 起点）、越界取消、saving 冻结、旧查询不回滚、丢捕获取消、
 // 静止指针自动滚动、加载前沿暂停与恢复、跨新页 drop、扩展窗口 drop、取消保留新页、
 // 同代次失败重同步，以及自研框选（快照 XOR/四方向/离屏保留/骨架排除/取消回滚/关闭清空/键盘替代）。
-// 覆盖边界：mock 的挂载行区间由每个用例显式给定（不随滚动动态挂载；真实 virtua 的
-// 行卸载/重挂与 overscan 行为不在此桩覆盖），滚动通过设置 scrollTop 与选择匹配的区间模拟。
+// 手势用例显式指定挂载区间。布局用例用自动区间模拟 virtua 挂载时从零起算、随后由原生 scroll 更新。
 
 const mockVirtua = vi.hoisted(() => ({
   range: [0, 0] as [number, number],
   // 桩开关：false 时不 expose 滚动方法（模拟暂时重挂/暂未就绪的 handle）
   hasHandle: true,
+  automaticRange: false,
+  mounts: 0,
   scrollToCalls: [] as number[],
   scrollToIndexCalls: [] as number[],
 }))
@@ -34,7 +35,7 @@ const GEOM_WRAP_HEIGHT = 600
 const GEOM_GAP = 10
 
 vi.mock('virtua/vue', async () => {
-  const { defineComponent, h, onMounted, onBeforeUnmount } = await import('vue')
+  const { defineComponent, h, onMounted, onBeforeUnmount, ref } = await import('vue')
   return {
     Virtualizer: defineComponent({
       name: 'Virtualizer',
@@ -52,14 +53,21 @@ vi.mock('virtua/vue', async () => {
       emits: ['scroll', 'scrollEnd', 'resize'],
       setup(props: any, { slots, expose, emit }: any) {
         // 转发滚动容器原生 scroll（真实行为：virtua 由 scrollRef 触发 @scroll）
-        const forwardScroll = () => emit('scroll')
+        const observedOffset = ref(0)
+        const forwardScroll = () => {
+          observedOffset.value = scrollElement()?.scrollTop ?? 0
+          emit('scroll')
+        }
         const scrollElement = (): HTMLElement | null => {
           const raw = props.scrollRef as unknown
           if (raw && typeof (raw as HTMLElement).addEventListener === 'function') return raw as HTMLElement
           const inner = (raw as { value?: unknown } | null)?.value
           return inner && typeof (inner as HTMLElement).addEventListener === 'function' ? (inner as HTMLElement) : null
         }
-        onMounted(() => { scrollElement()?.addEventListener('scroll', forwardScroll) })
+        onMounted(() => {
+          mockVirtua.mounts += 1
+          scrollElement()?.addEventListener('scroll', forwardScroll)
+        })
         onBeforeUnmount(() => { scrollElement()?.removeEventListener('scroll', forwardScroll) })
         // 与真实 handle 同形的读数方法始终提供；滚动方法由 hasHandle 控制，
         // scrollTo(number) 写 scrollRef 元素并发送 scroll（不做真实的行卸载/测量伪装）
@@ -97,11 +105,22 @@ vi.mock('virtua/vue', async () => {
         expose(exposed)
         return () => {
           const data = props.data as unknown[]
-          const [from, to] = mockVirtua.range
-          const rows = []
-          for (let index = from; index <= Math.min(to, data.length - 1); index++) {
-            rows.push(slots.default?.({ item: data[index], index }))
+          let [from, to] = mockVirtua.range
+          const mounted = new Set<number>()
+          if (mockVirtua.automaticRange) {
+            const relative = observedOffset.value - props.startMargin
+            from = Math.max(0, Math.floor((relative - props.bufferSize) / props.itemSize))
+            to = Math.floor((relative + GEOM_WRAP_HEIGHT + props.bufferSize) / props.itemSize)
+            for (const row of props.keepMounted ?? []) mounted.add(row)
           }
+          for (let index = from; index <= Math.min(to, data.length - 1); index++) {
+            mounted.add(index)
+          }
+          const rows = [...mounted].sort((a, b) => a - b).map(index => {
+            const args = { item: data[index], index }
+            const slot = slots.default?.(args)
+            return mockVirtua.automaticRange ? h('div', props.itemProps?.(args), slot) : slot
+          })
           return h('div', { class: 'mock-virtualizer' }, rows)
         }
       },
@@ -340,6 +359,9 @@ function offsetCalls(calls: Call[], offset: number): number {
 }
 
 const wrappers: VueWrapper[] = []
+let gridWidth = GEOM_WRAP_WIDTH
+let gridTop = GEOM_TOP
+let notifyGridResize: () => void
 
 describe('MainWindow 虚拟网格拖拽接线', () => {
   beforeEach(() => {
@@ -348,6 +370,8 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     document.body.innerHTML = ''
     mockVirtua.range = [0, 0]
     mockVirtua.hasHandle = true
+    mockVirtua.automaticRange = false
+    mockVirtua.mounts = 0
     mockVirtua.scrollToCalls.length = 0
     mockVirtua.scrollToIndexCalls.length = 0
     scrollState.value = 0
@@ -360,8 +384,13 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
       return id
     })
     vi.stubGlobal('cancelAnimationFrame', (id: number) => { rafQueue.callbacks.delete(id) })
+    gridWidth = GEOM_WRAP_WIDTH
+    gridTop = GEOM_TOP
     ;(globalThis as any).ResizeObserver = class {
-      observe() {}
+      constructor(private callback: () => void) {}
+      observe(element: HTMLElement) {
+        if (element.id === 'grid-wrap') notifyGridResize = this.callback
+      }
       unobserve() {}
       disconnect() {}
     }
@@ -369,7 +398,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
       configurable: true,
       get(this: HTMLElement) {
-        return this.id === 'grid-wrap' || this.id === 'meme-grid' ? GEOM_WRAP_WIDTH : 0
+        return this.id === 'grid-wrap' || this.id === 'meme-grid' ? gridWidth : 0
       },
     })
     Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
@@ -388,7 +417,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
       configurable: true,
       value(this: HTMLElement) {
         if (this.id === 'grid-wrap') return fakeRect(0, 0, GEOM_WRAP_WIDTH, GEOM_WRAP_HEIGHT)
-        if (this.id === 'meme-grid') return fakeRect(0, GEOM_TOP - scrollState.value, GEOM_WRAP_WIDTH, 100000)
+        if (this.id === 'meme-grid') return fakeRect(0, gridTop - scrollState.value, GEOM_WRAP_WIDTH, 100000)
         // 重渲染后新建的卡：按 data-slot-index 与固定几何回放矩形（与 installGeometry 同一数学）
         if (this.classList && this.classList.contains('meme-card')) {
           const slot = Number(this.dataset['slotIndex'])
@@ -399,7 +428,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
             const pitchY = geomCard.height + GEOM_GAP
             return fakeRect(
               (slot % cols) * pitchX,
-              GEOM_TOP + Math.floor(slot / cols) * pitchY - scrollState.value,
+              gridTop + Math.floor(slot / cols) * pitchY - scrollState.value,
               geomCard.width,
               geomCard.height,
             )
@@ -433,6 +462,187 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     delete (globalThis as any).pywebview
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it('keeps the scrolled grid mounted while width changes and restores the same slot after reversal', async () => {
+    mockVirtua.automaticRange = true
+    const items = makeRange(1, 1400)
+    const { wrapper, calls } = await setupMainWindow(baseHandlers(() => items), [0, 0])
+    wrappers.push(wrapper)
+    const grid = wrapper.get<HTMLElement>('#meme-grid').element
+    const wrap = wrapper.get<HTMLElement>('#grid-wrap').element
+    const geometry = installGeometry()
+    const originalRow = 19
+    const slot = originalRow * geometry.cols
+    wrap.scrollTop = GEOM_TOP + originalRow * geometry.rowPitch + 13
+    wrap.dispatchEvent(new Event('scroll'))
+    await stepAnimationFrame()
+    await flush()
+    expect(slotCard(slot)?.dataset['memeId']).toBe(String(slot + 1))
+    const initialTop = wrap.scrollTop
+    const initialMounts = mockVirtua.mounts
+    const initialRequests = calls.filter(call => call.method === 'search_memes').length
+    const scrollDuringResize = vi.fn()
+    wrap.addEventListener('scroll', scrollDuringResize)
+
+    for (const width of [454, 420, 390, 356]) {
+      gridWidth = width
+      notifyGridResize()
+      await stepAnimationFrame()
+      await vi.advanceTimersByTimeAsync(16)
+      expect(mockVirtua.mounts).toBe(initialMounts)
+      expect(wrap.scrollTop).toBe(initialTop)
+      expect(slotCard(slot)).toBeTruthy()
+    }
+
+    await vi.advanceTimersByTimeAsync(48)
+    await stepAnimationFrame()
+    expect(mockVirtua.mounts).toBe(initialMounts + 1)
+    const narrowedCols = Number(grid.style.getPropertyValue('--meme-cols'))
+    const narrowedPitch = parseFloat(grid.style.getPropertyValue('--meme-card-height')) + GEOM_GAP
+    expect(narrowedCols).toBe(3)
+    expect(wrap.scrollTop).toBe(GEOM_TOP + Math.floor(slot / narrowedCols) * narrowedPitch + 13)
+    expect(slotCard(slot)?.dataset['memeId']).toBe(String(slot + 1))
+    expect(slotCard(slot).closest('.virtual-meme-row')?.parentElement?.style.visibility).toBe('visible')
+    expect(slotCard(0)?.closest('.virtual-meme-row')?.parentElement?.style.visibility).toBe('hidden')
+
+    // 无过渡事件，最后一次宽度测量直接回到原布局。
+    gridWidth = GEOM_WRAP_WIDTH
+    notifyGridResize()
+    await stepAnimationFrame()
+    await vi.advanceTimersByTimeAsync(48)
+    await stepAnimationFrame()
+    expect(mockVirtua.mounts).toBe(initialMounts + 2)
+    expect(wrap.scrollTop).toBe(initialTop)
+    expect(slotCard(slot)?.dataset['memeId']).toBe(String(slot + 1))
+    expect(calls.filter(call => call.method === 'search_memes')).toHaveLength(initialRequests)
+    expect(scrollDuringResize).not.toHaveBeenCalled()
+  })
+
+  it('measures the latest width and keeps the new query at the top when a sidebar resize is pending', async () => {
+    mockVirtua.automaticRange = true
+    let items = makeRange(1, 300)
+    const { wrapper, model, state } = await setupMainWindow(baseHandlers(() => items), [0, 0])
+    wrappers.push(wrapper)
+    const wrap = wrapper.get<HTMLElement>('#grid-wrap').element
+    installGeometry()
+    wrap.scrollTop = GEOM_TOP + 2000
+    wrap.dispatchEvent(new Event('scroll'))
+    await stepAnimationFrame()
+    const initialGeneration = state.queryGen
+    const initialMounts = mockVirtua.mounts
+    gridWidth = 356
+    notifyGridResize()
+    await stepAnimationFrame()
+    items = makeRange(1000, 300)
+    await model.search()
+    expect(state.queryGen).toBeGreaterThan(initialGeneration)
+
+    gridWidth = 620
+    notifyGridResize()
+    await stepAnimationFrame()
+    await vi.advanceTimersByTimeAsync(48)
+    await stepAnimationFrame()
+    expect(mockVirtua.mounts).toBe(initialMounts + 1)
+    expect(wrapper.get<HTMLElement>('#meme-grid').element.style.getPropertyValue('--meme-cols')).toBe('5')
+    expect(wrap.scrollTop).toBe(0)
+    expect(slotCard(0)?.dataset['memeId']).toBe('1000')
+  })
+
+  it('tracks a changing folder header while retaining the current virtualizer', async () => {
+    mockVirtua.automaticRange = true
+    gridTop = 1500
+    const { wrapper } = await setupMainWindow(baseHandlers(() => makeRange(1, 140)), [0, 0])
+    wrappers.push(wrapper)
+    const wrap = wrapper.get<HTMLElement>('#grid-wrap').element
+    const { cols, rowPitch } = installGeometry()
+    const slot = 5 * cols
+    wrap.scrollTop = gridTop + 5 * rowPitch + 13
+    wrap.dispatchEvent(new Event('scroll'))
+    await stepAnimationFrame()
+    const initialMounts = mockVirtua.mounts
+
+    gridWidth = 530
+    gridTop = 300
+    notifyGridResize()
+    await nextTick()
+
+    expect(mockVirtua.mounts).toBe(initialMounts)
+    expect(wrap.scrollTop).toBe(gridTop + 5 * rowPitch + 13)
+    expect(slotCard(slot)?.dataset['memeId']).toBe(String(slot + 1))
+    expect(slotCard(slot).closest('.virtual-meme-row')?.parentElement?.style.visibility).toBe('visible')
+  })
+
+  it('restores the original slot on reversal after the browser clamps the scroll position', async () => {
+    mockVirtua.automaticRange = true
+    const items = makeRange(1, 100)
+    const { wrapper } = await setupMainWindow(baseHandlers(() => items), [0, 0])
+    wrappers.push(wrapper)
+    const grid = wrapper.get<HTMLElement>('#meme-grid').element
+    const wrap = wrapper.get<HTMLElement>('#grid-wrap').element
+    const { cols, rowPitch } = installGeometry()
+    const initialTop = GEOM_TOP + 21 * rowPitch + 3
+    wrap.scrollTop = initialTop
+    wrap.dispatchEvent(new Event('scroll'))
+    await stepAnimationFrame()
+    Object.defineProperty(wrap, 'scrollTop', {
+      configurable: true,
+      get: () => scrollState.value,
+      set(value: number) {
+        const activeCols = Number(grid.style.getPropertyValue('--meme-cols'))
+        const activePitch = parseFloat(grid.style.getPropertyValue('--meme-card-height')) + GEOM_GAP
+        const max = GEOM_TOP + Math.ceil(items.length / activeCols) * activePitch - GEOM_WRAP_HEIGHT
+        scrollState.value = Math.max(0, Math.min(value, max))
+      },
+    })
+
+    gridWidth = 752
+    notifyGridResize()
+    await stepAnimationFrame()
+    await vi.advanceTimersByTimeAsync(48)
+    const wideCols = Number(grid.style.getPropertyValue('--meme-cols'))
+    const widePitch = parseFloat(grid.style.getPropertyValue('--meme-card-height')) + GEOM_GAP
+    const anchorRow = Math.floor(21 * cols / wideCols)
+    expect(wrap.scrollTop).toBeLessThan(GEOM_TOP + anchorRow * widePitch + 3)
+    wrap.dispatchEvent(new Event('scroll'))
+
+    gridWidth = GEOM_WRAP_WIDTH
+    notifyGridResize()
+    await stepAnimationFrame()
+    await vi.advanceTimersByTimeAsync(48)
+    expect(wrap.scrollTop).toBe(initialTop)
+    expect(slotCard(21 * cols)?.dataset['memeId']).toBe(String(21 * cols + 1))
+  })
+
+  it('collapses only the sidebar and keeps the titlebar search interactive', async () => {
+    const handlers = baseHandlers(() => makeRange(1, 2))
+    handlers['start_window_drag'] = () => true
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    const tree = wrapper.get('#tree').element
+    const toggle = wrapper.get<HTMLButtonElement>('.sidebar-toggle')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(toggle.attributes('aria-label')).toBe('展开侧边栏')
+    expect(wrapper.get('.sidebar-viewport').attributes()).toHaveProperty('inert')
+    expect(wrapper.get('#tree').element).toBe(tree)
+
+    const search = wrapper.get<HTMLInputElement>('#titlebar #search')
+    await search.trigger('mousedown')
+    await search.setValue('meme')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(calls.some(call => call.method === 'start_window_drag')).toBe(false)
+    expect(calls.some(call => call.method === 'search_memes' && call.args[0] === 'meme')).toBe(true)
+    await wrapper.get('.search-clear').trigger('click')
+    expect(search.element.value).toBe('')
+    expect(document.activeElement).toBe(search.element)
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('.sidebar-viewport').attributes()).not.toHaveProperty('inert')
+    expect(wrapper.get('#tree').element).toBe(tree)
   })
 
   // 切到整理模式（可排视图）后才能发起拖拽

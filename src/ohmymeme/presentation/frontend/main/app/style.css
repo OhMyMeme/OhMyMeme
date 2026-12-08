@@ -28,13 +28,13 @@ body {
 
 /* Titlebar */
 #titlebar {
-  height: 38px;
+  height: 48px;
   background: var(--gray-2);
   border-bottom: 1px solid var(--gray-6);
   display: flex;
   align-items: center;
-  padding: 0 10px;
-  gap: 4px;
+  padding: 0 12px;
+  gap: 12px;
   flex-shrink: 0;
   -webkit-app-region: drag;
 }
@@ -49,10 +49,25 @@ body {
   display: flex;
   align-items: center;
   gap: 4px;
+  min-width: 0;
+  max-width: 55%;
+}
+
+.titlebar__extensions {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: inherit;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.titlebar__extensions:empty {
+  display: none;
 }
 
 #titlebar .logo {
-  font-size: 14px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--gray-12);
   letter-spacing: -0.02em;
@@ -64,83 +79,92 @@ body {
   color: var(--blue-9);
 }
 
-#titlebar .spacer { flex: 1; }
-
-/* 标题栏/搜索栏/侧边栏控件：外观交给 Naive NButton/NInput，这里只保留尺寸与图标规则 */
-#sidebar-header .sidebar-toggle {
-  width: 30px;
-  height: 30px;
+#titlebar .icon-btn,
+#titlebar .title-btn {
+  width: 36px;
+  height: 36px;
   padding: 0;
   flex-shrink: 0;
-}
-
-.sidebar-toggle svg {
-  width: 18px;
-  height: 18px;
-  transition: transform 0.25s ease;
-}
-
-.sidebar-toggle.collapsed svg {
-  transform: rotate(90deg);
-}
-
-#titlebar .icon-btn {
-  width: 32px;
-  height: 32px;
-  padding: 0;
   -webkit-app-region: no-drag;
 }
 
-.icon-btn svg {
-  width: 16px;
-  height: 16px;
+#titlebar .icon-btn .n-button__icon,
+#titlebar .icon-btn svg,
+#titlebar .title-btn svg {
+  width: 18px;
+  height: 18px;
+  font-size: 18px;
 }
 
 /* 图标按钮仅含图标：清掉 Naive 图标 wrapper 的右外边距，保证居中 */
 #titlebar .icon-btn .n-button__icon,
-#sidebar-header .sidebar-toggle .n-button__icon,
 .meme-card .fav-btn .n-button__icon {
   margin: 0;
 }
 
-#titlebar .title-btn {
-  height: 32px;
-  padding: 0 10px;
-  -webkit-app-region: no-drag;
-}
-
-#titlebar .title-btn.on,
 #titlebar .icon-btn.on {
   background: var(--blue-a3);
 }
 
-#titlebar .title-btn.close-btn {
-  font-size: 16px;
-  padding: 4px 8px;
-}
-
 /* Search */
 #search-wrap {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 12px;
-  flex-shrink: 0;
-}
-
-.search-input {
   flex: 1;
   min-width: 0;
+  position: relative;
+  -webkit-app-region: no-drag;
 }
 
-.search-clear {
-  margin-left: -34px;
-  flex-shrink: 0;
+#search {
+  user-select: text;
+}
+
+#search-wrap .search-clear {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  transform: translateY(-50%);
   z-index: 1;
+}
+
+@media (max-width: 480px) {
+  #titlebar {
+    height: auto;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+    gap: 4px 6px;
+    padding: 4px 8px 6px;
+  }
+
+  .titlebar__left { overflow: hidden; }
+
+  #titlebar .logo {
+    font-size: 14px;
+    margin-left: 0;
+  }
+
+  #search-wrap {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  .titlebar__actions {
+    grid-column: 2;
+    grid-row: 1;
+    gap: 2px;
+    max-width: 100%;
+  }
+
+  #titlebar .icon-btn,
+  #titlebar .title-btn {
+    width: 32px;
+  }
 }
 
 /* Content Layout */
 #content {
+  --sidebar-width: 180px;
+  --sidebar-toggle-size: 36px;
+  --main-edge-inset: calc(var(--sidebar-toggle-size) / 2 + 4px);
   flex: 1;
   display: flex;
   overflow: hidden;
@@ -148,43 +172,74 @@ body {
 
 /* Sidebar */
 #sidebar {
-  width: 180px;
-  background: var(--gray-2);
-  border-right: 1px solid var(--gray-6);
-  display: flex;
-  flex-direction: column;
+  position: relative;
+  width: var(--sidebar-width);
   flex-shrink: 0;
-  overflow: hidden;
-  transition: width 0.18s cubic-bezier(0.2, 0.8, 0.2, 1), opacity 0.15s ease;
+  transition: width 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 #sidebar.collapsed {
-  width: 48px;
+  width: 0;
 }
 
-#sidebar-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 8px 8px;
-  font-size: 11px;
-  text-transform: uppercase;
-  letter-spacing: 0.5px;
+.sidebar-toggle {
+  position: absolute;
+  top: 8px;
+  left: 100%;
+  transform: translateX(-50%);
+  z-index: 5;
+  display: grid;
+  place-items: center;
+  width: var(--sidebar-toggle-size);
+  height: var(--sidebar-toggle-size);
+  padding: 0;
+  border: 1px solid var(--gray-9);
+  border-radius: 50%;
+  background: var(--gray-3);
   color: var(--gray-11);
-  font-weight: 600;
-  white-space: nowrap;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .sidebar-toggle:hover {
+    background: var(--gray-4);
+    color: var(--gray-12);
+  }
+}
+
+.sidebar-toggle:focus-visible {
+  outline-offset: -3px;
+}
+
+.sidebar-toggle svg {
+  transform: rotate(180deg);
+  transition: transform 0.18s ease;
+}
+
+#sidebar.collapsed .sidebar-toggle svg {
+  transform: translateX(8px);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  #sidebar,
+  .sidebar-toggle svg {
+    transition: none;
+  }
+}
+
+.sidebar-viewport {
+  height: 100%;
   overflow: hidden;
 }
 
-#sidebar.collapsed #sidebar-header {
-  justify-content: center;
-  padding: 6px 0 8px;
-}
-
 #tree {
-  flex: 1;
+  width: var(--sidebar-width);
+  height: 100%;
   overflow-y: auto;
-  padding: 0 6px 8px;
+  overscroll-behavior: contain;
+  padding: 8px var(--main-edge-inset) 8px 6px;
+  background: var(--gray-2);
+  border-right: 1px solid var(--gray-6);
 }
 
 .tree-node {
@@ -225,34 +280,8 @@ body {
   height: 16px;
 }
 
-#sidebar.collapsed .tree-row {
-  justify-content: center;
-  padding: 8px 0;
-  margin: 1px 0;
-}
-
-#sidebar.collapsed .tree-icon {
-  width: 18px;
-  height: 18px;
-}
-
-#sidebar.collapsed .tree-icon svg {
-  width: 18px;
-  height: 18px;
-}
-
 .tree-row.active .tree-icon {
   color: var(--blue-11);
-}
-
-/* 折叠时的图标条高亮提示：胶囊底色 + 描边 */
-#sidebar.collapsed .tree-row.active {
-  background: var(--blue-a3);
-  box-shadow: inset 0 0 0 1px var(--blue-9);
-}
-
-#sidebar.collapsed .tree-row.active .tree-icon {
-  filter: brightness(1.2);
 }
 
 .tree-label {
@@ -289,6 +318,7 @@ body {
   align-items: center;
   gap: 2px;
   padding: 2px 12px;
+  padding-left: var(--main-edge-inset);
   border-bottom: 1px solid var(--gray-6);
   flex-shrink: 0;
   overflow-x: auto;
@@ -317,6 +347,7 @@ body {
 /* Tagbar */
 #tagbar {
   padding: 4px 12px;
+  padding-left: var(--main-edge-inset);
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
@@ -335,6 +366,7 @@ body {
   flex: 1;
   overflow-y: auto;
   padding: 10px;
+  padding-left: var(--main-edge-inset);
   overflow-anchor: none;
   min-height: 0;
   /* 预留滚动条槽位：内容从不满一屏到出滚动条时网格不跳列 */
@@ -364,7 +396,7 @@ body {
   background: var(--gray-2);
   cursor: pointer;
   transition: border-color 0.2s, transform 0.1s;
-  /* 性能：卡片内部布局独立，图片缩放走合成器 */
+  /* 卡片内部布局独立，避免图片解码影响其他卡片。 */
   contain: layout paint;
 }
 
@@ -655,9 +687,14 @@ body {
 .meme-card img {
   width: 100%;
   aspect-ratio: 1;
-  object-fit: cover;
+  object-fit: scale-down;
   display: block;
   background: var(--gray-3);
+}
+
+/* 过渡中的卡宽先变，行高稳定后再更新，图像始终留在名称上方。 */
+#meme-grid .meme-card img {
+  max-height: calc(100% - 28px);
 }
 
 .meme-name {

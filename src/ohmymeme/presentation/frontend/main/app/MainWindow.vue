@@ -24,7 +24,7 @@ import type { Meme } from '../shared/types'
 import { api } from '../shared/bridge'
 import { useConnectionState } from '../../shared/extension-state'
 import { NButton, NInput, NTag, NSpin, NDropdown, useMessage, type DropdownDividerOption, type DropdownGroupOption, type DropdownOption, type DropdownRenderOption } from 'naive-ui'
-import { ArrowUpDown, ArrowUp, PanelLeft, X, Heart, Folder, ImagePlus, Check, Ellipsis, CloudUpload, CloudDownload, RefreshCw, Settings } from '@lucide/vue'
+import { ArrowUpDown, ArrowUp, ChevronRight, X, Heart, Folder, ImagePlus, Check, Ellipsis, CloudUpload, CloudDownload, RefreshCw, Settings } from '@lucide/vue'
 
 // naive-ui 根入口未导出 DropdownMixedOption（2.45.3），按联合等价声明本地别名
 type DropdownMixedOption = DropdownOption | DropdownGroupOption | DropdownDividerOption | DropdownRenderOption
@@ -49,8 +49,10 @@ const canSync = connectionState.canUse
 // 卡片等宽等高：列数由容器宽按最小卡宽 112px / 间隙 10px 推导，卡高先用几何推导再由真实卡尺寸校准
 const MEME_GAP = 10
 const MEME_MIN_WIDTH = 112
-const CARD_FRAME = 28 // 边框 2px×2 + 单行名称（16px 行高 + 上下 padding 12px）
+// border-box 下方图宽度已扣掉左右边框，补回上下等宽边框后，只需加名称高度。
+const MEME_NAME_HEIGHT = 28 // 行高 16px + 上下 padding 12px
 const RANGE_BUFFER = 200 // 与 Virtualizer bufferSize 一致的视口外缓冲像素
+const LAYOUT_SETTLE_MS = 48 // 合并动画连续的宽度通知，终态由最后一次实测决定
 
 const gridWrapRef = ref<HTMLElement | null>(null)
 const folderGridRef = ref<HTMLElement | null>(null)
@@ -60,8 +62,12 @@ const cols = ref(4)
 const cardHeight = ref(0)
 const startMargin = ref(0)
 const layoutKey = ref(0)
+const resizeRows = ref<number[]>()
 let layoutEpoch = 0
 let layoutRaf = 0
+let layoutSettleTimer: ReturnType<typeof setTimeout> | undefined
+let observedGridWidth = 0
+let layoutAnchor: { slot: number; offset: number; scrollTop: number } | undefined
 let rangeRaf = 0
 // 组件级卸载门禁：卸载后的异步续体不得再调用 search/ensureRange 等模型操作
 let windowUnmounted = false
@@ -144,8 +150,10 @@ function rowSlots(row: VirtualRow): RowSlot[] {
 }
 
 // 行外壳高度 = 卡高 + 行距间隙（库只允许补充 style 属性，不能覆盖其 top/position）
-function rowItemProps(): { style: { height: string } } {
-  return { style: { height: rowPitch.value + 'px' } }
+function rowItemProps({ index }: { index: number }): { style: { height: string; visibility: 'visible' | 'hidden' } } {
+  // 固定行高已知，保留的可见行可以直接显示，首帧无需等待库的行观察器。
+  const visibility = resizeRows.value && !resizeRows.value.includes(index) ? 'hidden' : 'visible'
+  return { style: { height: rowPitch.value + 'px', visibility } }
 }
 
 const gridStyle = computed(() => ({
@@ -169,30 +177,31 @@ function measureCardHeight(container: HTMLElement, fallback: number): number {
   for (const card of Array.from(container.querySelectorAll<HTMLElement>('.meme-card:not(.dragging)'))) {
     const img = card.querySelector('img')
     const name = card.querySelector<HTMLElement>('.meme-name')
-    if (!img || !name) continue
+    if (!img?.offsetWidth || !name?.offsetHeight) continue
     const style = getComputedStyle(card)
     const borderY = finiteNumber(style.borderTopWidth) + finiteNumber(style.borderBottomWidth)
-    const content = img.offsetHeight + name.offsetHeight
-    if (content > 0) return Math.round(content + borderY)
+    // 按方图宽度反推高度，避免过渡期 max-height 被当成终态尺寸。
+    return Math.round(img.offsetWidth + name.offsetHeight + borderY)
   }
   return fallback
 }
 
-// 记录首个可见槽位与行内像素偏移（布局重建后恢复位置）
-function captureScrollAnchor(): { slot: number; offset: number } | null {
-  const wrap = gridWrapRef.value
-  const handle = virtualizerRef.value
-  if (!wrap || !handle || !(rowPitch.value > 0)) return null
-  const firstRow = Math.max(0, handle.findItemIndex(wrap.scrollTop))
-  const rowOffset = handle.getItemOffset(firstRow)
-  return { slot: firstRow * cols.value, offset: wrap.scrollTop - startMargin.value - rowOffset }
+// 固定行距下，使用滚动容器的真实位置覆盖可见行及缓冲区。
+function visibleRows(scrollTop: number, viewport: number): [number, number] | null {
+  if (rowCount.value === 0 || viewport <= 0) return null
+  const start = scrollTop - startMargin.value - RANGE_BUFFER
+  const end = scrollTop + viewport + RANGE_BUFFER - startMargin.value
+  if (end <= 0) return null
+  const first = clampRow(start / rowPitch.value, rowCount.value)
+  const last = clampRow(end / rowPitch.value, rowCount.value)
+  return [first, last]
 }
 
-function restoreScrollAnchor(anchor: { slot: number; offset: number } | null) {
-  const wrap = gridWrapRef.value
-  if (!wrap || !anchor || !(rowPitch.value > 0)) return
-  const row = Math.floor(anchor.slot / Math.max(1, cols.value))
-  wrap.scrollTop = startMargin.value + row * rowPitch.value + anchor.offset
+function retainVisibleRows(scrollTop: number, viewport: number) {
+  const range = visibleRows(scrollTop, viewport)
+  resizeRows.value = range
+    ? Array.from({ length: range[1] - range[0] + 1 }, (_, i) => range[0] + i)
+    : undefined
 }
 
 // 回顶按钮显示：滚动容器真实滚动超过两屏（恰两屏不显示；0 视口不显示）
@@ -253,47 +262,74 @@ async function retryFailedRange() {
   }
 }
 
-// 测量并更新列数/卡高/startMargin；布局变化时重建 Virtualizer 并恢复可见位置
+// 宽度稳定后更新列数与行高。virtua 的 itemSize 仅在挂载时读取。
 function refreshLayout() {
   const wrap = gridWrapRef.value
   const grid = document.getElementById('meme-grid')
-  if (!wrap || !grid) return
+  if (windowUnmounted || !wrap || !grid) return
   const style = getComputedStyle(wrap)
   const paddingX = finiteNumber(style.paddingLeft) + finiteNumber(style.paddingRight)
   const contentWidth = Math.max(0, wrap.clientWidth - paddingX)
-  const nextCols = Math.max(1, Math.floor((contentWidth + MEME_GAP) / (MEME_MIN_WIDTH + MEME_GAP)))
-  const cellWidth = (contentWidth - (nextCols - 1) * MEME_GAP) / nextCols
-  const estimate = Math.max(1, Math.round(cellWidth + CARD_FRAME))
-  // 未切换列数时才信任实测卡高：旧列数下的卡高不能用于新布局
-  const nextCardHeight = nextCols === cols.value ? measureCardHeight(grid, estimate) : estimate
-  const nextStartMargin = measureStartMargin(wrap, grid)
-  const layoutChanged = nextCols !== cols.value || nextCardHeight !== cardHeight.value
-  const marginChanged = nextStartMargin !== startMargin.value
   syncBackToTopVisibility()
+  if (contentWidth <= 0) return
+  const widthChanged = contentWidth !== observedGridWidth
+  observedGridWidth = contentWidth
+  if (widthChanged && cardHeight.value > 0) {
+    // 即使列数不变，宽度变化也会使拖拽和框选的起手几何失效。
+    if (drag.dragState.memeId != null) cancelGridDrag('layout')
+    if (marqueeSession) cancelMarquee('layout')
+    clearTimeout(layoutSettleTimer)
+    layoutSettleTimer = setTimeout(() => {
+      layoutSettleTimer = undefined
+      refreshLayout()
+    }, LAYOUT_SETTLE_MS)
+  }
+  // 文件夹头块实时换列。宽度稳定前也要跟进它的高度，避免表情行移出挂载区间。
+  const resizing = layoutSettleTimer !== undefined
+  const nextCols = resizing ? cols.value : Math.max(1, Math.floor((contentWidth + MEME_GAP) / (MEME_MIN_WIDTH + MEME_GAP)))
+  const cellWidth = (contentWidth - (nextCols - 1) * MEME_GAP) / nextCols
+  const estimate = Math.max(1, Math.round(cellWidth + MEME_NAME_HEIGHT))
+  // 未切换列数时才信任实测卡高：旧列数下的卡高不能用于新布局
+  const columnsChanged = nextCols !== cols.value
+  const nextCardHeight = resizing ? cardHeight.value : columnsChanged ? estimate : measureCardHeight(grid, estimate)
+  const nextStartMargin = measureStartMargin(wrap, grid)
+  const layoutChanged = columnsChanged || nextCardHeight !== cardHeight.value
+  const marginChanged = nextStartMargin !== startMargin.value
   if (!layoutChanged && !marginChanged) return
-  // 拖拽/框选期间几何变化：统一取消并回滚（旧坐标/索引全部失效），再按新几何重建
   if (drag.dragState.memeId != null) cancelGridDrag('layout')
   if (marqueeSession) cancelMarquee('layout')
-  if (layoutChanged && state.total > 0) {
-    // 先记录可见位置，再改变列数/卡高重建虚拟izer，nextTick 后恢复
-    const anchor = captureScrollAnchor()
-    cols.value = nextCols
-    cardHeight.value = nextCardHeight
-    startMargin.value = nextStartMargin
-    layoutEpoch += 1
-    layoutKey.value += 1
-    void nextTick(() => {
-      restoreScrollAnchor(anchor)
-      requestVisibleRange()
-      // 新列数/卡高落盘后按新布局校准一次
-      scheduleLayoutRefresh()
-    })
-    return
+  const scrollTop = wrap.scrollTop
+  const relativeTop = scrollTop - startMargin.value
+  const firstRow = clampRow(relativeTop / rowPitch.value, rowCount.value)
+  let anchor = layoutAnchor?.scrollTop === scrollTop && layoutAnchor.slot < state.total ? layoutAnchor : undefined
+  if (!anchor && state.total > 0 && relativeTop >= 0 && scrollTop > 0) {
+    anchor = { slot: firstRow * cols.value, offset: relativeTop - firstRow * rowPitch.value, scrollTop }
   }
+  const queryGen = state.queryGen
+  const view = browseKey.value
   cols.value = nextCols
   cardHeight.value = nextCardHeight
   startMargin.value = nextStartMargin
-  requestVisibleRange()
+  if (layoutChanged) {
+    layoutEpoch += 1
+    layoutKey.value += 1
+  }
+  const target = anchor
+    ? nextStartMargin + Math.floor(anchor.slot / nextCols) * rowPitch.value + Math.min(anchor.offset, rowPitch.value - 1)
+    : scrollTop
+  // 新实例在下一帧才注册 scroll 监听，已相同的 scrollTop 也不会发出事件。
+  // 用公开的 keepMounted 让实际可见行覆盖这段间隙。
+  retainVisibleRows(target, wrap.clientHeight)
+  void nextTick(() => {
+    if (windowUnmounted || queryGen !== state.queryGen || view !== browseKey.value) return
+    if (target !== wrap.scrollTop) wrap.scrollTop = target
+    // 浏览器可能把目标钳制在滚动末尾。记录真实位置，反向调整时仍可找回原槽位。
+    layoutAnchor = anchor && { ...anchor, scrollTop: wrap.scrollTop }
+    retainVisibleRows(wrap.scrollTop, wrap.clientHeight)
+    syncBackToTopVisibility()
+    requestVisibleRange()
+    if (columnsChanged) scheduleLayoutRefresh()
+  })
 }
 
 function scheduleLayoutRefresh() {
@@ -321,35 +357,12 @@ function requestVisibleRange() {
 
 function requestVisibleRangeNow() {
   if (drag.dragState.saving || moveQueryGen.value === state.queryGen) return
-  if (state.total === 0) return
   const wrap = gridWrapRef.value
   if (!wrap) return
-  const pitch = rowPitch.value
-  const width = Math.max(1, cols.value)
-  const totalRows = rowCount.value
-  if (!(pitch > 0) || totalRows <= 0) return
-  const viewport = wrap.clientHeight
-  // ResizeObserver 首帧可能为 0：不据 0 视口错误裁剪
-  if (!(viewport > 0)) return
-  const scrollTop = wrap.scrollTop
-  const handle = virtualizerRef.value
-  let firstRow = 0
-  let lastRow = totalRows - 1
-  if (handle) {
-    // findItemIndex 内部已扣 startMargin：传滚动容器偏移即可
-    firstRow = clampRow(handle.findItemIndex(scrollTop - RANGE_BUFFER), totalRows)
-    lastRow = clampRow(handle.findItemIndex(scrollTop + viewport + RANGE_BUFFER), totalRows)
-  } else {
-    // 固定行距回退公式：容器内坐标 = 滚动偏移 − startMargin
-    const start = scrollTop - startMargin.value - RANGE_BUFFER
-    const end = scrollTop + viewport + RANGE_BUFFER - startMargin.value
-    if (end <= 0) return
-    firstRow = clampRow(Math.floor(start / pitch), totalRows)
-    lastRow = clampRow(Math.floor(end / pitch), totalRows)
-  }
-  if (lastRow < firstRow) return
-  const slotStart = firstRow * width
-  const slotEnd = Math.min(state.total, (lastRow + 1) * width)
+  const range = visibleRows(wrap.scrollTop, wrap.clientHeight)
+  if (!range) return
+  const slotStart = range[0] * cols.value
+  const slotEnd = Math.min(state.total, (range[1] + 1) * cols.value)
   if (slotEnd <= slotStart) return
   if (drag.dragState.active) {
     // 拖拽中：统一走 ensureDragRange（单飞去重），避免普通视口请求取消预取需求
@@ -373,6 +386,8 @@ function scrollWithinLoadedPath(): boolean {
 }
 
 function onVirtualScroll() {
+  if (layoutAnchor?.scrollTop !== gridWrapRef.value?.scrollTop) layoutAnchor = undefined
+  resizeRows.value = undefined
   syncBackToTopVisibility()
   // 框选期间发生任意滚动立即取消（起手坐标失效，按语义恢复起手快照）
   if (marqueeSession) cancelMarquee('scroll')
@@ -389,6 +404,8 @@ function onVirtualScrollEnd() {
 }
 
 function onVirtualResize() {
+  const wrap = gridWrapRef.value
+  if (wrap && resizeRows.value) retainVisibleRows(wrap.scrollTop, wrap.clientHeight)
   syncBackToTopVisibility()
   requestVisibleRange()
 }
@@ -1183,24 +1200,6 @@ const breadcrumb = computed(() => {
   return sys ? [{ id: null, name: '全部' }, sys] : []
 })
 
-// 图标条祖先高亮：当前分组所属的顶层分组 id（用于折叠时高亮）
-const activeTopLevel = computed(() => {
-  if (!state.activeCollection || state.activeCollection < 0) return state.activeCollection
-  const findTop = (items: any[], target: number, inherited: number | null): number | null => {
-    for (const c of items) {
-      const thisTop = inherited ?? c.id
-      if (c.id === target) return thisTop
-      if (c.children && c.children.length) {
-        const r = findTop(c.children, target, thisTop)
-        if (r != null) return r
-      }
-    }
-    return null
-  }
-  const r = findTop(state.collections, state.activeCollection, null)
-  return r != null ? r : state.activeCollection
-})
-
 function onBreadcrumbClick(id: number | null) {
   setActiveCollection(id)
 }
@@ -1265,6 +1264,7 @@ function onSearchInput(value: string) {
 }
 
 function clearSearch() {
+  document.getElementById('search')?.focus()
   setSearch('')
   search()
 }
@@ -1283,7 +1283,11 @@ async function openSettings() {
     showToast('无法打开设置窗口')
   }
 }
-function toggleSidebar() { sidebarCollapsed.value = !sidebarCollapsed.value }
+function toggleSidebar(event: MouseEvent) {
+  const button = event.currentTarget as HTMLButtonElement
+  if (!sidebarCollapsed.value && document.activeElement?.closest('#tree')) button.focus()
+  sidebarCollapsed.value = !sidebarCollapsed.value
+}
 
 function toggleSort() {
   if (movePending.value) return
@@ -1387,7 +1391,7 @@ function hideWindow() {
 
 async function onTitlebarMouseDown(e: MouseEvent) {
   if (e.button !== 0) return
-  if ((e.target as HTMLElement).closest('.title-btn') || (e.target as HTMLElement).closest('.icon-btn') || (e.target as HTMLElement).closest('.sidebar-toggle')) return
+  if ((e.target as HTMLElement).closest('.title-btn, .icon-btn, #search-wrap')) return
   try {
     const nativeDrag = await api('start_window_drag', e.button + 1, e.screenX, e.screenY)
     if (nativeDrag) return
@@ -1925,7 +1929,7 @@ onMounted(() => {
   const hasScrollMethods = !!wrap && typeof wrap.scrollTo === 'function' && typeof wrap.scrollBy === 'function'
   virtualReady.value = typeof ResizeObserver !== 'undefined' && hasScrollMethods
   if (virtualReady.value && wrap) {
-    gridResizeObserver = new ResizeObserver(() => scheduleLayoutRefresh())
+    gridResizeObserver = new ResizeObserver(refreshLayout)
     gridResizeObserver.observe(wrap)
     observeFolderGrid()
     refreshLayout()
@@ -1939,7 +1943,8 @@ function observeFolderGrid() {
   folderResizeObserver?.disconnect()
   const folder = folderGridRef.value
   if (!virtualReady.value || !folder || typeof ResizeObserver === 'undefined') return
-  if (!folderResizeObserver) folderResizeObserver = new ResizeObserver(() => scheduleLayoutRefresh())
+  // 头块已在此帧换列，立即测量才能在绘制前保留正确的表情行。
+  if (!folderResizeObserver) folderResizeObserver = new ResizeObserver(refreshLayout)
   folderResizeObserver.observe(folder)
 }
 
@@ -1976,6 +1981,7 @@ onUnmounted(() => {
   frozenRowKeys.clear()
   clearFlipNodes()
   if (layoutRaf) { cancelAnimationFrame(layoutRaf); layoutRaf = 0 }
+  clearTimeout(layoutSettleTimer)
   if (rangeRaf) { cancelAnimationFrame(rangeRaf); rangeRaf = 0 }
   gridResizeObserver?.disconnect()
   gridResizeObserver = null
@@ -2039,10 +2045,16 @@ function logBridgeIssue(method: string, detail = '') {
 
 // 切换分组/标签/搜索词时滚动复位（窗口/cache 代次变化不触发）
 const browseKey = computed(() => (state.activeCollection ?? 'all') + '|' + state.searchQuery + '|' + [...state.activeTags].sort().join(','))
-watch(browseKey, () => { if (gridWrapRef.value) gridWrapRef.value.scrollTop = 0 })
+watch(browseKey, () => {
+  layoutAnchor = undefined
+  resizeRows.value = undefined
+  if (gridWrapRef.value) gridWrapRef.value.scrollTop = 0
+})
 
 // 同查询显式 search 刷新：滚动复位；拖拽/框选中先取消手势（查询变化不回填旧选择）
 watch(() => state.queryGen, () => {
+  layoutAnchor = undefined
+  resizeRows.value = undefined
   // 新查询立即复位重试 UI 状态，并让旧重试 Promise 的结算失效
   retryTicket += 1
   retryPending.value = false
@@ -2085,9 +2097,21 @@ watch(folderCards, () => {
       <div class="titlebar__left">
         <div class="logo">OhMy<span>Meme</span></div>
       </div>
-      <span class="spacer"></span>
+      <div id="search-wrap">
+        <NInput
+          class="search-input"
+          :value="state.searchQuery"
+          :input-props="{ id: 'search', 'aria-label': '搜索表情包', autocomplete: 'off', spellcheck: 'false', style: 'padding-right:32px' }"
+          placeholder="搜索表情包"
+          autofocus
+          @input="onSearchInput"
+        />
+        <NButton v-if="state.searchQuery" class="search-clear" quaternary circle size="tiny" title="清除搜索" aria-label="清除搜索" @click="clearSearch"><X :size="16" /></NButton>
+      </div>
       <div class="titlebar__actions">
-        <ExtensionToolbar :view="state.activeCollection === -4 ? 'uncategorized' : state.activeCollection === -3 ? 'recent' : state.activeCollection === -2 ? 'favorites' : state.activeCollection ? 'collection' : 'all'" :selection-count="state.selectedIds.size" :search-active="!!state.searchQuery" />
+        <div class="titlebar__extensions">
+          <ExtensionToolbar :view="state.activeCollection === -4 ? 'uncategorized' : state.activeCollection === -3 ? 'recent' : state.activeCollection === -2 ? 'favorites' : state.activeCollection ? 'collection' : 'all'" :selection-count="state.selectedIds.size" :search-active="!!state.searchQuery" />
+        </div>
         <NButton class="icon-btn" :class="{ on: sortEnabled }" quaternary :type="sortEnabled ? 'primary' : 'default'" title="整理模式" aria-label="整理模式" :aria-pressed="sortEnabled" :aria-disabled="movePending" @click="toggleSort">
           <template #icon>
             <ArrowUpDown :size="16" />
@@ -2111,41 +2135,31 @@ watch(folderCards, () => {
 
     <div id="content">
       <aside id="sidebar" :class="{ collapsed: sidebarCollapsed }">
-        <div id="sidebar-header">
-          <NButton class="sidebar-toggle" :class="{ collapsed: sidebarCollapsed }" quaternary title="折叠/展开侧边栏" aria-label="折叠/展开侧边栏" :aria-expanded="!sidebarCollapsed" @click="toggleSidebar">
-            <template #icon>
-              <PanelLeft :size="18" />
-            </template>
-          </NButton>
-          <span v-if="!sidebarCollapsed">分组</span>
-        </div>
-        <div id="tree">
-          <CollectionTreeNode
-            v-for="c in visibleCollections"
-            :key="c.id"
-            :node="c"
-            :active-id="sidebarCollapsed ? activeTopLevel : state.activeCollection"
-            :depth="0"
-            :collapsed="sidebarCollapsed"
-            @select="setActiveCollection"
-            @folder-context="onFolderRightClick"
-          />
+        <button
+          type="button"
+          class="sidebar-toggle"
+          :title="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+          :aria-label="sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'"
+          :aria-expanded="!sidebarCollapsed"
+          aria-controls="tree"
+          @click="toggleSidebar"
+        ><ChevronRight :size="16" aria-hidden="true" /></button>
+        <div class="sidebar-viewport" :inert="sidebarCollapsed || undefined">
+          <div id="tree" role="tree" aria-label="分组">
+            <CollectionTreeNode
+              v-for="c in visibleCollections"
+              :key="c.id"
+              :node="c"
+              :active-id="state.activeCollection"
+              :depth="0"
+              @select="setActiveCollection"
+              @folder-context="onFolderRightClick"
+            />
+          </div>
         </div>
       </aside>
 
       <div id="main">
-        <div id="search-wrap">
-          <NInput
-            class="search-input"
-            :value="state.searchQuery"
-            :input-props="{ id: 'search', autocomplete: 'off', spellcheck: 'false', style: 'padding-right:32px' }"
-            placeholder="搜索表情包..."
-            autofocus
-            @input="onSearchInput"
-          />
-          <NButton v-if="state.searchQuery" class="search-clear" quaternary circle size="tiny" title="清除搜索" aria-label="清除搜索" @click="clearSearch"><X :size="14" /></NButton>
-        </div>
-
         <div id="tagbar">
           <NTag
             v-for="tag in state.allTags"
@@ -2234,6 +2248,7 @@ watch(folderCards, () => {
               :item-size="rowPitch"
               :buffer-size="200"
               :shift="false"
+              v-bind="resizeRows ? { keepMounted: resizeRows } : {}"
               :item-props="rowItemProps"
               @scroll="onVirtualScroll"
               @resize="onVirtualResize"

@@ -8,7 +8,6 @@ const props = defineProps<{
   node: Collection
   activeId: number | null
   depth: number
-  collapsed: boolean
 }>()
 
 const emit = defineEmits<{
@@ -18,11 +17,6 @@ const emit = defineEmits<{
 
 const expanded = ref(props.depth < 2)
 const hasChildren = computed(() => !!(props.node.children && props.node.children.length > 0))
-// 折叠态头像：取分组名首 1-2 字符
-const avatarText = computed(() => {
-  const name = (props.node.name || '').trim()
-  return name ? Array.from(name).slice(0, 2).join('') : '?'
-})
 
 function toggleExpand(e: Event) {
   e.stopPropagation()
@@ -53,7 +47,7 @@ function onMoreClick(e: MouseEvent) {
       @keydown.space.prevent="emit('select', node.id)"
     >
       <span
-        v-if="hasChildren && !collapsed"
+        v-if="hasChildren"
         class="tree-toggle"
         :class="{ expanded }"
         role="button"
@@ -63,18 +57,14 @@ function onMoreClick(e: MouseEvent) {
         @keydown.enter.prevent="toggleExpand"
         @keydown.space.prevent="toggleExpand"
       ><ChevronRight :size="12" /></span>
-      <span v-else-if="!collapsed" class="tree-toggle leaf"></span>
-      <span class="tree-icon" :title="collapsed ? node.name : ''">
-        <template v-if="collapsed">
-          <span class="tree-avatar" :title="node.name">{{ avatarText }}</span>
-        </template>
-        <Inbox v-else-if="node.id === -4" :size="16" :stroke-width="1.75" />
+      <span v-else class="tree-toggle leaf"></span>
+      <span class="tree-icon">
+        <Inbox v-if="node.id === -4" :size="16" :stroke-width="1.75" />
         <Folder v-else :size="16" :stroke-width="1.75" />
       </span>
-      <span v-if="!collapsed" class="tree-label">{{ node.name }}</span>
-      <span v-if="!collapsed" class="tree-count">{{ node.count || 0 }}</span>
+      <span class="tree-label">{{ node.name }}</span>
+      <span class="tree-count">{{ node.count || 0 }}</span>
       <NButton
-        v-if="!collapsed"
         class="tree-more"
         quaternary
         size="tiny"
@@ -83,14 +73,13 @@ function onMoreClick(e: MouseEvent) {
       ><Ellipsis :size="14" /></NButton>
     </div>
 
-    <div v-if="hasChildren && expanded && !collapsed" class="tree-children">
+    <div v-if="hasChildren && expanded" class="tree-children">
       <CollectionTreeNode
         v-for="child in node.children"
         :key="child.id"
         :node="child"
         :active-id="activeId"
         :depth="depth + 1"
-        :collapsed="collapsed"
         @select="emit('select', $event)"
         @folder-context="onChildContext"
       />
@@ -148,26 +137,6 @@ function onMoreClick(e: MouseEvent) {
 .tree-icon {
   font-size: 13px;
   flex-shrink: 0;
-}
-
-.tree-avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: var(--gray-3);
-  color: var(--gray-11);
-  font-size: 11px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  user-select: none;
-}
-
-.tree-row.active .tree-avatar {
-  background: var(--blue-5);
-  color: var(--blue-11);
 }
 
 .tree-more {
