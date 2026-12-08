@@ -1,10 +1,13 @@
 """同步差异、安全文件名和远端路径规划。"""
 
-import logging
+import hashlib
+import hmac
+import json
 import os
 import tempfile
 from pathlib import Path
 
+from ohmymeme.domain.collation import identity_key
 from ohmymeme.domain.manifest import (
     INDEX_FILENAME,
     ManifestService,
@@ -17,8 +20,6 @@ from .backends import SyncError
 
 REMOTE_INDEX = INDEX_FILENAME
 REMOTE_MEME_DIR = "memes"
-
-logger = logging.getLogger(__name__)
 
 
 def _chunk_list(lst, n):
@@ -46,10 +47,34 @@ def _safe_remote_dir(name: str) -> bool:
 
 def _fetch_remote_memes(bk, remote_root, config):
     """下载远端 manifest 并返回 {filename: entry} 字典（无 manifest 返回 {}）"""
+    return index_memes(fetch_push_index(bk, remote_root, config))
+
+
+def index_memes(data):
+    # 仅保留合法索引条目，供预览和推送共用。
+    return {
+        entry["filename"]: entry
+        for entry in (data or {}).get("memes", [])
+        if _safe_remote_fname(entry.get("filename", ""))
+        and _safe_remote_dir(entry.get("dir", ""))
+    }
+
+
+def fetch_push_index(bk, remote_root, config, *, verify_missing=False, required=False):
+    # 推送预览需要保留完整规范清单，包括分组和排序。
     cfg = config
     remote_path = remote_root.rstrip("/") + "/" + REMOTE_INDEX
-    if not bk.file_exists(remote_path):
-        return {}
+    if not required and not bk.file_exists(remote_path):
+        if not verify_missing:
+            return None
+        try:
+            root_files = bk.list_files(remote_root or "/")
+        except Exception as error:
+            raise SyncError("无法确认远端索引是否存在，请检查目录读取权限") from error
+        if identity_key(REMOTE_INDEX) not in {
+            identity_key(name) for name in root_files
+        }:
+            return None
     fd, tmp_name = tempfile.mkstemp(
         prefix=".remote-index-", suffix=".json", dir=str(cfg.data_dir)
     )
@@ -59,16 +84,18 @@ def _fetch_remote_memes(bk, remote_root, config):
         if not bk.download_file(remote_path, tmp):
             raise SyncError("远端 manifest 下载失败")
         raw_bytes = tmp.read_bytes()
-        rdata = _parse_push_index(raw_bytes)
-        return {
-            m["filename"]: m
-            for m in rdata.get("memes", [])
-            if _safe_remote_fname(m.get("filename", ""))
-            and _safe_remote_dir(m.get("dir", ""))
-        }
-    except SyncError:
+        if required:
+            return ManifestService().parse_json(raw_bytes, strict_hash=True).to_data()
+        return _parse_push_index(raw_bytes)
+    except SyncError as error:
+        if required:
+            raise SyncError(
+                "无法读取有效的远端索引，请先完成同步建立或修复索引"
+            ) from error
         raise
     except (ManifestValidationError, OSError, UnicodeDecodeError) as e:
+        if required:
+            raise SyncError("远端索引无效，请修复索引后重新扫描") from e
         raise SyncError("远端 manifest 解析失败: %s" % e)
     finally:
         if tmp.exists():
@@ -102,6 +129,70 @@ def _parse_push_index(raw):
                 for entry in memes
             ]
     return ManifestService().parse_data(data, strict_hash=True).to_data()
+
+
+def scope_digest(key, *values):
+    # 摘要绑定私有连接参数与计划，前端只收到不透明确认值。
+    payload = json.dumps(values, ensure_ascii=False, sort_keys=True).encode("utf-8")
+    return hmac.new(key, payload, hashlib.sha256).hexdigest()
+
+
+def pull_deletions(local, remote, remove_local):
+    # 与 SQLite 的可移植文件名比较一致。
+    remote_keys = {identity_key(name) for name in index_memes(remote)}
+    return sorted(
+        name
+        for name in index_memes(local)
+        if remove_local and identity_key(name) not in remote_keys
+    )
+
+
+def transfer_scope(ctx, direction, option, local, remote, replacements=()):
+    # 实际执行与预览使用同一删除集合；下载会替换匹配名称的本地原件。
+    source, target = (local, remote) if direction == "push" else (remote, local)
+    src, dst = index_memes(source), index_memes(target)
+    if direction == "pull":
+        deleted = pull_deletions(local, remote, option)
+        replaced = replacements
+    else:
+        remote_by_identity = {identity_key(name): name for name in dst}
+        if any(
+            remote_by_identity.get(identity_key(name), name) != name for name in src
+        ):
+            raise SyncError("远端索引含同身份但拼写不同的文件，请先下载并复核文件名")
+        deleted = sorted(dst.keys() - src.keys()) if option else []
+        replaced = sorted(
+            set(replacements)
+            | {
+                name
+                for name in src.keys() & dst.keys()
+                if src[name]["sha256"] != dst[name]["sha256"]
+            }
+        )
+    return {
+        "direction": direction,
+        "target": ctx.target_label,
+        "transfer_candidates": len(src),
+        "delete_count": len(deleted),
+        "replace_count": len(replaced),
+        "approval": scope_digest(
+            ctx.scope_key,
+            ctx.target,
+            str(ctx.config.cache_dir),
+            direction,
+            option,
+            local,
+            remote,
+            deleted,
+            replaced,
+        ),
+    }, deleted
+
+
+def validate_scope(approval, expected, retry):
+    # 必须在实际写入操作的租约中核对。
+    if not hmac.compare_digest(approval.encode("utf-8"), expected.encode("ascii")):
+        raise SyncError(retry)
 
 
 def _collection_members(entries, path=(), depth=0, output=None):
@@ -229,21 +320,18 @@ def _apply_remote_pull_metadata(remote_data: dict, db):
 
 
 def list_remote_orphans(bk, remote_root, config) -> list:
-    """返回远端 memes/ 中真实存在但 manifest 未记录的孤儿文件名。
-
-    后端不支持 list_files 或目录不可枚举时返回 []（降级，不影响主同步）。
-    """
+    """只从成功读取的 v5 索引和真实远端文件清单确定孤儿。"""
     remote_path = remote_root.rstrip("/") + "/" + REMOTE_MEME_DIR
+    index = index_memes(fetch_push_index(bk, remote_root, config, required=True))
+    indexed = {identity_key(name) for name in index}
     try:
         remote_files = bk.list_files(remote_path)
-    except NotImplementedError:
-        return []
-    except Exception as e:
-        logger.warning("list_files %s failed: %s", remote_path, e)
-        return []
-    try:
-        remote_memes = _fetch_remote_memes(bk, remote_root, config)
-    except Exception as e:
-        logger.warning("list_remote_orphans fetch manifest failed: %s", e)
-        return []
-    return [fname for fname in remote_files if fname not in remote_memes]
+    except Exception as error:
+        raise SyncError("无法枚举云端文件，请检查远端读取权限后重新扫描") from error
+    return sorted(
+        {
+            name
+            for name in remote_files
+            if _safe_remote_fname(name) and identity_key(name) not in indexed
+        }
+    )

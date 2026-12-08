@@ -1,16 +1,17 @@
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+from ohmymeme.application.sync.desktop import DesktopSync
 from ohmymeme.presentation.desktop import window_manager as desktop
+from ohmymeme.presentation.desktop.api.controllers.sync import SyncController
 from ohmymeme.presentation.desktop.api.facade_base import FacadeBase
 
 
-def test_settings_and_main_sync_defaults():
-    # 两窗口保留公共同步参数，不依赖固定 provider 分派器。
+def test_settings_and_main_manual_sync_refuse_missing_approval():
+    # 两窗口走真正的桌面用例，并在接触同步服务前拒绝写入。
     config = Mock()
     config.get.side_effect = lambda key, default=None: default
     sync = Mock()
-    sync.push.return_value = {"uploaded": 2, "skipped": 1}
     webui = SimpleNamespace(
         _cfg=config,
         _library=Mock(),
@@ -23,20 +24,20 @@ def test_settings_and_main_sync_defaults():
     webui._container.create_window_controller = Mock()
 
     def sync_controller(_webui, settings_window=False):
-        def transfer(_direction, value):
-            result = sync.push(delete_remote=value) if settings_window else sync.push()
-            return {"ok": True, **result}
-
-        return SimpleNamespace(_actions=SimpleNamespace(transfer=transfer))
+        return SyncController(DesktopSync(sync, config, Mock(), Mock()), settings_window)
 
     webui._container.create_sync_controller = sync_controller
     settings = desktop.SettingsApi(webui, None)
     main = desktop.JsApi(webui, Mock(), None)
-    assert settings.sync_push()["data"] == {"ok": True, "uploaded": 2, "skipped": 1}
-    sync.push.assert_called_once_with(delete_remote=None)
-    sync.push.reset_mock()
-    assert main.sync_push()["data"] == {"ok": True, "uploaded": 2, "skipped": 1}
-    sync.push.assert_called_once_with()
+    for facade in (settings, main):
+        for method in (facade.sync_push, facade.sync_pull):
+            for args in ((), (True, None), (True, "")):
+                assert method(*args)["error"]["code"] == "contract_violation"
+    for args in ((True,), (True, None), (True, "")):
+        assert settings.get_remote_orphans(*args)["error"]["code"] == "contract_violation"
+    assert not sync.mock_calls
+    sync.cleanup_remote_orphans.return_value = {"ok": True, "approval": "scanned", "orphans": []}
+    assert settings.get_remote_orphans()["data"]["approval"] == "scanned"
 
 
 def test_base_exposes_only_seven_generic_extension_methods():

@@ -82,6 +82,9 @@ class _Backend:
         # 只提供远端索引存在性
         return str(path).endswith("meme-index.json")
 
+    def list_files(self, path):
+        return list(self.files) if path == "/memes" else ["meme-index.json"]
+
     def download_file(self, remote, destination):
         # 将内存数据写入真实临时暂存文件
         filename = str(remote).rsplit("/", 1)[-1]
@@ -96,7 +99,10 @@ class _Owner:
     # 使用真实对象存储适配器与隔离工作区模拟插件服务。
     def __init__(self, directory, backend):
         self.scope = SimpleNamespace(
-            workspace=Path(tempfile.mkdtemp(prefix="fake-owner-", dir=directory))
+            workspace=Path(tempfile.mkdtemp(prefix="fake-owner-", dir=directory)),
+            revision="fixture",
+            generation=0,
+            settings={},
         )
         self.backend = backend
 
@@ -116,6 +122,8 @@ class _Owner:
         arguments = arguments or {}
         if method == "file_exists":
             return self.backend.file_exists(arguments["key"])
+        if method == "list_files":
+            return self.backend.list_files(arguments["prefix"])
         if method == "download_file":
             return self.backend.download_file(
                 arguments["key"], self.scope.workspace / arguments["path"]
@@ -128,11 +136,12 @@ class _Host:
     # 操作协调器和服务引用均按生产生命周期接入。
     def __init__(self, env, backend):
         self.coordinator = OperationCoordinator()
-        self.owner = _Owner(env.config.data_dir, backend)
+        self.directory = env.config.data_dir
+        self.backend = backend
 
-    def service_owner(self, plugin_id, service_id, operation):
+    def service_owner(self, plugin_id, service_id, operation, *, migrate=True):
         assert (plugin_id, service_id) == ("test.store", "object-store")
-        return self.owner
+        return _Owner(self.directory, self.backend)
 
 
 def _sync_service(env, backend):
@@ -146,7 +155,7 @@ def _sync_service(env, backend):
         lambda: _rebuild(env),
         lambda value: write(value, ManifestFiles(env.assets, atomic_json_write)),
         env.coordinator,
-        _service(env, lambda projection: env.db.apply_remote_pull_metadata(projection.to_data())),
+        _service(env, lambda projection: env.db.apply_remote_pull_metadata(projection.to_data()), lambda _: _rebuild(env)),
         env.assets.locate,
     )
     host = _Host(env, backend)
@@ -189,20 +198,18 @@ def _existing(env, data, directory="old", filename="a.png"):
 
 def _rebuild(env):
     # 显式注入真实数据库，立即重建而不启动 watcher
-    return build(env.db, ManifestFiles(env.assets, atomic_json_write))
+    return build(env.db, ManifestFiles(env.assets, atomic_json_write), prune_empty=False)
 
 
-def _service(env, apply):
+def _service(env, apply, write_manifest=None):
     # 注入与生产及 Container 相同的恢复判据
     return PullCommitService(
         env.assets,
         apply,
-        lambda projection: write(projection.to_data(), ManifestFiles(env.assets, atomic_json_write)),
+        write_manifest or (lambda projection: write(projection.to_data(), ManifestFiles(env.assets, atomic_json_write))),
         lambda: _rebuild(env),
         lambda record: Container._pull_metadata_committed(env, record),
-        previous_location=lambda filename: (env.db.get_by_filename(filename) or {}).get(
-            "rel_path"
-        ),
+        previous_location=env.db.get_by_filename,
     )
 
 
@@ -222,17 +229,17 @@ def test_replace_failure_cleans_staging_only_after_source_restored(env, monkeypa
 
     old, new = _png("red"), _png("blue")
     _, source = _existing(env, old)
-    replace = module.os.replace
+    link = module.os.link
 
     def fail_stage(source_path, target_path):
         # 仅注入发布暂存文件的故障，不阻止恢复原始位置。
-        if Path(source_path).name.startswith(".pull-stage-"):
+        if Path(source_path).name.startswith(".pull-stage-") and Path(target_path).name == "a.png":
             raise OSError("replace failed")
-        return replace(source_path, target_path)
+        return link(source_path, target_path)
 
-    monkeypatch.setattr(module.os, "replace", fail_stage)
+    monkeypatch.setattr(module.os, "link", fail_stage)
     service = _service(env, env.db.apply_remote_pull_metadata)
-    with pytest.raises(PullCommitError, match="file_replace_failed"):
+    with pytest.raises(PullCommitError, match="目标卷上创建硬链接"):
         service.commit(ManifestService().parse_data(_manifest(new)), _download(new))
     assert source.read_bytes() == old
     assert not service.journal_path.exists()
@@ -326,7 +333,9 @@ def test_production_pull_reports_commit_when_cancelled_after_metadata(env, monke
 
     monkeypatch.setattr(env.db, "apply_remote_pull_metadata", cancel_after_commit)
     try:
-        result = service.pull(True)
+        preview = service.preview("pull", True)
+        assert preview["delete_count"] == 1
+        result = service.pull(True, approval=preview["approval"])
     finally:
         host.coordinator.shutdown(timeout=2, child_grace=0)
 
@@ -334,7 +343,170 @@ def test_production_pull_reports_commit_when_cancelled_after_metadata(env, monke
     assert result["removal_interrupted"] is True
     assert env.db.get_by_filename("a.png") is not None
     assert env.db.get_by_filename("old.png") is not None
-    assert service.get_sync_progress()["status"] == "done"
+    assert result["cancelled"] is True
+    assert service.get_sync_progress()["status"] == "cancelled"
+
+
+def test_confirmed_pull_reports_committed_download_when_final_index_write_fails(env, monkeypatch):
+    remote = _png("blue")
+    service, host = _sync_service(env, _Backend(_manifest(remote), {"a.png": remote}))
+
+    def fail_index(_projection):
+        raise OSError("index unavailable")
+
+    monkeypatch.setattr(service._pull_commit, "_write_manifest", fail_index)
+    try:
+        preview = service.preview("pull", False)
+        result = service.pull(False, approval=preview["approval"])
+    finally:
+        host.coordinator.shutdown(timeout=2, child_grace=0)
+
+    assert result["committed"] is True
+    assert result["partial"] is True
+    assert result["downloaded"] == 1
+    assert result["final_manifest_committed"] is False
+    assert env.db.get_by_filename("a.png") is not None
+
+
+def test_confirmed_pull_counts_deleted_file_when_cleanup_is_pending(env, monkeypatch):
+    _existing(env, _png("red"), filename="old.png")
+    _rebuild(env)
+    remote = _png("blue")
+    service, host = _sync_service(env, _Backend(_manifest(remote), {"a.png": remote}))
+
+    def fail_rebuild():
+        raise OSError("index unavailable")
+
+    monkeypatch.setattr(service._pull_commit, "_rebuild_manifest", fail_rebuild)
+    try:
+        preview = service.preview("pull", True)
+        result = service.pull(True, approval=preview["approval"])
+    finally:
+        host.coordinator.shutdown(timeout=2, child_grace=0)
+
+    assert result["removed_local"] == 1
+    assert result["partial"] is True
+    assert result["cleanup_pending"] is True
+    assert result["final_manifest_committed"] is False
+    assert env.db.get_by_filename("old.png") is None
+
+
+@pytest.mark.parametrize("local_name,remote_name", [("A.PNG", "a.png"), ("Cafe\u0301.png", "Café.png")])
+def test_confirmed_pull_updates_portable_alias_without_deleting_updated_row(env, local_name, remote_name):
+    before, after = _png("red"), _png("blue")
+    meme_id, _ = _existing(env, before, directory="", filename=local_name)
+    _rebuild(env)
+    remote = {"version": 5, "memes": [_meme(remote_name, after, "")], "collections": []}
+    service, host = _sync_service(env, _Backend(remote, {remote_name: after}))
+    try:
+        preview = service.preview("pull", True)
+        assert (preview["replace_count"], preview["delete_count"]) == (1, 0)
+        result = service.pull(True, approval=preview["approval"])
+    finally:
+        host.coordinator.shutdown(timeout=2, child_grace=0)
+    assert (result["downloaded"], result["removed_local"]) == (1, 0)
+    assert env.db.get_by_filename(remote_name)["id"] == meme_id
+    assert env.db.get_by_filename(remote_name)["filename"] == remote_name
+    assert {path.name for path in env.assets.cache_dir.iterdir() if path.is_file() and not path.name.startswith(".")} == {remote_name}
+    assert env.assets.resolve(remote_name).read_bytes() == after
+
+
+def test_pull_recovery_restores_original_spelling_of_replaced_alias(env, monkeypatch):
+    before, after = _png("red"), _png("blue")
+    _existing(env, before, directory="", filename="A.PNG")
+    projection = ManifestService().parse_data({"version": 5, "memes": [_meme("a.png", after, "")], "collections": []})
+    service = _service(env, lambda value: env.db.apply_remote_pull_metadata(value.to_data()))
+    write_journal = service._write_journal
+
+    def crash_after_replacement(record):
+        write_journal(record)
+        if record["phase"] == "files_replaced":
+            raise _Crash()
+
+    monkeypatch.setattr(service, "_write_journal", crash_after_replacement)
+    with pytest.raises(_Crash):
+        service.commit(projection, _download(after))
+    assert service.recover()
+    assert {path.name for path in env.assets.cache_dir.iterdir() if path.is_file() and not path.name.startswith(".")} == {"A.PNG"}
+    assert env.assets.resolve("A.PNG").read_bytes() == before
+    assert env.db.get_by_filename("a.png")["filename"] == "A.PNG"
+
+
+def test_confirmed_pull_previews_untracked_target_and_rejects_new_target_before_download(env):
+    before, after = _png("red"), _png("blue")
+    document = {"version": 5, "memes": [_meme("a.png", after, "")], "collections": []}
+    service, host = _sync_service(env, _Backend(document, {"a.png": after}))
+    target = env.assets.resolve("a.png")
+    try:
+        clean = service.preview("pull", False)
+        assert clean["replace_count"] == 0
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(before)
+        failed = service.pull(False, approval=clean["approval"])
+        assert failed["outcome"] == "failed"
+        assert target.read_bytes() == before
+        assert env.db.get_by_filename("a.png") is None
+        current = service.preview("pull", False)
+        assert current["replace_count"] == 1
+        assert service.pull(False, approval=current["approval"])["downloaded"] == 1
+        assert target.read_bytes() == after
+    finally:
+        host.coordinator.shutdown(timeout=2, child_grace=0)
+
+
+def test_confirmed_pull_rechecks_after_staging_and_reports_inflight_progress(env, monkeypatch):
+    before, after = _png("red"), _png("blue")
+    document = {"version": 5, "memes": [_meme("a.png", after, "")], "collections": []}
+    backend = _Backend(document, {"a.png": after})
+    service, host = _sync_service(env, backend)
+    target = env.assets.resolve("a.png")
+    download = backend.download_file
+    observed = []
+
+    def appear_during_stage(path, destination):
+        result = download(path, destination)
+        if path.endswith("a.png"):
+            target.write_bytes(before)
+        return result
+
+    original_plan = service._pull_commit.replacement_plan
+
+    def capture_progress(projection):
+        if target.is_file():
+            observed.append(service.get_sync_progress())
+        return original_plan(projection)
+
+    monkeypatch.setattr(backend, "download_file", appear_during_stage)
+    monkeypatch.setattr(service._pull_commit, "replacement_plan", capture_progress)
+    try:
+        preview = service.preview("pull", False)
+        result = service.pull(False, approval=preview["approval"])
+    finally:
+        host.coordinator.shutdown(timeout=2, child_grace=0)
+    assert result["outcome"] == "failed"
+    assert "重新预览" in result["error"]
+    assert target.read_bytes() == before
+    assert env.db.get_by_filename("a.png") is None
+    assert not service._pull_commit.journal_path.exists()
+    assert not list(target.parent.glob(".pull-stage-*"))
+    assert observed[0]["files_done"] == 1
+    assert observed[0]["bytes_done"] == len(after)
+
+
+def test_preserving_pull_immediately_projects_all_files_into_next_push(env):
+    _existing(env, _png("red"), filename="local-only.png")
+    _rebuild(env)
+    remote = _png("blue")
+    service, host = _sync_service(env, _Backend(_manifest(remote), {"a.png": remote}))
+    try:
+        pull_preview = service.preview("pull", False)
+        result = service.pull(False, approval=pull_preview["approval"])
+        assert result["final_manifest_committed"] is True
+        push_preview = service.preview("push", False)
+    finally:
+        host.coordinator.shutdown(timeout=2, child_grace=0)
+    assert {entry["filename"] for entry in service.load_manifest()["memes"]} == {"local-only.png", "a.png"}
+    assert push_preview["transfer_candidates"] == 2
     assert env.coordinator.generation == 1
 
 

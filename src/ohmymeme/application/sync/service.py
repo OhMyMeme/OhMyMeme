@@ -47,6 +47,10 @@ class _SyncRuntime:
     load_manifest: object
     pull_commit: PullCommitPort
     locate_file: object
+    scope_key: bytes
+    target: object
+    target_label: str
+    begin_write: object
 
 
 _SYNC_RUNTIME = ContextVar("ohmymeme_sync_runtime", default=None)
@@ -80,6 +84,7 @@ class SyncService:
         self._extensions = None
         self._events = None
         self._status = SyncStatus()
+        self._scope_key = uuid.uuid4().bytes
 
     def bind_events(self, events):
         # 事件存储必须使用同一图库数据库。
@@ -91,21 +96,32 @@ class SyncService:
         # 网络连接由当前扩展宿主持有，不扫描全局 provider。
         self._extensions = host
 
-    def _sync_operation(self, kind, callback, mutate=False, commit=None):
+    def _sync_operation(self, kind, callback, mutate=False, commit=None, scoped=False):
         # 取消后仍等操作线程和 owner 退出，不提前释放写租约。
         host = self._extensions
         if host is None:
             raise SyncError("对象存储服务未绑定")
-        if self._config.get("sync_connection") is None:
+        if not scoped and self._config.get("sync_connection") is None:
             host.resolve_connection()
         reference = connection(self._config)
         key = "plugin:%s:sync.%s:%s" % (reference["plugin_id"], kind, uuid.uuid4())
         results, failures, cancelled = [], [], []
         caller = copy_context()
+        is_transfer = kind in ("push", "pull")
+        event_started = False
+
+        def begin_write():
+            # 过期预览不登记持久化回执。
+            nonlocal event_started
+            if is_transfer and self._events is not None:
+                self._events.begin_sync(key, kind)
+                event_started = True
 
         def execute(operation):
             # owner 的关闭发生在 mutation lease 释放之前。
             try:
+                if is_transfer:
+                    self._status.reset("upload" if kind == "push" else "download", 0, 0)
                 with ExitStack() as resources:
                     resources.enter_context(operation.lease(ResourceKind.CONFIG))
                     resources.enter_context(operation.lease(ResourceKind.DATABASE))
@@ -120,18 +136,37 @@ class SyncService:
                         raise SyncError("同步已取消")
                     try:
                         owner = host.service_owner(
-                            reference["plugin_id"], reference["service_id"], operation
+                            reference["plugin_id"],
+                            reference["service_id"],
+                            operation,
+                            **({"migrate": False} if scoped else {}),
                         )
                     except Exception:
                         raise SyncError("对象存储服务不可用") from None
                     resources.enter_context(owner)
+                    target = None
+                    label = ""
+                    if scoped:
+                        if reference != self._config.get("sync_connection"):
+                            raise SyncError("对象存储连接已切换，请重新预览或扫描")
+                        target = plan.scope_digest(
+                            self._scope_key,
+                            reference,
+                            owner.scope.revision,
+                            owner.scope.generation,
+                            owner.scope.settings,
+                        )
+                        label = reference["plugin_id"] + " / " + reference["service_id"]
 
                     def backend_factory():
                         # 每个连接独立，整次操作共享 worker owner。
                         return ObjectStoreBackend(owner, reference["arguments"])
 
-                    with self._bind(lease, backend_factory, operation):
+                    with self._bind(
+                        lease, backend_factory, operation, target, label, begin_write
+                    ):
                         result = callback()
+                        results.append(result)
                         committed = (
                             isinstance(result, dict) and result.get("committed") is True
                         )
@@ -140,7 +175,6 @@ class SyncService:
                         ):
                             if commit is None or commit(result):
                                 lease.commit()
-                        results.append(result)
             except BaseException as error:
                 safe = (
                     error
@@ -159,61 +193,115 @@ class SyncService:
                     )
                     else SyncError("同步操作失败")
                 )
-                failures.append(safe)
-                self._status.update(
-                    status="cancelled" if operation.cancel_requested else "error",
-                    error=str(safe),
-                )
+                if is_transfer and results and results[0].get("committed"):
+                    result = results[0]
+                    result.update(partial=True, errors=result.get("errors", 0) + 1)
+                    result["failed_files"].append(
+                        {"filename": "", "status": "error", "error": "同步资源关闭失败"}
+                    )
+                    self._status.update(status="error", results=result)
+                elif (
+                    kind == "cleanup"
+                    and scoped
+                    and results
+                    and results[0].get("committed")
+                ):
+                    results[0].update(ok=False, error="清理资源关闭失败，请重新扫描")
+                else:
+                    failures.append(safe)
+                    if is_transfer:
+                        self._status.update(
+                            status=(
+                                "cancelled" if operation.cancel_requested else "error"
+                            ),
+                            error=str(safe),
+                        )
                 if not operation.cancel_requested:
                     operation.fail("同步操作失败")
             finally:
                 cancelled.append(operation.cancel_requested)
 
-        if self._events is not None and kind in ("push", "pull"):
-            self._events.begin_sync(key, kind)
+        if not scoped:
+            begin_write()
         try:
             host.coordinator.start(
                 key, lambda operation: caller.run(execute, operation), group="sync"
             )
         except BaseException:
-            if self._events is not None and kind in ("push", "pull"):
+            if event_started:
                 self._events.finish_sync(key, "failed")
             raise
         while host.coordinator.wait(key, timeout=0.1).inventory.threads:
             pass
-        if self._events is not None and kind in ("push", "pull"):
-            committed = bool(
-                results
-                and isinstance(results[0], dict)
-                and results[0].get("committed") is True
-            )
-            if cancelled and cancelled[0] and not committed:
+        if event_started:
+            result = results[0] if results and isinstance(results[0], dict) else {}
+            if result.get("cancelled") or (
+                cancelled[0] and not result.get("committed")
+            ):
                 status = "cancelled"
             elif (
                 failures
                 or not results
-                or (isinstance(results[0], dict) and not results[0].get("ok"))
+                or result.get("ok") is False
+                or result.get("errors")
+                or result.get("partial")
             ):
                 status = "failed"
             else:
                 status = "completed"
-            self._events.finish_sync(key, status)
+            try:
+                self._events.finish_sync(key, status)
+            except Exception:
+                logger.exception("记录同步终态失败")
         if failures:
+            if scoped and is_transfer:
+                state = self._status.snapshot()
+                return {
+                    "outcome": "cancelled" if cancelled[0] else "failed",
+                    "error": str(failures[0]),
+                    "failed_files": state["failed_items"],
+                    "final_manifest_committed": False,
+                }
             raise failures[0]
         if not results:
             raise SyncError("同步操作未完成")
         return results[0]
 
-    def push(self, delete_remote=None):
-        # 算法只消费显式上下文，不反向调用编排模块。
+    def preview(self, direction, option=None):
+        # 只读预览获取当前清单及目标，不写入索引或配置。
+        algorithm = push.push if direction == "push" else pull.pull
         return self._sync_operation(
-            "push", lambda: push.push(self._context(), delete_remote), True
+            "preview." + direction,
+            lambda: algorithm(self._context(), option, preview=True),
+            scoped=True,
         )
 
-    def pull(self, remove_local=None):
+    def push(self, delete_remote=None, approval=None):
+        # 算法只消费显式上下文，不反向调用编排模块。
+        return self._sync_operation(
+            "push",
+            lambda: push.push(self._context(), delete_remote, approval=approval),
+            True,
+            (
+                (lambda result: bool(result.get("committed")))
+                if approval is not None
+                else None
+            ),
+            scoped=approval is not None,
+        )
+
+    def pull(self, remove_local=None, approval=None):
         # 下载与持久提交的取消边界由 pull 用例定义。
         return self._sync_operation(
-            "pull", lambda: pull.pull(self._context(), remove_local), True
+            "pull",
+            lambda: pull.pull(self._context(), remove_local, approval=approval),
+            True,
+            (
+                (lambda result: bool(result.get("committed")))
+                if approval is not None
+                else None
+            ),
+            scoped=approval is not None,
         )
 
     def upload_index(self):
@@ -229,22 +317,26 @@ class SyncService:
             lambda result: bool(result.get("ok")),
         )
 
-    def cleanup_remote_orphans(self, delete=False):
+    def cleanup_remote_orphans(self, delete=False, approval=None):
         # 扫描不申请写租约，删除申请一次写租约。
+        if delete and (not isinstance(approval, str) or not approval.strip()):
+            return {"ok": False, "error": "请先扫描并确认云端孤儿文件"}
         return self._sync_operation(
             "cleanup",
-            lambda: _cleanup_remote_orphans_impl(delete),
+            lambda: _cleanup_remote_orphans_impl(delete, approval),
             delete,
-            lambda result: bool(result.get("ok")),
+            lambda result: bool(result.get("ok") or result.get("removed")),
+            scoped=True,
         )
 
-    def download_index(self):
+    def download_index(self, *, read_only=False):
         # 只读索引使用有预算的独立连接。
         return self._sync_operation(
             "download_index",
             lambda: transfer.download_index(
                 self._context(), self._context().token.phase(push.PLAN_TIMEOUT)
             ),
+            scoped=read_only,
         )
 
     def sync_test(self):
@@ -290,7 +382,15 @@ class SyncService:
         return _require_runtime()
 
     @contextmanager
-    def _bind(self, lease, backend_factory=None, operation=None):
+    def _bind(
+        self,
+        lease,
+        backend_factory=None,
+        operation=None,
+        target=None,
+        label="",
+        begin_write=None,
+    ):
         # ContextVar 只传递所属实例，传输线程直接接收同一个对象。
         cancellation = CancellationToken(operation).phase(OPERATION_TIMEOUT)
         token = _SYNC_RUNTIME.set(
@@ -308,6 +408,10 @@ class SyncService:
                 self.load_manifest,
                 self._pull_commit,
                 self._locate_file,
+                self._scope_key,
+                target,
+                label,
+                begin_write,
             )
         )
         previous = self._status.operation
@@ -408,32 +512,49 @@ def _delete_all_remote_impl():
         backend.close()
 
 
-def _cleanup_remote_orphans_impl(delete=False):
+def _cleanup_remote_orphans_impl(delete=False, approval=None):
     # 孤儿扫描和删除共用安全的远端文件名规则。
     ctx = _require_runtime()
     token = ctx.token.phase(transfer.TRANSFER_TIMEOUT)
     root = plan._remote_root(ctx.config)
     backend = _get_backend()
+    removed = 0
+    result = None
     try:
         backend.connect()
         token.check()
         orphans = plan.list_remote_orphans(backend, root, ctx.config)
+        digest = plan.scope_digest(ctx.scope_key, ctx.target, "orphans", orphans)
         removed, failed = 0, 0
         if delete:
+            plan.validate_scope(
+                approval or "", digest, "连接或孤儿文件清单已变化，请重新扫描"
+            )
             for filename in orphans:
-                token.check()
-                if backend.delete_file(
-                    root.rstrip("/") + "/" + plan.REMOTE_MEME_DIR + "/" + filename
-                ):
+                if token.cancelled or token.expired:
+                    failed = len(orphans) - removed
+                    break
+                path = root.rstrip("/") + "/" + plan.REMOTE_MEME_DIR + "/" + filename
+                try:
+                    deleted = backend.delete_file(path)
+                except Exception:
+                    deleted = False
+                if deleted:
                     removed += 1
                 else:
                     failed += 1
         result = {"ok": failed == 0, "orphans": orphans, "removed": removed}
         if failed:
             result["failed"] = failed
+        result.update(approval=digest, target=ctx.target_label, committed=removed > 0)
         return result
     except Exception as error:
         logger.warning("cleanup_remote_orphans failed: %s", error)
         return {"ok": False, "error": str(error)}
     finally:
-        backend.close()
+        try:
+            backend.close()
+        except Exception:
+            if not removed or result is None:
+                raise
+            result.update(ok=False, error="连接关闭失败，请重新扫描确认剩余文件")

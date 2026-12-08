@@ -8,7 +8,9 @@ import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
+from ohmymeme.domain.collation import identity_key
 from ohmymeme.domain.manifest import INDEX_FILENAME
+from ohmymeme.ports.pull_commit import PullCommitError
 
 from . import plan, transfer
 from .backends import SyncError, close_backend
@@ -19,7 +21,7 @@ COMMIT_TIMEOUT = 300
 HEARTBEAT_INTERVAL = 5
 
 
-def push(ctx, delete_remote=None):
+def push(ctx, delete_remote=None, *, preview=False, approval=None):
     # 上层持有 mutation lease 并负责操作资源的准入与排空。
     planning = ctx.token.phase(PLAN_TIMEOUT)
     planning.check()
@@ -28,42 +30,83 @@ def push(ctx, delete_remote=None):
         delete_remote = cfg.get("sync_delete_remote", False)
     root = plan._remote_root(cfg)
     workers = max(1, min(8, int(cfg.get("sync_threads", 3))))
+    if preview or approval is not None:
+        try:
+            ctx.pull_commit.assert_ready()
+        except PullCommitError as error:
+            raise SyncError(str(error)) from error
     local = ctx.load_manifest()
     if not local.get("memes"):
+        if preview or approval is not None:
+            raise SyncError("本地索引为空，没有可上传的表情")
         ctx.build_manifest()
         local = ctx.load_manifest()
         if not local.get("memes"):
             raise SyncError("local manifest is empty, nothing to push")
-    try:
-        rows = ctx.database.get_all(0, 999999)
-        paths = {row["filename"]: row.get("rel_path") or "" for row in rows}
-    except Exception:
-        paths = {}
     total = len(local["memes"])
     size = 0
-    for entry in local["memes"]:
-        planning.check()
-        file = ctx.locate_file(entry["filename"], paths.get(entry["filename"], ""))
-        if file is not None and file.exists():
-            size += file.stat().st_size
-    ctx.status.reset("upload", total, size)
-    ctx.status.update(status="uploading", start_time=time.time())
+    paths = {}
+    if not preview:
+        try:
+            rows = ctx.database.get_all(0, 999999)
+            paths = {row["filename"]: row.get("rel_path") or "" for row in rows}
+        except Exception:
+            pass
+        for entry in local["memes"]:
+            planning.check()
+            file = ctx.locate_file(entry["filename"], paths.get(entry["filename"], ""))
+            if file is not None and file.exists():
+                size += file.stat().st_size
+        ctx.status.reset("upload", total, size)
+        ctx.status.update(status="uploading", start_time=time.time())
     backend = None
     aggregated = None
     remote = {}
     deleted = set()
     completed = None
     final_manifest_committed = False
+    heartbeat_manifest_committed = False
     failed = []
     try:
         planning.check()
         backend = ctx.backend_factory()
         backend.connect()
         planning.check()
-        remote = plan._fetch_remote_memes(backend, root, cfg)
+        if preview or approval is not None:
+            remote_data = plan.fetch_push_index(backend, root, cfg, verify_missing=True)
+            remote = plan.index_memes(remote_data)
+            unindexed = {entry["filename"] for entry in local["memes"]} - remote.keys()
+            existing = set()
+            if unindexed:
+                try:
+                    listing = backend.list_files(
+                        root.rstrip("/") + "/" + plan.REMOTE_MEME_DIR
+                    )
+                except Exception as error:
+                    raise SyncError(
+                        "无法确认远端同名文件，请检查远端目录读取权限后重新预览"
+                    ) from error
+                keys = {identity_key(name) for name in unindexed}
+                existing = {name for name in listing if identity_key(name) in keys}
+            scope, to_delete = plan.transfer_scope(
+                ctx, "push", delete_remote, local, remote_data, existing
+            )
+            if preview:
+                return scope
+            plan.validate_scope(
+                approval, scope["approval"], "上传范围已变化，请重新预览"
+            )
+        else:
+            remote = plan._fetch_remote_memes(backend, root, cfg)
+            to_delete = (
+                remote.keys() - {entry["filename"] for entry in local["memes"]}
+                if delete_remote
+                else ()
+            )
         planning.check()
+        if approval is not None:
+            ctx.begin_write()
         backend.ensure_remote_dir(root)
-        local_idx = {entry["filename"]: entry for entry in local["memes"]}
         chunks = plan._chunk_list(local["memes"], min(workers, total))
         aggregated = {
             "uploaded": 0,
@@ -128,7 +171,7 @@ def push(ctx, delete_remote=None):
                     aggregated[key].extend(result[key])
                 if time.monotonic() - heartbeat_at >= HEARTBEAT_INTERVAL:
                     ctx.lease.assert_generation()
-                    transfer.publish_heartbeat(
+                    published = transfer.publish_heartbeat(
                         backend,
                         root.rstrip("/") + "/" + plan.REMOTE_INDEX,
                         local,
@@ -136,6 +179,7 @@ def push(ctx, delete_remote=None):
                         aggregated["confirmed"],
                         cfg.data_dir,
                     )
+                    heartbeat_manifest_committed |= published is True
                     heartbeat_at = time.monotonic()
             ctx.lease.wait_for_workers(timeout=1)
         token.check()
@@ -153,34 +197,45 @@ def push(ctx, delete_remote=None):
             "failed_files": failed,
         }
         commit = ctx.token.phase(COMMIT_TIMEOUT)
-        if delete_remote:
-            for name in remote:
+        uncertain = []
+        remote_dir = root.rstrip("/") + "/" + plan.REMOTE_MEME_DIR
+        if to_delete:
+            for name in sorted(to_delete):
                 if commit.cancelled or commit.expired:
                     result["removal_interrupted"] = True
                     break
-                if name in local_idx:
-                    continue
-                path = root.rstrip("/") + "/" + plan.REMOTE_MEME_DIR + "/" + name
-                if backend.delete_file(path):
+                path = remote_dir + "/" + name
+                try:
+                    removed = backend.delete_file(path)
+                except Exception:
+                    removed = False
+                if removed:
                     deleted.add(name)
                     result["deleted"] += 1
-                    continue
-                unknown = False
+                else:
+                    uncertain.append(name)
+        if uncertain:
+            # 一个可信清单复核整批失败项；存在性探测的 False 可能只是权限错误。
+            remaining = None
+            if not commit.cancelled and not commit.expired:
                 try:
-                    still = backend.file_exists(path)
+                    remaining = {
+                        identity_key(name) for name in backend.list_files(remote_dir)
+                    }
                 except Exception:
-                    still, unknown = True, True
-                if not still:
+                    logger.warning("无法枚举远端目录以确认删除结果")
+            for name in uncertain:
+                if remaining is not None and identity_key(name) not in remaining:
                     deleted.add(name)
                     result["deleted"] += 1
                 else:
                     failed.append(
                         {
                             "filename": name,
-                            "status": "unknown" if unknown else "error",
+                            "status": "unknown" if remaining is None else "error",
                             "error": (
                                 "删除结果不确定，将在下次同步复核"
-                                if unknown
+                                if remaining is None
                                 else "远端删除失败（文件仍存在）"
                             ),
                         }
@@ -189,8 +244,11 @@ def push(ctx, delete_remote=None):
         if not deleted:
             commit.check()
         ctx.coordinator.assert_generation(ctx.lease.generation)
-        ctx.build_manifest()
-        data = ctx.load_manifest()
+        if approval is None:
+            ctx.build_manifest()
+            data = ctx.load_manifest()
+        else:
+            data = local.copy()
         names = {entry["filename"] for entry in data["memes"]}
         kept = [
             entry
@@ -205,6 +263,7 @@ def push(ctx, delete_remote=None):
                     {**entry, "sort_order": i}
                     for i, entry in enumerate([*data["memes"], *kept])
                 ]
+            if kept or approval is not None:
                 fd, name = tempfile.mkstemp(
                     prefix=".remote-merged-", suffix=".json", dir=str(cfg.data_dir)
                 )
@@ -228,6 +287,7 @@ def push(ctx, delete_remote=None):
         result["partial"] = bool(result["errors"] or result.get("removal_interrupted"))
         result["cancelled"] = bool(ctx.token.cancelled)
         result["final_manifest_committed"] = True
+        result["heartbeat_manifest_committed"] = heartbeat_manifest_committed
         ctx.status.update(
             status=(
                 "cancelled"
@@ -243,6 +303,8 @@ def push(ctx, delete_remote=None):
         completed = result
         return result
     except Exception as error:
+        if preview:
+            raise
         if (
             backend is not None
             and aggregated is not None
@@ -251,7 +313,7 @@ def push(ctx, delete_remote=None):
             # 已发生的远端变更必须先尝试收敛清单，不能被取消检查跳过。
             try:
                 ctx.lease.assert_generation()
-                transfer.publish_heartbeat(
+                published = transfer.publish_heartbeat(
                     backend,
                     root.rstrip("/") + "/" + plan.REMOTE_INDEX,
                     local,
@@ -263,27 +325,32 @@ def push(ctx, delete_remote=None):
                     aggregated["confirmed"],
                     cfg.data_dir,
                 )
+                heartbeat_manifest_committed |= published is True
             except Exception:
                 logger.warning("收敛清单失败，保留原始同步错误", exc_info=True)
         ctx.status.update(
             status="cancelled" if ctx.token.cancelled else "error", error=str(error)
         )
-        if aggregated and (aggregated["uploaded"] or deleted):
+        if aggregated and (aggregated["uploaded"] or deleted or approval is not None):
             failures = list(failed or aggregated["failed"])
             if not failures:
                 failures.append(
                     {"filename": "", "status": "error", "error": str(error)}
                 )
+            committed = bool(
+                aggregated["uploaded"] or deleted or heartbeat_manifest_committed
+            )
             partial = {
                 "uploaded": aggregated["uploaded"],
                 "skipped": aggregated["skipped"],
                 "errors": max(1, aggregated["errors"]),
                 "deleted": len(deleted),
                 "failed_files": failures,
-                "committed": True,
-                "partial": True,
+                "committed": committed,
+                "partial": committed,
                 "cancelled": bool(ctx.token.cancelled),
                 "final_manifest_committed": final_manifest_committed,
+                "heartbeat_manifest_committed": heartbeat_manifest_committed,
             }
             ctx.status.update(results=partial, failed_items=partial["failed_files"])
             completed = partial

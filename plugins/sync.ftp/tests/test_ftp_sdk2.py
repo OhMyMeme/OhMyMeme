@@ -181,7 +181,8 @@ def test_ftp_paths_transfers_and_cleanup(plugin, tmp_path, monkeypatch):
     wire.retrlines.side_effect = lambda _command, callback: [
         callback(n) for n in ("/a", "b", "dir/")]
     assert backend.list_files("memes") == ["a", "b"]
-    wire.delete.side_effect = error_perm("550 missing")
+    wire.delete.side_effect = error_perm("550 unavailable")
+    wire.mlsd.return_value = [("b", {"type": "file"})]
     assert backend.delete_file("memes/a")
     backend.test_connection()
     wire.voidcmd.assert_called_once_with("NOOP")
@@ -205,3 +206,37 @@ def test_ftp_failure_redaction_and_test_action_close(plugin, monkeypatch, caplog
     result = plugin.create_plugin().test(context(), {})
     assert result["ok"] is False and SECRET not in json.dumps(result)
     assert wire.close.called
+
+
+def test_ftp_initial_upload_distinguishes_missing_child_from_inaccessible_child(plugin, monkeypatch):
+    wire = Mock()
+    monkeypatch.setattr(plugin, "FTP", Mock(return_value=wire))
+    backend = plugin.create_plugin().factory(context(path="nested/root"), {})
+    backend.connect()
+    wire.retrlines.side_effect = error_perm("550 unavailable")
+    wire.mlsd.side_effect = [error_perm("550 unavailable"), [("other", {"type": "dir"})]]
+    assert backend.list_files("/memes") == []
+    assert [entry.args[0] for entry in wire.mlsd.call_args_list] == ["/nested/root/memes", "/nested/root"]
+    wire.mlsd.side_effect = [error_perm("550 unavailable"), [("Memes", {"type": "dir"})]]
+    with pytest.raises(plugin.SyncError):
+        backend.list_files("/memes")
+    wire.mlsd.side_effect = None
+    wire.mlsd.return_value = []
+    assert backend.list_files("/") == []
+    wire.mlsd.side_effect = [error_perm("550 unavailable"), error_perm("550 unavailable"), []]
+    assert backend.list_files("/memes") == []
+
+
+@pytest.mark.parametrize("listing", [[("asset.png", {"type": "file"})], OSError("denied"), []])
+def test_ftp_delete_550_requires_a_confirmed_absent_file(plugin, monkeypatch, listing):
+    wire = Mock()
+    monkeypatch.setattr(plugin, "FTP", Mock(return_value=wire))
+    backend = plugin.create_plugin().factory(context(path="remote"), {})
+    backend.connect()
+    wire.delete.side_effect = error_perm("550 unavailable")
+    if isinstance(listing, Exception):
+        wire.mlsd.side_effect = listing
+    else:
+        wire.mlsd.return_value = listing
+    assert backend.delete_file("memes/asset.png") is (listing == [])
+    wire.mlsd.assert_called_once_with("/remote/memes")

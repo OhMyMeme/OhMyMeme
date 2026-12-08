@@ -12,27 +12,44 @@ class DesktopSync:
         # 读取同步状态快照。
         return self._sync.get_sync_progress()
 
-    def transfer(self, direction, option=None, refresh=False):
-        # 失败保留当前失败项，成功时设置窗口才刷新图库。
+    def preview(self, direction, option=None):
+        # 正常读取失败也传回可读原因。
+        if direction not in ("push", "pull"):
+            return {"error": "未知同步方向"}
         try:
-            if direction == "push":
-                result = self._sync.push(
-                    **({} if option is None else {"delete_remote": option})
-                )
-            else:
-                result = self._sync.pull(
-                    **({} if option is None else {"remove_local": option})
-                )
-            result["ok"] = True
-            if refresh:
-                self._refresh()
+            return self._sync.preview(direction, option)
+        except Exception as error:
+            return {"error": str(error)}
+
+    def transfer(self, direction, option=None, refresh=False, approval=None):
+        # 失败保留当前失败项，成功时设置窗口才刷新图库。
+        if not isinstance(approval, str) or not approval.strip():
+            return {"outcome": "failed", "error": "请先预览并确认同步范围"}
+        try:
+            method, key = (
+                (self._sync.push, "delete_remote")
+                if direction == "push"
+                else (self._sync.pull, "remove_local")
+            )
+            result = method(**{key: option, "approval": approval})
+            result.setdefault("outcome", self._outcome(result))
+            if refresh and result.get("committed"):
+                try:
+                    self._refresh()
+                except Exception:
+                    result["refresh_failed"] = True
             return result
         except Exception as error:
-            return {
-                "ok": False,
-                "error": str(error),
-                "failed_files": self._sync.get_sync_progress().get("failed_items", []),
-            }
+            return {"outcome": "failed", "error": str(error)}
+
+    @staticmethod
+    def _outcome(result):
+        # 已经生效的变更和取消状态分别传给界面。
+        if result.get("cancelled"):
+            return "cancelled"
+        if result.get("partial") or result.get("errors") or result.get("ok") is False:
+            return "partial" if result.get("committed") else "failed"
+        return "completed"
 
     def automatic(self):
         # 自动同步顺序和连接为空时的结果保持不变。
@@ -43,7 +60,11 @@ class DesktopSync:
             if self._config.get("sync_auto_fetch_index", False):
                 result["fetched"] = self._sync.download_index() is not None
             if self._config.get("sync_auto_sync", False):
-                result["synced"] = self._sync.pull().get("downloaded", 0) > 0
+                transfer = self._sync.pull(
+                    remove_local=self._config.get("sync_auto_remove_local", False)
+                    is True
+                )
+                result["synced"] = transfer.get("downloaded", 0) > 0
         except Exception as error:
             result["error"] = str(error)
         return result
@@ -62,17 +83,22 @@ class DesktopSync:
         except Exception as error:
             return {"ok": False, "error": str(error)}
 
-    def orphans(self, delete=False):
+    def orphans(self, delete=False, approval=None):
         # 删除与只读扫描由同步服务协调。
+        if delete and (not isinstance(approval, str) or not approval.strip()):
+            return {"outcome": "failed", "error": "请先扫描并确认云端孤儿文件"}
         try:
-            return self._sync.cleanup_remote_orphans(delete=delete)
+            result = self._sync.cleanup_remote_orphans(delete=delete, approval=approval)
+            if not result.pop("ok"):
+                result["outcome"] = "partial" if result.get("removed") else "failed"
+            return result
         except Exception as error:
-            return {"ok": False, "error": str(error)}
+            return {"outcome": "failed", "error": str(error)}
 
     def status(self):
         # 同步状态按两个文件名集合比较，不修改远端。
         try:
-            manifest = self._sync.download_index()
+            manifest = self._sync.download_index(read_only=True)
             if not manifest:
                 return {"ok": False, "error": "无法获取远端索引"}
             local = set(self._library.get_all_meme_filenames())

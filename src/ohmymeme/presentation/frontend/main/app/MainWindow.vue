@@ -1229,16 +1229,16 @@ function onImportDone() {
   refreshCollections()
 }
 
-const { progressVisible, progressTitle, progressFile, progressPct, progressSpeed, progressValue, doneVisible, doneTitle, doneDetail, warningVisible, warnHide, start: startSync, hideProgress, hideDone, confirmWarning, cancelWarning } = useSyncOverlay(onSyncDone)
+const syncRun = useSyncOverlay(onSyncDone)
 
 function syncUpload() {
   if (!canSync.value) return
-  void startSync('sync_push', '上传中', 'show_upload_progress', 'show_upload_done')
+  void syncRun.start('push')
 }
 
 function syncDownload() {
   if (!canSync.value) return
-  void startSync('sync_pull', '下载中', 'show_download_progress', 'show_download_done')
+  void syncRun.start('pull')
 }
 
 function onSyncDone() {
@@ -1256,10 +1256,11 @@ function rescanCache() {
 // 标题栏「更多」菜单：同步 / 维护 / 应用三类，非同类之间以分割线分隔
 const titleMenuOptions = computed<DropdownMixedOption[]>(() => [
   ...(canSync.value ? [
-  { label: '上传到远端', key: 'sync_upload', icon: () => h(CloudUpload, { size: 16 }) },
-  { label: '从远端下载', key: 'sync_download', icon: () => h(CloudDownload, { size: 16 }) },
-  { type: 'divider' as const, key: 'menu-divider-sync' },
+  { label: '上传到远端', key: 'sync_upload', disabled: syncRun.busy.value, icon: () => h(CloudUpload, { size: 16 }) },
+  { label: '从远端下载', key: 'sync_download', disabled: syncRun.busy.value, icon: () => h(CloudDownload, { size: 16 }) },
   ] : []),
+  ...(syncRun.busy.value || syncRun.view.doneTitle ? [{ label: '查看同步进度或结果', key: 'sync_reopen' }] : []),
+  ...(canSync.value || syncRun.busy.value || syncRun.view.doneTitle ? [{ type: 'divider' as const, key: 'menu-divider-sync' }] : []),
   ...(connectionState.failure.value ? [{ label: '连接状态加载失败，重试', key: 'plugins_retry', icon: () => h(RefreshCw, { size: 16 }) }] : []),
   { label: '重新扫描', key: 'rescan', icon: () => h(RefreshCw, { size: 16 }) },
   { type: 'divider', key: 'menu-divider-rescan' },
@@ -1270,6 +1271,7 @@ function onTitleMenuSelect(key: string | number) {
   const action = String(key)
   if (action === 'sync_upload') syncUpload()
   else if (action === 'sync_download') syncDownload()
+  else if (action === 'sync_reopen') syncRun.reopen()
   else if (action === 'plugins_retry') void connectionState.refreshAll()
   else if (action === 'rescan') rescanCache()
   else if (action === 'settings') openSettings()
@@ -1838,6 +1840,7 @@ function observeFolderGrid() {
 }
 
 onUnmounted(() => {
+  syncRun.dispose()
   // 先置卸载门禁：阻止进行中的异步续体再触碰模型（search/ensureRange 会重建生命周期）
   windowUnmounted = true
   retryTicket += 1
@@ -2219,7 +2222,7 @@ watch(folderCards, () => {
 
   <CollectionBuilder />
   <ImportMenu v-model:make-group="importMakeGroup" :visible="importVisible" :pending="importPending" @close="closeImport" @local="importLocal" @folder="importFolder" @clipboard="importClipboard" />
-  <SyncOverlay v-model:warn-hide="warnHide" :progress-visible="progressVisible" :progress-title="progressTitle" :progress-file="progressFile" :progress-value="progressValue" :progress-pct="progressPct" :progress-speed="progressSpeed" :done-visible="doneVisible" :done-title="doneTitle" :done-detail="doneDetail" :warning-visible="warningVisible" @hide-progress="hideProgress" @hide-done="hideDone" @cancel-warning="cancelWarning" @confirm-warning="confirmWarning" />
+  <SyncOverlay v-bind="syncRun.view" @hide-progress="syncRun.hideProgress" @hide-done="syncRun.view.doneVisible = false" @cancel-warning="syncRun.confirm(false)" @confirm-warning="syncRun.confirm(true)" />
   <TagEditor ref="tagEditor" />
   <UpdateDialog ref="updateDialog" />
   <InputDialog ref="inputDialog" />

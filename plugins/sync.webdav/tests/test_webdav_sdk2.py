@@ -313,8 +313,8 @@ def test_webdav_listing_uses_redirected_collection_url(plugin, monkeypatch):
     target = "https://dav.invalid:443/canonical"
     body = (
         b'<D:multistatus xmlns:D="DAV:">'
-        b'<D:response><D:href>/canonical</D:href></D:response>'
-        b'<D:response><D:href>/canonical/a.png</D:href></D:response>'
+        b'<D:response><D:href>/canonical</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response>'
+        b'<D:response><D:href>/canonical/a.png</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response>'
         b'</D:multistatus>'
     )
     wire = Mock(side_effect=[
@@ -365,8 +365,10 @@ def test_webdav_listing_paths_and_invalid_xml(plugin, monkeypatch):
     backend = plugin.create_plugin().factory(context(url="https://dav.invalid/dav"), {})
     backend.connect()
     body = (b'<D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/memes</D:href>'
+            b'<D:propstat><D:prop><D:resourcetype><D:collection/></D:resourcetype></D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat>'
+            b'<D:propstat><D:prop><D:getetag/></D:prop><D:status>HTTP/1.1 404 Not Found</D:status></D:propstat>'
             b'</D:response><D:response><D:href>/dav/memes/a%20b.png</D:href>'
-            b'</D:response></D:multistatus>')
+            b'<D:status>HTTP/1.1 200 OK</D:status></D:response></D:multistatus>')
     wire = Mock(return_value=Response(207, body))
     monkeypatch.setattr(backend._opener, "open", wire)
     assert backend.list_files("memes") == ["a b.png"]
@@ -374,6 +376,50 @@ def test_webdav_listing_paths_and_invalid_xml(plugin, monkeypatch):
     wire.return_value = Response(207, b"<invalid")
     with pytest.raises(plugin.SyncError):
         backend.list_files("memes")
+
+
+@pytest.mark.parametrize("listed_child", [False, True])
+def test_webdav_initial_upload_distinguishes_missing_child_from_inaccessible_child(plugin, monkeypatch, listed_child):
+    backend = plugin.create_plugin().factory(context(url="https://dav.invalid/dav"), {})
+    backend.connect()
+    children = b'<D:response><D:href>/dav/memes/</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response>' if listed_child else b''
+    body = b'<D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response>' + children + b'</D:multistatus>'
+    wire = Mock(side_effect=[HTTPError("https://dav.invalid/dav/memes/", 404, "not visible", {}, None), Response(207, body)])
+    monkeypatch.setattr(backend._opener, "open", wire)
+    if listed_child:
+        with pytest.raises(plugin.SyncError):
+            backend.list_files("/memes")
+    else:
+        assert backend.list_files("/memes") == []
+    assert wire.call_args.args[0].full_url == "https://dav.invalid/dav/"
+
+
+def test_webdav_initial_upload_can_verify_missing_configured_prefix(plugin, monkeypatch):
+    backend = plugin.create_plugin().factory(context(url="https://dav.invalid/dav", path="new/root"), {})
+    backend.connect()
+    missing = HTTPError("https://dav.invalid/dav/new/root/memes/", 404, "missing", {}, None)
+    empty = b'<D:multistatus xmlns:D="DAV:"><D:response><D:href>/dav/</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response></D:multistatus>'
+    wire = Mock(side_effect=[missing, missing, missing, Response(207, empty)])
+    monkeypatch.setattr(backend._opener, "open", wire)
+    assert backend.list_files("/memes") == []
+    assert wire.call_args.args[0].full_url == "https://dav.invalid/dav/"
+
+
+@pytest.mark.parametrize("responses", [
+    b'<D:response><D:href>/dav/</D:href><D:status>HTTP/1.1 403 Forbidden</D:status></D:response>',
+    b'<D:response><D:href>/dav/</D:href><D:propstat><D:prop/><D:status>HTTP/1.1 403 Forbidden</D:status></D:propstat></D:response>',
+    b'<D:response><D:href>/dav/</D:href><D:status>HTTP/1.1 200 OK</D:status></D:response><D:response><D:href>/dav/memes/</D:href><D:status>HTTP/1.1 403 Forbidden</D:status></D:response>',
+    b'',
+])
+def test_webdav_404_requires_valid_readable_parent_listing(plugin, monkeypatch, responses):
+    backend = plugin.create_plugin().factory(context(url="https://dav.invalid/dav"), {})
+    backend.connect()
+    body = b'<D:multistatus xmlns:D="DAV:">' + responses + b'</D:multistatus>'
+    missing = HTTPError("https://dav.invalid/dav/memes/", 404, "missing", {}, None)
+    wire = Mock(side_effect=[missing, Response(207, body)])
+    monkeypatch.setattr(backend._opener, "open", wire)
+    with pytest.raises(plugin.SyncError):
+        backend.list_files("/memes")
 
 
 @pytest.mark.parametrize("method", ["ensure_remote_dir", "file_exists", "list_files",

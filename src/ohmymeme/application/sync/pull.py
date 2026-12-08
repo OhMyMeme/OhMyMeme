@@ -13,19 +13,21 @@ PLAN_TIMEOUT = 300
 COMMIT_TIMEOUT = 300
 
 
-def pull(ctx, remove_local=None, cancelled=None):
+def pull(ctx, remove_local=None, cancelled=None, *, preview=False, approval=None):
     # 上层负责 lease 和 operation；提交完成后取消只停止额外删除。
     try:
-        ctx.status.reset("download", 0, 0)
-        return _pull_with_commit(ctx, remove_local, cancelled)
+        if not preview:
+            ctx.status.reset("download", 0, 0)
+        return _pull_with_commit(ctx, remove_local, cancelled, preview, approval)
     except Exception as error:
-        ctx.status.update(
-            status="cancelled" if ctx.token.cancelled else "error", error=str(error)
-        )
+        if not preview:
+            ctx.status.update(
+                status="cancelled" if ctx.token.cancelled else "error", error=str(error)
+            )
         raise
 
 
-def _pull_with_commit(ctx, remove_local, cancelled=None):
+def _pull_with_commit(ctx, remove_local, cancelled=None, preview=False, approval=None):
     # 下载阶段可取消，提交服务跨越持久提交边界后不再检查 token。
     cfg = ctx.config
     if remove_local is None:
@@ -37,6 +39,11 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
     commit_service = ctx.pull_commit
     if commit_service is None:
         raise SyncError("pull_commit_port_required")
+    if preview or approval is not None:
+        try:
+            commit_service.assert_ready()
+        except PullCommitError as error:
+            raise SyncError(str(error)) from error
     local_data = ctx.load_manifest()
     remote_data = transfer.download_index(ctx, planning)
     if remote_data is None:
@@ -46,6 +53,21 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
         projection = ManifestService().parse_data(remote_data, strict_hash=True)
     except ManifestValidationError as error:
         raise SyncError("远端 manifest 解析失败: %s" % error) from error
+    options = {}
+    if preview or approval is not None:
+        try:
+            replacements = commit_service.replacement_plan(projection)
+        except (OSError, PullCommitError) as error:
+            raise SyncError(str(error)) from error
+        scope, to_delete = plan.transfer_scope(
+            ctx, "pull", remove_local, local_data, projection.to_data(), replacements
+        )
+        if preview:
+            return scope
+        plan.validate_scope(approval, scope["approval"], "下载范围已变化，请重新预览")
+        options.update(replacements=replacements, before_write=ctx.begin_write)
+    else:
+        to_delete = plan.pull_deletions(local_data, projection.to_data(), remove_local)
     total = len(projection.memes)
     size = sum(meme.file_size for meme in projection.memes)
     ctx.status.reset("download", total, size)
@@ -81,10 +103,34 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
                 or (cancelled and cancelled())
             )
 
-        result = commit_service.commit(projection, download, cancelled=before_commit)
+        def staged(size):
+            # 只有下载并完成图片校验的文件计入暂存进度。
+            ctx.status.increment(files_add=1, bytes_add=size)
+
+        result = commit_service.commit(
+            projection, download, cancelled=before_commit, staged=staged, **options
+        )
     except PullCommitError as error:
         ctx.status.update(status="error", error=str(error))
         code, _, filename = str(error).partition(":")
+        if error.committed_files is not None:
+            result = {
+                "downloaded": error.committed_files,
+                "skipped": len(error.skipped),
+                "errors": 1 + len(error.skipped),
+                "removed_local": 0,
+                "failed_files": [
+                    *error.skipped,
+                    {"filename": "", "status": "error", "error": "本地索引写入失败"},
+                ],
+                "committed": True,
+                "partial": True,
+                "cancelled": bool(ctx.token.cancelled),
+                "final_manifest_committed": False,
+                "cleanup_pending": True,
+            }
+            ctx.status.update(results=result, failed_items=result["failed_files"])
+            return result
         if code == "cancelled":
             results = {
                 "downloaded": 0,
@@ -93,6 +139,7 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
                 "removed_local": 0,
                 "failed_files": [],
                 "cancelled": True,
+                "final_manifest_committed": False,
             }
             ctx.status.update(status="cancelled", results=results, failed_items=[])
             return results
@@ -107,6 +154,7 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
                 "errors": 1,
                 "removed_local": 0,
                 "failed_files": failed,
+                "final_manifest_committed": False,
             }
         if code in {"download_failed", "empty_staged_asset"}:
             ctx.status.update(
@@ -127,11 +175,12 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
     results = {
         "downloaded": total - len(skipped),
         "skipped": len(skipped),
-        "errors": 0,
+        "errors": len(skipped),
         "removed_local": 0,
         "failed_files": skipped,
         "cleanup_pending": result["cleanup_pending"],
         "committed": True,
+        "final_manifest_committed": True,
     }
     if close_error:
         results["errors"] += 1
@@ -139,32 +188,49 @@ def _pull_with_commit(ctx, remove_local, cancelled=None):
         results["removal_interrupted"] = bool(remove_local)
     if remove_local and not close_error:
         removal = ctx.token.phase(COMMIT_TIMEOUT)
-        remote_names = {meme.filename for meme in projection.memes}
-        for entry in local_data.get("memes", []):
+        for filename in to_delete:
             if removal.cancelled or removal.expired or (cancelled and cancelled()):
                 results["removal_interrupted"] = True
                 break
-            filename = entry.get("filename", "")
-            if filename in remote_names:
-                continue
             try:
                 results["removed_local"] += int(
                     commit_service.remove_local(database, filename)
                 )
-            except Exception:
+            except Exception as error:
                 results["errors"] += 1
+                removed = isinstance(error, PullCommitError) and error.committed_files
+                if removed:
+                    results["removed_local"] += removed
+                    results["cleanup_pending"] = True
+                    results["final_manifest_committed"] = False
+                    results["removal_interrupted"] = True
                 skipped.append(
                     {
                         "filename": filename,
                         "status": "error",
-                        "error": "本地清理失败，请检查保留文件",
+                        "error": (
+                            "文件已移除，索引或恢复记录等待收尾"
+                            if removed
+                            else "本地清理失败，请检查保留文件"
+                        ),
                     }
                 )
+                if removed:
+                    break
+    results["cancelled"] = bool(ctx.token.cancelled or (cancelled and cancelled()))
+    results["partial"] = bool(
+        results["errors"]
+        or results["cleanup_pending"]
+        or results.get("removal_interrupted")
+    )
     ctx.status.update(
-        status="done",
+        status=(
+            "cancelled"
+            if results["cancelled"]
+            else "error" if results["partial"] else "done"
+        ),
         progress=100,
         files_done=results["downloaded"],
-        bytes_done=size,
         results=results,
         failed_items=skipped,
     )

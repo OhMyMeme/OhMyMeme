@@ -31,6 +31,7 @@ _SYNC_METHODS = (
     SyncController.get_sync_progress,
     SyncController.sync_push,
     SyncController.sync_pull,
+    SyncController.sync_preview,
     SyncController.sync_test,
     SyncController.delete_all_cloud,
     SyncController.get_remote_orphans,
@@ -186,17 +187,24 @@ class SettingsBridgeFacade(FacadeBase):
     def get_sync_progress(self) -> dict:
         return self._call("get_sync_progress", (), {})
 
-    def sync_push(self, delete_remote: bool = None) -> dict:
+    def sync_preview(self, direction: str, option: bool | None = None) -> dict:
+        return self._call("sync_preview", (direction, option), {})
+
+    def sync_push(
+        self, delete_remote: bool | None = None, approval: str | None = None
+    ) -> dict:
         return self._call(
             "sync_push",
-            (delete_remote,),
+            (delete_remote, approval),
             {"ok": False, "error": "sync failed", "failed_files": []},
         )
 
-    def sync_pull(self, remove_local: bool = None) -> dict:
+    def sync_pull(
+        self, remove_local: bool | None = None, approval: str | None = None
+    ) -> dict:
         return self._call(
             "sync_pull",
-            (remove_local,),
+            (remove_local, approval),
             {"ok": False, "error": "sync failed", "failed_files": []},
         )
 
@@ -209,8 +217,10 @@ class SettingsBridgeFacade(FacadeBase):
     def delete_all_cloud(self) -> dict:
         return self._call("delete_all_cloud", (), {"ok": False})
 
-    def get_remote_orphans(self, delete: bool = False) -> dict:
-        return self._call("get_remote_orphans", (delete,), {"ok": False})
+    def get_remote_orphans(
+        self, delete: bool = False, approval: str | None = None
+    ) -> dict:
+        return self._call("get_remote_orphans", (delete, approval), {"ok": False})
 
     def check_sync_status(self) -> dict:
         return self._call("check_sync_status", (), {"ok": False})

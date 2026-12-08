@@ -490,7 +490,7 @@ class TestSyncPush(unittest.TestCase):
         """delete_remote=True 且删除失败（复核仍在）→ 远端 manifest 保留该文件"""
         self.fake_backend.remote_memes = {"ghost.png": _entry("ghost.png", "x")}
         self.fake_backend.delete_ok = False
-        self.fake_backend.exists_overrides["ghost.png"] = True
+        self.fake_backend.exists_overrides["ghost.png"] = False
         self.cfg.set("sync_delete_remote", True)
         result = sync.push()
         self.assertIn("ghost.png", self._manifest_filenames())
@@ -499,12 +499,13 @@ class TestSyncPush(unittest.TestCase):
         self.assertTrue(result["partial"])
         self.assertEqual(result["errors"], 1)
         self.assertEqual(result["failed_files"][0]["filename"], "ghost.png")
+        self.assertEqual(result["failed_files"][0]["status"], "error")
 
     def test_push_delete_verified_absent_counts_deleted(self):
         """删除返回 False 但复核确认已删 → 计 deleted、不进 manifest"""
         self.fake_backend.remote_memes = {"ghost.png": _entry("ghost.png", "x")}
         self.fake_backend.delete_ok = False
-        self.fake_backend.exists_overrides["ghost.png"] = False
+        self.fake_backend.remote_files.clear()
         self.cfg.set("sync_delete_remote", True)
         result = sync.push()
         self.assertNotIn("ghost.png", self._manifest_filenames())
@@ -512,14 +513,20 @@ class TestSyncPush(unittest.TestCase):
 
     def test_push_delete_unknown_keeps_remote_in_manifest(self):
         """删除复核异常(unknown) → 保留在远端 manifest，等待下次重查"""
-        self.fake_backend.remote_memes = {"ghost.png": _entry("ghost.png", "x")}
+        self.fake_backend.remote_memes = {
+            "ghost.png": _entry("ghost.png", "x"),
+            "other.png": _entry("other.png", "x", sort_order=1),
+        }
         self.fake_backend.delete_ok = False
-        self.fake_backend.raise_on_exists.add("ghost.png")
+        self.fake_backend.exists_overrides.update({"ghost.png": False, "other.png": False})
         self.cfg.set("sync_delete_remote", True)
-        result = sync.push()
-        self.assertEqual(result["errors"], 1)
+        with patch.object(self.fake_backend, "list_files", side_effect=OSError("no listing")) as listing:
+            result = sync.push()
+        listing.assert_called_once_with("/memes")
+        self.assertEqual(result["errors"], 2)
+        self.assertEqual(result["deleted"], 0)
         self.assertEqual(result["failed_files"][0]["status"], "unknown")
-        self.assertIn("ghost.png", self._manifest_filenames())
+        self.assertTrue({"ghost.png", "other.png"}.issubset(self._manifest_filenames()))
 
     def test_push_manifest_failure_cleans_temp_merged(self):
         """manifest 上传失败时合并临时文件被清理，不残留"""
@@ -923,7 +930,8 @@ class TestSyncPush(unittest.TestCase):
         """清理孤儿：delete=True 删除真实孤儿文件"""
         self.fake_backend.remote_memes = {"a.png": _entry("a.png", "x")}
         self.fake_backend.remote_files.add("orphan.png")
-        result = cleanup_remote_orphans(delete=True)
+        scan = cleanup_remote_orphans()
+        result = cleanup_remote_orphans(delete=True, approval=scan["approval"])
         self.assertTrue(result["ok"])
         self.assertEqual(result["removed"], 1)
         self.assertNotIn("orphan.png", self.fake_backend.remote_files)
@@ -947,21 +955,22 @@ class TestSyncPush(unittest.TestCase):
         self.fake_backend.delete_ok = False
 
         # When: cleanup attempts the orphan deletion
-        result = cleanup_remote_orphans(delete=True)
+        scan = cleanup_remote_orphans()
+        result = cleanup_remote_orphans(delete=True, approval=scan["approval"])
 
         # Then: the response reports the failed mutation accurately
         self.assertFalse(result["ok"])
         self.assertEqual(result["removed"], 0)
 
-    def test_cleanup_remote_orphans_degraded(self):
-        """后端无 list_files → 降级返回空孤儿，不影响主同步"""
+    def test_cleanup_remote_orphans_requires_enumeration(self):
+        """后端无法枚举时返回扫描失败。"""
         self.fake_backend.remote_memes = {"a.png": _entry("a.png", "x")}
         with patch.object(
             self.fake_backend, "list_files", side_effect=NotImplementedError
         ):
             result = cleanup_remote_orphans(delete=False)
-        self.assertTrue(result["ok"])
-        self.assertEqual(result["orphans"], [])
+        self.assertFalse(result["ok"])
+        self.assertIn("无法枚举", result["error"])
 
     # ─── PR5 新增用例 ───
 
@@ -1062,9 +1071,9 @@ class TestSyncPush(unittest.TestCase):
         """delete_remote=True 删除复核异常 → failed_files 记录 unknown 状态"""
         self.fake_backend.remote_memes = {"ghost.png": _entry("ghost.png", "x")}
         self.fake_backend.delete_ok = False
-        self.fake_backend.raise_on_exists.add("ghost.png")
         self.cfg.set("sync_delete_remote", True)
-        result = sync.push()
+        with patch.object(self.fake_backend, "list_files", side_effect=OSError("no listing")):
+            result = sync.push()
         unknowns = [
             f for f in result.get("failed_files", []) if f["status"] == "unknown"
         ]

@@ -335,6 +335,7 @@ export type ShowUploadDone = boolean;
 export type ShowUploadProgress = boolean;
 export type SilentStart = boolean;
 export type SyncAutoFetchIndex = boolean;
+export type SyncAutoRemoveLocal = boolean;
 export type SyncAutoSync = boolean;
 export type SyncConnection = SyncConnection1 | NoSyncConnection | null;
 export type PluginId7 = string;
@@ -372,6 +373,7 @@ export type ShowUploadDone1 = boolean | null;
 export type ShowUploadProgress1 = boolean | null;
 export type SilentStart1 = boolean | null;
 export type SyncAutoFetchIndex1 = boolean | null;
+export type SyncAutoRemoveLocal1 = boolean | null;
 export type SyncAutoSync1 = boolean | null;
 export type SyncDeleteRemote1 = boolean | null;
 export type SyncHideUploadWarning1 = boolean | null;
@@ -1070,6 +1072,7 @@ export interface SettingsData {
   show_upload_progress: ShowUploadProgress;
   silent_start: SilentStart;
   sync_auto_fetch_index: SyncAutoFetchIndex;
+  sync_auto_remove_local?: SyncAutoRemoveLocal;
   sync_auto_sync: SyncAutoSync;
   sync_connection: SyncConnection;
   sync_delete_remote: SyncDeleteRemote;
@@ -1127,6 +1130,7 @@ export interface SettingsPatch {
   show_upload_progress?: ShowUploadProgress1;
   silent_start?: SilentStart1;
   sync_auto_fetch_index?: SyncAutoFetchIndex1;
+  sync_auto_remove_local?: SyncAutoRemoveLocal1;
   sync_auto_sync?: SyncAutoSync1;
   sync_delete_remote?: SyncDeleteRemote1;
   sync_hide_upload_warning?: SyncHideUploadWarning1;
@@ -1222,8 +1226,9 @@ export interface MainBridgeApi {
   start_download(url: string): Promise<BridgeResult<boolean>>;
   start_native_drag(meme_id: number): Promise<BridgeResult<boolean>>;
   start_window_drag(button: number, root_x: number, root_y: number): Promise<BridgeResult<boolean>>;
-  sync_pull(): Promise<BridgeResult<JsonObjectModel>>;
-  sync_push(): Promise<BridgeResult<JsonObjectModel>>;
+  sync_preview(direction: string, option?: boolean | null): Promise<BridgeResult<JsonObjectModel>>;
+  sync_pull(remove_local?: boolean | null, approval?: string | null): Promise<BridgeResult<JsonObjectModel>>;
+  sync_push(delete_remote?: boolean | null, approval?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   sync_test(): Promise<BridgeResult<string>>;
   toggle_favorite(meme_id: number): Promise<BridgeResult<boolean>>;
 }
@@ -1247,7 +1252,7 @@ export interface SettingsBridgeApi {
   export_logs(): Promise<BridgeResult<JsonObjectModel>>;
   get_current_version(): Promise<BridgeResult<string>>;
   get_download_progress(): Promise<BridgeResult<JsonObjectModel>>;
-  get_remote_orphans(delete_?: boolean): Promise<BridgeResult<JsonObjectModel>>;
+  get_remote_orphans(delete_?: boolean, approval?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   get_settings(): Promise<BridgeResult<JsonObjectModel>>;
   get_storage_info(): Promise<BridgeResult<JsonObjectModel>>;
   get_sync_progress(): Promise<BridgeResult<JsonObjectModel>>;
@@ -1269,8 +1274,9 @@ export interface SettingsBridgeApi {
   save_settings(settings: SettingsPatch): Promise<BridgeResult<boolean>>;
   start_download(url: string): Promise<BridgeResult<boolean>>;
   start_window_drag(button: number, root_x: number, root_y: number): Promise<BridgeResult<boolean>>;
-  sync_pull(remove_local?: boolean | null): Promise<BridgeResult<JsonObjectModel>>;
-  sync_push(delete_remote?: boolean | null): Promise<BridgeResult<JsonObjectModel>>;
+  sync_preview(direction: string, option?: boolean | null): Promise<BridgeResult<JsonObjectModel>>;
+  sync_pull(remove_local?: boolean | null, approval?: string | null): Promise<BridgeResult<JsonObjectModel>>;
+  sync_push(delete_remote?: boolean | null, approval?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   sync_test(): Promise<BridgeResult<string>>;
 }
 export interface ExtensionHttpRoutes {

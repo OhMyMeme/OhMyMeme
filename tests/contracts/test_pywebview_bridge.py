@@ -124,6 +124,7 @@ MAIN_METHODS = (
     "get_sync_progress",
     "sync_push",
     "sync_pull",
+    "sync_preview",
     "run_auto_sync",
     "sync_test",
     "import_memes",
@@ -163,6 +164,7 @@ SETTINGS_METHODS = (
     "get_sync_progress",
     "sync_push",
     "sync_pull",
+    "sync_preview",
     "sync_test",
     "delete_all_local",
     "delete_all_cloud",
@@ -487,9 +489,9 @@ def test_facade_maps_expected_runtime_error_to_legacy_sync_envelope():
     )
     owner = SimpleNamespace(_cfg=Mock(), _container=container, schedule_hide=Mock())
     facade = MainBridgeFacade(owner, Mock(), Mock())
-    result = facade.sync_push()
-    assert result["error"]["code"] == "operation_failed"
-    assert "transport down" not in repr(result)
+    result = facade.sync_push(False, "approved")
+    assert result["data"]["outcome"] == "failed"
+    assert result["data"]["error"] == "transport down"
 
 
 def test_facade_projects_typed_settings_patch_and_rejects_unknown_fields():
@@ -547,9 +549,7 @@ def test_frontend_bridge_calls_are_declared_and_backed_by_contract():
         # 动态方法名必须在此登记后才可新增。
         "main/shared/bridge.ts",
         "settings-vue/shared/bridge.ts",
-        "main/features/sync/useSyncOverlay.ts",
         "settings-vue/features/danger/DangerGroup.vue",
-        "settings-vue/features/network/NetworkGroup.vue",
     }
 
     unknown = []

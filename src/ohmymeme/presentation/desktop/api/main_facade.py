@@ -61,6 +61,7 @@ _SYNC_METHODS = (
     SyncController.get_sync_progress,
     SyncController.sync_push,
     SyncController.sync_pull,
+    SyncController.sync_preview,
     SyncController.run_auto_sync,
     SyncController.sync_test,
 )
@@ -297,14 +298,25 @@ class MainBridgeFacade(FacadeBase):
     def get_sync_progress(self) -> dict:
         return self._call("get_sync_progress", (), {})
 
-    def sync_push(self) -> dict:
+    def sync_preview(self, direction: str, option: bool | None = None) -> dict:
+        return self._call("sync_preview", (direction, option), {})
+
+    def sync_push(
+        self, delete_remote: bool | None = None, approval: str | None = None
+    ) -> dict:
         return self._call(
-            "sync_push", (), {"ok": False, "error": "sync failed", "failed_files": []}
+            "sync_push",
+            (delete_remote, approval),
+            {"ok": False, "error": "sync failed", "failed_files": []},
         )
 
-    def sync_pull(self) -> dict:
+    def sync_pull(
+        self, remove_local: bool | None = None, approval: str | None = None
+    ) -> dict:
         return self._call(
-            "sync_pull", (), {"ok": False, "error": "sync failed", "failed_files": []}
+            "sync_pull",
+            (remove_local, approval),
+            {"ok": False, "error": "sync failed", "failed_files": []},
         )
 
     def run_auto_sync(self) -> dict:

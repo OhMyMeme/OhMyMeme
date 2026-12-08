@@ -105,7 +105,7 @@ class FakeOwner:
         self.closed = False
         workspace = host.directory / ("owner-%d" % len(host.owners))
         workspace.mkdir()
-        self.scope = SimpleNamespace(workspace=workspace)
+        self.scope = SimpleNamespace(workspace=workspace, revision="v1", generation=0, settings=dict(host.settings))
         self.lease = Mock()
         self.lease.poll.return_value = None
         self.lease.release.side_effect = lambda: setattr(
@@ -152,6 +152,7 @@ class FakeHost:
         self.on_call = None
         self.barrier = None
         self.lock = threading.Lock()
+        self.settings = {"prefix": "one"}
 
     # 每个网络操作建立一个 owner；传输线程不得再向协调器准入。
     def resolve_connection(self):
@@ -159,9 +160,9 @@ class FakeHost:
         return {}
 
     # 每个网络操作建立一个 owner；传输线程不得再向协调器准入。
-    def service_owner(self, plugin_id, service_id, operation):
+    def service_owner(self, plugin_id, service_id, operation, *, migrate=True):
         self.references.append((plugin_id, service_id))
-        assert (plugin_id, service_id) == ("unknown.vendor", "arbitrary.store")
+        assert service_id == "arbitrary.store"
         owner = FakeOwner(self, operation)
         self.owners.append(owner)
         return owner
@@ -193,7 +194,9 @@ def harness(tmp_path, monkeypatch):
     write(manifest({}))
     mutations = LibraryWriteGate(data)
     host = FakeHost(data)
-    sync = service.SyncService(cfg, db, Mock(), write, mutations, Mock(), lambda name, directory: cache / directory / name)
+    commit = Mock(assert_ready=Mock())
+    sync = service.SyncService(cfg, db, Mock(), write, mutations, commit, lambda name, directory: cache / directory / name)
+    sync._pull_commit.replacement_plan.return_value = {"shared.png": (("shared.png", "", (0, 0, 0, 0, 0)), None)}
     sync.bind_extensions(host)
     yield SimpleNamespace(
         sync=sync,
@@ -229,6 +232,162 @@ def assert_drained(harness):
         assert not snapshot.inventory.temporary
         assert snapshot.inventory.database_leases == 0
         assert snapshot.inventory.config_leases == 0
+
+
+def test_directional_preview_binds_option_and_both_manifests(harness):
+    local_files(harness, {"local.png": b"one", "shared.png": b"local content"})
+    remote = {"cloud.png": b"two", "shared.png": b"remote content"}
+    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(manifest(remote)).encode()
+    index_path = harness.cfg.data_dir / plan.REMOTE_INDEX
+    original = index_path.read_bytes()
+    events = Mock(database=harness.db)
+    harness.sync.bind_events(events)
+    up = harness.sync.preview("push", True)
+    down = harness.sync.preview("pull", True)
+    assert (up["direction"], up["delete_count"], up["replace_count"]) == ("push", 1, 1)
+    assert (down["direction"], down["delete_count"], down["replace_count"]) == ("pull", 1, 1)
+    assert up["target"] == "unknown.vendor / arbitrary.store"
+    assert index_path.read_bytes() == original
+    assert harness.sync.push(False, approval=up["approval"])["outcome"] == "failed"
+    assert harness.sync.pull(True, approval=up["approval"])["outcome"] == "failed"
+    original_cache = harness.cfg.cache_dir
+    harness.cfg.cache_dir = original_cache / "other"
+    assert harness.sync.pull(True, approval=down["approval"])["outcome"] == "failed"
+    harness.cfg.cache_dir = original_cache
+    next_index = manifest(remote)
+    next_index["memes"][0]["name"] = "changed metadata"
+    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(next_index).encode()
+    assert harness.sync.push(True, approval=up["approval"])["outcome"] == "failed"
+    assert harness.sync.pull(True, approval=down["approval"])["outcome"] == "failed"
+    assert not {method for _, method, _, _ in harness.host.calls} & {"upload_file", "delete_file", "ensure_remote_dir"}
+    harness.sync._pull_commit.commit.assert_not_called()
+    events.begin_sync.assert_not_called()
+    events.finish_sync.assert_not_called()
+    assert index_path.read_bytes() == original
+
+
+def test_confirmed_push_validates_then_deletes_only_approved_set(harness):
+    local_files(harness, {"new.png": b"new"})
+    harness.host.remote.update({"/memes/old.png": b"old", "/memes/orphan.png": b"orphan"})
+    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(manifest({"old.png": b"old"})).encode()
+    preview = harness.sync.preview("push", True)
+    result = harness.sync.push(True, approval=preview["approval"])
+    assert result["uploaded"] == result["deleted"] == 1
+    assert result["final_manifest_committed"] is True
+    assert "/memes/old.png" not in harness.host.remote
+    assert "/memes/orphan.png" in harness.host.remote
+
+
+def test_confirmed_first_push_uses_empty_listing_to_initialize_store(harness):
+    local_files(harness, {"new.png": b"new"})
+    preview = harness.sync.preview("push", False)
+    assert preview["replace_count"] == 0
+    assert not harness.host.remote
+    result = harness.sync.push(False, approval=preview["approval"])
+    assert result["uploaded"] == 1
+    assert result["final_manifest_committed"] is True
+    assert harness.host.remote["/memes/new.png"] == b"new"
+
+
+def test_scoped_push_stops_if_unindexed_overwrite_cannot_be_enumerated(harness):
+    local_files(harness, {"a.png": b"new"})
+    harness.host.remote["/memes/a.png"] = b"unindexed"
+    approved = harness.sync.preview("push", False)
+    assert approved["replace_count"] == 1
+
+    def fail_listing(_session, method, args):
+        if method == "list_files" and args["prefix"] == "/memes":
+            raise SyncError("no listing access")
+        if method == "file_exists":
+            return False
+        return NotImplemented
+
+    harness.host.on_call = fail_listing
+    with pytest.raises(SyncError, match="无法确认远端同名文件"):
+        harness.sync.preview("push", False)
+    result = harness.sync.push(False, approval=approved["approval"])
+    assert result["outcome"] == "failed"
+    assert harness.host.remote == {"/memes/a.png": b"unindexed"}
+    assert not any(method in {"upload_file", "ensure_remote_dir"} for _, method, _, _ in harness.host.calls)
+
+
+@pytest.mark.parametrize("heartbeat_ack", [True, False])
+def test_scoped_push_reports_only_acknowledged_heartbeat_after_upload_failure(harness, heartbeat_ack):
+    local_files(harness, {"new.png": b"new"})
+    preview = harness.sync.preview("push", False)
+
+    def upload(_session, method, args):
+        if method == "upload_file":
+            return heartbeat_ack if args["key"].endswith(plan.REMOTE_INDEX) else False
+        return NotImplemented
+
+    harness.host.on_call = upload
+    result = harness.sync.push(False, approval=preview["approval"])
+    assert result["heartbeat_manifest_committed"] is heartbeat_ack
+    assert result["committed"] is heartbeat_ack
+    assert result["partial"] is heartbeat_ack
+    assert result["final_manifest_committed"] is False
+    assert result["uploaded"] == 0
+
+
+@pytest.mark.parametrize("index_readable", [True, False])
+def test_scoped_orphans_never_treat_failed_existence_probe_as_empty_index(harness, index_readable):
+    harness.host.remote["/memes/keep.png"] = b"indexed"
+    harness.host.remote["/memes/stray.png"] = b"stray"
+    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(manifest({"keep.png": b"indexed"})).encode()
+
+    def collapse_existence(_session, method, args):
+        if method == "file_exists":
+            return False
+        if method == "download_file" and args["key"].endswith(plan.REMOTE_INDEX) and not index_readable:
+            return False
+        return NotImplemented
+
+    harness.host.on_call = collapse_existence
+    scan = harness.sync.cleanup_remote_orphans()
+    if index_readable:
+        assert scan["orphans"] == ["stray.png"]
+        assert harness.sync.cleanup_remote_orphans(True, scan["approval"])["removed"] == 1
+    else:
+        assert not scan["ok"]
+        assert "远端索引" in scan["error"]
+        assert not harness.sync.cleanup_remote_orphans(True, "invalid")["ok"]
+        assert not any(method == "delete_file" for _, method, _, _ in harness.host.calls)
+    assert harness.host.remote["/memes/keep.png"] == b"indexed"
+
+
+@pytest.mark.parametrize("change", ["added", "removed", "selection", "settings"])
+def test_confirmed_orphan_cleanup_rejects_changed_scan_or_target(harness, change):
+    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(manifest({})).encode()
+    harness.host.remote["/memes/old.png"] = b"old"
+    scan = harness.sync.cleanup_remote_orphans()
+    assert scan["orphans"] == ["old.png"]
+    if change == "added":
+        harness.host.remote["/memes/new.png"] = b"new"
+    elif change == "removed":
+        harness.host.remote.pop("/memes/old.png")
+    elif change == "selection":
+        harness.values["sync_connection"]["plugin_id"] = "another.vendor"
+    else:
+        harness.host.settings["prefix"] = "two"
+    result = harness.sync.cleanup_remote_orphans(True, scan["approval"])
+    assert not result["ok"]
+    assert "重新扫描" in result["error"]
+    assert not any(method == "delete_file" for _, method, _, _ in harness.host.calls)
+
+
+def test_confirmed_orphan_cleanup_reports_files_deleted_before_failure(harness):
+    harness.host.remote.update({"/memes/a.png": b"one", "/memes/b.png": b"two"})
+    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(manifest({})).encode()
+    scan = harness.sync.cleanup_remote_orphans()
+    harness.host.on_call = lambda session, method, args: (
+        False if method == "delete_file" and args["key"] == "/memes/b.png" else NotImplemented
+    )
+    result = harness.sync.cleanup_remote_orphans(True, scan["approval"])
+    assert (result["ok"], result["removed"], result["failed"]) == (False, 1, 1)
+    assert "/memes/a.png" not in harness.host.remote
+    assert "/memes/b.png" in harness.host.remote
+    assert all(runtime.lease is not None for _, method, _, runtime in harness.host.calls if method == "delete_file")
 
 
 # 真正 push 算法并发调用两个独立连接，共享一次 operation/owner。
@@ -353,9 +512,14 @@ def test_connection_reference_shape(value):
 )
 # 远端只读有真实资源记录，但不申请图库写 mutation。
 def test_remote_readers_do_not_take_library_write_lease(harness, method):
+    if method == "cleanup_remote_orphans":
+        harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(manifest({})).encode()
     with harness.mutations.mutation("local.other-write"):
         result = getattr(harness.sync, method)()
-    assert result in (None, "ok", {"ok": True, "orphans": [], "removed": 0})
+    if method == "cleanup_remote_orphans":
+        assert result["ok"] and not result["orphans"] and result["approval"]
+    else:
+        assert result in (None, "ok")
     assert len(harness.host.owners) == 1
     assert harness.mutations.generation == 0
     assert len(harness.mutations.get_transcript()) == 2
@@ -404,14 +568,13 @@ def test_index_and_cleanup_mutations(harness):
     assert harness.sync.download_index()["memes"][0]["filename"] == "one.png"
     harness.host.remote["/memes/one.png"] = b"one"
     harness.host.remote["/memes/orphan.png"] = b"orphan"
-    assert harness.sync.cleanup_remote_orphans(True) == {
-        "ok": True,
-        "orphans": ["orphan.png"],
-        "removed": 1,
-    }
+    assert not harness.sync.cleanup_remote_orphans(True)["ok"]
+    scan = harness.sync.cleanup_remote_orphans()
+    result = harness.sync.cleanup_remote_orphans(True, scan["approval"])
+    assert (result["ok"], result["orphans"], result["removed"]) == (True, ["orphan.png"], 1)
     assert harness.sync.delete_all_remote() == {"ok": True, "deleted": 1}
     assert harness.mutations.generation == 3
-    assert len(harness.host.owners) == 4
+    assert len(harness.host.owners) == 5
     assert_drained(harness)
 
 
@@ -424,11 +587,12 @@ def test_pull_keeps_commit_callbacks_and_operation_cancel_hook(harness, monkeypa
 
     # 假 commit 仅验证接线，不执行 DB、真实图片解码或 journal 集成。
     class Commit:
-        def commit(self, projection, download, cancelled=None):
+        def commit(self, projection, download, cancelled=None, *, staged=None):
             # 此时真实 operation 未取消，下载仍须走窄 staging 适配器。
             assert cancelled is not None and not cancelled()
             destination = harness.cfg.cache_dir / "host-journal-staging"
             assert download(projection.memes[0], destination)
+            staged(destination.stat().st_size)
             received.append(destination.read_bytes())
             harness.db.apply_remote_pull_metadata(projection.to_data())
             harness.write(projection.to_data())
@@ -450,7 +614,7 @@ def test_pull_coordinator_cancellation_preserves_result(harness, monkeypatch):
     commit = Mock()
 
     # 在提交边界发起取消，不启动任何外部 worker。
-    def cancelled(_projection, _download, cancelled=None):
+    def cancelled(_projection, _download, cancelled=None, *, staged=None):
         owner = harness.host.owners[0]
         harness.host.coordinator.cancel(owner.operation._record.kind)
         assert cancelled()
@@ -482,7 +646,7 @@ def test_pull_cancel_during_download_cleans_unjournaled_stage(harness, monkeypat
         return NotImplemented
 
     # 这个 stage 尚未登记在提交服务的 entries/journal 中。
-    def perform(projection, download, cancelled=None):
+    def perform(projection, download, cancelled=None, *, staged=None):
         stage.write_bytes(b"")
         with pytest.raises(PullCommitError, match="cancelled") as error:
             download(projection.memes[0], stage)

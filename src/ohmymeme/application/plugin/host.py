@@ -1026,13 +1026,15 @@ class ExtensionHost:
                     }
 
     # 安装数据和业务运行分离；准备失败不停止现有版本。
-    def service_owner(self, plugin_id, service_id, operation):
+    def service_owner(self, plugin_id, service_id, operation, *, migrate=True):
         from .sessions import ServiceOwner
 
-        return ServiceOwner(self, plugin_id, service_id, operation)
+        return ServiceOwner(self, plugin_id, service_id, operation, migrate=migrate)
 
     # 原子核验目录、服务与配置，并登记 owner 以阻止并发版本变更。
-    def reserve_service_scope(self, owner, plugin_id, service_id, operation, cancelled):
+    def reserve_service_scope(
+        self, owner, plugin_id, service_id, operation, cancelled, *, migrate=True
+    ):
         with self._lock:
             status = self.status(plugin_id)
             if not status["can_use"]:
@@ -1055,7 +1057,8 @@ class ExtensionHost:
             self.permissions.require(
                 plugin_id, spec["active"], descriptor, service.get("uses", [])
             )
-            self.migrate_settings(plugin_id)
+            if migrate:
+                self.migrate_settings(plugin_id)
             settings = self.settings.read(
                 plugin_id, descriptor["settings"]["schema"], include_secrets=True
             )

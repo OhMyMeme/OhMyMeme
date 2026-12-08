@@ -10,13 +10,19 @@ class SyncController:
         # 查询进度。
         return self._actions.progress()
 
-    def sync_push(self, delete_remote=None):
-        # 上传选项交给同步用例。
-        return self._actions.transfer("push", delete_remote)
+    def sync_preview(self, direction, option=None):
+        # 两个窗口使用相同范围预览。
+        return self._actions.preview(direction, option)
 
-    def sync_pull(self, remove_local=None):
+    def sync_push(self, delete_remote=None, approval=None):
+        # 上传选项交给同步用例。
+        return self._actions.transfer("push", delete_remote, approval=approval)
+
+    def sync_pull(self, remove_local=None, approval=None):
         # 下载完成后的刷新由用例执行。
-        return self._actions.transfer("pull", remove_local, self._settings_window)
+        return self._actions.transfer(
+            "pull", remove_local, self._settings_window, approval
+        )
 
     def run_auto_sync(self):
         # 启动自动同步。
@@ -30,9 +36,9 @@ class SyncController:
         # 删除远端内容。
         return self._actions.delete_remote()
 
-    def get_remote_orphans(self, delete=False):
+    def get_remote_orphans(self, delete=False, approval=None):
         # 扫描或清理远端孤儿。
-        return self._actions.orphans(delete)
+        return self._actions.orphans(delete, approval)
 
     def check_sync_status(self):
         # 比较本地和远端。

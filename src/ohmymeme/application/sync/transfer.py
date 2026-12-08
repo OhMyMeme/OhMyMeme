@@ -206,10 +206,17 @@ def publish_heartbeat(backend, remote_path, local, remote_memes, confirmed, data
         os.close(fd)
         temporary = Path(name)
         temporary.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-        if not backend.upload_file(temporary, remote_path):
-            logger.warning("manifest heartbeat upload failed")
+        if backend.upload_file(temporary, remote_path):
+            return True
+        logger.warning("manifest heartbeat upload failed")
     except (ManifestValidationError, OSError, SyncError) as error:
         logger.warning("manifest heartbeat failed: %s", error)
     finally:
         if temporary is not None:
-            temporary.unlink(missing_ok=True)
+            try:
+                temporary.unlink(missing_ok=True)
+            except OSError:
+                logger.warning(
+                    "manifest heartbeat staging cleanup failed", exc_info=True
+                )
+    return False

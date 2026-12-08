@@ -37,6 +37,7 @@ export function collectSync(): SettingsPatch {
   return {
     sync_auto_fetch_index: s.sync_auto_fetch_index === true,
     sync_auto_sync: s.sync_auto_sync === true,
+    sync_auto_remove_local: s.sync_auto_remove_local === true,
     sync_delete_remote: s.sync_delete_remote === true,
     sync_remove_local: s.sync_remove_local === true,
     sync_hide_upload_warning: s.sync_hide_upload_warning === true,

@@ -6,7 +6,7 @@ from ohmymeme_plugin_sdk import validate_value
 
 class ServiceOwner:
     # 同一宿主操作共享 worker 租约，不同后端连接仍拥有独立会话。
-    def __init__(self, host, plugin_id, service_id, operation):
+    def __init__(self, host, plugin_id, service_id, operation, *, migrate=True):
         self.host = host
         self.plugin_id = plugin_id
         self.service_id = service_id
@@ -20,7 +20,7 @@ class ServiceOwner:
         self._closed = False
         self._closing = False
         self.scope = host.reserve_service_scope(
-            self, plugin_id, service_id, operation, self._cancel.is_set
+            self, plugin_id, service_id, operation, self._cancel.is_set, migrate=migrate
         )
         try:
             self._workspace = host.workspace_factory.create("service")

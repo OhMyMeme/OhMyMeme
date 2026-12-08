@@ -18,6 +18,7 @@ DEFAULTS = {
     "sync_interval_minutes": 60,
     "sync_delete_remote": False,
     "sync_remove_local": False,
+    "sync_auto_remove_local": False,
     "sync_hide_upload_warning": False,
     "sync_threads": 3,
     "show_upload_progress": True,

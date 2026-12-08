@@ -269,8 +269,8 @@ tests/
 - 远端路径: `{root}/memes/`, `{root}/meme-index.json`
 - 同步进度：`SyncService` 实例持有 `SyncStatus`，锁内更新并返回深拷贝快照，`get_sync_progress()` 供 JS 轮询；无模块级兼容状态或全局配置/数据库回退。传输线程显式接收同一操作上下文
 - `push()`/`pull()` 内循环中更新 files_done/bytes_done/current_file 等字段
-- 前端 300ms 轮询 `get_sync_progress()` 显示进度条 + 实时速度
-- 设置页 4 个开关控制进度/完成弹窗是否显示
+- 前端两窗口复用 `shared/useSyncRun.ts` 的同步交互。进度展开时每 300ms 轮询 `get_sync_progress()`，显示当前文件、百分比与速度。后台运行后从发起窗口重开当前进度或最近一次结果。终态区分完成、部分完成、取消和失败，并保留已提交的变更信息。
+- 手动同步预览绑定方向、清理选项、连接、缓存根和清单。启用删除或存在已知覆盖时需要用户确认。执行在写租约内复核计划，发现变化要求重新预览。四个设置项控制进度和完成弹窗是否主动显示。`sync_auto_remove_local` 独立控制启动下载的本地清理，旧配置默认保留本地独有文件。「检查文件名差异」只读，不保存设置草稿。
 - **同步分层**：`application/sync/service.py` 负责准入、owner/lease 与排空；`push.py`、`pull.py` 是算法主体，`transfer.py` 负责独立连接、push worker 屏障和心跳；`plan.py` 负责计划，`status.py` 管实例进度，`cancellation.py` 管协作取消
 - 并发数: 配置项 `sync_threads`（默认 3，范围 1-8），通过 `config.json` 或 `SettingsApi` 修改
 - **传输并发与取消**：push 使用显式上下文和独立连接，线程退出后才允许释放租约；pull 经 `PullCommitService` 暂存/提交，不使用旧下载 worker。共享 `CancellationToken` 派生相位预算，只能缩短上层 deadline；它不能强制打断阻塞 I/O，也不代表资源已排空
@@ -279,7 +279,7 @@ tests/
 - `SyncStatus.increment()` 在实例锁内累加，向当前 operation 上报进度，不存在未绑定全局状态回退
 - `_chunk_list(lst, n)` 将文件列表均匀切分给各线程
 - **push 动态 manifest 维护**：工作批次返回后按 5s 心跳间隔发布「远端已有 + 本次已确认上传」快照（`transfer.heartbeat_data/publish_heartbeat`），失败只告警；上传失败时也尝试发布该快照。正常结束重建本地索引并保留未删除的远端独有项；快照不会声明尚未确认上传成功的本地文件
-- **孤儿清理互斥与结果**：实例删除入口经 `RemoteMutationCoordinator` 获取 mutation lease，与 push/pull 等写操作协调；扫描（delete=False）不申请写 lease。当前删除循环仅返回 orphans/removed/failed 结果，尚未接入独立的 deleting 进度，不能把历史 direction="delete" 文案当作已实现。
+- **孤儿清理互斥与结果**：扫描不申请写租约。设置窗口列出连接与待删对象，执行时在 `RemoteMutationCoordinator` 的写租约内复核连接和完整清单。界面显示已删除和失败数。对象存储协议的外部并发写入不受本机租约控制。
 - **远端文件名校验**：计划和 manifest 解析拒绝路径穿越、绝对路径与隐藏名；pull 提交服务在暂存与定位时再次检查目录和文件名
 - **manifest 与 pull 提交**：`domain/manifest.py` 唯一实现运行期 v5 解析/投影；拒绝旧版，push 的独立旧 v4 远端升级路径不放宽 pull 或本地解析。v5 必须含 `dir` 和唯一 `sort_order`。每个表情带 POSIX 相对目录，同名未收敛时 manifest 防御性只声明最深目录/最小 id 一条。生产 pull 消费 `ports/pull_commit.py`，由 Container 注入的 `adapters/filesystem/pull_commit.py` 暂存校验、备份旧位置并替换；元数据通过注入回调交给 `MemeDB.apply_remote_pull_metadata` 单事务提交内容哈希、名称/大小、rel_path、顺序和唯一目录分组，不依赖 watcher 补元数据。合成单元证据不替代真实远端或发布验收。
 - **pull journal v2**：`.ohmymeme-pull-recovery.json` 记录 cache_root、阶段、文件/原位置备份和完整 metadata 期望；`metadata_committing` 恢复使用 `pull_metadata_matches` 对照，不以“basename 已存在”推断提交成功。当前只接受 journal v2，旧日志保留现场并拒绝自动恢复。远端仍为扁平布局，LAN v1 不变；旧客户端不保证能读取 v5，回滚需恢复备份而非只回退代码。

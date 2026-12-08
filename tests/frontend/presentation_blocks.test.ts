@@ -1,17 +1,27 @@
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount } from '@vue/test-utils'
+import { ref } from 'vue'
 import StartupOverlay from '../../src/ohmymeme/presentation/frontend/main/components/StartupOverlay.vue'
 import ImportMenu from '../../src/ohmymeme/presentation/frontend/main/components/ImportMenu.vue'
 import SyncOverlay from '../../src/ohmymeme/presentation/frontend/main/components/SyncOverlay.vue'
 import BackupGroup from '../../src/ohmymeme/presentation/frontend/settings-vue/features/backup/BackupGroup.vue'
+import NetworkGroup from '../../src/ohmymeme/presentation/frontend/settings-vue/features/network/NetworkGroup.vue'
 
 const backupMocks = vi.hoisted(() => ({ api: vi.fn(), warning: vi.fn() }))
 vi.mock('../../src/ohmymeme/presentation/frontend/settings-vue/shared/bridge', () => ({ api: backupMocks.api }))
-vi.mock('../../src/ohmymeme/presentation/frontend/settings-vue/shared/store', () => ({ showToast: vi.fn() }))
+vi.mock('../../src/ohmymeme/presentation/frontend/settings-vue/shared/store', () => ({ showToast: vi.fn(), settings: {}, markDirty: vi.fn(), activeGroup: 'network' }))
+vi.mock('../../src/ohmymeme/presentation/frontend/shared/extension-state', () => ({
+  connectionKey: (row: { plugin_id: string }) => row.plugin_id,
+  useConnectionState: () => ({
+    canUse: ref(true), loading: ref(false), failure: ref(false), reason: ref(''),
+    selected: ref({}), reference: networkConnection, connections: ref([]),
+  }),
+}))
 vi.mock('naive-ui', async (importOriginal) => ({
   ...await importOriginal<typeof import('naive-ui')>(),
   useDialog: () => ({ warning: backupMocks.warning }),
 }))
+const networkConnection = ref({ plugin_id: 'store.one', service_id: 'object' })
 
 describe('presentation block contracts', () => {
   it('forwards startup video completion and click to the parent', async () => {
@@ -30,12 +40,50 @@ describe('presentation block contracts', () => {
     expect(wrapper.emitted('update:makeGroup')?.[0]).toEqual([false])
   })
 
-  it('forwards sync actions and warning preference', async () => {
-    const wrapper = shallowMount(SyncOverlay, { props: { progressVisible: true, progressTitle: '上传中', progressFile: '', progressValue: 20, progressPct: '20%', progressSpeed: '', doneVisible: false, doneTitle: '', doneDetail: '', warningVisible: true, warnHide: false }, global: { stubs: { Modal: { template: '<div><slot /></div>' } } } })
+  it('names the download preview and forwards sync actions', async () => {
+    const wrapper = shallowMount(SyncOverlay, { props: { progressVisible: true, progressTitle: '下载中', progressFile: '', progressValue: 20, progressSpeed: '', doneVisible: false, doneTitle: '', doneDetail: '', preview: { direction: 'pull', approval: 'bound', target: 'test.store', transfer_candidates: 5, delete_count: 2, replace_count: 1 } }, global: { stubs: { Modal: { template: '<div><slot /></div>' } } } })
     await wrapper.get('#sync-progress-overlay').trigger('keydown.esc')
     expect(wrapper.emitted('hideProgress')).toHaveLength(1)
-    wrapper.getComponent({ name: 'Checkbox' }).vm.$emit('update:checked', true)
-    expect(wrapper.emitted('update:warnHide')?.[0]).toEqual([true])
+    const preview = wrapper.get('[aria-labelledby="sync-preview-title"]')
+    expect(preview.text()).toContain('确认从远端下载')
+    expect(preview.text()).toContain('计划删除本地独有文件 2 个')
+    expect(preview.text()).toContain('test.store')
+    await preview.trigger('keydown.esc')
+    expect(wrapper.emitted('cancelWarning')).toHaveLength(1)
+  })
+
+  it('checks filenames without saving settings and invalidates an orphan scan when the target changes', async () => {
+    backupMocks.api.mockReset()
+    backupMocks.api.mockImplementation(async (method: string, deleteFiles: boolean) => {
+      if (method === 'check_sync_status') return { synced: true, local_count: 1, remote_count: 1 }
+      if (!deleteFiles) return { orphans: ['stray.png'], target: 'store.one', approval: 'scan-bound' }
+      return { removed: 0, failed: 1 }
+    })
+    const wrapper = shallowMount(NetworkGroup, {
+      global: { renderStubDefaultSlot: true, stubs: { Modal: { template: '<div><slot /><slot name="action" /></div>' } } },
+    })
+    const button = (text: string) => wrapper.findAllComponents({ name: 'Button' }).find(node => node.text() === text)!
+    try {
+      button('检查文件名差异').vm.$emit('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('本地与远端文件名一致')
+      expect(backupMocks.api.mock.calls).toEqual([['check_sync_status']])
+      expect(wrapper.getComponent({ name: 'Select' }).props('inputProps')).toMatchObject({ 'aria-labelledby': 'sync-connection-label' })
+      expect(wrapper.getComponent({ name: 'InputNumber' }).props('inputProps')).toMatchObject({ id: 'sync-threads' })
+      button('扫描云端孤儿文件').vm.$emit('click')
+      await flushPromises()
+      expect(backupMocks.api).toHaveBeenCalledWith('get_remote_orphans')
+      button('确认清理范围').vm.$emit('click')
+      await flushPromises()
+      expect(wrapper.text()).toContain('stray.png')
+      networkConnection.value = { plugin_id: 'store.two', service_id: 'object' }
+      await flushPromises()
+      expect(wrapper.text()).not.toContain('stray.png')
+      button('删除已列出的文件').vm.$emit('click')
+      expect(backupMocks.api).not.toHaveBeenCalledWith('get_remote_orphans', true, 'scan-bound')
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('serializes backup selection, confirmation and restore', async () => {
