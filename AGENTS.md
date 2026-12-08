@@ -399,7 +399,7 @@ tests/
 - **整理缓存预算**：普通缓存预算 2000 项；活动拖拽扩展 pin 临时保护开始窗口与连续移动路径，可能超过预算；结束后恢复视口预算。不得声称自动滚动手势内缓存恒定 2000 项
 - **Pointer Events + 指针捕获**：`pointerdown/pointermove/pointerup`，拖拽/框选激活（位移 >8px）时才 `setPointerCapture`（避免普通点击被捕获重定向）；无 `PointerEvent` 的旧 WebView 由框选回退 mouse 事件（`mousemove`/`mouseup` 挂 document，两套起手不会同时启动），拖拽引擎按窄 `PointerSample` 驱动；`pointercancel`/`blur` 取消并回滚模型 + 重渲染。活动整理拖拽在稳定 `#grid-wrap` 捕获指针，以独立预览保护离屏源卡；rAF 边缘滚动在指针静止时继续运行。相邻加载不取消，查询/布局/`total` 变化、远跳、ESC、blur/`pointercancel` 取消；保存中冻结事件与分页，旧回调不得覆盖新查询
 - **网格感知插入点**：MainWindow 采集未变换卡宽/步距与滚动后的内容原点（`originY = wrapTop + clientTop + startMargin - scrollTop`），`frontend/main/features/sorting/gridInteraction.ts` 的纯函数 `gridSlotIndex(geometry,x,y,total)` 直接给出全局绝对槽位；越界、末行空列与非法几何一律 `null`，不做 DOM 卡数钳制（旧 `gridMetrics()`/clamp 已删除）
-- **FLIP 让位动画**：以表情 ID 匹配重排或拖动前后可见的真卡，用贝塞尔曲线缓动独立 `translate` 及重排尺寸。拖动源卡由独立预览跟随指针。切换分类时旧视口淡出、新结果淡入。系统减少动态效果时跳过这些动画。
+- **FLIP 让位动画**：虚拟行以全局槽位起点标识，跨行排序在一次渲染更新内移除旧位置的卡并插入新位置。以表情 ID 匹配前后可见的真卡，用贝塞尔曲线缓动独立 `translate` 及重排尺寸。拖动源卡由独立预览跟随指针，目标槽位只显示占位。切换分类时旧视口淡出、新结果淡入。系统减少动态效果时跳过这些动画。
 - 落点持久化：正 ID 分组内调用 `reorder_collection_members(collection_id, id[])` 更新 `meme_collections.sort_order`，全部/未分类走 `reorder_memes(id[])` 维护全局 `sort_order`；API 失败且原会话上下文仍有效时恢复基准顺序、toast 并按数据库重同步（旧代次只清会话，不 search、不 toast）
 - `canReorder()`: 搜索或标签筛选时禁用；**全局开关（标题栏「整理」纯图标按钮，激活态蓝色底 + `aria-pressed`）关闭时禁用排序与框选**；仅正 ID 分组（含子分组）、全部（null）与未分类（-4）视图可排序，收藏夹/最近使用等特殊集合（-2/-3）不可排
 - **标题栏动作布局**：标题栏可见按钮为整理、更多和隐藏窗口。导入、远端同步、重新扫描及设置入口在「更多」菜单。
@@ -438,7 +438,7 @@ tests/
 ### 主窗口 UI/UX
 - **功能发现性**：meme 卡左上 `.fav-btn` 心形快捷收藏（hover/active/focus-visible 显示，selectMode/sortEnabled 时隐藏，`@click.stop`+`@pointerdown.stop`，调 `JsApi.toggle_favorite` 并本地翻转 `meme.favorited` 后 `refreshCollections`）；侧边栏树行 hover 显示 `.tree-more`「⋯」按钮（展开态，`@click.stop` 发 folder-context 复用右键菜单）
 - **空状态**：`#empty` 从 kaomoji 改为 SVG 插画（`.empty-svg`）+「导入表情包」按钮（`showImportMenu`）
-- **标题栏搜索**：常规标题栏高 44px，搜索框最大宽 520px，窄窗口时在标题栏内独占第二行。搜索区可聚焦和选中文字，排除在标题栏拖拽区域外。点击右侧清除按钮会清空搜索、立即刷新并归还焦点。
+- **标题栏搜索**：常规标题栏高 44px，底部用与侧栏相同的分隔线。搜索框高 34px，宽度最多 520px，相对窗口水平居中，窄窗口时在标题栏内独占第二行。搜索区可聚焦和选中文字，排除在标题栏拖拽区域外。点击右侧清除按钮会清空搜索、立即刷新并归还焦点。
 - **侧栏与面包屑**：18px 圆形按钮居中贴合侧栏分隔线。固定分类与普通分组之间有分割线，同层分组统一预留 12px 的展开箭头列。空白区右键可新建顶层目录分组。面包屑常驻，右侧显示数量、加载状态或重试入口。
 - **卡片图片**：静态图和动图在固定方形内容区域内按原比例完整显示，使用 `object-fit: scale-down` 避免裁切和放大小图。
 - **标题栏统一**：主/设置窗口关闭按钮均为 `×`；整理模式图标为上下箭头（非汉堡线）

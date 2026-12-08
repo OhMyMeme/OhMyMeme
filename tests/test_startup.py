@@ -920,14 +920,10 @@ def test_sorting_visual_feedback_static_contract():
     dragging = rule("#meme-grid.sort-enabled .meme-card.dragging")
     assert re.search(r"transition\s*:\s*none", dragging)
 
-    # FLIP 让位：行级 TransitionGroup name="meme-list" + .meme-list-move 过渡
-    assert re.search(r'name="meme-list"', main_window)
-    flip = rule(".meme-list-move")
-    assert re.search(r"transition\s*:\s*transform\s+0\.2s\s+cubic-bezier", flip)
-    # 行级 TransitionGroup 位于 Virtualizer 默认插槽内；#meme-grid 仍是唯一外层节点
-    assert "<Virtualizer" in main_window
-    assert main_window.index("<Virtualizer") < main_window.index('name="meme-list"')
-    assert re.search(r'<TransitionGroup\s+:key="row\.key"', main_window)
+    # 网格位移只有按 ID 匹配的 FLIP，行容器不保留退场的旧卡片。
+    assert "<TransitionGroup" not in main_window
+    assert "card.animate([" in main_window
+    assert "cubic-bezier(0.2, 0, 0, 1)" in main_window
 
     # 拖动预览在引擎内固定 scale(0.90)；不得叠加 scale
     assert re.search(r"scale\(0\.90\)", use_drag)
@@ -1043,8 +1039,9 @@ def test_virtual_meme_grid_static_contract():
     assert ':shift="false"' in virtualizer
     assert ':item-props="rowItemProps"' in virtualizer
 
-    # 行外壳：单根行级 TransitionGroup，key 非行号，行起点可定位
-    assert re.search(r'<TransitionGroup\s+:key="row\.key"', virtualizer)
+    # 每行在查询内绑定全局起点，换序和分页不会重挂整行。
+    assert ':key="state.queryGen + \':\' + row.start"' in virtualizer
+    assert 'class="virtual-meme-row"' in virtualizer
     assert ':data-row-start="row.start"' in virtualizer
 
     # 未加载槽位生成同尺寸静态骨架：行内 template v-for 按「真卡 Meme.id / 骨架槽位」分键，无 img/事件/真实 id
@@ -1425,13 +1422,13 @@ def test_drag_autoscroll_static_contract():
     assert 'draggable="false"' in main_window
     assert "pointerSlotLoadedAfter" in main_window
 
-    # 独立固定预览、原位占位与拖拽期间禁双 FLIP
+    # 独立固定预览与等尺寸占位，源卡内容只在预览中绘制。
     ghost = re.search(r"\.drag-ghost\s*\{(?:(?!\}).)*?\}", style_css, re.DOTALL)
     assert ghost, "drag ghost styles must remain locally inspectable"
     assert re.search(r"position\s*:\s*fixed", ghost.group(0))
     assert re.search(r"pointer-events\s*:\s*none", ghost.group(0))
     assert "drag-placeholder" in style_css and "drag-placeholder" in main_window
-    assert "meme-list-move-disabled" in style_css
+    assert re.search(r"\.meme-card\.drag-placeholder > \*\s*\{\s*visibility: hidden", style_css)
     assert re.search(r"prefers-reduced-motion\s*:\s*reduce", style_css)
 
     # S2 临时适配彻底移除（无 live-card / deltaY / 可见段剪裁 / 保存标志残留）

@@ -93,7 +93,6 @@ const moveAnnouncement = ref('')
 interface VirtualRow {
   start: number
   end: number
-  key: string
 }
 interface RowSlot {
   index: number
@@ -105,39 +104,7 @@ const measuredRowPitch = computed(() => measuredCardHeight.value + MEME_GAP)
 const resizingRows = computed(() => rowPitch.value !== measuredRowPitch.value)
 const rowCount = computed(() => (state.total > 0 ? Math.ceil(state.total / Math.max(1, cols.value)) : 0))
 
-// 行 key：有数据用稳定锚（该行首个已加载记录 id），全占位行用查询/布局内复用的 opaque token
-let tokenSeq = 0
-let tokenEpoch = ''
-const placeholderTokens = new Map<number, string>()
-const frozenRowKeys = new Map<number, string>()
-
-function placeholderToken(index: number): string {
-  const epoch = state.queryGen + ':' + layoutEpoch
-  if (epoch !== tokenEpoch) {
-    tokenEpoch = epoch
-    placeholderTokens.clear()
-  }
-  let token = placeholderTokens.get(index)
-  if (!token) {
-    token = 'p' + (++tokenSeq)
-    placeholderTokens.set(index, token)
-  }
-  return token
-}
-
-function rowKey(index: number, start: number, end: number): string {
-  const frozen = frozenRowKeys.get(index)
-  if (frozen) return frozen
-  let anchor: number | null = null
-  for (let i = start; i < end; i++) {
-    const record = slot(i)
-    if (record) { anchor = record.id; break }
-  }
-  const base = 'r' + layoutEpoch + '-' + cols.value + '-q' + state.queryGen
-  // key 字面不使用裸行号：锚 id 或查询/布局内分配的 opaque token
-  return anchor !== null ? base + '-m' + anchor : base + '-' + placeholderToken(index)
-}
-
+// 行按全局槽位分段，分页加载和排序只更新行内的卡片。
 const rows = computed<VirtualRow[]>(() => {
   const width = Math.max(1, cols.value)
   const count = rowCount.value
@@ -145,7 +112,7 @@ const rows = computed<VirtualRow[]>(() => {
   for (let index = 0; index < count; index++) {
     const start = index * width
     const end = Math.min(start + width, state.total)
-    out.push({ start, end, key: rowKey(index, start, end) })
+    out.push({ start, end })
   }
   return out
 })
@@ -1105,45 +1072,21 @@ function playVisibleFlip(before: Map<number, DOMRect>, draggedId: number | null,
   }
 }
 
-// 引擎 setWindow：写入前后做可见 FLIP，并只在挂载期间冻结行 key
+let orderMotionRevision = 0
+
+// 跨行卡片同步移除并插入，渲染后只有 FLIP 负责位移动画。
 function applyWindowOrder(start: number, items: Meme[]): boolean {
-  refreshFrozenRowKeys()
   const before = captureVisibleCards()
   const draggedId = drag.dragState.memeId
   const gen = state.queryGen
-  if (!setLoadedSlice(start, items)) {
-    refreshFrozenRowKeys()
-    return false
-  }
+  const layout = layoutEpoch
+  if (!setLoadedSlice(start, items)) return false
+  const revision = ++orderMotionRevision
   void nextTick(() => {
-    // 卸载或查询已换代：不播放旧会话的可见 FLIP
-    if (windowUnmounted || state.queryGen !== gen) return
+    if (windowUnmounted || state.queryGen !== gen || layoutEpoch !== layout || orderMotionRevision !== revision) return
     playVisibleFlip(before, draggedId)
-    refreshFrozenRowKeys()
   })
   return true
-}
-
-// 活动拖拽只为当前挂载行冻结 key（行离开挂载集合即清）：置换期间保持行节点身份但不无限累积
-function refreshFrozenRowKeys() {
-  if (!drag.dragState.active) {
-    if (frozenRowKeys.size) frozenRowKeys.clear()
-    return
-  }
-  const grid = document.getElementById('meme-grid')
-  if (!grid) return
-  const mounted = new Set<number>()
-  for (const row of Array.from(grid.querySelectorAll<HTMLElement>('.virtual-meme-row'))) {
-    const start = Number(row.dataset['rowStart'])
-    if (!Number.isFinite(start)) continue
-    const index = Math.floor(start / Math.max(1, cols.value))
-    mounted.add(index)
-    const key = row.dataset['rowKey']
-    if (!frozenRowKeys.has(index) && key) frozenRowKeys.set(index, key)
-  }
-  for (const index of Array.from(frozenRowKeys.keys())) {
-    if (!mounted.has(index)) frozenRowKeys.delete(index)
-  }
 }
 
 // 单飞扩页：以已提交 hi/lo 为锚只扩一页；相同前沿不重复请求，失败不每帧重启（交给 useMemes 有限退避）
@@ -1204,12 +1147,11 @@ function restoreViewportBudget() {
   })
 }
 
-// 统一取消拖拽：吞掉随后 click 并复位分页/冻结行 key；活动手势结束后补发视口请求恢复预算
+// 取消拖拽后吞掉随后 click，恢复分页门禁与视口缓存预算。
 function cancelGridDrag(reason: string): boolean {
   const active = drag.cancel(reason)
   if (active) ignoreClick = true
   resetDragRange()
-  frozenRowKeys.clear()
   if (active) restoreViewportBudget()
   return active
 }
@@ -1857,7 +1799,6 @@ function onDocPointerMove(e: PointerEvent) {
   if (drag.dragState.memeId != null) {
     if (drag.dragState.saving) return
     drag.onPointerMove(toPointerSample(e))
-    if (drag.dragState.active) refreshFrozenRowKeys()
     return
   }
   if (!nativeDragStart || sortEnabled.value) return
@@ -2103,7 +2044,6 @@ onUnmounted(() => {
   drag.cancel('unmount')
   endMarquee(false)
   resetDragRange()
-  frozenRowKeys.clear()
   clearCardMoves()
   clearCollectionFade()
   if (layoutRaf) { cancelAnimationFrame(layoutRaf); layoutRaf = 0 }
@@ -2219,21 +2159,15 @@ watch(() => state.queryGen, () => {
   void nextTick(() => { refreshLayout(); requestVisibleRange() })
 })
 
-// 活动拖拽结束（成功/取消）：复位单飞扩页门禁与冻结行 key
+// 活动拖拽结束后复位单飞扩页门禁。
 watch(() => drag.dragState.active, (now, was) => {
-  if (was && !now) {
-    resetDragRange()
-    frozenRowKeys.clear()
-  }
+  if (was && !now) resetDragRange()
 })
 
 // 缓存填充（骨架→真卡）或总数变化：新头/尾页并入拖拽基准，并重算可见窗口
 watch([() => state.lo, () => state.hi, () => state.total], () => {
   if (drag.dragState.active) drag.syncWindow()
-  void nextTick(() => {
-    requestVisibleRange()
-    refreshFrozenRowKeys()
-  })
+  void nextTick(requestVisibleRange)
 }, { flush: 'post' })
 
 // folder 头块出现/消失/改行数时重测 startMargin
@@ -2251,7 +2185,7 @@ watch(folderCards, () => {
       <div id="search-wrap">
         <NInput
           class="search-input"
-          size="small"
+          size="medium"
           :value="state.searchQuery"
           :input-props="{ id: 'search', 'aria-label': '搜索表情包', autocomplete: 'off', spellcheck: 'false', style: 'padding-right:32px' }"
           placeholder="搜索表情包"
@@ -2389,14 +2323,10 @@ watch(folderCards, () => {
               @scroll-end="onVirtualScrollEnd"
             >
               <template #default="{ item: row }">
-                <TransitionGroup
-                  :key="row.key"
-                  tag="div"
-                  name="meme-list"
-                  :move-class="drag.dragState.active ? 'meme-list-move-disabled' : 'meme-list-move'"
+                <div
+                  :key="state.queryGen + ':' + row.start"
                   class="virtual-meme-row"
                   :data-row-start="row.start"
-                  :data-row-key="row.key"
                 >
                   <template v-for="entry in rowSlots(row)" :key="entry.meme ? 'm' + entry.meme.id : 's' + entry.index">
                     <div
@@ -2442,7 +2372,7 @@ watch(folderCards, () => {
                     </div>
                     <div v-else class="meme-card skeleton" aria-hidden="true"></div>
                   </template>
-                </TransitionGroup>
+                </div>
               </template>
             </Virtualizer>
           </div>

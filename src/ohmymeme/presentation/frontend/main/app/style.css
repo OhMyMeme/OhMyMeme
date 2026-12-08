@@ -28,9 +28,15 @@ body {
 
 /* Titlebar */
 #titlebar {
+  --titlebar-button-size: 32px;
+  --titlebar-action-gap: 4px;
+  /* 标志和动作区等宽，为三个主按钮与首个扩展按钮预留位置。 */
+  --titlebar-side-width: calc(4 * var(--titlebar-button-size) + 3 * var(--titlebar-action-gap));
   height: 44px;
   background: var(--gray-2);
-  display: flex;
+  border-bottom: 1px solid var(--gray-6);
+  display: grid;
+  grid-template-columns: minmax(var(--titlebar-side-width), 1fr) minmax(0, 520px) minmax(var(--titlebar-side-width), 1fr);
   align-items: center;
   padding: 0 12px;
   gap: clamp(12px, 2vw, 22px);
@@ -45,11 +51,12 @@ body {
 }
 
 .titlebar__actions {
+  justify-self: end;
   display: flex;
   align-items: center;
-  gap: 4px;
+  gap: var(--titlebar-action-gap);
   min-width: 0;
-  max-width: 55%;
+  max-width: 100%;
 }
 
 .titlebar__extensions {
@@ -85,8 +92,8 @@ body {
 
 #titlebar .icon-btn,
 #titlebar .title-btn {
-  width: 32px;
-  height: 32px;
+  width: var(--titlebar-button-size);
+  height: var(--titlebar-button-size);
   padding: 0;
   flex-shrink: 0;
   -webkit-app-region: no-drag;
@@ -112,8 +119,8 @@ body {
 
 /* Search */
 #search-wrap {
-  flex: 1;
   min-width: 0;
+  width: 100%;
   max-width: 520px;
   margin-inline: auto;
   position: relative;
@@ -134,11 +141,11 @@ body {
 
 @media (max-width: 480px) {
   #titlebar {
+    --titlebar-action-gap: 2px;
     height: auto;
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(0, max-content);
+    grid-template-columns: minmax(0, 1fr) minmax(var(--titlebar-side-width), 1fr);
     gap: 4px 6px;
-    padding: 4px 8px 6px;
+    padding: 4px 6px;
   }
 
   .titlebar__left { overflow: hidden; }
@@ -151,19 +158,22 @@ body {
   #search-wrap {
     grid-row: 2;
     grid-column: 1 / -1;
-    width: 100%;
   }
 
   .titlebar__actions {
     grid-column: 2;
     grid-row: 1;
-    gap: 2px;
-    max-width: 100%;
+  }
+}
+
+@media (max-width: 240px) {
+  #titlebar {
+    --titlebar-button-size: 28px;
+    padding-inline: 4px;
   }
 
-  #titlebar .icon-btn,
-  #titlebar .title-btn {
-    width: 32px;
+  #titlebar .logo {
+    font-size: 12px;
   }
 }
 
@@ -595,19 +605,14 @@ body {
   transition: none !important;
 }
 
-/* 源卡原位等尺寸占位：保持槽位与尺寸，仅隐藏图像视觉 */
+/* 源卡的槽位保留尺寸，内容只在拖动预览中显示。 */
 #meme-grid .meme-card.drag-placeholder {
   cursor: grabbing;
   background: var(--gray-3);
 }
 
-#meme-grid .meme-card.drag-placeholder img {
+#meme-grid .meme-card.drag-placeholder > * {
   visibility: hidden;
-}
-
-/* 活动拖拽期间禁用 TransitionGroup 自身 move 动画（由可见卡局部 FLIP 统一处理） */
-.meme-list-move-disabled {
-  transition: none !important;
 }
 
 /* 上一分组的可见卡片副本固定在原视口内，淡出期间不会遮挡输入。 */
@@ -631,33 +636,6 @@ body {
   pointer-events: none;
   border: 1px solid var(--blue-9);
   background: var(--blue-a3);
-}
-
-/* TransitionGroup FLIP 动画 */
-/* 仅保留 move（拖拽让位动画）；enter/leave 瞬时切换，避免标签筛选时
-   整列卡片逐个淡入淡出导致卡顿 */
-.meme-list-move {
-  transition: transform 0.2s cubic-bezier(0.2, 0, 0, 1);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .meme-list-move {
-    transition: none;
-  }
-}
-
-.meme-list-enter-active,
-.meme-list-leave-active {
-  transition: none;
-}
-
-.meme-list-leave-active {
-  display: none;
-}
-
-.meme-list-enter-from,
-.meme-list-leave-to {
-  opacity: 1;
 }
 
 .folder-grid {

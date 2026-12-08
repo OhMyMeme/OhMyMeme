@@ -137,6 +137,7 @@ const CHILD_STUBS = {
   InputDialog: true,
   SyncOverlay: true,
   TagEditor: true,
+  TransitionGroup: false,
   UpdateDialog: true,
 }
 
@@ -1124,6 +1125,8 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     await enableSortMode(wrapper)
     const geometry = installGeometry()
     const dragged = cardOf(5)
+    const sourceRow = dragged.closest('.virtual-meme-row')
+    const nextRow = cardOf(9).closest('.virtual-meme-row')
     expect(dragged.dataset['slotIndex']).toBe('4')
     dragged.dispatchEvent(pointerEvent('pointerdown', { clientX: 56, clientY: geometry.rowTop(1) + 30, buttons: 1 }))
     // 目标 = 行 2 列 3 = 全局槽位 11（非局部偏移）
@@ -1138,8 +1141,11 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(state.slots[10]?.id).toBe(12)
     expect(state.slots[11]?.id).toBe(5)
     expect(state.slots[12]?.id).toBe(13)
+    expect(Array.from(sourceRow?.children ?? [], card => (card as HTMLElement).dataset['memeId'])).toEqual(['6', '7', '8', '9'])
+    expect(Array.from(nextRow?.children ?? [], card => (card as HTMLElement).dataset['memeId'])).toEqual(['10', '11', '12', '5'])
     const movingIds = animate.mock.results.map(({ value }) => value.element.dataset['memeId'])
     expect(movingIds).toContain('6')
+    expect(movingIds.filter(id => id === '9')).toHaveLength(1)
     expect(movingIds).not.toContain('5')
     expect(animate.mock.calls[0]?.[1].easing).toBe('cubic-bezier(0.2, 0, 0, 1)')
     expect(animate.mock.calls[0]?.[0][1]).toEqual({ translate: '0px 0px' })
@@ -1165,6 +1171,8 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(submitted[12]).toBe(13)
     expect(document.querySelector('.drag-ghost')).toBeNull()
     expect(document.querySelector('#meme-grid .meme-card.drag-placeholder')).toBeNull()
+    expect(cardOf(9).closest('.virtual-meme-row')).toBe(sourceRow)
+    expect(cardOf(5).closest('.virtual-meme-row')).toBe(nextRow)
   })
 
   it('cancels without persisting when the pointer up leaves the grid frame', async () => {
