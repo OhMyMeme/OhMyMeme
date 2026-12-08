@@ -596,16 +596,36 @@ body {
 
 /* 拖动预览：固定层跟随指针（transform 由引擎给出），不参与虚拟行布局也不接收指针 */
 .drag-ghost {
+  display: flex;
+  flex-direction: column;
   position: fixed;
   left: 0;
   top: 0;
-  z-index: 16;
   pointer-events: none;
   transform-origin: top left;
   transition: none !important;
 }
 
-/* 源卡的槽位保留尺寸，内容只在拖动预览中显示。 */
+.drag-ghost.dragging { opacity: 1; }
+.drag-ghost.dragging.drag-ghost-rear { opacity: 0.85; }
+.drag-ghost-missing { background: var(--gray-4); }
+
+.drag-count {
+  position: fixed;
+  top: clamp(4px, calc(var(--drag-y) + 12px), calc(100% - 28px));
+  left: clamp(4px, calc(var(--drag-x) + 12px), calc(100% - 72px));
+  z-index: 19;
+  padding: 3px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--blue-9);
+  color: var(--gray-1);
+  font-size: 12px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+
+/* 参与拖拽的槽位保留尺寸，内容只在预览中显示。 */
 #meme-grid .meme-card.drag-placeholder {
   cursor: grabbing;
   background: var(--gray-3);
@@ -742,12 +762,14 @@ body {
 }
 
 /* 图片优先按宽度取方形空间，行距暂未更新时只压缩图像盒。 */
-#meme-grid .meme-card img {
+#meme-grid .meme-card img,
+.drag-ghost img {
   min-height: 0;
   height: auto;
 }
 
-#meme-grid .meme-name {
+#meme-grid .meme-name,
+.drag-ghost .meme-name {
   flex: none;
 }
 

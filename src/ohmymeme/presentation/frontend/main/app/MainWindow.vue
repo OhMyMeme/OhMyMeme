@@ -309,7 +309,7 @@ function refreshLayout() {
     retainVisibleRows(wrap.scrollTop, wrap.clientHeight)
     syncBackToTopVisibility()
     requestVisibleRange()
-    if (before?.size) playVisibleFlip(before, null, true)
+    if (before?.size) playVisibleFlip(before, undefined, true)
     if (columnsChanged) scheduleLayoutRefresh()
   })
 }
@@ -889,8 +889,6 @@ function interactionGeometry(): GridGeometry | null {
 
 // 当前落点：全局槽位 → 必须是有效客户区内当前挂载且与模型一致的已加载真卡
 function getDragTarget(clientX: number, clientY: number): number | null {
-  // 记录最近一次落点查询指针：自动滚动写入前用它校验建议滚动后的指针槽位
-  lastTargetPointer = { x: clientX, y: clientY }
   const frame = getScrollFrame()
   if (frame && (clientX < frame.left || clientX > frame.right || clientY < frame.top || clientY > frame.bottom)) return null
   const geometry = interactionGeometry()
@@ -906,16 +904,12 @@ function getDragTarget(clientX: number, clientY: number): number | null {
   return target
 }
 
-// 最近一次拖拽落点查询的指针位置（自动滚动前的指针槽位校验）
-let lastTargetPointer: { x: number; y: number } | null = null
-
 // 建议滚动增量后指针所在槽位是否已加载（未加载则不写该步 scrollTop，交由单飞扩页推进）
-function pointerSlotLoadedAfter(delta: number): boolean {
-  const pointer = lastTargetPointer
+function pointerSlotLoadedAfter(delta: number, clientX: number, clientY: number): boolean {
   const geometry = interactionGeometry()
-  if (!pointer || !geometry) return true
+  if (!geometry) return true
   const shifted: GridGeometry = { ...geometry, originY: geometry.originY - delta }
-  const index = gridSlotIndex(shifted, pointer.x, pointer.y, state.total)
+  const index = gridSlotIndex(shifted, clientX, clientY, state.total)
   return index !== null && slot(index) !== undefined
 }
 
@@ -932,7 +926,7 @@ function loadedScrollFrontier(frame: ScrollFrame): { min: number; max: number } 
 }
 
 // 拖拽滚动：只操作 #grid-wrap，clamp 到物理边界与加载前沿，返回实际滚动差值
-function scrollDragBy(delta: number): number {
+function scrollDragBy(delta: number, clientX: number, clientY: number): number {
   const wrap = gridWrapRef.value
   if (!wrap) return 0
   const before = wrap.scrollTop
@@ -948,7 +942,7 @@ function scrollDragBy(delta: number): number {
   next = Math.max(0, Math.min(frame.maxScrollTop, next))
   if (next === before) return 0
   // 建议滚动后指针不得落在未加载槽位：不写该步，交由单飞扩页推进
-  if (!pointerSlotLoadedAfter(next - before)) return 0
+  if (!pointerSlotLoadedAfter(next - before, clientX, clientY)) return 0
   wrap.scrollTop = next
   return wrap.scrollTop - before
 }
@@ -1050,14 +1044,14 @@ function fadeInCollection() {
 }
 
 // 从屏幕上的上一帧续接。独立 translate/scale 与整理模式的 transform/rotate 共存。
-function playVisibleFlip(before: Map<number, DOMRect>, draggedId: number | null, resize = false) {
+function playVisibleFlip(before: Map<number, DOMRect>, draggedIds?: ReadonlySet<number>, resize = false) {
   const wrap = gridWrapRef.value
   if (!wrap || !gridMotionEnabled()) return
   clearCardMoves()
   for (const { card, rect } of visibleGridCards(wrap, MEME_MOTION_SELECTOR)) {
     const id = Number(card.dataset['memeId'])
     const previous = before.get(id)
-    if (!previous || id === draggedId) continue
+    if (!previous || draggedIds?.has(id)) continue
     const dx = previous.left + previous.width / 2 - rect.left - rect.width / 2
     const dy = previous.top + previous.height / 2 - rect.top - rect.height / 2
     const sx = resize ? previous.width / rect.width : 1
@@ -1077,14 +1071,14 @@ let orderMotionRevision = 0
 // 跨行卡片同步移除并插入，渲染后只有 FLIP 负责位移动画。
 function applyWindowOrder(start: number, items: Meme[]): boolean {
   const before = captureVisibleCards()
-  const draggedId = drag.dragState.memeId
+  const draggedIds = drag.dragState.ids
   const gen = state.queryGen
   const layout = layoutEpoch
   if (!setLoadedSlice(start, items)) return false
   const revision = ++orderMotionRevision
   void nextTick(() => {
     if (windowUnmounted || state.queryGen !== gen || layoutEpoch !== layout || orderMotionRevision !== revision) return
-    playVisibleFlip(before, draggedId)
+    playVisibleFlip(before, draggedIds)
   })
   return true
 }
@@ -1101,7 +1095,7 @@ function resetDragRange() {
 }
 
 function ensureDragRange(direction: DragDirection) {
-  if (windowUnmounted || !drag.dragState.active) return
+  if (windowUnmounted || !drag.dragState.active || drag.dragState.preparing) return
   if (state.total === 0) return
   const anchor = direction === 'forward' ? state.hi : state.lo
   const key = state.queryGen + ':' + direction + ':' + anchor
@@ -1117,6 +1111,31 @@ function ensureDragRange(direction: DragDirection) {
   })
 }
 
+// 补齐已选离屏卡片，只扩展连续缓存，保留整批移动涉及的绝对槽位。
+async function loadDragSelection(ids: ReadonlySet<number>, isCurrent: () => boolean) {
+  const missing = new Set(ids)
+  const initialLo = state.lo
+  const initialHi = state.hi
+  for (const record of loadedSlice().items) missing.delete(record.id)
+  while (missing.size && isCurrent() && (state.lo > 0 || state.hi < state.total)) {
+    const { lo, hi, total } = state
+    const backward = lo > 0 && (hi === total || initialLo - lo <= hi - initialHi)
+    const start = backward ? Math.max(0, lo - MEME_PAGE) : hi
+    const end = backward ? lo : Math.min(total, hi + MEME_PAGE)
+    const loaded = await ensureRange(start, end, backward ? 'backward' : 'forward')
+    if (!loaded || !isCurrent() || state.lo > start || state.hi < end) return false
+    for (let index = state.lo; index < lo; index++) {
+      const record = slot(index)
+      if (record) missing.delete(record.id)
+    }
+    for (let index = hi; index < state.hi; index++) {
+      const record = slot(index)
+      if (record) missing.delete(record.id)
+    }
+  }
+  return isCurrent() && missing.size === 0
+}
+
 const drag = useDragSort({
   getWindow: () => loadedSlice(),
   setWindow: applyWindowOrder,
@@ -1127,10 +1146,18 @@ const drag = useDragSort({
   getScrollFrame,
   scrollBy: scrollDragBy,
   ensureDragRange,
+  getSelectedIds: () => state.selectedIds,
+  loadSelection: loadDragSelection,
+  loadDropRange: ensureRange,
   acquireExtensionPin: () => pinLoadedRange({ allowExtension: true }),
   freezeForPersist: () => pinLoadedRange(),
   invalidateRequests: invalidateRangeRequests,
   persistFn: (ids: number[]) => reorderMemes(ids),
+  onSelectionUnavailable: () => {
+    ignoreClick = true
+    showToast('无法加载排序所需的表情，请重试')
+    restoreViewportBudget()
+  },
   onPersistFail: () => {
     if (windowUnmounted) return
     showToast('排序保存失败')
@@ -1241,9 +1268,9 @@ async function handleCopy(meme: Meme) {
 }
 
 // 卡片点击/回车：整理模式=勾选切换；普通模式=复制（拖拽/框选手势后的首次点击由 ignoreClick 吞掉）
-function onCardClick(meme: Meme) {
-  if (ignoreClick) { ignoreClick = false; return }
-  if (marqueeSession || movePending.value) return
+function onCardClick(meme: Meme, pointer = true) {
+  if (pointer && ignoreClick) { ignoreClick = false; return }
+  if (interactionBusy.value) return
   if (sortEnabled.value) { toggleSelected(meme.id); return }
   void handleCopy(meme)
 }
@@ -1837,7 +1864,12 @@ async function onDocPointerUp(e: PointerEvent) {
   nativeDragStart = null
 }
 
-function onDocPointerCancel() {
+function onDocPointerCancel(event: Event) {
+  if (event.type === 'pointercancel') {
+    const id = (event as PointerEvent).pointerId
+    if (marqueeSession && marqueeSession.pointerId !== id) return
+    if (drag.dragState.memeId !== null && drag.dragState.pointerId !== id) return
+  }
   if (marqueeSession) cancelMarquee('pointer-cancel')
   if (drag.dragState.memeId != null || drag.dragState.saving) cancelGridDrag('pointer-cancel')
   nativeDragStart = null
@@ -2332,7 +2364,7 @@ watch(folderCards, () => {
                     <div
                       v-if="entry.meme"
                       class="meme-card"
-                      :class="{ 'drag-placeholder': drag.dragState.active && drag.dragState.memeId === entry.meme.id, selected: state.selectedIds.has(entry.meme.id) }"
+                      :class="{ 'drag-placeholder': drag.dragState.active && drag.dragState.ids.has(entry.meme.id), selected: state.selectedIds.has(entry.meme.id) }"
                       :data-slot-index="entry.index"
                       :data-meme-id="entry.meme.id"
                       role="button"
@@ -2345,8 +2377,8 @@ watch(folderCards, () => {
                       @pointerdown="onCardPointerDown($event, entry.meme, $event.currentTarget as HTMLElement)"
                       @mouseenter="onCardMouseEnter(entry.meme)"
                       @mouseleave="onCardMouseLeave(entry.meme)"
-                      @keydown.enter.prevent="onCardClick(entry.meme)"
-                       @keydown.space.prevent="onCardClick(entry.meme)"
+                      @keydown.enter.prevent="onCardClick(entry.meme, false)"
+                      @keydown.space.prevent="onCardClick(entry.meme, false)"
                     >
                       <img :src="memeSrc(entry.meme)" :alt="entry.meme.name" loading="lazy" draggable="false">
                       <span v-if="state.selectedIds.has(entry.meme.id)" class="select-badge"><Check :size="12" /></span>
@@ -2431,17 +2463,33 @@ watch(folderCards, () => {
     @action="onCtxAction" @close="ctx.hide"
   />
 
-  <div
-    v-if="drag.ghost.visible && drag.ghost.meme"
-    class="drag-ghost meme-card dragging"
-    aria-hidden="true"
-    :style="{ width: drag.ghost.width + 'px', height: drag.ghost.height + 'px', transform: drag.ghost.transform }"
-  >
-    <img :src="memeSrc(drag.ghost.meme)" alt="" draggable="false">
-    <span v-if="drag.ghost.meme.from_stego" class="gif-badge stego-badge">隐写导入</span>
-    <span v-else-if="drag.ghost.meme.is_animated" class="gif-badge">{{ drag.ghost.meme.is_gif ? 'GIF' : 'WebP' }}</span>
-    <span class="meme-name">{{ drag.ghost.meme.name }}</span>
-  </div>
+  <template v-if="drag.ghost.visible">
+    <div
+      v-for="(layer, depth) in drag.ghost.layers"
+      :key="depth"
+      class="drag-ghost meme-card dragging"
+      :class="{ 'drag-ghost-rear': depth > 0, 'drag-ghost-missing': !layer.meme }"
+      aria-hidden="true"
+      :style="{
+        width: drag.ghost.width + 'px', height: drag.ghost.height + 'px', zIndex: 18 - depth,
+        transform: `translate(${layer.x}px, ${layer.y}px) scale(${drag.ghost.scale})`,
+      }"
+    >
+      <template v-if="layer.meme">
+        <img :src="memeSrc(layer.meme)" alt="" draggable="false">
+        <span v-if="state.selectedIds.has(layer.meme.id)" class="select-badge"><Check :size="12" /></span>
+        <span v-if="layer.meme.from_stego" class="gif-badge stego-badge">隐写导入</span>
+        <span v-else-if="layer.meme.is_animated" class="gif-badge">{{ layer.meme.is_gif ? 'GIF' : 'WebP' }}</span>
+        <span class="meme-name">{{ layer.meme.name }}</span>
+      </template>
+    </div>
+    <span
+      v-if="drag.dragState.ids.size > 1"
+      class="drag-count"
+      role="status"
+      :style="{ '--drag-x': `${drag.ghost.pointerX}px`, '--drag-y': `${drag.ghost.pointerY}px` }"
+    >{{ drag.dragState.ids.size }} 张</span>
+  </template>
 
   <div
     v-if="marqueeBox.active"

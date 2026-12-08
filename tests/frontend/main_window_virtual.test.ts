@@ -1156,7 +1156,8 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(ghost?.getAttribute('aria-hidden')).toBe('true')
     expect(ghost?.hasAttribute('data-meme-id')).toBe(false)
     expect(ghost?.querySelectorAll('button, [tabindex]').length).toBe(0)
-    expect(ghost?.style.transform).toContain('scale(0.90)')
+    expect(ghost?.style.transform).toContain('scale(0.95)')
+    expect(document.querySelector('.drag-count')).toBeNull()
     document.dispatchEvent(pointerEvent('pointerup', {
       clientX: geometry.colLeft(3) + 20,
       clientY: geometry.rowTop(2) + geometry.rowPitch / 2,
@@ -1173,6 +1174,132 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(document.querySelector('#meme-grid .meme-card.drag-placeholder')).toBeNull()
     expect(cardOf(9).closest('.virtual-meme-row')).toBe(sourceRow)
     expect(cardOf(5).closest('.virtual-meme-row')).toBe(nextRow)
+  })
+
+  it.each([false, true])('moves the selected cards as an ordered block (reduced motion: %s)', async reducedMotion => {
+    vi.stubGlobal('matchMedia', () => ({ matches: reducedMotion }))
+    const items = makeRange(1, 40)
+    const { wrapper, state, calls } = await setupMainWindow(baseHandlers(() => items), [1, 3])
+    wrappers.push(wrapper)
+    await enableSortMode(wrapper)
+    state.selectedIds = new Set([14, 10, 7, 5])
+    await nextTick()
+    const geometry = installGeometry()
+    const rowY = geometry.rowTop(1) + 30
+    const targetY = geometry.rowTop(2) + 30
+    cardOf(7).dispatchEvent(pointerEvent('pointerdown', { clientX: geometry.colLeft(2) + 20, clientY: rowY, buttons: 1 }))
+    document.dispatchEvent(pointerEvent('pointermove', { clientX: geometry.colLeft(1) + 20, clientY: targetY, buttons: 1 }))
+    await nextTick()
+    await stepAnimationFrame()
+
+    const previews = () => [...document.querySelectorAll<HTMLElement>('.drag-ghost')]
+    expect(previews().map(card => card.querySelector('.meme-name')?.textContent)).toEqual([items[6]?.name, items[4]?.name, items[9]?.name])
+    expect(previews()[0]?.querySelector('.select-badge')).toBeTruthy()
+    expect(document.querySelector('.drag-count')?.textContent).toBe('4 张')
+    expect(wrapper.findAll('[data-meme-id].drag-placeholder')).toHaveLength(4)
+    const position = (card: HTMLElement | undefined) => Number(card?.style.transform.match(/translate\(([-.\d]+)px/)?.[1])
+    const initial = previews().map(position)
+    const x = geometry.colLeft(3) + 20
+    document.dispatchEvent(pointerEvent('pointermove', { clientX: x, clientY: targetY, buttons: 1 }))
+    await nextTick()
+    await stepAnimationFrame()
+    const [lead, near, far] = previews().map((card, i) => position(card) - (initial[i] ?? 0))
+    if (reducedMotion) {
+      expect(lead).toBeCloseTo(near!)
+      expect(lead).toBeCloseTo(far!)
+    } else {
+      expect(lead).toBeGreaterThan(near!)
+      expect(near).toBeGreaterThan(far!)
+    }
+
+    document.dispatchEvent(pointerEvent('pointerup', { clientX: x, clientY: targetY, buttons: 0 }))
+    await flush(8)
+    const ordered = calls.find(call => call.method === 'reorder_memes')?.args[0] as number[]
+    expect(ordered.slice(8, 15)).toEqual([12, 13, 5, 7, 10, 14, 15])
+    expect(state.selectedIds).toEqual(new Set([5, 7, 10, 14]))
+    expect(previews()).toHaveLength(0)
+    expect(document.querySelector('.drag-count')).toBeNull()
+  })
+
+  it.each(['drop', 'cancel', 'cancel after release'])('handles an offscreen selection on batch %s', async action => {
+    const items = makeRange(1, 430)
+    const page = deferred<Meme[]>()
+    const handlers = baseHandlers(() => items)
+    const originalSearch = handlers['search_memes']!
+    handlers['search_memes'] = args => args[3] === 200 ? page.promise : originalSearch(args)
+    const { wrapper, state, calls } = await setupMainWindow(handlers, [0, 3])
+    wrappers.push(wrapper)
+    expect(state.hi).toBe(200)
+    await enableSortMode(wrapper)
+    const geometry = installGeometry()
+    const source = { clientX: 20, clientY: geometry.rowTop(1) + 30 }
+    if (action === 'drop') {
+      cardOf(5).dispatchEvent(pointerEvent('pointerdown', { ...source, buttons: 1 }))
+      document.dispatchEvent(pointerEvent('pointermove', { clientX: 20, clientY: 20, buttons: 1 }))
+      document.dispatchEvent(pointerEvent('pointerup', { clientX: 20, clientY: 20 }))
+      await flush()
+    }
+    state.selectedIds = new Set([5, 205])
+    await nextTick()
+    const x = geometry.colLeft(2) + 20
+    cardOf(5).dispatchEvent(pointerEvent('pointerdown', { ...source, buttons: 1 }))
+    if (action === 'drop') {
+      document.dispatchEvent(pointerEvent('pointermove', { clientX: x, clientY: 590, buttons: 1 }))
+      await stepAnimationFrame()
+      await stepAnimationFrame()
+      expect(wrapper.get<HTMLElement>('#grid-wrap').element.scrollTop).toBeGreaterThan(0)
+    }
+    const y = geometry.rowTop(2) + 30
+    document.dispatchEvent(pointerEvent('pointermove', { clientX: x, clientY: y, buttons: 1 }))
+    await nextTick()
+    expect(document.querySelector('.drag-count')?.textContent).toBe('2 张')
+    expect(document.querySelectorAll('.drag-ghost')).toHaveLength(2)
+    expect(document.querySelector('.drag-ghost-missing')).toBeTruthy()
+    document.dispatchEvent(pointerEvent('pointercancel', { pointerId: 2 }))
+    await nextTick()
+    expect(document.querySelector('.drag-count')?.textContent).toBe('2 张')
+    document.dispatchEvent(pointerEvent(action === 'cancel' ? 'pointercancel' : 'pointerup', { clientX: x, clientY: y, buttons: 0 }))
+    if (action === 'cancel after release') {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    }
+    expect(calls.some(call => call.method === 'reorder_memes')).toBe(false)
+    cardOf(5).click()
+    expect(state.selectedIds).toEqual(new Set([5, 205]))
+    page.resolve(items.slice(200, 400))
+    await flush(8)
+    const ordered = calls.find(call => call.method === 'reorder_memes')?.args[0] as number[] | undefined
+    if (action === 'drop') expect(ordered?.slice(9, 13)).toEqual([11, 5, 205, 12])
+    else expect(ordered).toBeUndefined()
+    expect(document.querySelector('.drag-ghost')).toBeNull()
+    expect(document.querySelector('.drag-count')).toBeNull()
+    cardOf(5).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(state.selectedIds).toEqual(new Set([205]))
+  })
+
+  it('extends the cached edge to keep the anchor on the requested batch drop slot', async () => {
+    const items = makeRange(1, 430)
+    const page = deferred<Meme[]>()
+    const handlers = baseHandlers(() => items)
+    const originalSearch = handlers['search_memes']!
+    handlers['search_memes'] = args => args[3] === 200 ? page.promise : originalSearch(args)
+    const { wrapper, state, calls } = await setupMainWindow(handlers, [48, 49])
+    wrappers.push(wrapper)
+    await enableSortMode(wrapper)
+    state.selectedIds = new Set([193, 195])
+    await nextTick()
+    const geometry = installGeometry()
+    wrapper.get<HTMLElement>('#grid-wrap').element.scrollTop = geometry.rowTop(47)
+    const target = { clientX: geometry.colLeft(3) + 20, clientY: geometry.rowTop(49) + 30 }
+    cardOf(193).dispatchEvent(pointerEvent('pointerdown', { clientX: 20, clientY: geometry.rowTop(48) + 30, buttons: 1 }))
+    document.dispatchEvent(pointerEvent('pointermove', { ...target, buttons: 1 }))
+    await nextTick()
+    expect(state.slots[199]?.id).toBe(200)
+    document.dispatchEvent(pointerEvent('pointerup', target))
+    expect(calls.some(call => call.method === 'reorder_memes')).toBe(false)
+    page.resolve(items.slice(200, 400))
+    await flush(8)
+    const ordered = calls.find(call => call.method === 'reorder_memes')?.args[0] as number[] | undefined
+    expect(ordered?.slice(198, 202)).toEqual([201, 193, 195, 202])
   })
 
   it('cancels without persisting when the pointer up leaves the grid frame', async () => {

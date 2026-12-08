@@ -927,9 +927,9 @@ def test_sorting_visual_feedback_static_contract():
     assert "card.animate([" in main_window
     assert "cubic-bezier(0.2, 0, 0, 1)" in main_window
 
-    # 拖动预览在引擎内固定 scale(0.90)；不得叠加 scale
-    assert re.search(r"scale\(0\.90\)", use_drag)
-    assert not re.search(r"scale\([^)]*\)\s+scale\(", use_drag)
+    # 拖动预览与整理卡片同尺寸，抓取点按同一缩放比例计算。
+    assert "GHOST_SCALE = 0.95" in use_drag
+    assert "scale(${drag.ghost.scale})" in main_window
 
     # 全局槽位与原点数学在纯 helper：不读 DOM、不做 DOM 卡数 clamp
     assert "slotOrigin" in grid_interaction
@@ -1005,7 +1005,7 @@ def test_sorting_visual_feedback_static_contract():
         r"if\s*\(sortEnabled\.value\)\s*drag\.enable\(\)", toggle_sort.group("body")
     )
     assert re.search(r"if\s*\(sortEnabled\.value\)\s*return", main_window)
-    assert re.search(r"function onCardClick\(meme: Meme\)", main_window)
+    assert "function onCardClick(meme: Meme, pointer = true)" in main_window
     assert re.search(r"function toggleSelected\(id: number\)", main_window)
     # ESC 优先级：右键菜单 → 活动框选/排序手势（第一次不退出整理）→ 退出整理 → 隐藏窗口
     esc = re.search(

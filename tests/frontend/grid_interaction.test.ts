@@ -215,4 +215,41 @@ describe('buildDropOrder', () => {
     expect(back?.map(item => item.id)).toEqual([398, 399, 407, 401, 402, 403, 404, 405, 406])
     expect(back?.[400 - expanded.start]?.id).toBe(407)
   })
+
+  describe('multi-selection', () => {
+    const ids = [10, 20, 30, 40, 50, 60, 70, 80, 90]
+    const items = ids.map(id => ({ id }))
+    const baseline = { start: 398, items }
+    const selected = new Set([60, 20, 40])
+
+    it('moves a non-contiguous selection across the window using the dragged item as anchor', () => {
+      const moved = buildDropOrder(baseline, 40, 404, selected)
+      expect(moved?.map(item => item.id)).toEqual([10, 30, 50, 70, 80, 20, 40, 60, 90])
+      expect(items.map(item => item.id)).toEqual(ids)
+      expect([...selected]).toEqual([60, 20, 40])
+    })
+
+    it('clamps the group at either end for valid targets', () => {
+      expect(buildDropOrder(baseline, 40, 398, selected)?.map(item => item.id))
+        .toEqual([20, 40, 60, 10, 30, 50, 70, 80, 90])
+      expect(buildDropOrder(baseline, 40, 406, selected)?.map(item => item.id))
+        .toEqual([10, 30, 50, 70, 80, 90, 20, 40, 60])
+      expect(buildDropOrder(baseline, 40, 407, selected)).toBeNull()
+    })
+
+    it('copies the original order when dropped on the dragged item’s original slot', () => {
+      const sameSlot = buildDropOrder(baseline, 40, 401, selected)
+      expect(sameSlot).toEqual(items)
+      expect(sameSlot).not.toBe(items)
+    })
+
+    it('rejects an absent selected item, an unselected anchor, or a gap in the window', () => {
+      expect(buildDropOrder(baseline, 40, 401, new Set([40, 100]))).toBeNull()
+      expect(buildDropOrder(baseline, 40, 402, new Set([20, 60]))).toBeNull()
+
+      const sparseItems = items.slice()
+      delete sparseItems[0]
+      expect(buildDropOrder({ ...baseline, items: sparseItems }, 40, 402, selected)).toBeNull()
+    })
+  })
 })
