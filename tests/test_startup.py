@@ -897,11 +897,11 @@ def test_sorting_visual_feedback_static_contract():
     )
     assert re.search(r"column-gap\s*:\s*10px", virtual_row)
 
-    # 排序模式卡片：缩放 + 描边
+    # 排序模式卡片使用一层加宽边框。
     sorting_rule = rule("#meme-grid.sort-enabled .meme-card")
     assert re.search(r"transform\s*:\s*scale\(0\.95\)", sorting_rule)
-    assert re.search(r"outline\s*:\s*3px\s+solid\s+var\(--gray-7\)", sorting_rule)
-    assert re.search(r"outline-offset\s*:\s*3px", sorting_rule)
+    assert "outline" not in sorting_rule
+    assert "border-width: 4px" in rule("#meme-grid.select-enabled .meme-card:not(.skeleton)")
 
     # 稳定卡晃动：排除拖拽/FLIP/入场态，用独立 rotate 属性（不得用 transform）
     shake_selector = (
@@ -924,15 +924,13 @@ def test_sorting_visual_feedback_static_contract():
     assert re.search(r"rotate\s*:\s*0\.75deg", shake_keyframes.group("body"))
 
     # reduced-motion 尊重
-    reduced_motion = re.search(
-        r"@media\s*\(prefers-reduced-motion\s*:\s*reduce\)\s*\{(?P<body>.*?)\n\}",
-        style_css,
-        re.DOTALL,
+    reduce_blocks = re.findall(
+        r"@media\s*\(prefers-reduced-motion\s*:\s*reduce\)\s*\{(.*?)\n\}",
+        style_css, re.DOTALL,
     )
-    assert reduced_motion, "sorting shake must respect reduced-motion preferences"
-    assert shake_selector in reduced_motion.group("body")
-    assert re.search(r"animation\s*:\s*none", reduced_motion.group("body"))
-    assert re.search(r"rotate\s*:\s*0deg", reduced_motion.group("body"))
+    reduced_shake = next(body for body in reduce_blocks if shake_selector in body)
+    assert re.search(r"animation\s*:\s*none", reduced_shake)
+    assert re.search(r"rotate\s*:\s*0deg", reduced_shake)
 
     # 拖拽中取消过渡
     dragging = rule("#meme-grid.sort-enabled .meme-card.dragging")
@@ -941,7 +939,7 @@ def test_sorting_visual_feedback_static_contract():
     # FLIP 让位：行级 TransitionGroup name="meme-list" + .meme-list-move 过渡
     assert re.search(r'name="meme-list"', main_window)
     flip = rule(".meme-list-move")
-    assert re.search(r"transition\s*:\s*transform\s+0\.2s\s+ease", flip)
+    assert re.search(r"transition\s*:\s*transform\s+0\.2s\s+cubic-bezier", flip)
     # 行级 TransitionGroup 位于 Virtualizer 默认插槽内；#meme-grid 仍是唯一外层节点
     assert "<Virtualizer" in main_window
     assert main_window.index("<Virtualizer") < main_window.index('name="meme-list"')
@@ -953,9 +951,8 @@ def test_sorting_visual_feedback_static_contract():
 
     # 全局槽位与原点数学在纯 helper：不读 DOM、不做 DOM 卡数 clamp
     assert "slotOrigin" in grid_interaction
-    assert (
-        "slotOrigin(" in main_window
-    ), "visible-card FLIP must use the untransformed slot origin"
+    assert "captureVisibleCards()" in main_window
+    assert "GRID_MOVE_EASING" in main_window
     assert "getBoundingClientRect" not in grid_interaction
     assert "querySelectorAll" not in grid_interaction
 
@@ -1035,7 +1032,7 @@ def test_sorting_visual_feedback_static_contract():
         re.DOTALL,
     )
     assert esc, "ESC ordering must remain locally inspectable"
-    esc_body = esc.group("body")
+    esc_body = esc.group("body").split("if (e.key !== 'Escape') return", 1)[1]
     assert esc_body.index("marqueeSession") < esc_body.index("sortEnabled.value")
     assert esc_body.index("drag.dragState.active") < esc_body.index("sortEnabled.value")
 
@@ -1057,7 +1054,7 @@ def test_virtual_meme_grid_static_contract():
     assert ':data="rows"' in virtualizer
     assert ':scroll-ref="gridWrapRef' in virtualizer
     assert ':start-margin="startMargin"' in virtualizer
-    assert ':item-size="rowPitch"' in virtualizer
+    assert ':item-size="measuredRowPitch"' in virtualizer
     assert ':buffer-size="200"' in virtualizer
     assert ':shift="false"' in virtualizer
     assert ':item-props="rowItemProps"' in virtualizer
@@ -1101,13 +1098,13 @@ def test_virtual_meme_grid_static_contract():
     assert ":cache=" not in virtualizer
     assert "selectionEpoch" not in main_window
 
-    # footer：共 N 项 + 加载/失败状态位 + aria-live（S4：失败态为可重试按钮）
-    assert 'class="grid-foot" aria-live="polite"' in main_window
+    # 面包屑右侧播报数量及加载状态，失败时提供可操作的重试按钮。
+    assert 'class="grid-foot grid-status" aria-live="polite"' in main_window
     assert "共 {{ state.total }} 项" in main_window
     assert "加载中…" in main_window
     assert "加载失败" in main_window
     assert 'role="status" aria-atomic="true"' in main_window
-    footer_start = main_window.index('class="grid-foot" aria-live="polite"')
+    footer_start = main_window.index('class="grid-foot grid-status" aria-live="polite"')
     footer = main_window[footer_start : main_window.index("</div>", footer_start)]
     # 加载分支优先，错误分支互斥且为精确文案的实际按钮（不是整块可点击 div）
     assert re.search(
@@ -1228,16 +1225,11 @@ def test_virtual_grid_experience_static_contract():
 
     # 初始化失败时跳过后台 search（否则会清掉 init 重试入口），点击重试走 loadInitData
     assert "if (initOk) await search()" in main_window
-    # 空库/加载中也显示 footer 状态：seed/init 重试期间保留“加载中…”与可重试入口
-    assert (
-        'v-if="virtualReady && (state.total > 0 || state.loadError '
-        '|| state.loading || state.rangeLoading)"' in main_window
-    )
-
-    # 按钮为 #grid-wrap 之后的兄弟：footer（grid-wrap 内最后块）结束后、#main 收尾前
+    # 总数和重试在常驻面包屑右侧，回顶按钮仍在滚动容器外。
+    assert 'class="grid-foot grid-status" aria-live="polite"' in main_window
+    assert main_window.index('id="breadcrumb"') < main_window.index('class="grid-foot grid-status"')
     back_index = main_window.index('id="back-to-top"')
-    footer_close = main_window.index("</div>", main_window.index('class="grid-foot"'))
-    assert footer_close < back_index
+    assert main_window.index('id="grid-wrap"') < main_window.index('id="organize-bar"') < back_index
     button = main_window[
         main_window.rindex("<NButton", 0, back_index) : main_window.index(
             "</NButton>", back_index
@@ -1257,22 +1249,21 @@ def test_virtual_grid_experience_static_contract():
         main_window[main_window.index("</NButton>", back_index) :],
     )
 
-    # 样式：#back-to-top 绝对定位右下（z-20），整理模式抬到底部工具栏之上；
-    # 既有布局基线保持：#main 定位上下文、底部居中工具栏不参与布局流
+    # 回顶按钮位于工具栏右侧，居中工具栏在正常布局中预留高度。
     back_rule = rule("#back-to-top")
     assert re.search(r"position\s*:\s*absolute", back_rule)
     assert re.search(r"right\s*:\s*14px", back_rule)
     assert re.search(r"bottom\s*:\s*14px", back_rule)
     assert re.search(r"z-index\s*:\s*20", back_rule)
     organize_rule = rule("#back-to-top.with-organize-bar")
-    assert re.search(r"bottom\s*:\s*80px", organize_rule)
+    assert re.search(r"bottom\s*:\s*16px", organize_rule)
     assert re.search(r"\.grid-retry\s*\{", style_css)
     main_rule = rule("#main")
     assert re.search(r"position\s*:\s*relative", main_rule)
     bar_rule = rule("#organize-bar")
-    assert re.search(r"position\s*:\s*absolute", bar_rule)
-    assert re.search(r"bottom\s*:\s*14px", bar_rule)
-    assert re.search(r"transform\s*:\s*translateX\(-50%\)", bar_rule)
+    assert re.search(r"position\s*:\s*relative", bar_rule)
+    assert re.search(r"align-self\s*:\s*center", bar_rule)
+    assert re.search(r"flex\s*:\s*0 0 auto", bar_rule)
 
 
 def test_main_window_typecheck_scope_static_contract():

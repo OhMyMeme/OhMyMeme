@@ -363,6 +363,14 @@ let gridWidth = GEOM_WRAP_WIDTH
 let gridTop = GEOM_TOP
 let notifyGridResize: () => void
 
+function mockGridAnimations() {
+  const animate = vi.fn(function (this: HTMLElement, _frames: Keyframe[], _options: KeyframeAnimationOptions) {
+    return { element: this, cancel: vi.fn(), onfinish: null as (() => void) | null }
+  })
+  Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate })
+  return animate
+}
+
 describe('MainWindow 虚拟网格拖拽接线', () => {
   beforeEach(() => {
     vi.useFakeTimers()
@@ -459,6 +467,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
 
   afterEach(() => {
     for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+    Reflect.deleteProperty(HTMLElement.prototype, 'animate')
     delete (globalThis as any).pywebview
     vi.unstubAllGlobals()
     vi.useRealTimers()
@@ -466,7 +475,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
 
   it('keeps the scrolled grid mounted while width changes and restores the same slot after reversal', async () => {
     mockVirtua.automaticRange = true
-    const items = makeRange(1, 1400)
+    const items = makeRange(1, 240)
     const { wrapper, calls } = await setupMainWindow(baseHandlers(() => items), [0, 0])
     wrappers.push(wrapper)
     const grid = wrapper.get<HTMLElement>('#meme-grid').element
@@ -491,8 +500,13 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
       await stepAnimationFrame()
       await vi.advanceTimersByTimeAsync(16)
       expect(mockVirtua.mounts).toBe(initialMounts)
-      expect(wrap.scrollTop).toBe(initialTop)
+      const livePitch = parseFloat(grid.style.getPropertyValue('--meme-card-height')) + GEOM_GAP
+      expect(livePitch).toBeLessThan(geometry.rowPitch)
+      expect(wrap.scrollTop).toBe(GEOM_TOP + originalRow * livePitch + 13)
       expect(slotCard(slot)).toBeTruthy()
+      const outer = slotCard(slot).closest('.virtual-meme-row')?.parentElement
+      expect(outer?.style.height).toBe(`${geometry.rowPitch}px`)
+      expect(outer?.style.top).toBe(`${originalRow * livePitch}px`)
     }
 
     await vi.advanceTimersByTimeAsync(48)
@@ -549,6 +563,62 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(slotCard(0)?.dataset['memeId']).toBe('1000')
   })
 
+  it('moves cards shared by both column layouts with independent translate and scale', async () => {
+    const animate = mockGridAnimations()
+    const { wrapper } = await setupMainWindow(baseHandlers(() => makeRange(1, 80)), [0, 5])
+    wrappers.push(wrapper)
+    installGeometry()
+
+    gridWidth = 356
+    notifyGridResize()
+    await nextTick()
+    expect(animate).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(48)
+
+    const calls = animate.mock.results.map(({ value }, index) => ({
+      element: value.element,
+      frames: animate.mock.calls[index]?.[0],
+      options: animate.mock.calls[index]?.[1],
+    }))
+    const moved = calls.find(({ element }) => element.dataset['memeId'] === '7')
+    expect(moved).toBeDefined()
+    expect(moved?.frames?.[0]?.['translate']).toMatch(/^-?\d.*px -?\d.*px$/)
+    expect(moved?.frames?.[0]?.['translate']).not.toBe('0px 0px')
+    expect(moved?.frames?.[1]).toEqual({ translate: '0px 0px', scale: '1 1' })
+    expect(moved?.options?.easing).toBe('cubic-bezier(0.2, 0, 0, 1)')
+    expect(calls.every(({ element }) => element.matches('#meme-grid [data-meme-id]'))).toBe(true)
+  })
+
+  it('fades only a collection change and keeps the outgoing copy inert', async () => {
+    const animate = mockGridAnimations()
+    let items = makeRange(1, 40)
+    const { wrapper, model } = await setupMainWindow(baseHandlers(() => items), [0, 4])
+    wrappers.push(wrapper)
+    installGeometry()
+
+    items = makeRange(100, 40)
+    model.setActiveCollection(-4)
+    const copy = wrapper.get('.grid-fade-copy')
+    expect(copy.attributes()).toMatchObject({ 'aria-hidden': 'true', inert: '' })
+    expect(copy.find('[data-meme-id]').exists()).toBe(false)
+    await flush()
+    expect(cardOf(100)).toBeTruthy()
+    expect(animate.mock.results.map(({ value }) => value.element)).toContain(wrapper.get('#meme-grid').element)
+    animate.mock.results[0]?.value.onfinish?.()
+    expect(wrapper.find('.grid-fade-copy').exists()).toBe(false)
+
+    animate.mockClear()
+    model.setSearch('test')
+    await model.search()
+    await flush()
+    expect(animate).not.toHaveBeenCalled()
+
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    model.setActiveCollection(null)
+    await flush()
+    expect(animate).not.toHaveBeenCalled()
+  })
+
   it('tracks a changing folder header while retaining the current virtualizer', async () => {
     mockVirtua.automaticRange = true
     gridTop = 1500
@@ -568,7 +638,9 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     await nextTick()
 
     expect(mockVirtua.mounts).toBe(initialMounts)
-    expect(wrap.scrollTop).toBe(gridTop + 5 * rowPitch + 13)
+    const livePitch = parseFloat(wrapper.get<HTMLElement>('#meme-grid').element.style.getPropertyValue('--meme-card-height')) + GEOM_GAP
+    expect(livePitch).toBeGreaterThan(rowPitch)
+    expect(wrap.scrollTop).toBe(gridTop + 5 * livePitch + 13)
     expect(slotCard(slot)?.dataset['memeId']).toBe(String(slot + 1))
     expect(slotCard(slot).closest('.virtual-meme-row')?.parentElement?.style.visibility).toBe('visible')
   })
@@ -653,10 +725,10 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     await nextTick()
   }
 
-  function moveButton(wrapper: VueWrapper, label: string): HTMLButtonElement {
-    const button = wrapper.findAll<HTMLButtonElement>('#organize-bar button').find(item => item.text() === label)
-    expect(button).toBeDefined()
-    return button!.element
+  function moveByKey(wrapper: VueWrapper, key: 'ArrowUp' | 'ArrowDown') {
+    wrapper.get('#grid-wrap').element.dispatchEvent(new KeyboardEvent('keydown', {
+      key, altKey: true, bubbles: true, cancelable: true,
+    }))
   }
 
   function stubUsableSync() {
@@ -807,7 +879,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(state.total).toBe(12)
   })
 
-  it('moves one selected meme across the unloaded frontier and supports repeated button activation', async () => {
+  it('moves one selected meme across the unloaded frontier with keyboard shortcuts', async () => {
     const pending = deferred<boolean>()
     let first = true
     const handlers = baseHandlers(() => makeRange(1, 240), () => {
@@ -822,32 +894,28 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     await enableSortMode(wrapper)
     cardOf(200).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
     await nextTick()
-    const next = moveButton(wrapper, '后移一位')
-    const previous = moveButton(wrapper, '前移一位')
-    expect(next.getAttribute('aria-disabled')).toBe('false')
-    expect(next.tabIndex).toBe(0)
+    expect(wrapper.get('#organize-bar').findAll('button').map(button => button.text())).toEqual(['全选', '取消选择', '批量删除'])
     const start = calls.length
-    next.focus()
-    next.click()
+    cardOf(200).focus()
+    moveByKey(wrapper, 'ArrowDown')
     await flush()
     expect(calls.slice(start).map(call => [call.method, call.method === 'search_memes' ? call.args[3] : call.args])).toEqual([
       ['search_memes', 200], ['reorder_memes', [[201, 200]]],
     ])
     expect(state.slots[199].id).toBe(200)
-    expect(next.getAttribute('aria-disabled')).toBe('true')
-    previous.click()
-    next.click()
+    moveByKey(wrapper, 'ArrowUp')
+    moveByKey(wrapper, 'ArrowDown')
     expect(calls.filter(call => call.method === 'reorder_memes')).toHaveLength(1)
 
     pending.resolve(true)
     await flush()
-    expect(document.activeElement).toBe(next)
+    expect(document.activeElement).toBe(wrapper.get('#grid-wrap').element)
     expect(state.slots[200].id).toBe(200)
     expect([...state.selectedIds]).toEqual([200])
     expect(wrapper.find('.sort-announcement').text()).toContain('后移到第 201 位')
-    next.click()
+    moveByKey(wrapper, 'ArrowDown')
     await flush()
-    previous.click()
+    moveByKey(wrapper, 'ArrowUp')
     await flush()
     expect(calls.filter(call => call.method === 'reorder_memes').map(call => call.args)).toEqual([
       [[201, 200]], [[202, 200]], [[200, 202]],
@@ -867,24 +935,22 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     await enableSortMode(wrapper)
     cardOf(1).click()
     await nextTick()
-    const previous = moveButton(wrapper, '前移一位')
-    const next = moveButton(wrapper, '后移一位')
-    expect(previous.getAttribute('aria-disabled')).toBe('true')
-    previous.click()
+    moveByKey(wrapper, 'ArrowUp')
     expect(calls.some(call => call.method.startsWith('reorder_'))).toBe(false)
     cardOf(2).click()
     await nextTick()
-    expect(next.getAttribute('aria-disabled')).toBe('true')
+    moveByKey(wrapper, 'ArrowDown')
+    expect(calls.some(call => call.method.startsWith('reorder_'))).toBe(false)
     cardOf(2).click()
     await nextTick()
-    next.click()
+    moveByKey(wrapper, 'ArrowDown')
     await flush()
     expect(calls.filter(call => call.method.startsWith('reorder_'))).toEqual([
       { method: 'reorder_collection_members', args: [7, [2, 1]] },
     ])
     model.setActiveCollection(-2)
     await flush()
-    expect(wrapper.find('.sort-move-controls').exists()).toBe(false)
+    expect(cardOf(1).hasAttribute('aria-keyshortcuts')).toBe(false)
     const afterSwitch = calls.length
     pending.resolve(saved)
     await flush()
@@ -919,7 +985,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     await enableSortMode(wrapper)
     cardOf(1).click()
     await nextTick()
-    moveButton(wrapper, '后移一位').click()
+    moveByKey(wrapper, 'ArrowDown')
     await flush()
     model.setActiveCollection(8)
     await flush()
@@ -944,7 +1010,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     cardOf(2).click()
     await nextTick()
     const start = calls.length
-    moveButton(wrapper, '前移一位').click()
+    moveByKey(wrapper, 'ArrowUp')
     await flush()
     expect(calls.slice(start).map(call => call.method)).toEqual(['reorder_memes', 'count_memes', 'search_memes'])
     expect(state.slots.slice(0, 3).map((item: Meme) => item.id)).toEqual([1, 2, 3])
@@ -981,6 +1047,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
   })
 
   it('moves a mounted card to an absolute slot and persists the full window', async () => {
+    const animate = mockGridAnimations()
     const items = () => makeRange(1, 40)
     const reorderCalls: number[][] = []
     const handlers = baseHandlers(items, (args) => {
@@ -1008,6 +1075,11 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(state.slots[10]?.id).toBe(12)
     expect(state.slots[11]?.id).toBe(5)
     expect(state.slots[12]?.id).toBe(13)
+    const movingIds = animate.mock.results.map(({ value }) => value.element.dataset['memeId'])
+    expect(movingIds).toContain('6')
+    expect(movingIds).not.toContain('5')
+    expect(animate.mock.calls[0]?.[1].easing).toBe('cubic-bezier(0.2, 0, 0, 1)')
+    expect(animate.mock.calls[0]?.[0][1]).toEqual({ translate: '0px 0px' })
     // 源卡原位占位；预览 ghost 是独立固定层且不带 id/按钮/tabindex
     expect(document.querySelector<HTMLElement>('#meme-grid .meme-card.drag-placeholder')?.dataset['memeId']).toBe('5')
     expect(document.querySelectorAll('#meme-grid .meme-card.dragging').length).toBe(0)

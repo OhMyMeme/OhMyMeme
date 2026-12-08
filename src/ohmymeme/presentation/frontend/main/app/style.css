@@ -28,13 +28,12 @@ body {
 
 /* Titlebar */
 #titlebar {
-  height: 48px;
+  height: 44px;
   background: var(--gray-2);
-  border-bottom: 1px solid var(--gray-6);
   display: flex;
   align-items: center;
   padding: 0 12px;
-  gap: 12px;
+  gap: clamp(12px, 2vw, 22px);
   flex-shrink: 0;
   -webkit-app-region: drag;
 }
@@ -67,7 +66,7 @@ body {
 }
 
 #titlebar .logo {
-  font-size: 17px;
+  font-size: 15px;
   font-weight: 700;
   color: var(--gray-12);
   letter-spacing: -0.02em;
@@ -81,8 +80,8 @@ body {
 
 #titlebar .icon-btn,
 #titlebar .title-btn {
-  width: 36px;
-  height: 36px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   flex-shrink: 0;
   -webkit-app-region: no-drag;
@@ -91,9 +90,9 @@ body {
 #titlebar .icon-btn .n-button__icon,
 #titlebar .icon-btn svg,
 #titlebar .title-btn svg {
-  width: 18px;
-  height: 18px;
-  font-size: 18px;
+  width: 16px;
+  height: 16px;
+  font-size: 16px;
 }
 
 /* 图标按钮仅含图标：清掉 Naive 图标 wrapper 的右外边距，保证居中 */
@@ -110,6 +109,8 @@ body {
 #search-wrap {
   flex: 1;
   min-width: 0;
+  max-width: 520px;
+  margin-inline: auto;
   position: relative;
   -webkit-app-region: no-drag;
 }
@@ -145,6 +146,7 @@ body {
   #search-wrap {
     grid-row: 2;
     grid-column: 1 / -1;
+    width: 100%;
   }
 
   .titlebar__actions {
@@ -163,8 +165,8 @@ body {
 /* Content Layout */
 #content {
   --sidebar-width: 180px;
-  --sidebar-toggle-size: 36px;
-  --main-edge-inset: calc(var(--sidebar-toggle-size) / 2 + 4px);
+  --sidebar-toggle-size: 18px;
+  --main-edge-inset: 26px;
   flex: 1;
   display: flex;
   overflow: hidden;
@@ -184,27 +186,42 @@ body {
 
 .sidebar-toggle {
   position: absolute;
-  top: 8px;
+  top: 4px;
   left: 100%;
-  transform: translateX(-50%);
   z-index: 5;
-  display: grid;
-  place-items: center;
+  width: 24px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--gray-11);
+  cursor: pointer;
+  transition: transform 0.18s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.sidebar-toggle::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 5px;
   width: var(--sidebar-toggle-size);
   height: var(--sidebar-toggle-size);
-  padding: 0;
   border: 1px solid var(--gray-9);
   border-radius: 50%;
   background: var(--gray-3);
-  color: var(--gray-11);
-  cursor: pointer;
+  pointer-events: none;
+}
+
+#sidebar.collapsed .sidebar-toggle {
+  transform: translateX(calc(var(--sidebar-toggle-size) / -2));
 }
 
 @media (hover: hover) {
   .sidebar-toggle:hover {
-    background: var(--gray-4);
     color: var(--gray-12);
   }
+
+  .sidebar-toggle:hover::before { background: var(--gray-4); }
 }
 
 .sidebar-toggle:focus-visible {
@@ -212,16 +229,20 @@ body {
 }
 
 .sidebar-toggle svg {
+  position: absolute;
+  left: 4px;
+  top: 9px;
   transform: rotate(180deg);
   transition: transform 0.18s ease;
 }
 
 #sidebar.collapsed .sidebar-toggle svg {
-  transform: translateX(8px);
+  transform: translateX(4px);
 }
 
 @media (prefers-reduced-motion: reduce) {
   #sidebar,
+  .sidebar-toggle,
   .sidebar-toggle svg {
     transition: none;
   }
@@ -237,9 +258,16 @@ body {
   height: 100%;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 8px var(--main-edge-inset) 8px 6px;
+  padding: 5px 4px 8px;
   background: var(--gray-2);
   border-right: 1px solid var(--gray-6);
+}
+
+.tree-divider {
+  height: 1px;
+  margin: 5px 3px;
+  background: var(--gray-6);
+  pointer-events: none;
 }
 
 .tree-node {
@@ -316,21 +344,30 @@ body {
 #breadcrumb {
   display: flex;
   align-items: center;
-  gap: 2px;
-  padding: 2px 12px;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0 12px;
   padding-left: var(--main-edge-inset);
-  border-bottom: 1px solid var(--gray-6);
   flex-shrink: 0;
+}
+
+.breadcrumb-trail {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
   overflow-x: auto;
   white-space: nowrap;
   scrollbar-width: none;
 }
 
-#breadcrumb::-webkit-scrollbar { display: none; }
+.breadcrumb-trail::-webkit-scrollbar { display: none; }
 
 #breadcrumb .crumb {
   font-size: 12px;
-  padding: 3px 6px;
+  flex-shrink: 0;
+  padding: 0 6px;
 }
 
 #breadcrumb .crumb.current {
@@ -380,6 +417,14 @@ body {
   font-size: 11.5px;
   color: var(--gray-11);
   user-select: none;
+}
+
+.grid-status {
+  flex: 0 0 auto;
+  padding: 0;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* 底部错误重试：文本按钮，与 footer 状态行同字号 */
@@ -465,35 +510,37 @@ body {
   align-content: start;
 }
 
-/* 虚拟槽位：真卡/骨架作为行 grid 子项填满单元格、共用固定卡高并允许收缩 */
+/* 卡片、图片内容与当前列宽同步调整，行外壳的库测量值单独维护。 */
 #meme-grid .meme-card {
+  display: flex;
+  flex-direction: column;
   width: 100%;
   min-width: 0;
-  height: var(--meme-card-height, auto);
+  max-height: var(--meme-card-height, none);
   transition: transform 0.2s ease;
+}
+
+#meme-grid .meme-card.skeleton::before {
+  content: '';
+  width: 100%;
+  aspect-ratio: 1;
+  margin-bottom: 28px;
 }
 
 /* 整理（拖拽排序）模式：缩放 + 描边 + 稳定卡轻微晃动 */
 #meme-grid.sort-enabled .meme-card {
   cursor: grab;
   transform: scale(0.95);
-  outline: 3px solid var(--gray-7);
-  outline-offset: 3px;
 }
 
 #meme-grid.sort-enabled .meme-card:hover {
   transform: translateY(-1px) scale(0.95);
-  outline-color: var(--blue-9);
+  border-color: var(--blue-9);
 }
 
 #meme-grid.sort-enabled .meme-card:active {
   cursor: grabbing;
   transform: scale(0.93);
-}
-
-#meme-grid.sort-enabled .meme-card:focus-visible {
-  outline: 2px solid var(--blue-9);
-  outline-offset: 2px;
 }
 
 /* 稳定卡轻微晃动循环：用独立 rotate 属性，避免覆盖拖拽/FLIP 的 transform */
@@ -548,9 +595,18 @@ body {
   transition: none !important;
 }
 
-/* 可见卡局部 FLIP：仅更新前后均可见的非拖动真卡（终态回到普通卡 scale(0.95)） */
-#meme-grid.sort-enabled .meme-card.drag-flip {
-  transition: transform 0.2s ease;
+/* 上一分组的可见卡片副本固定在原视口内，淡出期间不会遮挡输入。 */
+.grid-fade-copy {
+  position: fixed;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 4;
+}
+
+.grid-fade-copy .meme-card {
+  position: absolute;
+  pointer-events: none;
+  transition: none;
 }
 
 /* 自研可见区框选：固定覆盖层（client 坐标），不接收指针也不影响虚拟行布局 */
@@ -562,17 +618,17 @@ body {
   background: var(--blue-a3);
 }
 
-@media (prefers-reduced-motion: reduce) {
-  #meme-grid.sort-enabled .meme-card.drag-flip {
-    transition: none;
-  }
-}
-
 /* TransitionGroup FLIP 动画 */
 /* 仅保留 move（拖拽让位动画）；enter/leave 瞬时切换，避免标签筛选时
    整列卡片逐个淡入淡出导致卡顿 */
 .meme-list-move {
-  transition: transform 0.2s ease;
+  transition: transform 0.2s cubic-bezier(0.2, 0, 0, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .meme-list-move {
+    transition: none;
+  }
 }
 
 .meme-list-enter-active,
@@ -692,8 +748,17 @@ body {
   background: var(--gray-3);
 }
 
-/* 过渡中的卡宽先变，行高稳定后再更新，图像始终留在名称上方。 */
+/* 图片优先按宽度取方形空间，行距暂未更新时只压缩图像盒。 */
 #meme-grid .meme-card img {
+  min-height: 0;
+  height: auto;
+}
+
+#meme-grid .meme-name {
+  flex: none;
+}
+
+.grid-fade-copy .meme-card img {
   max-height: calc(100% - 28px);
 }
 
@@ -714,21 +779,25 @@ body {
 
 /* ── 多选批量删除（整理模式） ── */
 
-/* 多选模式选中态：outline 高亮（与拖拽排序模式独立） */
+/* 整理状态共享一圈加宽边框，选中和键盘焦点改变同一条边框的颜色。 */
+#meme-grid.select-enabled .meme-card:not(.skeleton) {
+  border-width: 4px;
+  border-color: var(--gray-8);
+}
+
+#meme-grid.select-enabled .meme-card:not(.skeleton):hover,
 #meme-grid.select-enabled .meme-card.selected {
-  outline: 2px solid var(--blue-9);
-  outline-offset: 2px;
+  border-color: var(--blue-9);
 }
 
-#meme-grid.select-enabled .meme-card.selected:hover {
-  outline-color: var(--blue-9);
+#meme-grid.select-enabled .meme-card:not(.skeleton):focus-visible {
+  border-color: var(--gray-12);
+  outline: none;
 }
 
-/* 整理模式选中态：停止晃动、outline 高亮
+/* 整理模式选中态：停止晃动
    （选择器须与排序晃动规则同级特异性 (1,5,0)，且后置，才能覆盖其 animation） */
 #meme-grid.sort-enabled:not(.drag-active) .meme-card.selected:not(.dragging):not(.sort-enter) {
-  outline: 3px solid var(--blue-9);
-  outline-offset: 3px;
   animation: none;
   rotate: 0deg;
 }
@@ -770,12 +839,12 @@ body {
   z-index: 2;
 }
 
-/* 整理模式悬浮工具栏（吸附网格区底部居中，不参与布局流） */
+/* 底部预留工具栏的实际高度，使最后一排卡片可完整滚入视口。 */
 #organize-bar {
-  position: absolute;
-  left: 50%;
-  bottom: 14px;
-  transform: translateX(-50%);
+  position: relative;
+  align-self: center;
+  flex: 0 0 auto;
+  margin: 5px 12px 12px;
   display: flex;
   flex-wrap: wrap;
   justify-content: center;
@@ -797,35 +866,8 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-#organize-bar .hint {
-  font-size: 11.5px;
-  color: var(--gray-11);
-  white-space: normal;
-}
-
 #organize-bar.with-back-to-top {
   max-width: calc(100% - 112px);
-}
-
-.sort-move-controls {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-}
-
-.sort-move-controls [aria-disabled='true'] {
-  cursor: not-allowed;
-}
-
-.sort-move-controls [aria-disabled='true'] .n-button__content {
-  color: var(--gray-11);
-}
-
-.sort-move-controls .n-button:focus-visible {
-  outline: 2px solid var(--blue-9);
-  outline-offset: 2px;
 }
 
 .sort-announcement {
@@ -853,7 +895,7 @@ body {
 
 /* 整理模式：避开底部居中的整理工具栏 */
 #back-to-top.with-organize-bar {
-  bottom: 80px;
+  bottom: 16px;
 }
 
 #back-to-top .n-button__icon {

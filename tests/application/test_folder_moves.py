@@ -192,6 +192,15 @@ def test_create_paths_create_their_directories(tmp_path):
     assert (cache_dir / "alpha" / "inner").is_dir()
 
 
+def test_empty_collection_created_for_sidebar_is_directory_backed(tmp_path):
+    cache_dir, db, _mover, service = _service(tmp_path)
+    result = service.create_collection_members("empty", [])
+
+    assert result["ok"] is True
+    assert (cache_dir / "empty").is_dir()
+    assert result["id"] in db.derived_collection_ids()
+
+
 def test_invalid_group_names_are_rejected(tmp_path):
     # Given: a meme and group names which cannot be single directory segments
     cache_dir, db, _mover, service = _service(tmp_path)

@@ -177,10 +177,12 @@ class LibraryService(LibraryQueries):
         try:
             if self._persistence.collection_exists(name):
                 return {"ok": False, "error": "同名分组已存在，请从下拉框选择已有分组"}
-            collection_id = self._persistence.create_collection(name)
+            target_ids = [int(x) for x in dict.fromkeys(meme_ids)]
+            collection_id = self._persistence.create_collection(
+                name, derived=not target_ids and self._folder_mover is not None
+            )
             if collection_id < 0:
                 return {"ok": False}
-            target_ids = [int(x) for x in dict.fromkeys(meme_ids)]
             if not self._fill_collection_members(collection_id, target_ids):
                 self._persistence.delete_collection(collection_id)
                 return {"ok": False, "error": "文件移动失败"}

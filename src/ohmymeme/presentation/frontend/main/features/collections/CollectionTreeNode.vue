@@ -37,14 +37,14 @@ function onMoreClick(e: MouseEvent) {
     <div
       class="tree-row"
       :class="{ active: activeId === node.id }"
-      :style="{ paddingLeft: (8 + depth * 14) + 'px' }"
+      :style="{ paddingLeft: (3 + depth * 11) + 'px' }"
       role="treeitem"
       tabindex="0"
       :aria-selected="activeId === node.id"
       @click="emit('select', node.id)"
       @contextmenu="emit('folder-context', $event, node.id, node.name)"
-      @keydown.enter.prevent="emit('select', node.id)"
-      @keydown.space.prevent="emit('select', node.id)"
+      @keydown.enter.self.prevent="emit('select', node.id)"
+      @keydown.space.self.prevent="emit('select', node.id)"
     >
       <span
         v-if="hasChildren"
@@ -53,16 +53,16 @@ function onMoreClick(e: MouseEvent) {
         role="button"
         tabindex="0"
         :aria-expanded="expanded"
+        :aria-label="expanded ? '收起子分组' : '展开子分组'"
         @click="toggleExpand"
         @keydown.enter.prevent="toggleExpand"
         @keydown.space.prevent="toggleExpand"
       ><ChevronRight :size="12" /></span>
-      <span v-else class="tree-toggle leaf"></span>
       <span class="tree-icon">
         <Inbox v-if="node.id === -4" :size="16" :stroke-width="1.75" />
         <Folder v-else :size="16" :stroke-width="1.75" />
       </span>
-      <span class="tree-label">{{ node.name }}</span>
+      <span class="tree-label" :title="node.name">{{ node.name }}</span>
       <span class="tree-count">{{ node.count || 0 }}</span>
       <NButton
         class="tree-more"
@@ -95,8 +95,8 @@ function onMoreClick(e: MouseEvent) {
 .tree-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
+  gap: 5px;
+  padding: 5px 3px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: background 0.1s;
@@ -113,7 +113,7 @@ function onMoreClick(e: MouseEvent) {
 }
 
 .tree-toggle {
-  width: 14px;
+  width: 12px;
   height: 14px;
   font-size: 9px;
   color: var(--gray-11);
@@ -128,10 +128,6 @@ function onMoreClick(e: MouseEvent) {
 
 .tree-toggle.expanded {
   transform: rotate(90deg);
-}
-
-.tree-toggle.leaf {
-  cursor: default;
 }
 
 .tree-icon {

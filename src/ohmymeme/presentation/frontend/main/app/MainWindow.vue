@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { ref, reactive, onMounted, onUnmounted, computed, h, watch, nextTick } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, computed, h, watch, nextTick, type CSSProperties } from 'vue'
 import { Virtualizer } from 'virtua/vue'
 import type { VirtualizerHandle } from 'virtua/vue'
 import { useMemes } from '../features/memes/useMemes'
 import { useDragSort, type DragDirection, type DragDropResult, type PointerSample, type ScrollFrame } from '../features/sorting/useDragSort'
-import { applyMarqueeSelection, buildDropOrder, gridSlotIndex, normalizeMarqueeRect, rectIntersects, slotOrigin, type GridGeometry, type RectLike } from '../features/sorting/gridInteraction'
+import { applyMarqueeSelection, buildDropOrder, gridSlotIndex, normalizeMarqueeRect, rectIntersects, type GridGeometry, type RectLike } from '../features/sorting/gridInteraction'
 import { useContextMenu, type MenuItem } from '../features/dialogs/useContextMenu'
 import { useCollectionBuilder } from '../features/collections/useCollectionBuilder'
 import ContextMenu from '../features/dialogs/ContextMenu.vue'
@@ -53,6 +53,7 @@ const MEME_MIN_WIDTH = 112
 const MEME_NAME_HEIGHT = 28 // 行高 16px + 上下 padding 12px
 const RANGE_BUFFER = 200 // 与 Virtualizer bufferSize 一致的视口外缓冲像素
 const LAYOUT_SETTLE_MS = 48 // 合并动画连续的宽度通知，终态由最后一次实测决定
+const GRID_MOVE_EASING = 'cubic-bezier(0.2, 0, 0, 1)'
 
 const gridWrapRef = ref<HTMLElement | null>(null)
 const folderGridRef = ref<HTMLElement | null>(null)
@@ -60,6 +61,7 @@ const virtualizerRef = ref<VirtualizerHandle | null>(null)
 const virtualReady = ref(true)
 const cols = ref(4)
 const cardHeight = ref(0)
+const measuredCardHeight = ref(0)
 const startMargin = ref(0)
 const layoutKey = ref(0)
 const resizeRows = ref<number[]>()
@@ -95,6 +97,8 @@ interface RowSlot {
 }
 
 const rowPitch = computed(() => cardHeight.value + MEME_GAP)
+const measuredRowPitch = computed(() => measuredCardHeight.value + MEME_GAP)
+const resizingRows = computed(() => rowPitch.value !== measuredRowPitch.value)
 const rowCount = computed(() => (state.total > 0 ? Math.ceil(state.total / Math.max(1, cols.value)) : 0))
 
 // 行 key：有数据用稳定锚（该行首个已加载记录 id），全占位行用查询/布局内复用的 opaque token
@@ -149,11 +153,14 @@ function rowSlots(row: VirtualRow): RowSlot[] {
   return list
 }
 
-// 行外壳高度 = 卡高 + 行距间隙（库只允许补充 style 属性，不能覆盖其 top/position）
-function rowItemProps({ index }: { index: number }): { style: { height: string; visibility: 'visible' | 'hidden' } } {
-  // 固定行高已知，保留的可见行可以直接显示，首帧无需等待库的行观察器。
+// 宽度过渡中使用实时行距放置卡片。外壳保留已测高度，避免虚拟列表逐帧改写滚动位置。
+function rowItemProps({ index }: { index: number }): { style: CSSProperties } {
   const visibility = resizeRows.value && !resizeRows.value.includes(index) ? 'hidden' : 'visible'
-  return { style: { height: rowPitch.value + 'px', visibility } }
+  return { style: {
+    height: measuredRowPitch.value + 'px',
+    ...(resizingRows.value ? { top: index * rowPitch.value + 'px' } : {}),
+    visibility,
+  } }
 }
 
 const gridStyle = computed(() => ({
@@ -262,7 +269,7 @@ async function retryFailedRange() {
   }
 }
 
-// 宽度稳定后更新列数与行高。virtua 的 itemSize 仅在挂载时读取。
+// 内容尺寸随宽度实时更新。宽度稳定后才更新列数和 virtua 的测量基准。
 function refreshLayout() {
   const wrap = gridWrapRef.value
   const grid = document.getElementById('meme-grid')
@@ -291,11 +298,12 @@ function refreshLayout() {
   const estimate = Math.max(1, Math.round(cellWidth + MEME_NAME_HEIGHT))
   // 未切换列数时才信任实测卡高：旧列数下的卡高不能用于新布局
   const columnsChanged = nextCols !== cols.value
-  const nextCardHeight = resizing ? cardHeight.value : columnsChanged ? estimate : measureCardHeight(grid, estimate)
+  const nextCardHeight = resizing || columnsChanged ? estimate : measureCardHeight(grid, estimate)
   const nextStartMargin = measureStartMargin(wrap, grid)
   const layoutChanged = columnsChanged || nextCardHeight !== cardHeight.value
+  const remount = !resizing && (columnsChanged || nextCardHeight !== measuredCardHeight.value)
   const marginChanged = nextStartMargin !== startMargin.value
-  if (!layoutChanged && !marginChanged) return
+  if (!layoutChanged && !marginChanged && !remount) return
   if (drag.dragState.memeId != null) cancelGridDrag('layout')
   if (marqueeSession) cancelMarquee('layout')
   const scrollTop = wrap.scrollTop
@@ -307,10 +315,12 @@ function refreshLayout() {
   }
   const queryGen = state.queryGen
   const view = browseKey.value
+  const before = remount && cardHeight.value > 0 ? captureVisibleCards() : undefined
   cols.value = nextCols
   cardHeight.value = nextCardHeight
   startMargin.value = nextStartMargin
-  if (layoutChanged) {
+  if (remount) {
+    measuredCardHeight.value = nextCardHeight
     layoutEpoch += 1
     layoutKey.value += 1
   }
@@ -328,6 +338,7 @@ function refreshLayout() {
     retainVisibleRows(wrap.scrollTop, wrap.clientHeight)
     syncBackToTopVisibility()
     requestVisibleRange()
+    if (before?.size) playVisibleFlip(before, null, true)
     if (columnsChanged) scheduleLayoutRefresh()
   })
 }
@@ -386,8 +397,10 @@ function scrollWithinLoadedPath(): boolean {
 }
 
 function onVirtualScroll() {
-  if (layoutAnchor?.scrollTop !== gridWrapRef.value?.scrollTop) layoutAnchor = undefined
-  resizeRows.value = undefined
+  const wrap = gridWrapRef.value
+  if (layoutAnchor?.scrollTop !== wrap?.scrollTop) layoutAnchor = undefined
+  if (wrap && resizingRows.value) retainVisibleRows(wrap.scrollTop, wrap.clientHeight)
+  else resizeRows.value = undefined
   syncBackToTopVisibility()
   // 框选期间发生任意滚动立即取消（起手坐标失效，按语义恢复起手快照）
   if (marqueeSession) cancelMarquee('scroll')
@@ -817,6 +830,15 @@ async function moveSelected(step: -1 | 1) {
       await search()
       return
     }
+    const focused = document.activeElement as HTMLElement | null
+    if (focused?.dataset['memeId'] === String(record.id)) {
+      void nextTick(() => {
+        if (!stillCurrent() || (document.activeElement !== focused && document.activeElement !== document.body)) return
+        const card = gridWrapRef.value?.querySelector<HTMLElement>(`[data-meme-id="${record.id}"]`)
+        const target = card ?? gridWrapRef.value
+        target?.focus({ preventScroll: true })
+      })
+    }
     moveAnnouncement.value = `${record.name}已${step < 0 ? '前移' : '后移'}到第 ${destination + 1} 位`
   } catch {
     if (!stillCurrent()) return
@@ -960,79 +982,129 @@ function scrollDragBy(delta: number): number {
   return wrap.scrollTop - before
 }
 
-// 可见真卡的未变换槽位原点（按 data-slot-index 与当前几何计算，不读被 scale 影响的矩形）
-function captureVisibleOrigins(): Map<number, { left: number; top: number }> {
-  const origins = new Map<number, { left: number; top: number }>()
-  const grid = document.getElementById('meme-grid')
-  const geometry = interactionGeometry()
-  if (!grid || !geometry) return origins
-  for (const card of Array.from(grid.querySelectorAll<HTMLElement>('.meme-card[data-meme-id][data-slot-index]'))) {
-    if (!card.isConnected) continue
-    const id = Number(card.dataset['memeId'])
-    const index = Number(card.dataset['slotIndex'])
-    if (!Number.isFinite(id) || !Number.isInteger(index)) continue
-    const origin = slotOrigin(geometry, index)
-    if (origin) origins.set(id, origin)
-  }
-  return origins
+const cardMoves = new Set<Animation>()
+const collectionEnters = new Set<Animation>()
+let collectionExit: { layer: HTMLElement; animation: Animation } | undefined
+let pendingCollectionEnter: { view: string; queryGen: number } | undefined
+
+function gridMotionEnabled() {
+  return typeof HTMLElement.prototype.animate === 'function'
+    && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
 }
 
-let flipTimer: ReturnType<typeof setTimeout> | null = null
-let flippedNodes: HTMLElement[] = []
+function gridViewport(wrap: HTMLElement) {
+  const bounds = wrap.getBoundingClientRect()
+  const left = bounds.left + wrap.clientLeft
+  const top = bounds.top + wrap.clientTop
+  return { left, top, right: left + wrap.clientWidth, bottom: top + wrap.clientHeight }
+}
 
-// 清理上一批 FLIP 动效：清计时器并移除残留的 .drag-flip（保留仍在动画中的同批节点）
-function clearFlipNodes(keep: HTMLElement[] = []) {
-  if (flipTimer) { clearTimeout(flipTimer); flipTimer = null }
-  const previous = flippedNodes
-  flippedNodes = []
-  for (const card of previous) {
-    if (!keep.includes(card) && card.isConnected) card.classList.remove('drag-flip')
+// 只读取滚动视口内已挂载的真卡，排除骨架与暂时隐藏的保留行。
+function visibleGridCards(wrap: HTMLElement, selector: string) {
+  const viewport = gridViewport(wrap)
+  return Array.from(wrap.querySelectorAll<HTMLElement>(selector)).flatMap(card => {
+    const rect = card.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0 && rectIntersects(rect, viewport)
+      && card.parentElement?.parentElement?.style.visibility !== 'hidden' ? [{ card, rect }] : []
+  })
+}
+
+const MEME_MOTION_SELECTOR = '#meme-grid .meme-card[data-meme-id]'
+
+function captureVisibleCards() {
+  const wrap = gridWrapRef.value
+  return new Map<number, DOMRect>(wrap && gridMotionEnabled()
+    ? visibleGridCards(wrap, MEME_MOTION_SELECTOR).map(({ card, rect }) => [Number(card.dataset['memeId']), rect])
+    : [])
+}
+
+function clearCardMoves() {
+  for (const animation of cardMoves) animation.cancel()
+  cardMoves.clear()
+}
+
+function clearCollectionFade() {
+  collectionExit?.animation.cancel()
+  collectionExit?.layer.remove()
+  collectionExit = undefined
+  for (const animation of collectionEnters) animation.cancel()
+  collectionEnters.clear()
+}
+
+// 旧分组只留视口内的视觉副本，查询、滚动复位和新卡交互照常执行。
+function fadeOutCollection() {
+  const wrap = gridWrapRef.value
+  if (!wrap?.parentElement) return
+  const viewport = gridViewport(wrap)
+  const cards = visibleGridCards(wrap, `${MEME_MOTION_SELECTOR}, .folder-grid .folder-card`)
+  if (!cards.length) return
+  const layer = document.createElement('div')
+  layer.className = 'grid-fade-copy'
+  layer.setAttribute('aria-hidden', 'true')
+  layer.setAttribute('inert', '')
+  Object.assign(layer.style, {
+    left: `${viewport.left}px`, top: `${viewport.top}px`,
+    width: `${viewport.right - viewport.left}px`, height: `${viewport.bottom - viewport.top}px`,
+  })
+  for (const { card, rect } of cards) {
+    const copy = card.cloneNode(true) as HTMLElement
+    delete copy.dataset['memeId']
+    delete copy.dataset['slotIndex']
+    delete copy.dataset['folderId']
+    copy.querySelectorAll('[id]').forEach(element => element.removeAttribute('id'))
+    Object.assign(copy.style, {
+      left: `${rect.left - viewport.left}px`, top: `${rect.top - viewport.top}px`,
+      width: `${rect.width}px`, height: `${rect.height}px`,
+    })
+    layer.append(copy)
+  }
+  wrap.parentElement.append(layer)
+  const animation = layer.animate([{ opacity: 1 }, { opacity: 0 }], {
+    duration: 120, easing: 'cubic-bezier(0.3, 0, 1, 1)', fill: 'both',
+  })
+  collectionExit = { layer, animation }
+  animation.onfinish = () => {
+    layer.remove()
+    if (collectionExit?.animation === animation) collectionExit = undefined
   }
 }
 
-// 可见卡局部 FLIP：仅更新前后均可见的非拖动真卡，终态回到普通卡 scale(0.95)
-function playVisibleFlip(before: Map<number, { left: number; top: number }>, draggedId: number | null) {
-  const grid = document.getElementById('meme-grid')
-  const geometry = interactionGeometry()
-  if (!grid || !geometry) return
-  const flipped: HTMLElement[] = []
-  for (const card of Array.from(grid.querySelectorAll<HTMLElement>('.meme-card[data-meme-id][data-slot-index]'))) {
+function fadeInCollection() {
+  for (const grid of [folderGridRef.value, document.getElementById('meme-grid')]) {
+    if (!grid?.firstElementChild) continue
+    const animation = grid.animate([{ opacity: 0.18 }, { opacity: 1 }], { duration: 180, easing: GRID_MOVE_EASING })
+    collectionEnters.add(animation)
+    animation.onfinish = () => collectionEnters.delete(animation)
+  }
+}
+
+// 从屏幕上的上一帧续接。独立 translate/scale 与整理模式的 transform/rotate 共存。
+function playVisibleFlip(before: Map<number, DOMRect>, draggedId: number | null, resize = false) {
+  const wrap = gridWrapRef.value
+  if (!wrap || !gridMotionEnabled()) return
+  clearCardMoves()
+  for (const { card, rect } of visibleGridCards(wrap, MEME_MOTION_SELECTOR)) {
     const id = Number(card.dataset['memeId'])
-    if (id === draggedId) continue
     const previous = before.get(id)
-    if (!previous) continue
-    const index = Number(card.dataset['slotIndex'])
-    const current = Number.isInteger(index) ? slotOrigin(geometry, index) : null
-    if (!current) continue
-    const dx = previous.left - current.left
-    const dy = previous.top - current.top
-    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue
-    card.style.transform = `translate(${dx}px, ${dy}px) scale(0.95)`
-    card.classList.add('drag-flip')
-    flipped.push(card)
+    if (!previous || id === draggedId) continue
+    const dx = previous.left + previous.width / 2 - rect.left - rect.width / 2
+    const dy = previous.top + previous.height / 2 - rect.top - rect.height / 2
+    const sx = resize ? previous.width / rect.width : 1
+    const sy = resize ? previous.height / rect.height : 1
+    if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5 && Math.abs(sx - 1) < 0.005 && Math.abs(sy - 1) < 0.005) continue
+    const animation = card.animate([
+      { translate: `${dx}px ${dy}px`, ...(resize ? { scale: `${sx} ${sy}` } : {}) },
+      { translate: '0px 0px', ...(resize ? { scale: '1 1' } : {}) },
+    ], { duration: resize ? 240 : 200, easing: GRID_MOVE_EASING })
+    cardMoves.add(animation)
+    animation.onfinish = () => cardMoves.delete(animation)
   }
-  if (!flipped.length) {
-    clearFlipNodes()
-    return
-  }
-  clearFlipNodes(flipped)
-  // 读取一次布局强制刷新起始位移，再归零触发 transition
-  void flipped[0]?.offsetWidth
-  for (const card of flipped) card.style.transform = ''
-  flippedNodes = flipped
-  flipTimer = setTimeout(() => {
-    flipTimer = null
-    if (flippedNodes === flipped) flippedNodes = []
-    for (const card of flipped) {
-      if (card.isConnected) card.classList.remove('drag-flip')
-    }
-  }, 220)
 }
 
 // 引擎 setWindow：写入前后做可见 FLIP，并只在挂载期间冻结行 key
 function applyWindowOrder(start: number, items: Meme[]): boolean {
   refreshFrozenRowKeys()
-  const before = captureVisibleOrigins()
+  const before = captureVisibleCards()
   const draggedId = drag.dragState.memeId
   const gen = state.queryGen
   if (!setLoadedSlice(start, items)) {
@@ -1140,7 +1212,8 @@ function cancelGridDrag(reason: string): boolean {
 
 const sidebarCollapsed = ref(false)
 // 未分类没有成员时隐藏条目，保留其他集合的显示规则。
-const visibleCollections = computed(() => state.collections.filter(c => c.id !== -4 || (c.count || 0) > 0))
+const fixedCollections = computed(() => [-2, -3, -4].flatMap(id => state.collections.filter(c => c.id === id)))
+const customCollections = computed(() => state.collections.filter(c => c.id > 0))
 const dragOver = ref(false)
 let dragCounter = 0
 let nativeDragActive = false
@@ -1183,7 +1256,8 @@ const folderCards = computed(() => {
 
 // 面包屑：当前分组从「全部」到自身的祖先链
 const breadcrumb = computed(() => {
-  if (!state.activeCollection) return []
+  const root = { id: null, name: '全部' }
+  if (!state.activeCollection) return [root]
   const walk = (items: any[], target: number, trail: any[]): any[] | null => {
     for (const c of items) {
       if (c.id === target) return [...trail, c]
@@ -1194,10 +1268,7 @@ const breadcrumb = computed(() => {
     }
     return null
   }
-  const path = walk(state.collections, state.activeCollection, [])
-  if (path) return [{ id: null, name: '全部' }, ...path]
-  const sys = state.collections.find(c => c.id === state.activeCollection)
-  return sys ? [{ id: null, name: '全部' }, sys] : []
+  return [root, ...(walk(state.collections, state.activeCollection, []) ?? [])]
 })
 
 function onBreadcrumbClick(id: number | null) {
@@ -1363,6 +1434,7 @@ async function rescanCache() {
 
 // 标题栏「更多」菜单：同步 / 维护 / 应用三类，非同类之间以分割线分隔
 const titleMenuOptions = computed<DropdownMixedOption[]>(() => [
+  { label: '导入表情包', key: 'import', icon: () => h(ImagePlus, { size: 16 }) },
   ...(canSync.value ? [
   { label: '上传到远端', key: 'sync_upload', disabled: syncRun.busy.value, icon: () => h(CloudUpload, { size: 16 }) },
   { label: '从远端下载', key: 'sync_download', disabled: syncRun.busy.value, icon: () => h(CloudDownload, { size: 16 }) },
@@ -1382,6 +1454,7 @@ function onTitleMenuSelect(key: string | number) {
   else if (action === 'sync_reopen') syncRun.reopen()
   else if (action === 'plugins_retry') void connectionState.refreshAll()
   else if (action === 'rescan') rescanCache()
+  else if (action === 'import') showImportMenu()
   else if (action === 'settings') openSettings()
 }
 
@@ -1440,6 +1513,12 @@ async function onMemeRightClick(e: MouseEvent, meme: Meme) {
     { action: 'tag', label: '打标签' },
     { action: 'collection', label: '添加分组' },
   ]
+  if (sortEnabled.value && canReorder() && state.selectedIds.size === 1 && state.selectedIds.has(meme.id)) {
+    items.unshift(
+      { action: 'move-previous', label: '前移一位', disabled: !canMoveSelected(-1) },
+      { action: 'move-next', label: '后移一位', disabled: !canMoveSelected(1) },
+    )
+  }
   if (state.activeCollection && state.activeCollection > 0) {
     items.push({ action: 'add-to-subgroup', label: '加入小分组', children: await buildSubgroupItems() })
     items.push({ action: 'remove-collection', label: '移出该分组' })
@@ -1466,6 +1545,14 @@ async function onFolderRightClick(e: MouseEvent, folderId: number, folderName: s
   ctx.show(items, { folderId, folderName, isFolder: true }, posX, posY)
 }
 
+// 空白区菜单始终创建顶层分组，键盘打开时靠近分组树左上角。
+function onSidebarContext(event: MouseEvent | KeyboardEvent) {
+  const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect()
+  const x = 'clientX' in event ? event.clientX : bounds.left + 8
+  const y = 'clientY' in event ? event.clientY : bounds.top + 8
+  ctx.show([{ action: 'new-collection', label: '新建分组' }], {}, x, y)
+}
+
 async function onCtxAction(action: string) {
   ctx.hide()
   const t = ctx.trigger.value
@@ -1475,6 +1562,23 @@ async function onCtxAction(action: string) {
   const folderId = t.folderId ?? 0
   const folderName = t.folderName ?? ''
   switch (action) {
+    case 'new-collection': {
+      const name = await inputDialog.value?.open('新建分组', '', '输入分组名称')
+      if (!name?.trim()) break
+      const result = await api('set_collection_members_new', name.trim(), []) as { ok?: boolean; id?: number; error?: string } | null
+      if (result?.ok && typeof result.id === 'number') {
+        await refreshCollections()
+        setActiveCollection(result.id)
+      } else {
+        showToast(result?.error || '新建分组失败')
+      }
+      break
+    }
+    case 'move-previous':
+    case 'move-next': {
+      if (state.selectedIds.has(memeId)) await moveSelected(action === 'move-previous' ? -1 : 1)
+      break
+    }
     case 'rename': {
       const name = await inputDialog.value?.open('重命名', memeName)
       if (name && name !== memeName) { await api('rename_meme', memeId, name); search() }
@@ -1722,6 +1826,7 @@ function onCardPointerDown(e: PointerEvent, meme: Meme, card: HTMLElement) {
     const slotIndex = Number(card.dataset['slotIndex'])
     const record = Number.isInteger(slotIndex) ? state.slots[slotIndex] : undefined
     if (!record || record.id !== meme.id) return
+    clearCardMoves()
     const rect = card.getBoundingClientRect()
     drag.onPointerDown(toPointerSample(e), meme.id, {
       slot: slotIndex,
@@ -1897,6 +2002,12 @@ async function onDrop(e: DragEvent) {
 
 // ESC：右键菜单 → 活动框选/排序手势 → 整理模式 → 隐藏窗口。
 function onDocKeydown(e: KeyboardEvent) {
+  if (sortEnabled.value && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')
+    && e.target instanceof Element && e.target.closest('#grid-wrap')) {
+    e.preventDefault()
+    void moveSelected(e.key === 'ArrowUp' ? -1 : 1)
+    return
+  }
   if (e.key !== 'Escape') return
   if (ctx.visible.value) { ctx.hide(); return }
   if (marqueeSession) { cancelMarquee('esc'); return }
@@ -1979,7 +2090,8 @@ onUnmounted(() => {
   endMarquee(false)
   resetDragRange()
   frozenRowKeys.clear()
-  clearFlipNodes()
+  clearCardMoves()
+  clearCollectionFade()
   if (layoutRaf) { cancelAnimationFrame(layoutRaf); layoutRaf = 0 }
   clearTimeout(layoutSettleTimer)
   if (rangeRaf) { cancelAnimationFrame(rangeRaf); rangeRaf = 0 }
@@ -2045,6 +2157,30 @@ function logBridgeIssue(method: string, detail = '') {
 
 // 切换分组/标签/搜索词时滚动复位（窗口/cache 代次变化不触发）
 const browseKey = computed(() => (state.activeCollection ?? 'all') + '|' + state.searchQuery + '|' + [...state.activeTags].sort().join(','))
+watch([() => state.searchQuery, () => [...state.activeTags].sort().join(',')], () => {
+  clearCollectionFade()
+  pendingCollectionEnter = undefined
+})
+watch(() => state.activeCollection, () => {
+  clearCollectionFade()
+  pendingCollectionEnter = undefined
+  if (!gridMotionEnabled()) return
+  fadeOutCollection()
+  pendingCollectionEnter = { view: browseKey.value, queryGen: state.queryGen + 1 }
+}, { flush: 'sync' })
+
+watch([browseKey, () => state.queryGen, () => state.loading], () => {
+  const pending = pendingCollectionEnter
+  if (!pending) return
+  if (pending.view !== browseKey.value || pending.queryGen !== state.queryGen) {
+    pendingCollectionEnter = undefined
+    return
+  }
+  if (state.loading) return
+  pendingCollectionEnter = undefined
+  if (gridMotionEnabled()) fadeInCollection()
+}, { flush: 'post' })
+
 watch(browseKey, () => {
   layoutAnchor = undefined
   resizeRows.value = undefined
@@ -2053,6 +2189,7 @@ watch(browseKey, () => {
 
 // 同查询显式 search 刷新：滚动复位；拖拽/框选中先取消手势（查询变化不回填旧选择）
 watch(() => state.queryGen, () => {
+  clearCardMoves()
   layoutAnchor = undefined
   resizeRows.value = undefined
   // 新查询立即复位重试 UI 状态，并让旧重试 Promise 的结算失效
@@ -2100,6 +2237,7 @@ watch(folderCards, () => {
       <div id="search-wrap">
         <NInput
           class="search-input"
+          size="small"
           :value="state.searchQuery"
           :input-props="{ id: 'search', 'aria-label': '搜索表情包', autocomplete: 'off', spellcheck: 'false', style: 'padding-right:32px' }"
           placeholder="搜索表情包"
@@ -2115,11 +2253,6 @@ watch(folderCards, () => {
         <NButton class="icon-btn" :class="{ on: sortEnabled }" quaternary :type="sortEnabled ? 'primary' : 'default'" title="整理模式" aria-label="整理模式" :aria-pressed="sortEnabled" :aria-disabled="movePending" @click="toggleSort">
           <template #icon>
             <ArrowUpDown :size="16" />
-          </template>
-        </NButton>
-        <NButton class="icon-btn" quaternary title="导入表情包" aria-label="导入表情包" @click="showImportMenu()">
-          <template #icon>
-            <ImagePlus :size="16" />
           </template>
         </NButton>
         <NDropdown trigger="click" placement="bottom-end" :options="titleMenuOptions" @select="onTitleMenuSelect">
@@ -2143,24 +2276,42 @@ watch(folderCards, () => {
           :aria-expanded="!sidebarCollapsed"
           aria-controls="tree"
           @click="toggleSidebar"
-        ><ChevronRight :size="16" aria-hidden="true" /></button>
+        ><ChevronRight :size="10" aria-hidden="true" /></button>
         <div class="sidebar-viewport" :inert="sidebarCollapsed || undefined">
-          <div id="tree" role="tree" aria-label="分组">
-            <CollectionTreeNode
-              v-for="c in visibleCollections"
-              :key="c.id"
-              :node="c"
-              :active-id="state.activeCollection"
-              :depth="0"
-              @select="setActiveCollection"
-              @folder-context="onFolderRightClick"
-            />
+          <div id="tree" role="tree" aria-label="分组" tabindex="0" @contextmenu.self.prevent="onSidebarContext" @keydown.shift.f10.self.prevent="onSidebarContext" @keydown.context-menu.self.prevent="onSidebarContext">
+            <template v-for="(group, index) in [fixedCollections, customCollections]" :key="index">
+              <div v-if="index === 1 && fixedCollections.length && group.length" class="tree-divider" aria-hidden="true"></div>
+              <CollectionTreeNode
+                v-for="c in group"
+                :key="c.id"
+                :node="c"
+                :active-id="state.activeCollection"
+                :depth="0"
+                @select="setActiveCollection"
+                @folder-context="onFolderRightClick"
+              />
+            </template>
           </div>
         </div>
       </aside>
 
       <div id="main">
-        <div id="tagbar">
+        <div id="breadcrumb">
+          <nav class="breadcrumb-trail" aria-label="当前位置">
+            <template v-for="(crumb, idx) in breadcrumb" :key="crumb.id ?? 'all'">
+              <span v-if="idx > 0" class="crumb-sep" aria-hidden="true">›</span>
+              <span v-if="idx === breadcrumb.length - 1" class="crumb current" aria-current="page">{{ crumb.name }}</span>
+              <NButton v-else class="crumb" quaternary size="tiny" @click="onBreadcrumbClick(crumb.id)">{{ crumb.name }}</NButton>
+            </template>
+          </nav>
+          <div v-if="virtualReady" class="grid-foot grid-status" aria-live="polite" role="status" aria-atomic="true">
+            <template v-if="state.loading || state.rangeLoading">加载中…</template>
+            <NButton v-else-if="state.loadError" id="grid-retry" class="grid-retry" text size="small" aria-label="重新加载表情包" :disabled="retryDisabled" @click="retryFailedRange">加载失败，点击重试</NButton>
+            <template v-else>共 {{ state.total }} 项</template>
+          </div>
+        </div>
+
+        <div v-if="state.allTags.length" id="tagbar">
           <NTag
             v-for="tag in state.allTags"
             :key="tag"
@@ -2176,38 +2327,6 @@ watch(folderCards, () => {
             @keydown.enter.prevent="toggleTag(tag)"
             @keydown.space.prevent="toggleTag(tag)"
           >{{ tag }}</NTag>
-        </div>
-
-        <div v-if="breadcrumb.length > 1" id="breadcrumb">
-          <template v-for="(crumb, idx) in breadcrumb" :key="idx">
-            <span v-if="idx > 0" class="crumb-sep">›</span>
-            <NButton
-              class="crumb"
-              :class="{ current: idx === breadcrumb.length - 1 }"
-              :strong="idx === breadcrumb.length - 1"
-              quaternary
-              size="tiny"
-              @click="onBreadcrumbClick(crumb.id)"
-            >{{ crumb.name }}</NButton>
-          </template>
-        </div>
-
-        <div v-if="sortEnabled" id="organize-bar" :class="{ 'with-back-to-top': virtualReady && state.total > 0 && showBackToTop }" role="toolbar" aria-label="整理模式工具栏">
-          <span class="count">已选 {{ state.selectedIds.size }} 项</span>
-          <NButton class="btn btn-sm" size="small" :disabled="state.total === 0 || interactionBusy" @click="selectAllResults">全选</NButton>
-          <NButton class="btn btn-sm btn-secondary" size="small" :disabled="state.selectedIds.size === 0 || interactionBusy" @click="clearSelection">取消选择</NButton>
-          <NButton class="btn btn-sm btn-danger" size="small" type="error" :disabled="state.selectedIds.size === 0 || interactionBusy" @click="batchDelete">批量删除</NButton>
-          <div v-if="canReorder()" class="sort-move-controls">
-            <span id="sort-move-hint" class="hint">可拖动排序，逐位移动需只选一项</span>
-            <NButton size="small" :aria-disabled="!canMoveSelected(-1)" aria-describedby="sort-move-hint" @click="moveSelected(-1)">前移一位</NButton>
-            <NButton size="small" :aria-disabled="!canMoveSelected(1)" aria-describedby="sort-move-hint" @click="moveSelected(1)">后移一位</NButton>
-          </div>
-          <span class="sort-announcement" role="status" aria-live="polite">{{ moveAnnouncement }}</span>
-          <NButton class="bar-close" quaternary size="tiny" title="退出整理" aria-label="退出整理" :aria-disabled="movePending" @click="toggleSort">
-            <template #icon>
-              <X :size="14" />
-            </template>
-          </NButton>
         </div>
 
         <div id="grid-wrap" ref="gridWrapRef" tabindex="-1" @pointerdown="onGridBlankPointerDown" @mousedown="onGridBlankMouseDown">
@@ -2245,7 +2364,8 @@ watch(folderCards, () => {
               :data="rows"
               :scroll-ref="gridWrapRef as HTMLElement"
               :start-margin="startMargin"
-              :item-size="rowPitch"
+               :item-size="measuredRowPitch"
+               :style="resizingRows ? { height: rowCount * rowPitch + 'px', overflow: 'clip' } : undefined"
               :buffer-size="200"
               :shift="false"
               v-bind="resizeRows ? { keepMounted: resizeRows } : {}"
@@ -2274,14 +2394,15 @@ watch(folderCards, () => {
                       role="button"
                       tabindex="0"
                       :aria-pressed="sortEnabled ? state.selectedIds.has(entry.meme.id) : undefined"
-                      :aria-label="entry.meme.name"
+                       :aria-label="entry.meme.name"
+                       :aria-keyshortcuts="sortEnabled && canReorder() ? 'Alt+ArrowUp Alt+ArrowDown' : undefined"
                       @click="onCardClick(entry.meme)"
                       @contextmenu="onMemeRightClick($event, entry.meme)"
                       @pointerdown="onCardPointerDown($event, entry.meme, $event.currentTarget as HTMLElement)"
                       @mouseenter="onCardMouseEnter(entry.meme)"
                       @mouseleave="onCardMouseLeave(entry.meme)"
                       @keydown.enter.prevent="onCardClick(entry.meme)"
-                      @keydown.space.prevent="onCardClick(entry.meme)"
+                       @keydown.space.prevent="onCardClick(entry.meme)"
                     >
                       <img :src="memeSrc(entry.meme)" :alt="entry.meme.name" loading="lazy" draggable="false">
                       <span v-if="state.selectedIds.has(entry.meme.id)" class="select-badge"><Check :size="12" /></span>
@@ -2323,11 +2444,14 @@ watch(folderCards, () => {
             <NButton class="btn btn-primary" type="primary" @click="showImportMenu()">导入表情包</NButton>
           </div>
 
-          <div v-if="virtualReady && (state.total > 0 || state.loadError || state.loading || state.rangeLoading)" class="grid-foot" aria-live="polite" role="status" aria-atomic="true">
-            <template v-if="state.loading || state.rangeLoading">加载中…</template>
-            <NButton v-else-if="state.loadError" id="grid-retry" class="grid-retry" text size="small" aria-label="重新加载表情包" :disabled="retryDisabled" @click="retryFailedRange">加载失败，点击重试</NButton>
-            <template v-else>共 {{ state.total }} 项</template>
-          </div>
+        </div>
+
+        <div v-if="sortEnabled" id="organize-bar" :class="{ 'with-back-to-top': virtualReady && state.total > 0 && showBackToTop }" role="toolbar" aria-label="整理模式工具栏">
+          <span class="count">已选 {{ state.selectedIds.size }} 项</span>
+          <NButton class="btn btn-sm" size="small" :disabled="state.total === 0 || interactionBusy" @click="selectAllResults">全选</NButton>
+          <NButton class="btn btn-sm btn-secondary" size="small" :disabled="state.selectedIds.size === 0 || interactionBusy" @click="clearSelection">取消选择</NButton>
+          <NButton class="btn btn-sm btn-danger" size="small" type="error" :disabled="state.selectedIds.size === 0 || interactionBusy" @click="batchDelete">批量删除</NButton>
+          <span class="sort-announcement" role="status" aria-live="polite">{{ moveAnnouncement }}</span>
         </div>
 
         <NButton
