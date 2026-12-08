@@ -83,18 +83,20 @@ class OhMyMemeApp:
 
     def _on_hotkey(self):
         if self._running and self._webui:
-            self._webui.toggle_hotkey_safe()
+            self._webui.request_hotkey_toggle()
 
     def _on_tray_show(self):
-        if self._webui:
-            self._webui.toggle_safe()
+        if self._running and self._webui:
+            self._webui.request_tray_toggle()
 
     def _on_hotkey_change(self, new_hotkey, persist):
         # 只更新由生命周期持有的实例。
-        return (
-            self._running
-            and self._hotkey is not None
-            and self._hotkey.change(new_hotkey, persist)
+        if not self._running or self._hotkey is None or self._webui is None:
+            return False
+        return self._hotkey.change(
+            new_hotkey,
+            persist,
+            on_commit=self._webui.discard_pending_hotkey_toggle,
         )
 
     def _on_quit(self):

@@ -452,10 +452,10 @@ def test_app_routes_hotkey_and_tray_to_separate_zero_argument_methods():
         def __init__(self):
             self.calls = []
 
-        def toggle_hotkey_safe(self):
+        def request_hotkey_toggle(self):
             self.calls.append("hotkey")
 
-        def toggle_safe(self):
+        def request_tray_toggle(self):
             self.calls.append("tray")
 
     app = OhMyMemeApp.__new__(OhMyMemeApp)
@@ -470,6 +470,11 @@ def test_app_routes_hotkey_and_tray_to_separate_zero_argument_methods():
     assert app._webui.calls == ["hotkey", "tray"]
     assert len(inspect.signature(app._on_hotkey).parameters) == 0
     assert len(inspect.signature(app._on_tray_show).parameters) == 0
+
+    app._running = False
+    app._on_hotkey()
+    app._on_tray_show()
+    assert app._webui.calls == ["hotkey", "tray"]
 
 
 def test_package_main_is_the_only_bootstrap_callable():

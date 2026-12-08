@@ -253,26 +253,32 @@ def test_windows_explicit_altgr_only_matches_right_alt(listener_factory, monkeyp
         hotkey.unregister()
 
 
-def test_rebind_keeps_listener_and_discards_pending_old_activation(listener_factory):
+def test_rebind_keeps_listener_and_discards_pending_old_activation(
+    listener_factory, monkeypatch
+):
     listeners, _ = listener_factory
     activated = threading.Semaphore(0)
     unblock = threading.Event()
 
-    def callback():
-        activated.release()
-        unblock.wait(timeout=2)
-
     hotkey = platform_hotkey.GlobalHotkey()
-    assert hotkey.register("A", callback)
+    dispatch = hotkey._dispatch
+
+    def start_dispatch():
+        if unblock.wait(timeout=2):
+            dispatch()
+
+    monkeypatch.setattr(hotkey, "_dispatch", start_dispatch)
+    assert hotkey.register("A", activated.release)
     try:
         listener = listeners[0]
         a, b = KeyCode("a", 17), KeyCode("b")
         listener.on_press(a, False)
-        assert activated.acquire(timeout=1)
-        listener.on_release(a, False)
-        listener.on_press(a, False)
-        assert not hotkey.change("Ctrl+Bogus", lambda: pytest.fail("invalid key"))
-        assert hotkey.change("B", lambda: None)
+        assert not hotkey.change(
+            "Ctrl+Bogus", lambda: pytest.fail("invalid key"), on_commit=activated.release
+        )
+        assert not activated.acquire(blocking=False)
+        assert hotkey.change("B", lambda: None, on_commit=activated.release)
+        assert activated.acquire(blocking=False)
         unblock.set()
         assert not activated.acquire(timeout=0.05)
         listener.on_press(b, False)
@@ -480,13 +486,7 @@ def test_unexpected_exit_recovers_and_start_failures_have_finite_budget(
 
     monkeypatch.setattr(hotkey, "_log_hotkey_event", observe)
     fired = threading.Event()
-    unblock = threading.Event()
-
-    def callback():
-        fired.set()
-        unblock.wait(timeout=2)
-
-    assert hotkey.register("A", callback)
+    assert hotkey.register("A", fired.set)
     try:
         listeners[0].stop()
         assert restored.wait(timeout=1)
@@ -499,7 +499,6 @@ def test_unexpected_exit_recovers_and_start_failures_have_finite_budget(
         assert exhausted.wait(timeout=1)
         assert len(listeners) == 3
     finally:
-        unblock.set()
         hotkey.unregister()
 
 

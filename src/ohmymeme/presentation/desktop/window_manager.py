@@ -135,12 +135,20 @@ class WebUI:
         self._settings_api = SettingsApi(self, container.settings)
         self._visible = False
         self._started = False
-        self._pending_hide = False
         self._hotkey_session = False
         self._window_state_gen = 0
+        self._pending_hide = None
+        self._toggle_ready = threading.Condition()
+        self._visibility_lock = threading.RLock()
+        self._pending_toggle = None
+        self._hotkey_toggle_gen = 0
+        self._explicit_hide = None
+        self._closing_window = False
+        self._shutdown_windows = []
+        self._main_page_loading = False
+        self._focus_on_load = None
         self._fitted_main_window = None
         self._fit_main_size = None
-        self._main_window_minimized = False
         self._on_hotkey_change_cb = None
         self._update_debug = update_debug
         self._silent_start = silent_start
@@ -148,6 +156,8 @@ class WebUI:
         self._locate_media = container.assets.locate
         self._decode_stego = container.decode_desktop_stego
         self._folder_watch = None
+        self._starting_desktop_resources = False
+        self._clipboard_bound = False
 
     def _extension_dialog(self, method, arguments):
         # 具体来源决定字段与流程，窗口只提供通用原生选择/确认能力。
@@ -270,97 +280,264 @@ class WebUI:
         except (AttributeError, OSError):
             return 1.0
 
-    # 显示主窗口并清理非热键会话状态
+    # 普通显示清理热键会话。
     def show(self):
-        self._window_state_gen += 1
-        self._visible = True
-        self._hotkey_session = False
-        if self._window:
-            try:
-                if self._main_window_minimized:
-                    self._window.restore()
-                    self._main_window_minimized = False
-                self._window.on_top = True  # 置顶一下提升 z-order，随即复位不长期置顶
-                self._window.on_top = False
-                if callable(self._window.show):
-                    self._window.show()
-                if self._fit_main_size is not None:
-                    self._fit_main_size()
-                if callable(self._window.focus):
-                    self._window.focus()
-                self._window.evaluate_js("focusSearch()")
-            except Exception as e:
-                logger.warning(f"show window error: {e}")
+        with self._visibility_lock:
+            self._show_main(self._window, self._window_state_gen, hotkey=False)
+
+    def _is_current_window(self, window, generation, hotkey_gen=None):
+        # 任何原生调用之前都可复核身份及显示代次。
+        return (
+            window is not None
+            and self._window is window
+            and self._window_state_gen == generation
+            and (hotkey_gen is None or self._hotkey_toggle_gen == hotkey_gen)
+            and not self._closing_window
+        )
+
+    def _show_main(self, window, generation, *, hotkey, position=None, hotkey_gen=None):
+        # 恢复最小化后定位，并在实际显示成功后建立会话。
+        def can_change():
+            return self._is_current_window(window, generation, hotkey_gen)
+
+        if not can_change():
+            return
+        try:
+            if not self._pywebview.set_main_visibility(
+                window, True, can_change, position=position
+            ):
+                return
+            with self._toggle_ready:
+                if not self._is_current_window(window, generation):
+                    return
+                self._window_state_gen += 1
+                generation = self._window_state_gen
+                self._visible = True
+                self._hotkey_session = hotkey
+                self._pending_hide = None
+
+            if self._fit_main_size is not None:
+                self._fit_main_size()
+
+            def can_focus():
+                return self._is_current_window(window, generation) and self.is_visible
+
+            if can_focus():
+                focus = getattr(window, "focus", None)
+                if callable(focus):
+                    focus()
+                with self._toggle_ready:
+                    if not can_focus():
+                        return
+                    if self._main_page_loading:
+                        self._focus_on_load = (window, can_focus)
+                        return
+                self._pywebview.focus_main_search(window, can_focus)
+        except Exception as e:
+            logger.warning("show window error: %s", e)
+
+    def _on_main_page_loaded(self):
+        # 静默启动可先显示外壳，搜索聚焦等页面脚本挂载后提交。
+        with self._toggle_ready:
+            self._main_page_loading = False
+            focus = self._focus_on_load
+            self._focus_on_load = None
+        if focus is not None:
+            self._pywebview.focus_main_search(*focus)
 
     def hide(self):
-        self._window_state_gen += 1
+        # 显式隐藏立即使旧请求失效，原生操作仍与切换串行。
+        with self._toggle_ready:
+            if self._closing_window or self._window is None:
+                return
+            self._invalidate_visibility()
+            request = self._explicit_hide = object()
+        try:
+            with self._visibility_lock:
+                with self._toggle_ready:
+                    if self._explicit_hide is not request:
+                        return
+                    window, generation = self._window, self._window_state_gen
+                self._hide_main(window, generation)
+        finally:
+            with self._toggle_ready:
+                if self._explicit_hide is request:
+                    self._explicit_hide = None
+                    self._toggle_ready.notify_all()
+
+    def _invalidate_visibility(self, *, clear_toggle=True):
+        # 调用者持有条件锁。普通切换隐藏仍保留下一次切换。
         self._visible = False
+        self._invalidate_show_session()
+        if clear_toggle:
+            self._pending_toggle = None
+            self._toggle_ready.notify_all()
+
+    def _invalidate_show_session(self):
+        # 使上次显示安排的聚焦与自动隐藏回调失效。
+        self._window_state_gen += 1
         self._hotkey_session = False
-        if self._window:
-            try:
-                self._save_window_position()
-                if callable(self._window.hide):
-                    self._window.hide()
-            except Exception as e:
-                logger.warning(f"hide window error: {e}")
+        self._pending_hide = None
+        self._focus_on_load = None
+
+    def _hide_main(self, window, generation, *, hotkey_gen=None, toggle=False):
+        # 确认实际隐藏后更新状态，保留之后提交的切换。
+        def can_change():
+            return self._is_current_window(window, generation, hotkey_gen)
+
+        if not can_change():
+            return True
+        try:
+            self._save_window_position()
+            changed = self._pywebview.set_main_visibility(
+                window, False, can_change, skip_minimized=toggle
+            )
+            if changed is None:
+                return False
+            if changed:
+                with self._toggle_ready:
+                    if self._is_current_window(window, generation):
+                        self._invalidate_visibility(clear_toggle=False)
+        except Exception as e:
+            logger.warning("hide window error: %s", e)
+        return True
 
     def toggle(self):
-        if self._visible:
-            self.hide()
-        else:
-            self.show()
+        self.toggle_safe()
 
     def toggle_safe(self):
-        # show/hide 底层为 Invoke 调度，任意线程调用均安全
-        if self._window:
-            self.toggle()
+        # 同步托盘语义，外部回调使用 request_tray_toggle。
+        with self._visibility_lock:
+            self._toggle_main(self._window, self._window_state_gen, hotkey=False)
 
     def toggle_hotkey_safe(self):
-        """按热键专用定位规则安全切换窗口"""
-        if not self._window:
-            return
-        if self._visible:
-            self.hide()
-            return
-        generation = self._window_state_gen
+        # 同步热键语义，监听回调使用 request_hotkey_toggle。
+        with self._visibility_lock:
+            self._toggle_main(self._window, self._window_state_gen, hotkey=True)
+
+    def _toggle_main(self, window, generation, *, hotkey, hotkey_gen=None):
+        # 托盘与热键共用执行路径，只有热键显示时计算鼠标定位。
+        with self._toggle_ready:
+            if not self._is_current_window(window, generation, hotkey_gen):
+                return
+            visible = self._visible
+        if visible and not self._pywebview.main_window_minimized(window):
+            if self._hide_main(window, generation, hotkey_gen=hotkey_gen, toggle=True):
+                return
         position = None
-        if self._cfg.get("hotkey_show_at_mouse", False):
+        if hotkey and self._cfg.get("hotkey_show_at_mouse", False):
             try:
                 position = self._get_hotkey_window_position()
             except Exception as e:
                 logger.warning("hotkey window position error: %s", e)
-        if self._window_state_gen != generation:
-            return
-        if position is not None:
-            try:
-                if self._main_window_minimized:
-                    self._window.restore()
-                    self._main_window_minimized = False
-                if self._window_state_gen != generation:
+        self._show_main(
+            window, generation, hotkey=hotkey, position=position, hotkey_gen=hotkey_gen
+        )
+
+    def request_hotkey_toggle(self):
+        # 监听线程只提交请求。
+        self._request_toggle(hotkey=True)
+
+    def request_tray_toggle(self):
+        # 托盘线程使用同一个待处理槽位。
+        self._request_toggle(hotkey=False)
+
+    def discard_pending_hotkey_toggle(self):
+        # 换绑后废弃旧热键，待处理槽中的托盘请求继续有效。
+        with self._toggle_ready:
+            self._hotkey_toggle_gen += 1
+            if self._pending_toggle is not None and self._pending_toggle[1] is not None:
+                self._pending_toggle = None
+                self._toggle_ready.notify_all()
+
+    def _request_toggle(self, *, hotkey):
+        # 首个待处理请求决定行为，合并后续触发。
+        with self._toggle_ready:
+            if self._closing_window or self._pending_toggle is not None:
+                return
+            if self._window is not None:
+                self._pending_toggle = (
+                    self._window,
+                    self._hotkey_toggle_gen if hotkey else None,
+                )
+                self._toggle_ready.notify()
+
+    def _consume_toggles(self):
+        # 只在有待处理请求时检查 native 及 shown，静默启动也会设置 shown。
+        while True:
+            with self._toggle_ready:
+                while not self._closing_window and (
+                    self._explicit_hide is not None or self._pending_toggle is None
+                ):
+                    self._toggle_ready.wait()
+                if self._closing_window:
                     return
-                self._window.move(*position)
-            except Exception as e:
-                logger.warning("hotkey window move error: %s", e)
-        if self._window_state_gen != generation:
-            return
-        self.show()
-        self._hotkey_session = True
+                request = self._pending_toggle
+                window, hotkey_gen = request
+                if self._window is not window:
+                    self._pending_toggle = None
+                    continue
+                if not self._native_window_ready(window):
+                    self._toggle_ready.wait(0.05)
+                    continue
+            with self._visibility_lock:
+                with self._toggle_ready:
+                    if (
+                        self._pending_toggle is not request
+                        or self._closing_window
+                        or self._explicit_hide is not None
+                    ):
+                        continue
+                    self._pending_toggle = None
+                    if self._window is not window or (
+                        hotkey_gen is not None and self._hotkey_toggle_gen != hotkey_gen
+                    ):
+                        continue
+                    generation = self._window_state_gen
+                try:
+                    self._toggle_main(
+                        window,
+                        generation,
+                        hotkey=hotkey_gen is not None,
+                        hotkey_gen=hotkey_gen,
+                    )
+                except Exception:
+                    logger.exception("window toggle error")
+
+    def _start_toggle_consumer(self):
+        # 消费者可等待原生调用，窗口关闭不等待此线程。
+        worker = threading.Thread(
+            target=self._consume_toggles, name="main-window-toggle", daemon=True
+        )
+        worker.start()
+        return worker
 
     def schedule_hide(self):
-        if not self._hotkey_session or self._cfg.get("disable_auto_hide", False):
-            return False
-        self._pending_hide = True
-        if self._window:
-            self._run_on_gui(0.1, self._process_pending_hide)
+        # 同一会话只安排一次自动隐藏。
+        with self._toggle_ready:
+            if not self._hotkey_session or self._cfg.get("disable_auto_hide", False):
+                return False
+            if self._pending_hide is not None:
+                return True
+            pending = self._pending_hide = (self._window, self._window_state_gen)
+        self._run_on_gui(0.1, lambda: self._process_pending_hide(pending))
         return True
 
-    def _process_pending_hide(self):
-        if self._pending_hide:
-            self._pending_hide = False
-            self.hide()
+    def _process_pending_hide(self, pending=None):
+        # 旧的回调不能消耗新会话的隐藏请求。
+        with self._visibility_lock:
+            with self._toggle_ready:
+                if pending is None:
+                    pending = self._pending_hide
+                if pending is None or self._pending_hide is not pending:
+                    return
+                self._pending_hide = None
+                if self._cfg.get("disable_auto_hide", False):
+                    return
+            self._hide_main(*pending)
 
     def _run_on_gui(self, delay: float, func):
-        """延时在 GUI 线程执行（pywebview Window 无 after 方法）"""
+        """延时在线程上执行，由 pywebview 调度需要 GUI 的原生调用。"""
         if threading.current_thread() is threading.main_thread() and delay <= 0:
             func()
             return
@@ -388,7 +565,7 @@ class WebUI:
 
     @property
     def is_visible(self) -> bool:
-        return self._visible
+        return self._visible and not self._pywebview.main_window_minimized(self._window)
 
     # --- 缩略图 ---
 
@@ -481,6 +658,46 @@ class WebUI:
         except Exception as e:
             logger.warning(f"目录监控启动失败: {e}")
 
+    def _start_desktop_resources(self):
+        # 启动期间持有资源所有权，关闭可请求取消并由启动线程退回资源。
+        with self._toggle_ready:
+            if self._closing_window:
+                return
+            self._starting_desktop_resources = True
+        try:
+            bind_clipboard = getattr(self._container, "bind_desktop_clipboard", None)
+            if bind_clipboard is not None:
+                self._clipboard_bound = True
+                bind_clipboard()
+            with self._toggle_ready:
+                if self._closing_window:
+                    return
+            self._start_folder_watch()
+        finally:
+            with self._toggle_ready:
+                self._starting_desktop_resources = False
+                cancelled = self._closing_window
+            if cancelled:
+                self._release_desktop_resources()
+
+    def _release_desktop_resources(self):
+        # 锁内领取清理权，底层释放在锁外完成。
+        with self._toggle_ready:
+            if self._starting_desktop_resources:
+                return
+            clipboard_bound, self._clipboard_bound = self._clipboard_bound, False
+            watch, self._folder_watch = self._folder_watch, None
+        try:
+            unbind = getattr(self._container, "unbind_desktop_clipboard", None)
+            if clipboard_bound and unbind is not None:
+                unbind()
+        finally:
+            if watch is not None:
+                try:
+                    watch.stop()
+                except Exception as e:
+                    logger.warning("目录监控停止失败: %s", e)
+
     def _folder_watch_job(self):
         """目录监控触发的扫描与重建，串行在监控工作线程执行，单次失败不致命"""
         added, summary = self._container.folders.scan_and_rebuild()
@@ -528,11 +745,59 @@ class WebUI:
         return fit
 
     def _on_main_window_minimized(self):
-        # 使下一次热键按隐藏窗口处理，并废弃尚在计算的定位。
-        self._window_state_gen += 1
-        self._main_window_minimized = True
-        self._visible = False
-        self._hotkey_session = False
+        # 事件在线程上派发，等执行中的切换结束再复核当前状态。
+        with self._visibility_lock:
+            window = self._window
+            if window is None or not self._pywebview.main_window_minimized(window):
+                return
+            with self._toggle_ready:
+                if (
+                    self._window is window
+                    and self._visible
+                    and not self._closing_window
+                ):
+                    self._invalidate_show_session()
+
+    def _close_window_dispatch(self):
+        # 可从原生关闭回调执行，只取消状态，避免等待 GUI 操作排空。
+        with self._toggle_ready:
+            self._closing_window = True
+            self._invalidate_visibility()
+
+    @staticmethod
+    def _native_window_ready(window):
+        # pywebview 的窗口 API 会等待 shown，关闭时先检查以避免阻塞。
+        return (
+            getattr(window, "native", None) is not None and window.events.shown.is_set()
+        )
+
+    def _finish_deferred_shutdown(self):
+        # 启动中的 GUI 可以继续创建原生窗口，等就绪后再兑现关闭。
+        while True:
+            with self._toggle_ready:
+                if not self._started or not self._shutdown_windows:
+                    self._shutdown_windows.clear()
+                    return
+                ready = next(
+                    (
+                        entry
+                        for entry in self._shutdown_windows
+                        if self._native_window_ready(entry[0])
+                    ),
+                    None,
+                )
+                if ready is None:
+                    self._toggle_ready.wait(0.05)
+                    continue
+                self._shutdown_windows.remove(ready)
+            self._destroy_ready_window(*ready)
+
+    @staticmethod
+    def _discard_unstarted_window(window):
+        # 移除尚未创建原生对象的 pywebview 窗口登记。
+        windows = getattr(webview, "windows", ())
+        if window in windows:
+            windows.remove(window)
 
     def start(self) -> bool:
         if not HAS_WEBVIEW:
@@ -541,6 +806,9 @@ class WebUI:
         if not HAS_BOTTLE:
             logger.error("bottle not installed")
             return False
+        with self._toggle_ready:
+            if self._closing_window:
+                return False
 
         # 启动 Bottle 服务器
         self._bottle_thread = threading.Thread(target=self._setup_bottle, daemon=True)
@@ -550,7 +818,7 @@ class WebUI:
         url = f"http://127.0.0.1:{self._port}/"
         wx = self._cfg.get("window_x", -1)
         wy = self._cfg.get("window_y", -1)
-        self._window = webview.create_window(
+        window = webview.create_window(
             "OhMyMeme",
             url,
             js_api=self._api,
@@ -563,25 +831,49 @@ class WebUI:
             easy_drag=False,
             hidden=self._silent_start,
         )
-        bind_clipboard = getattr(self._container, "bind_desktop_clipboard", None)
-        if bind_clipboard is not None:
-            bind_clipboard()
-        self._visible = not self._silent_start
+        with self._toggle_ready:
+            if self._closing_window:
+                self._discard_unstarted_window(window)
+                return False
+            self._window = window
+            self._visible = not self._silent_start
+        try:
+            window.events.closing += self._close_window_dispatch
+        except Exception as e:
+            logger.debug("bind window closing event: %s", e)
+        try:
+            window.events.loaded += self._on_main_page_loaded
+            self._main_page_loading = True
+        except Exception as e:
+            logger.debug("bind main page loaded event: %s", e)
         if platform.system() == "Windows":
             self._fit_main_size = self._bind_windows_size_fit(
-                self._window, _MAIN_SIZE, main=True
+                window, _MAIN_SIZE, main=True
             )
             try:
-                self._window.events.minimized += self._on_main_window_minimized
+                window.events.minimized += self._on_main_window_minimized
             except Exception as e:
                 logger.debug("bind window minimized event: %s", e)
 
-        self._started = True
-        # 启动目录实时监控（失败仅降级为低频兜底，不影响启动）
-        self._start_folder_watch()
+        self._start_desktop_resources()
         # start() blocks - 在调用线程运行 GUI 循环
         gui = "gtk" if platform.system() == "Linux" else None
-        webview.start(debug=False, http_server=False, gui=gui)
+        with self._toggle_ready:
+            if self._closing_window:
+                self._discard_unstarted_window(window)
+                return False
+            self._started = True
+        try:
+            webview.start(
+                func=self._start_toggle_consumer,
+                debug=False,
+                http_server=False,
+                gui=gui,
+            )
+        finally:
+            with self._toggle_ready:
+                self._started = False
+                self._toggle_ready.notify_all()
         return True
 
     def open_settings(self):
@@ -639,43 +931,56 @@ class WebUI:
                 logger.warning(f"destroy settings error: {e}")
             self._settings_window = None
 
-    def _save_window_position(self):
-        if not self._window:
+    def _save_window_position(self, window=None):
+        if window is None:
+            window = self._window
+        if window is None:
             return
         try:
-            self._cfg.set("window_x", self._window.x)
-            self._cfg.set("window_y", self._window.y)
+            self._cfg.set("window_x", window.x)
+            self._cfg.set("window_y", window.y)
             self._cfg.save()
         except Exception:
             pass
 
+    def _destroy_ready_window(self, window, main):
+        # 调用方已取得销毁所有权且原生窗口就绪。
+        if main:
+            self._save_window_position(window)
+        try:
+            window.destroy()
+        except Exception as e:
+            logger.debug("destroy window error: %s", e)
+
     def stop(self):
-        self._window_state_gen += 1
-        unbind_clipboard = getattr(self._container, "unbind_desktop_clipboard", None)
-        if unbind_clipboard is not None:
-            unbind_clipboard()
+        with self._toggle_ready:
+            ready = []
+            has_deferred_shutdown = bool(self._shutdown_windows)
+            for window, main in ((self._window, True), (self._settings_window, False)):
+                if window is None:
+                    continue
+                if self._native_window_ready(window):
+                    ready.append((window, main))
+                elif self._started:
+                    self._shutdown_windows.append((window, main))
+            start_deferred_shutdown = not has_deferred_shutdown and bool(
+                self._shutdown_windows
+            )
+            self._window = self._settings_window = None
+            self._close_window_dispatch()
+        self._pywebview.close_search_focus()
+        self._release_desktop_resources()
         extensions = getattr(self._container, "extensions", None)
         if extensions is not None:
             extensions.services.bind_dialog(None)
-        if self._folder_watch is not None:
-            try:
-                self._folder_watch.stop()
-            except Exception as e:
-                logger.warning(f"目录监控停止失败: {e}")
-            self._folder_watch = None
-        self._save_window_position()
-        if self._window:
-            try:
-                self._window.destroy()
-            except Exception:
-                pass
-            self._window = None
-        if self._settings_window:
-            try:
-                self._settings_window.destroy()
-            except Exception:
-                pass
-            self._settings_window = None
+        for window, main in ready:
+            self._destroy_ready_window(window, main)
+        if start_deferred_shutdown:
+            threading.Thread(
+                target=self._finish_deferred_shutdown,
+                name="desktop-window-shutdown",
+                daemon=True,
+            ).start()
 
     @staticmethod
     def _find_free_port() -> int:

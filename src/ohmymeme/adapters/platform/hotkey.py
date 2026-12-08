@@ -183,7 +183,7 @@ class GlobalHotkey:
             self._callback = callback
         return self.change(hotkey, lambda: None)
 
-    def change(self, hotkey, persist):
+    def change(self, hotkey, persist, *, on_commit=None):
         """验证热键，持久化成功后再启用候选匹配器。"""
         # 改键事务串行，监听状态锁只覆盖准入和提交，关闭可独立撤销监听。
         with self._change_lock:
@@ -214,6 +214,8 @@ class GlobalHotkey:
                     self._registered = hotkey, keys
                     self._restart_attempts = 0
                     self._replace_binding(binding)
+                    if on_commit is not None:
+                        on_commit()
                     self._log_hotkey_event(
                         "info", f"热键匹配器已配置 (pynput): {hotkey}"
                     )
@@ -416,26 +418,26 @@ class GlobalHotkey:
                     self._log_hotkey_event("warning", "热键监听恢复次数已用尽")
 
     def _dispatch(self):
-        # 只消费仍属于当前代次的激活，窗口回调始终在独立线程执行。
+        # 投递窗口请求与切换绑定串行，旧代次不能在清空窗口槽位后重新入队。
         while not self._closed.is_set():
             try:
                 token = self._pending.get(timeout=_CHECK_INTERVAL)
             except Empty:
                 continue
-            binding = self._binding
-            listener = self._listener
-            if (
-                binding is not None
-                and token is binding[0]
-                and listener is not None
-                and listener.is_alive()
-                and binding is self._binding
-                and not self._closed.is_set()
-            ):
-                try:
-                    self._callback()
-                except Exception as error:
-                    self._log_hotkey_event("warning", f"热键激活失败: {error}")
+            try:
+                with self._lock:
+                    binding = self._binding
+                    listener = self._listener
+                    if (
+                        binding is not None
+                        and token is binding[0]
+                        and listener is not None
+                        and listener.is_alive()
+                        and not self._closed.is_set()
+                    ):
+                        self._callback()
+            except Exception as error:
+                self._log_hotkey_event("warning", f"热键激活失败: {error}")
 
     def _stop_listener(self, listener):
         # X11 的 stop 在初始化期间可能内部等待 ready，因此也放到有界等待之外。

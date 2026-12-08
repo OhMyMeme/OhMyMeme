@@ -28,8 +28,10 @@ class _Hotkey:
         self._events.add(f"register:{hotkey}")
         return True
 
-    def change(self, hotkey, persist):
+    def change(self, hotkey, persist, *, on_commit=None):
         persist()
+        if on_commit is not None:
+            on_commit()
         self._events.add(f"change:{hotkey}")
         return True
 
@@ -92,11 +94,14 @@ class _Window:
         self._events.add("window")
         self.stopped.set()
 
-    def toggle_hotkey_safe(self) -> None:
+    def request_hotkey_toggle(self) -> None:
         self._events.add("hotkey-toggle")
 
-    def toggle_safe(self) -> None:
+    def request_tray_toggle(self) -> None:
         self._events.add("tray-toggle")
+
+    def discard_pending_hotkey_toggle(self) -> None:
+        self._events.add("discard-hotkey-toggle")
 
 
 class _Container:
@@ -194,6 +199,9 @@ def test_bootstrap_shutdown_races_with_long_running_window_without_duplicate_clo
     assert not runner.is_alive()
     assert events.values.count("create-hotkey") == 1
     assert events.values.index("persist-hotkey") < events.values.index("change:Ctrl+K")
+    assert events.values.index("persist-hotkey") < events.values.index(
+        "discard-hotkey-toggle"
+    ) < events.values.index("change:Ctrl+K")
     assert app._on_hotkey_change("Ctrl+L", lambda: pytest.fail("closed")) is False
     assert events.values.count("hotkey") == 1
     assert events.values.count("window") == 1

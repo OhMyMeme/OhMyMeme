@@ -1,5 +1,7 @@
 import ctypes
+import sys
 import threading
+from enum import Enum
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -84,6 +86,31 @@ class _Shown:
         return self.shown
 
 
+@pytest.fixture
+def window_ui(monkeypatch):
+    monkeypatch.setattr(
+        window_manager.WebUI, "_find_free_port", staticmethod(lambda: 1234)
+    )
+    monkeypatch.setattr(window_manager, "JsApi", Mock())
+    monkeypatch.setattr(window_manager, "SettingsApi", Mock())
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: "Windows")
+    container = SimpleNamespace(
+        config={"hotkey_show_at_mouse": True},
+        catalog=None,
+        settings=None,
+        resource_locator=SimpleNamespace(webui_dir=None, resources_dir=None),
+        assets=SimpleNamespace(resolve=None, locate=None),
+        decode_desktop_stego=None,
+    )
+    ui = window_manager.WebUI(container, silent_start=True)
+    ui._window = Mock(
+        native=SimpleNamespace(WindowState="Normal"),
+        events=SimpleNamespace(shown=_Shown(True)),
+    )
+    ui._pywebview.focus_main_search = Mock()
+    return ui
+
+
 def test_main_size_fit_defers_silent_start_and_runs_once():
     ui = window_manager.WebUI.__new__(window_manager.WebUI)
     window = Mock(events=SimpleNamespace(shown=_Shown(shown=True)))
@@ -118,32 +145,26 @@ def test_settings_size_fit_handles_late_subscription_and_recreated_window():
     second.resize.assert_called_once_with(720, 560)
 
 
-def test_hotkey_placement_is_discarded_after_another_visibility_change(monkeypatch):
-    ui = window_manager.WebUI.__new__(window_manager.WebUI)
-    ui._cfg = {"hotkey_show_at_mouse": True}
-    ui._window = Mock()
-    ui._visible = False
-    ui._window_state_gen = 0
-    ui.show = Mock()
-
+def test_hotkey_placement_is_discarded_after_another_visibility_change(
+    monkeypatch, window_ui
+):
     def placement():
-        ui._window_state_gen += 1
+        window_ui.hide()
         return (20, 30)
 
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", placement)
-    ui.toggle_hotkey_safe()
+    monkeypatch.setattr(window_ui, "_get_hotkey_window_position", placement)
+    window_ui.toggle_hotkey_safe()
 
-    ui._window.move.assert_not_called()
-    ui.show.assert_not_called()
+    window_ui._window.move.assert_not_called()
+    window_ui._window.show.assert_not_called()
 
 
-def test_hotkey_restores_minimized_window_before_moving(monkeypatch):
-    ui = window_manager.WebUI.__new__(window_manager.WebUI)
-    ui._cfg = {"hotkey_show_at_mouse": True}
-    ui._window = Mock()
-    ui._window_state_gen = 0
-    ui._fit_main_size = None
-    ui._on_main_window_minimized()
+def test_hotkey_restores_minimized_window_before_moving(monkeypatch, window_ui):
+    ui = window_ui
+    ui._window.native.WindowState = "Minimized"
+    ui._window.restore.side_effect = lambda: setattr(
+        ui._window.native, "WindowState", "Normal"
+    )
     monkeypatch.setattr(ui, "_get_hotkey_window_position", lambda: (20, 30))
 
     ui.toggle_hotkey_safe()
@@ -153,8 +174,684 @@ def test_hotkey_restores_minimized_window_before_moving(monkeypatch):
         "move",
         "show",
         "focus",
-        "evaluate_js",
     ]
+    ui._pywebview.focus_main_search.assert_called_once()
+    assert ui._hotkey_session
+
+
+def test_toggle_consumer_waits_for_native_and_coalesces_mixed_requests(
+    monkeypatch, window_ui
+):
+    ui = window_ui
+    window = ui._window
+    window.native = None
+    window.events.shown.shown = False
+    entered_show = threading.Event()
+    finish_show = threading.Event()
+    hidden = threading.Event()
+    worker_ids = []
+
+    def show():
+        worker_ids.append(threading.get_ident())
+        entered_show.set()
+        assert finish_show.wait(2)
+
+    def hide():
+        worker_ids.append(threading.get_ident())
+        hidden.set()
+
+    window.show.side_effect = show
+    window.hide.side_effect = hide
+    placement = Mock(return_value=(20, 30))
+    monkeypatch.setattr(ui, "_get_hotkey_window_position", placement)
+    ui.request_hotkey_toggle()
+    worker = ui._start_toggle_consumer()
+    try:
+        assert not entered_show.wait(0.1)
+        with ui._toggle_ready:
+            window.native = object()
+            window.events.shown.shown = True
+            ui._toggle_ready.notify()
+        assert entered_show.wait(2)
+
+        ui.request_tray_toggle()
+        for _ in range(20):
+            ui.request_hotkey_toggle()
+            ui.request_tray_toggle()
+        assert ui._pending_toggle == (window, None)
+        finish_show.set()
+        assert hidden.wait(2)
+        with ui._visibility_lock:
+            assert not ui.is_visible
+            assert not ui._hotkey_session
+            assert ui._pending_toggle is None
+        assert worker_ids == [worker.ident, worker.ident]
+        assert worker.ident != threading.get_ident()
+        placement.assert_called_once()
+        window.show.assert_called_once()
+        window.hide.assert_called_once()
+    finally:
+        finish_show.set()
+        ui._close_window_dispatch()
+        worker.join(2)
+    assert not worker.is_alive()
+
+
+def test_explicit_hide_invalidates_unready_toggle(window_ui):
+    ui = window_ui
+    window = ui._window
+    window.native = None
+    ui.request_hotkey_toggle()
+    ui.hide()
+    assert ui._pending_toggle is None
+    assert not ui.is_visible
+    window.show.assert_not_called()
+
+
+def test_discard_hotkey_releases_pending_slot_without_discarding_tray(window_ui):
+    ui = window_ui
+    ui.request_hotkey_toggle()
+    original = ui._pending_toggle
+    ui.discard_pending_hotkey_toggle()
+    assert ui._pending_toggle is None
+    ui.request_hotkey_toggle()
+    assert ui._pending_toggle != original
+    ui.discard_pending_hotkey_toggle()
+    ui.request_tray_toggle()
+    ui.discard_pending_hotkey_toggle()
+    assert ui._pending_toggle == (ui._window, None)
+
+
+@pytest.mark.parametrize("visible", [False, True])
+def test_discard_cancels_hotkey_that_has_left_pending_slot(
+    monkeypatch, window_ui, visible
+):
+    ui = window_ui
+    ui._visible = visible
+    window = ui._window
+    entered = threading.Event()
+    release = threading.Event()
+    changed = threading.Event()
+
+    def prepare(*_):
+        if not entered.is_set():
+            entered.set()
+            assert release.wait(2)
+        return (20, 30)
+
+    monkeypatch.setattr(ui, "_get_hotkey_window_position", prepare)
+    monkeypatch.setattr(ui, "_save_window_position", prepare)
+    (window.hide if visible else window.show).side_effect = changed.set
+    worker = ui._start_toggle_consumer()
+    try:
+        ui.request_hotkey_toggle()
+        assert entered.wait(2)
+        ui.discard_pending_hotkey_toggle()
+        ui.request_tray_toggle()
+        release.set()
+        assert changed.wait(2)
+        with ui._visibility_lock:
+            assert ui.is_visible is not visible
+            assert not ui._hotkey_session
+        assert window.show.call_count == (not visible)
+        assert window.hide.call_count == visible
+        window.move.assert_not_called()
+    finally:
+        release.set()
+        ui._close_window_dispatch()
+        worker.join(2)
+
+
+@pytest.mark.parametrize("late_event", [False, True])
+def test_minimized_toggle_uses_native_state_and_keeps_valid_request(
+    monkeypatch, window_ui, late_event
+):
+    ui = window_ui
+    ui._visible = True
+    ui._hotkey_session = True
+    window = ui._window
+    window.native.WindowState = "Minimized"
+    called = threading.Event()
+    window.show.side_effect = called.set
+    window.restore.side_effect = lambda: setattr(window.native, "WindowState", "Normal")
+    monkeypatch.setattr(ui, "_get_hotkey_window_position", lambda: None)
+    ui.request_hotkey_toggle()
+    if not late_event:
+        ui._on_main_window_minimized()
+        assert ui._pending_toggle is not None
+    worker = ui._start_toggle_consumer()
+    try:
+        assert called.wait(2)
+        if late_event:
+            ui._on_main_window_minimized()
+        with ui._visibility_lock:
+            assert ui.is_visible and ui._hotkey_session
+        window.restore.assert_called_once()
+        window.hide.assert_not_called()
+    finally:
+        ui._close_window_dispatch()
+        worker.join(2)
+
+
+def test_explicit_hide_preserves_toggle_submitted_while_waiting(monkeypatch, window_ui):
+    ui = window_ui
+    window = ui._window
+    preparing = threading.Event()
+    release = threading.Event()
+    shown = threading.Event()
+
+    def placement():
+        preparing.set()
+        assert release.wait(2)
+        return (20, 30)
+
+    monkeypatch.setattr(ui, "_get_hotkey_window_position", placement)
+    window.show.side_effect = shown.set
+    worker = ui._start_toggle_consumer()
+    hider = threading.Thread(target=ui.hide, daemon=True)
+    try:
+        ui.request_hotkey_toggle()
+        assert preparing.wait(2)
+        ui.request_hotkey_toggle()
+        hider.start()
+        with ui._toggle_ready:
+            assert ui._toggle_ready.wait_for(lambda: ui._explicit_hide is not None, 2)
+            assert ui._pending_toggle is None
+        ui.request_tray_toggle()
+        release.set()
+        assert shown.wait(2)
+        with ui._visibility_lock:
+            assert ui.is_visible
+        assert [call[0] for call in window.method_calls] == ["hide", "show", "focus"]
+    finally:
+        release.set()
+        ui._close_window_dispatch()
+        worker.join(2)
+        if hider.ident is not None:
+            hider.join(2)
+
+
+def test_stop_does_not_wait_for_blocked_toggle_or_execute_pending_request(
+    monkeypatch, window_ui
+):
+    ui = window_ui
+    window = ui._window
+    entered_placement = threading.Event()
+    finish_placement = threading.Event()
+    stopped = threading.Event()
+
+    def placement():
+        entered_placement.set()
+        assert finish_placement.wait(2)
+        return (20, 30)
+
+    def stop():
+        ui.stop()
+        stopped.set()
+
+    monkeypatch.setattr(ui, "_get_hotkey_window_position", placement)
+    worker = ui._start_toggle_consumer()
+    stopper = threading.Thread(target=stop, daemon=True)
+    try:
+        ui.request_hotkey_toggle()
+        assert entered_placement.wait(2)
+        ui.request_tray_toggle()
+        stopper.start()
+        assert stopped.wait(1)
+        ui.request_hotkey_toggle()
+        assert ui._pending_toggle is None
+    finally:
+        finish_placement.set()
+        worker.join(2)
+        if stopper.ident is not None:
+            stopper.join(2)
+    assert not worker.is_alive()
+    assert not ui.is_visible
+    window.destroy.assert_called_once()
+    window.move.assert_not_called()
+    window.show.assert_not_called()
+
+
+def test_delayed_auto_hide_cannot_consume_new_session_request(monkeypatch, window_ui):
+    ui = window_ui
+    timers = []
+    monkeypatch.setattr(ui, "_run_on_gui", lambda delay, func: timers.append(func))
+    monkeypatch.setattr(ui, "_get_hotkey_window_position", lambda: None)
+    ui.toggle_hotkey_safe()
+    assert ui.schedule_hide()
+    assert ui.schedule_hide()
+    ui.hide()
+    ui.toggle_hotkey_safe()
+    assert ui.schedule_hide()
+
+    old, current = timers
+    old()
+    assert ui.is_visible
+    current()
+    assert not ui.is_visible
+
+
+def test_auto_hide_keeps_next_hotkey(monkeypatch, window_ui):
+    ui = window_ui
+    window = ui._window
+    timers = []
+    monkeypatch.setattr(ui, "_run_on_gui", lambda delay, func: timers.append(func))
+    monkeypatch.setattr(ui, "_get_hotkey_window_position", lambda: None)
+    ui.toggle_hotkey_safe()
+    assert ui.schedule_hide()
+    ui.request_hotkey_toggle()
+    next_toggle = ui._pending_toggle
+
+    timers.pop()()
+
+    assert not ui.is_visible
+    assert ui._pending_toggle is next_toggle
+    window.hide.assert_called_once()
+
+
+@pytest.mark.parametrize("entered_gui", [False, True])
+def test_stop_during_start_only_destroys_native_ready_window(
+    monkeypatch, window_ui, entered_gui
+):
+    ui = window_ui
+    window = ui._window
+    ui._window = None
+    window.native = None
+    window.events = SimpleNamespace(
+        shown=_Shown(), closing=_Shown(), loaded=_Shown(), minimized=_Shown()
+    )
+    destroyed = threading.Event()
+    window.destroy.side_effect = destroyed.set
+    save_position = Mock()
+    workers = []
+
+    def start_gui(*, func, **_):
+        ui.stop()
+        window.destroy.assert_not_called()
+        save_position.assert_not_called()
+        workers.append(func())
+        with ui._toggle_ready:
+            window.native = object()
+            window.events.shown.shown = True
+            ui._toggle_ready.notify_all()
+        assert destroyed.wait(2)
+
+    native_start = Mock(side_effect=start_gui)
+    runtime = SimpleNamespace(
+        windows=[window], create_window=Mock(return_value=window), start=native_start
+    )
+    monkeypatch.setattr(window_manager, "webview", runtime)
+    monkeypatch.setattr(window_manager, "HAS_WEBVIEW", True)
+    monkeypatch.setattr(window_manager, "HAS_BOTTLE", True)
+    monkeypatch.setattr(window_manager.time, "sleep", lambda _: None)
+    monkeypatch.setattr(ui, "_setup_bottle", lambda: None)
+    monkeypatch.setattr(
+        ui, "_start_folder_watch", (lambda: None) if entered_gui else ui.stop
+    )
+    monkeypatch.setattr(ui, "_save_window_position", save_position)
+
+    assert ui.start() is entered_gui
+    assert ui._window is None and not ui.is_visible
+    if entered_gui:
+        native_start.assert_called_once()
+        save_position.assert_called_once_with(window)
+        window.destroy.assert_called_once()
+        for worker in workers:
+            worker.join(2)
+            assert not worker.is_alive()
+    else:
+        native_start.assert_not_called()
+        save_position.assert_not_called()
+        window.destroy.assert_not_called()
+        assert not runtime.windows
+
+
+@pytest.mark.parametrize("blocked_resource", ["clipboard", "watcher"])
+def test_stop_during_resource_start_releases_late_startup_resources(
+    monkeypatch, window_ui, blocked_resource
+):
+    ui = window_ui
+    window, ui._window = ui._window, None
+    window.native = None
+    window.events = SimpleNamespace(
+        shown=_Shown(), closing=_Shown(), loaded=_Shown(), minimized=_Shown()
+    )
+    runtime = SimpleNamespace(
+        windows=[window], create_window=Mock(return_value=window), start=Mock()
+    )
+    monkeypatch.setattr(window_manager, "webview", runtime)
+    monkeypatch.setattr(window_manager, "HAS_WEBVIEW", True)
+    monkeypatch.setattr(window_manager, "HAS_BOTTLE", True)
+    monkeypatch.setattr(window_manager.time, "sleep", lambda _: None)
+    monkeypatch.setattr(ui, "_setup_bottle", lambda: None)
+
+    entered = threading.Event()
+    release = threading.Event()
+    stopped = threading.Event()
+    active = set()
+    results = []
+
+    def start_resource(name):
+        if name == blocked_resource:
+            entered.set()
+            assert release.wait(2)
+        active.add(name)
+
+    watch = Mock(
+        start=Mock(side_effect=lambda: start_resource("watcher")),
+        stop=Mock(side_effect=lambda: active.discard("watcher")),
+    )
+    ui._container.create_folder_watch = Mock(return_value=watch)
+    ui._container.bind_desktop_clipboard = Mock(
+        side_effect=lambda: start_resource("clipboard")
+    )
+    ui._container.unbind_desktop_clipboard = Mock(
+        side_effect=lambda: active.discard("clipboard")
+    )
+
+    def stop():
+        ui.stop()
+        stopped.set()
+
+    starter = threading.Thread(target=lambda: results.append(ui.start()), daemon=True)
+    stopper = threading.Thread(target=stop, daemon=True)
+    starter.start()
+    try:
+        assert entered.wait(2)
+        stopper.start()
+        assert stopped.wait(1)
+    finally:
+        release.set()
+        starter.join(2)
+        if stopper.ident is not None:
+            stopper.join(2)
+
+    assert results == [False]
+    assert not active and ui._folder_watch is None
+    ui._container.unbind_desktop_clipboard.assert_called_once()
+    assert watch.stop.call_count == (blocked_resource == "watcher")
+    runtime.start.assert_not_called()
+    window.destroy.assert_not_called()
+
+
+def test_blocked_non_windows_focus_does_not_hold_visibility_lock(
+    monkeypatch, window_ui
+):
+    ui = window_ui
+    window = ui._window
+    window.gui = None
+    ui._pywebview = pywebview_adapter.PyWebViewAdapter(None, ui)
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: "Linux")
+    entered = threading.Event()
+    release = threading.Event()
+    hidden = threading.Event()
+
+    def evaluate(_script):
+        entered.set()
+        assert release.wait(2)
+
+    window.evaluate_js.side_effect = evaluate
+    window.hide.side_effect = hidden.set
+    worker = ui._start_toggle_consumer()
+    try:
+        ui.request_tray_toggle()
+        assert entered.wait(2)
+        ui.request_tray_toggle()
+        assert hidden.wait(1)
+        with ui._visibility_lock:
+            assert not ui.is_visible
+        ui.show()
+        ui.hide()
+        ui.stop()
+        assert ui._pywebview._pending_focus is None
+    finally:
+        release.set()
+        ui._close_window_dispatch()
+        worker.join(2)
+    assert not worker.is_alive()
+    window.evaluate_js.assert_called_once()
+
+
+@pytest.mark.parametrize(
+    "platform_name,method",
+    [
+        ("Linux", "evaluate_javascript"),
+        ("Linux", "run_javascript"),
+        ("Darwin", "evaluateJavaScript_completionHandler_"),
+    ],
+)
+def test_webkit_focus_uses_native_scheduler_and_checks_visibility(
+    monkeypatch, platform_name, method
+):
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: platform_name)
+    posted = []
+    script = Mock()
+    native = object()
+    browser = SimpleNamespace(**{method: script})
+    backend = SimpleNamespace(
+        BrowserView=SimpleNamespace(
+            instances={"master": SimpleNamespace(window=native, webview=browser)}
+        ),
+        glib=SimpleNamespace(idle_add=posted.append),
+        AppHelper=SimpleNamespace(callAfter=posted.append),
+    )
+    window = Mock(uid="master", native=native, gui=backend)
+    can_focus = Mock(return_value=True)
+    adapter = pywebview_adapter.PyWebViewAdapter(None)
+
+    adapter.focus_main_search(window, can_focus)
+    script.assert_not_called()
+    posted.pop()()
+    script.assert_called_once()
+    adapter.focus_main_search(window, can_focus)
+    can_focus.return_value = False
+    posted.pop()()
+    script.assert_called_once()
+    window.evaluate_js.assert_not_called()
+
+
+def test_first_hotkey_show_can_focus_after_page_load(monkeypatch, window_ui):
+    ui = window_ui
+    ui._main_page_loading = True
+    monkeypatch.setattr(ui, "_get_hotkey_window_position", lambda: None)
+    ui.toggle_hotkey_safe()
+    assert ui.is_visible
+    ui._pywebview.focus_main_search.assert_not_called()
+
+    ui._on_main_page_loaded()
+    ui._pywebview.focus_main_search.assert_called_once()
+    window, can_focus = ui._pywebview.focus_main_search.call_args.args
+    assert window is ui._window and can_focus()
+    ui.hide()
+    assert not can_focus()
+
+
+@pytest.mark.parametrize(
+    "invalid", [None, "generation", "identity", "hidden", "disposed"]
+)
+def test_windows_search_focus_posts_native_async_script(monkeypatch, invalid):
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: "Windows")
+    monkeypatch.setitem(sys.modules, "System", SimpleNamespace(Action=lambda fn: fn))
+    callbacks = []
+    core = SimpleNamespace(ExecuteScriptAsync=Mock(return_value=object()))
+    native = SimpleNamespace(
+        BeginInvoke=callbacks.append,
+        IsDisposed=False,
+        Disposing=False,
+        IsHandleCreated=True,
+        Visible=True,
+        webview=SimpleNamespace(CoreWebView2=core),
+    )
+    window = Mock(native=native)
+    can_focus = Mock(return_value=True)
+    adapter = pywebview_adapter.PyWebViewAdapter(None)
+    adapter.focus_main_search(window, can_focus)
+    core.ExecuteScriptAsync.assert_not_called()
+
+    if invalid == "generation":
+        can_focus.return_value = False
+    elif invalid == "identity":
+        window.native = object()
+    elif invalid == "hidden":
+        native.Visible = False
+    elif invalid == "disposed":
+        native.IsDisposed = True
+    callbacks.pop()()
+
+    assert core.ExecuteScriptAsync.call_count == (invalid is None)
+    window.evaluate_js.assert_not_called()
+    window.run_js.assert_not_called()
+
+
+@pytest.mark.parametrize("visible", [False, True])
+def test_windows_visibility_revalidates_inside_native_delegate(monkeypatch, visible):
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: "Windows")
+    monkeypatch.setitem(sys.modules, "System", SimpleNamespace(Action=lambda fn: fn))
+    can_change = Mock(return_value=True)
+
+    def invoke(func):
+        can_change.return_value = False
+        func()
+
+    native = SimpleNamespace(
+        Invoke=invoke,
+        InvokeRequired=True,
+        IsHandleCreated=True,
+        IsDisposed=False,
+        Disposing=False,
+        Show=Mock(),
+        Hide=Mock(),
+    )
+    window = Mock(native=native)
+    adapter = pywebview_adapter.PyWebViewAdapter(None)
+    assert not adapter.set_main_visibility(window, visible, can_change)
+    native.Show.assert_not_called()
+    native.Hide.assert_not_called()
+    window.show.assert_not_called()
+    window.hide.assert_not_called()
+
+
+def test_winforms_raises_on_native_thread_and_topmost_failure_does_not_block_show(
+    monkeypatch,
+):
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: "Windows")
+    monkeypatch.setitem(sys.modules, "System", SimpleNamespace(Action=lambda fn: fn))
+    calls = []
+
+    class NativeWindow:
+        InvokeRequired = True
+        IsHandleCreated = True
+        IsDisposed = False
+        Disposing = False
+        WindowState = "Normal"
+
+        def Invoke(self, func):
+            calls.append("invoke")
+            func()
+
+        @property
+        def TopMost(self):
+            return False
+
+        @TopMost.setter
+        def TopMost(self, value):
+            calls.append(("topmost", value))
+            raise RuntimeError("TopMost failed")
+
+        def Show(self):
+            calls.append("show")
+
+        def Activate(self):
+            calls.append("activate")
+
+    window = Mock(native=NativeWindow())
+    adapter = pywebview_adapter.PyWebViewAdapter(None)
+    assert adapter.set_main_visibility(window, True, lambda: True)
+    assert calls == ["invoke", ("topmost", True), "show", "activate"]
+    window.show.assert_not_called()
+
+
+def test_winforms_restore_and_position_happen_before_show_in_native_delegate(
+    monkeypatch,
+):
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: "Windows")
+    monkeypatch.setitem(sys.modules, "System", SimpleNamespace(Action=lambda fn: fn))
+    monkeypatch.setitem(
+        sys.modules, "System.Drawing", SimpleNamespace(Point=lambda *p: p)
+    )
+
+    calls = []
+    native = SimpleNamespace(
+        InvokeRequired=True,
+        IsHandleCreated=True,
+        IsDisposed=False,
+        Disposing=False,
+        WindowState=_FormState.Minimized,
+        _scale=1.25,
+        Visible=True,
+        Activate=lambda: calls.append("activate"),
+    )
+
+    def invoke(func):
+        calls.append("invoke")
+        func()
+
+    def show():
+        assert native.WindowState is _FormState.Normal
+        assert native.Location == (-75, 25)
+        assert not native.TopMost
+        calls.append("show")
+
+    native.Invoke = invoke
+    native.Show = show
+    window = Mock(native=native)
+    adapter = pywebview_adapter.PyWebViewAdapter(None)
+    assert adapter.set_main_visibility(window, True, lambda: True, position=(-60, 20))
+    assert calls == ["invoke", "show", "activate"]
+    window.move.assert_not_called()
+    window.restore.assert_not_called()
+    window.show.assert_not_called()
+
+
+class _FormState(Enum):
+    Normal = 0
+    Minimized = 1
+
+    def __str__(self):
+        return self.name
+
+
+def test_winforms_toggle_rechecks_minimized_after_position_save(monkeypatch, window_ui):
+    ui = window_ui
+    ui._visible = True
+    window = ui._window
+    monkeypatch.setitem(sys.modules, "System", SimpleNamespace(Action=lambda fn: fn))
+    calls = []
+    native = SimpleNamespace(
+        Invoke=lambda action: action(),
+        InvokeRequired=True,
+        IsHandleCreated=True,
+        IsDisposed=False,
+        Disposing=False,
+        WindowState=_FormState.Normal,
+        Visible=True,
+        Show=lambda: calls.append("show"),
+        Hide=lambda: calls.append("hide"),
+        Activate=lambda: calls.append("activate"),
+    )
+    window.native = native
+
+    def save_position():
+        calls.append("save")
+        native.WindowState = _FormState.Minimized
+
+    monkeypatch.setattr(ui, "_save_window_position", save_position)
+    ui.toggle_safe()
+
+    assert calls == ["save", "show", "activate"]
+    assert native.WindowState is _FormState.Normal
+    assert ui.is_visible
+    assert not ui._hotkey_session
 
 
 def test_adapter_uses_native_owner_and_suppresses_duplicate_windows_dialog(monkeypatch):
