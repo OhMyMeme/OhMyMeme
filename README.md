@@ -74,7 +74,7 @@ request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/i
 | `sync.webdav` | [WebDAV README](plugins/sync.webdav/README.md) |
 | `transport.lan` | [LAN v1 README](plugins/transport.lan/README.md) |
 
-在「设置 → 插件」点「查找官方插件」，按名称选择适用于当前版本和平台的安装包。有多个匹配包时可选择版本和平台；其他来源的完整插件包通过「安装本地 ZIP」打开。
+在主窗口「更多 → 插件」点「查找官方插件」，按名称选择适用于当前版本和平台的安装包。有多个匹配包时可选择版本和平台。其他来源的完整插件包通过「安装本地 ZIP」打开。
 
 - **宿主**拥有图库 SQLite、图片持久提交、缩略图、manifest、同步 diff/hash/排序/pull commit、备份/恢复，以及原生窗口、剪贴板、拖拽和通用原生对话框。`ExtensionHost` 管安装身份/状态/动作，`HostServices` 只开放受控公共 callback；不把 DB、完整 Config、WebUI 或持久缓存目录交给插件。
 - worker 回调的身份及授权复核、排空计数、进度与有界日志由 `application/plugin/callbacks.py` 管理；原始插件日志不保证脱敏。
@@ -154,11 +154,11 @@ mise run setup
 mise run run
 ```
 
-主窗口与设置窗口都是 **Vue 3 + Naive UI**：主窗口源码在 `src/ohmymeme/presentation/frontend/main/`（按 app、features 与 shared 组织），设置窗口源码在 `src/ohmymeme/presentation/frontend/settings-vue/`，两者共用 `frontend/shared/` 的 Naive 主题与设计 token。每个窗口都是独立 webview，分别由 `vite.config.ts` 与 `vite.settings.config.ts` 构建为 IIFE 单文件 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`。`src/ohmymeme` 是唯一宿主 Python 业务包，SDK 和各插件独立成包；不能使用已移除的 `src.*` 模块路径导入。**源码运行**时若任一产物缺失会自动执行对应构建；手动构建方式：
+OhMyMeme 在一个 WebView 中运行 **Vue 3 + Naive UI**。主窗口源码位于 `src/ohmymeme/presentation/frontend/main/`，设置与插件弹层组件位于 `frontend/settings-vue/`，共用 `frontend/shared/` 的主题与设计 token。`vite.config.ts` 将桌面入口构建为 `src/webui/dist/ohmymeme-desktop.js`，源码启动时若缺少它会自动构建。独立设置入口仅供前端预览测试。`src/ohmymeme` 是唯一宿主 Python 业务包，SDK 和插件独立成包。
 
 ```bash
 mise exec -- npm ci       # 按 package-lock.json 安装前端依赖
-mise run build-frontend   # 依次构建两个窗口 → src/webui/dist/{ohmymeme,settings-vue}.js
+mise exec -- npm exec -- vite build   # 构建桌面入口 → src/webui/dist/ohmymeme-desktop.js
 ```
 
 `src/webui` 与 `src/resources` 是宿主静态资源，不是 Python 包；对应产物缺失时页面返回 503 构建提示。冻结构建的宿主目标为 `ohmymeme/webui` 与 `ohmymeme/resources`；来源工具、偏移与 UI 归插件，不能恢复宿主专属工具打包输入。官方发行索引不编入宿主，运行时只读安装描述符。
@@ -279,7 +279,7 @@ python -m ohmymeme
 
 ### 设置
 
-点击标题栏⚙按钮打开设置窗口：
+在标题栏「更多」菜单中打开「设置」或「插件」。两者都在主窗口内打开，点击右上角关闭按钮返回。拖动主窗口右下角可调整窗口大小，双击标题栏的 OhMyMeme 标志会在浏览器中打开 GitHub 项目页。
 
 | 选项 | 说明 |
 |------|------|
@@ -288,15 +288,10 @@ python -m ohmymeme
 | **开机自启** | 系统登录时自动启动，可选静默启动（仅托盘） |
 | **GIF 动画** | 关闭后网格中仅显示 GIF 首帧 |
 | **复制处理** | 复制超限静态图时的处理模式：不处理 / WebP 缩放（默认，唯一缩放原图）/ 转 GIF（原分辨率）/ 转 GIF 隐写原图（原分辨率，可无损还原）；导入含隐写的 GIF 始终自动解码，只入库还原后的原图 |
-| **上传进度条** | 上传时显示实时进度弹窗 |
-| **上传完毕提示** | 上传完成后弹窗告知结果 |
-| **下载进度条** | 下载时显示实时进度弹窗 |
-| **下载完毕提示** | 下载完成后弹窗告知结果 |
-| **来源扩展** | 只展示有效安装包声明的 imports 贡献；账号、工具、参数和向导由各包 iframe 提供，见上方插件 README |
 | **危险操作** | 一键清空本地/云端全部表情包（需输入 confirm 双重确认） |
-| **LAN 扩展** | 完整协议和 UI 归插件；需可用运行环境，真实设备验收待授权 |
-| **远程同步** | 选择一个已声明 object-store 服务，后端设置在其插件命名空间（见下） |
 | **关于** | 版本号与检查更新、项目贡献者名单（`contributor.starsfire.top` 徽章） |
+
+来源扩展在「更多 → 导入表情包」中显示。对象存储连接选择、各后端配置和 LAN 扩展在「更多 → 插件」中管理。
 
 ### 远程同步
 
@@ -311,9 +306,7 @@ SDK/宿主不靠旧类型名推断连接，不能把安全协议选择静默降�
 
 同步索引 `meme-index.json` 当前写 version 5、读取 version 4/5，拒绝 version 2/3；v5 每个表情必须携带相对目录 `dir` 与唯一 `sort_order`。下载时按目录落回本地分组子目录（同一文件名出现在多个分组时只落在层级最深的分组），分组结构随同步分发到其他设备。
 
-手动上传和下载会预览操作范围。启用删除或发现已知覆盖时，确认窗口会显示目标连接和受影响数量。执行时重新核对范围，变化后需要重新预览。启动自动下载默认保留本地独有文件，可在同步设置中单独开启清理。
-
-「检查文件名差异」只读取两端文件名。清理云端孤儿文件时，先扫描并核对待删清单，再确认删除。
+在主窗口「更多」菜单中发起手动上传和下载。启用删除或发现已知覆盖时，确认窗口会显示目标连接和受影响数量。执行时重新核对范围，变化后需要重新预览。启动自动下载默认保留本地独有文件。
 
 > ⚠️ 如果其他客户端同时修改远端，现有对象存储协议无法保证范围复核和写入是一次原子操作。
 >
@@ -352,7 +345,7 @@ SDK/宿主不靠旧类型名推断连接，不能把安全协议选择静默降�
 
 ## 构建
 
-依赖 PyInstaller 6.0+。构建脚本使用 `src/ohmymeme/__main__.py` 作为包入口，不能依赖已移除的 `src.*` 入口。构建前请确认两个前端产物已生成：`src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`，源码运行时缺失会自动构建。
+依赖 PyInstaller 6.0+。构建脚本使用 `src/ohmymeme/__main__.py` 作为包入口。桌面前端产物为 `src/webui/dist/ohmymeme-desktop.js`，构建和源码运行时缺失会自动生成。
 
 > **⚠️ 注意**: PyInstaller **不支持交叉编译**。`--windows` 参数只能在 Windows 系统上使用，`--linux` 参数只能在 Linux 系统上使用，`--macos` 参数只能在 macOS 上使用。
 > 其他平台须在对应构建环境执行，参见仓库 [workflow 定义](.github/workflows/)；R7 输入/任务接线共享更新中，定义存在不证明该平台制品已验收。
@@ -479,7 +472,7 @@ mise run package-smoke
 └─────────────┘     └──────────────────┘
 ```
 
-两个窗口前端基于 **Vue 3 + Naive UI**：主窗口（`frontend/main/`）通过 `shared/bridge.ts` 调用后端 `JsApi`，设置窗口（`frontend/settings-vue/`）通过自身受控桥接调用 `SettingsApi`，分别构建为 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`。这些是静态资源路径，不是可导入的 `src.*` 模块路径。
+主窗口、设置和插件弹层基于 **Vue 3 + Naive UI**，都使用主 WebView 上的显式 `JsApi` 契约。`frontend/main/` 负责图库和窗口，`frontend/settings-vue/` 负责弹层组件，生产构建统一输出 `src/webui/dist/ohmymeme-desktop.js`。
 
 扩展不进入该宿主进程执行专属算法：
 

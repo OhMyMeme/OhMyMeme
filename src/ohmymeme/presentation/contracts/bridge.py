@@ -626,6 +626,8 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
             integer,
             integer,
         ),
+        "resize_main_window": (integer, integer),
+        "start_window_resize": (integer, integer, integer),
         "apply_storage_dir": (
             string,
             boolean,
@@ -693,16 +695,17 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "check_sync_status",
     }:
         specs[name] = _spec(_JSON_OBJECT, {"ok": False}, *argument_map.get(name, empty))
-    if settings_surface:
-        for name in settings_objects:
-            specs[name] = _spec(
-                _JSON_OBJECT, {"ok": False}, *argument_map.get(name, empty)
-            )
+    for name in settings_objects:
+        specs[name] = _spec(_JSON_OBJECT, {"ok": False}, *argument_map.get(name, empty))
+    if not settings_surface:
+        for name in {"open_project_page", "resize_main_window", "start_window_resize"}:
+            specs[name] = _spec(_BOOL, False, *argument_map.get(name, empty))
     for name in {
-        "close_settings",
         "move_window",
     }:
         specs[name] = _spec(_NONE, None, *argument_map.get(name, empty))
+    if settings_surface:
+        specs["close_settings"] = _spec(_NONE)
     specs["save_settings"] = _spec(_BOOL, False, *argument_map["save_settings"])
     specs["get_tags"] = _spec(_JSON_LIST, [], *argument_map.get("get_tags", empty))
     specs["get_collections"] = _spec(

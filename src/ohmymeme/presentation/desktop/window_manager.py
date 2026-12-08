@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 from ctypes import wintypes
+from functools import cached_property
 from pathlib import Path
 
 # WSL 环境强制软件渲染（必须在导入 webview/GUI 之前设置）
@@ -39,7 +40,7 @@ except ImportError:
 from ohmymeme.presentation.desktop.imports import import_paths
 
 from .api.facades import JsApi, SettingsApi
-from .api.pywebview_adapter import PyWebViewAdapter
+from .api.pywebview_adapter import MAIN_MIN_SIZE, PyWebViewAdapter
 from .api.shared import _webview_adapter
 from .bottle_app import (
     ThreadingWSGIServer,
@@ -57,7 +58,6 @@ MEME_PAGE = 200
 HTML_DIR = Path(__file__).resolve().parents[3] / "webui"
 RESOURCES_DIR = Path(__file__).resolve().parents[3] / "resources"
 _MAIN_SIZE = (960, 640)
-_SETTINGS_SIZE = (720, 560)
 
 # 静态资源扩展名 → 强制 Content-Type：本机 mimetypes/注册表 .js 映射可能为
 # text/plain，叠加 nosniff 会被 Chromium 拒执行脚本
@@ -123,7 +123,6 @@ class WebUI:
         self._html_dir = locator.webui_dir
         self._resources_dir = locator.resources_dir
         self._window = None
-        self._settings_window = None
         self._pywebview = PyWebViewAdapter(webview if HAS_WEBVIEW else None, self)
         extensions = getattr(container, "extensions", None)
         if extensions is not None:
@@ -132,7 +131,6 @@ class WebUI:
         self._port = self._find_free_port()
         self._bottle_thread = None
         self._api = JsApi(self, self._library, container.settings)
-        self._settings_api = SettingsApi(self, container.settings)
         self._visible = False
         self._started = False
         self._hotkey_session = False
@@ -159,12 +157,16 @@ class WebUI:
         self._starting_desktop_resources = False
         self._clipboard_bound = False
 
+    @cached_property
+    def _settings_api(self):
+        # 仅供内部兼容调用，生产窗口只绑定主 Bridge。
+        return SettingsApi(self, self._container.settings)
+
     def _extension_dialog(self, method, arguments):
         # 具体来源决定字段与流程，窗口只提供通用原生选择/确认能力。
-        role = "settings" if self._pywebview.settings_window() is not None else "main"
         if method == "confirm":
             approved = self._pywebview.confirm(
-                role,
+                "main",
                 str(arguments.get("title", "确认")),
                 str(arguments.get("message", "")),
             )
@@ -181,7 +183,7 @@ class WebUI:
         ):
             raise ValueError("dialog_filters_invalid")
         selected = self._pywebview.file_dialog(
-            role,
+            "main",
             kind,
             allow_multiple=arguments.get("multiple") is True,
             file_types=tuple(filters),
@@ -710,8 +712,8 @@ class WebUI:
 
     # --- 启动 ---
 
-    def _bind_windows_size_fit(self, window, size, *, main):
-        # 每个窗口实例在首次可见时补回 WinForms 去掉的边框尺寸。
+    def _bind_windows_size_fit(self, window, size):
+        # 主窗口首次可见时补回 WinForms 去掉的边框尺寸。
         fit_lock = threading.Lock()
         fitted = False
 
@@ -722,15 +724,11 @@ class WebUI:
             try:
                 if fitted:
                     return
-                if main:
-                    if self._window is not window or not self._visible:
-                        return
-                elif self._settings_window is not window:
+                if self._window is not window or not self._visible:
                     return
                 window.resize(*size)
                 fitted = True
-                if main:
-                    self._fitted_main_window = window
+                self._fitted_main_window = window
             except Exception as e:
                 logger.debug("window size correct: %s", e)
             finally:
@@ -780,9 +778,9 @@ class WebUI:
                     return
                 ready = next(
                     (
-                        entry
-                        for entry in self._shutdown_windows
-                        if self._native_window_ready(entry[0])
+                        window
+                        for window in self._shutdown_windows
+                        if self._native_window_ready(window)
                     ),
                     None,
                 )
@@ -790,7 +788,7 @@ class WebUI:
                     self._toggle_ready.wait(0.05)
                     continue
                 self._shutdown_windows.remove(ready)
-            self._destroy_ready_window(*ready)
+            self._destroy_ready_window(ready)
 
     @staticmethod
     def _discard_unstarted_window(window):
@@ -827,6 +825,7 @@ class WebUI:
             x=wx if (wx is not None and wx >= 0) else None,
             y=wy if (wy is not None and wy >= 0) else None,
             resizable=True,
+            min_size=MAIN_MIN_SIZE,
             frameless=True,
             easy_drag=False,
             hidden=self._silent_start,
@@ -847,9 +846,7 @@ class WebUI:
         except Exception as e:
             logger.debug("bind main page loaded event: %s", e)
         if platform.system() == "Windows":
-            self._fit_main_size = self._bind_windows_size_fit(
-                window, _MAIN_SIZE, main=True
-            )
+            self._fit_main_size = self._bind_windows_size_fit(window, _MAIN_SIZE)
             try:
                 window.events.minimized += self._on_main_window_minimized
             except Exception as e:
@@ -877,59 +874,10 @@ class WebUI:
         return True
 
     def open_settings(self):
-        return self._create_settings_window()
-
-    def _create_settings_window(self):
-        try:
-            if self._settings_window is not None:
-                try:
-                    self._settings_window.destroy()
-                except Exception:
-                    pass
-                self._settings_window = None
-
-            settings_url = f"http://127.0.0.1:{self._port}/settings/"
-            sx = None
-            sy = None
-            try:
-                if self._window is not None:
-                    wx = self._window.x
-                    wy = self._window.y
-                    if wx is not None and wx >= 0:
-                        sx = wx + (_MAIN_SIZE[0] - _SETTINGS_SIZE[0]) // 2
-                    if wy is not None and wy >= 0:
-                        sy = wy + (_MAIN_SIZE[1] - _SETTINGS_SIZE[1]) // 2
-            except Exception:
-                sx = None
-                sy = None
-            self._settings_window = webview.create_window(
-                "设置 - OhMyMeme",
-                settings_url,
-                js_api=self._settings_api,
-                width=_SETTINGS_SIZE[0],
-                height=_SETTINGS_SIZE[1],
-                x=sx,
-                y=sy,
-                resizable=False,
-                frameless=True,
-                easy_drag=False,
-            )
-            if platform.system() == "Windows":
-                self._bind_windows_size_fit(
-                    self._settings_window, _SETTINGS_SIZE, main=False
-                )
-            return True
-        except Exception as e:
-            logger.warning(f"create settings window error: {e}")
+        # 设置面板由主页面打开，关闭和未保存更改由页面自行处理。
+        if self._window is None or self._closing_window:
             return False
-
-    def close_settings(self):
-        if self._settings_window:
-            try:
-                self._settings_window.destroy()
-            except Exception as e:
-                logger.warning(f"destroy settings error: {e}")
-            self._settings_window = None
+        return self._pywebview.evaluate_main("window.openSettingsPanel?.()")
 
     def _save_window_position(self, window=None):
         if window is None:
@@ -943,10 +891,9 @@ class WebUI:
         except Exception:
             pass
 
-    def _destroy_ready_window(self, window, main):
+    def _destroy_ready_window(self, window):
         # 调用方已取得销毁所有权且原生窗口就绪。
-        if main:
-            self._save_window_position(window)
+        self._save_window_position(window)
         try:
             window.destroy()
         except Exception as e:
@@ -954,27 +901,26 @@ class WebUI:
 
     def stop(self):
         with self._toggle_ready:
-            ready = []
+            ready = None
             has_deferred_shutdown = bool(self._shutdown_windows)
-            for window, main in ((self._window, True), (self._settings_window, False)):
-                if window is None:
-                    continue
+            window = self._window
+            if window is not None:
                 if self._native_window_ready(window):
-                    ready.append((window, main))
+                    ready = window
                 elif self._started:
-                    self._shutdown_windows.append((window, main))
+                    self._shutdown_windows.append(window)
             start_deferred_shutdown = not has_deferred_shutdown and bool(
                 self._shutdown_windows
             )
-            self._window = self._settings_window = None
+            self._window = None
             self._close_window_dispatch()
         self._pywebview.close_search_focus()
         self._release_desktop_resources()
         extensions = getattr(self._container, "extensions", None)
         if extensions is not None:
             extensions.services.bind_dialog(None)
-        for window, main in ready:
-            self._destroy_ready_window(window, main)
+        if ready is not None:
+            self._destroy_ready_window(ready)
         if start_deferred_shutdown:
             threading.Thread(
                 target=self._finish_deferred_shutdown,

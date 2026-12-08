@@ -72,6 +72,11 @@ body {
   letter-spacing: -0.02em;
   margin-left: 4px;
   font-feature-settings: "cv11", "ss01";
+  background: transparent;
+  border: 0;
+  cursor: pointer;
+  white-space: nowrap;
+  -webkit-app-region: no-drag;
 }
 
 #titlebar .logo span {

@@ -651,8 +651,11 @@ def test_vue_autobuild_uses_source_root_and_only_missing_bundle(tmp_path, monkey
     vite_build.ensure_vue_frontend()
     assert run.call_count == 1
     args, kwargs = run.call_args
-    assert args[0][1:] == ["vite", "build", "--config", "vite.settings.config.ts"]
+    assert args[0][1:] == ["vite", "build"]
     assert kwargs == {"cwd": str(tmp_path), "check": False, "timeout": 600}
+    (dist / "ohmymeme-desktop.js").touch()
+    vite_build.ensure_vue_frontend()
+    assert run.call_count == 1
     monkeypatch.setattr(sys, "frozen", True)
     vite_build.ensure_vue_frontend()
     assert run.call_count == 1
@@ -753,43 +756,24 @@ def test_webui_html_exists():
     assert HTML_DIR.exists()
     vue_html = (HTML_DIR / "vue.html").read_text(encoding="utf-8")
     assert 'id="app-mount"' in vue_html
-    assert 'src="/dist/ohmymeme.js"' in vue_html
-    settings_html = (HTML_DIR / "vue-settings.html").read_text(encoding="utf-8")
-    assert 'id="app-mount"' in settings_html
-    assert 'src="/dist/settings-vue.js"' in settings_html
-    # 两窗口页面路由只返回 Vue 入口，产物缺失返回 503，不再回退旧 index/settings
+    assert 'src="/dist/ohmymeme-desktop.js"' in vue_html
+    # 主窗口页面路由返回唯一 Vue 入口，面板由前端组件渲染。
     desktop = (
         root / "src" / "ohmymeme" / "presentation" / "desktop" / "routes" / "pages.py"
     ).read_text(encoding="utf-8")
-    assert '"vue.html"' in desktop and '"vue-settings.html"' in desktop
+    assert '"vue.html"' in desktop and '"vue-settings.html"' not in desktop
     assert '"index.html"' not in desktop
     assert '"settings.html"' not in desktop
     settings_vue = frontend / "settings-vue"
-    assert (settings_vue / "app" / "SettingsShell.vue").exists()
     assert (settings_vue / "shared" / "bridge.ts").exists()
     assert (settings_vue / "shared" / "store.ts").exists()
-    shell = (settings_vue / "app" / "SettingsShell.vue").read_text(encoding="utf-8")
-    for label in (
-        "基础设置",
-        "导入",
-        "联网",
-        "危险操作",
-        "日志",
-        "备份与恢复",
-        "插件",
-        "关于",
-    ):
-        assert label in shell
     import_group = settings_vue / "features" / "import"
     for wizard in ():
         assert (import_group / wizard).exists()
     assert (settings_vue / "features" / "network" / "NetworkGroup.vue").exists()
     assert (settings_vue / "features" / "plugins" / "PluginsGroup.vue").exists()
     package = (root / "package.json").read_text(encoding="utf-8")
-    assert (
-        '"build": "vite build && vite build --config vite.settings.config.ts"'
-        in package
-    )
+    # npm 仍可单独构建测试夹具所用的独立预览页面。
     assert '"build:settings": "vite build --config vite.settings.config.ts"' in package
     assert "build_settings.mjs" not in package
 
@@ -806,14 +790,14 @@ def test_vue_main_window_feature_layout_static_contract():
 
     assert "presentation/frontend/main/app/main.ts" in vite_config
     assert "src/webui/dist" in vite_config
-    assert "entryFileNames: 'ohmymeme.js'" in vite_config
+    assert "entryFileNames: 'ohmymeme-desktop.js'" in vite_config
     assert "inlineDynamicImports: true" in vite_config
     assert "format: 'iife'" in vite_config
     assert 'id="app-mount"' in vue_html
-    assert 'src="/dist/ohmymeme.js"' in vue_html
+    assert 'src="/dist/ohmymeme-desktop.js"' in vue_html
     assert "window.focusSearch" in entry
-    assert 'v-for="c in visibleCollections"' in main_window
-    assert "c.id !== -4 || (c.count || 0) > 0" in main_window
+    assert "[fixedCollections, customCollections]" in main_window
+    assert "[-2, -3, -4].flatMap" in main_window
     assert "<MainWindow />" in app_shell
     assert "await loadInitData()" in main_window
     assert main_window.index("api('rescan_cache')") < main_window.index(

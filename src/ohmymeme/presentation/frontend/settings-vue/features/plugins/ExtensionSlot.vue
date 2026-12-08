@@ -128,7 +128,7 @@ onUnmounted(() => { close(); window.removeEventListener('message', receive) })
     <p v-if="loading" role="status">正在加载扩展</p>
     <p v-if="error" role="alert">{{ error }} <NButton size="small" @click="state.refresh">重试</NButton></p>
     <NButton v-for="row in rows" :key="row.plugin.id + ':' + row.contribution.id" class="import-row" @click="open(row)">{{ row.contribution.label }}</NButton>
-    <NModal :show="!!active" preset="card" :title="active?.contribution.label || ''" style="width: min(720px, 95vw)" @update:show="(show: boolean) => { if (!show) close() }">
+    <NModal :show="!!active" :mask-closable="false" preset="card" :title="active?.contribution.label || ''" style="width: min(720px, 95vw)" @update:show="(show: boolean) => { if (!show) close() }">
       <template v-if="active">
         <p v-if="migrationRequired.length" role="status">以下路径需要在扩展界面中重新选择并授权：{{ migrationRequired.join('、') }}</p>
         <p v-if="frameError" role="alert">{{ frameError }} <NButton @click="open(active)">重试</NButton></p>

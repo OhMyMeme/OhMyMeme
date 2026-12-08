@@ -20,11 +20,13 @@ import TagEditor from '../features/tags/TagEditor.vue'
 import UpdateDialog from '../features/updates/UpdateDialog.vue'
 import StartupOverlay from '../components/StartupOverlay.vue'
 import ExtensionToolbar from '../components/ExtensionToolbar.vue'
+import WindowResizeGrip from '../components/WindowResizeGrip.vue'
+import WorkspacePanels from '../../settings-vue/app/WorkspacePanels.vue'
 import type { Meme } from '../shared/types'
 import { api } from '../shared/bridge'
 import { useConnectionState } from '../../shared/extension-state'
 import { NButton, NInput, NTag, NSpin, NDropdown, useMessage, type DropdownDividerOption, type DropdownGroupOption, type DropdownOption, type DropdownRenderOption } from 'naive-ui'
-import { ArrowUpDown, ArrowUp, ChevronRight, X, Heart, Folder, ImagePlus, Check, Ellipsis, CloudUpload, CloudDownload, RefreshCw, Settings } from '@lucide/vue'
+import { ArrowUpDown, ArrowUp, ChevronRight, X, Heart, Folder, ImagePlus, Check, Ellipsis, CloudUpload, CloudDownload, RefreshCw, Puzzle, Settings } from '@lucide/vue'
 
 // naive-ui 根入口未导出 DropdownMixedOption（2.45.3），按联合等价声明本地别名
 type DropdownMixedOption = DropdownOption | DropdownGroupOption | DropdownDividerOption | DropdownRenderOption
@@ -35,6 +37,7 @@ declare global {
     refreshMemes: () => void
     refreshTags: () => void
     refreshCollections: () => void
+    openSettingsPanel?: () => void
   }
 }
 
@@ -44,6 +47,7 @@ const cb = useCollectionBuilder()
 const message = useMessage()
 const connectionState = useConnectionState()
 const canSync = connectionState.canUse
+const activePanel = ref<'settings' | 'plugins' | null>(null)
 
 // ── 虚拟网格：固定卡片尺寸 + 行级 Virtualizer（folder-grid 不虚拟化，作为头块计入 startMargin） ──
 // 卡片等宽等高：列数由容器宽按最小卡宽 112px / 间隙 10px 推导，卡高先用几何推导再由真实卡尺寸校准
@@ -1236,6 +1240,7 @@ onMounted(() => {
   window.refreshMemes = () => { search() }
   window.refreshTags = refreshTags
   window.refreshCollections = refreshCollections
+  window.openSettingsPanel = () => openPanel('settings')
 })
 
 // 当前分组（正 ID）下的子分组列表，用于网格顶部显示文件夹卡片
@@ -1346,13 +1351,19 @@ function debounceSearch() {
   searchTimer = setTimeout(() => search(), 300)
 }
 
-async function openSettings() {
-  try {
-    const ok = await api('open_settings')
-    if (!ok) showToast('无法打开设置窗口')
-  } catch (_) {
-    showToast('无法打开设置窗口')
-  }
+// Naive Modal 通过打开前的焦点恢复菜单按钮，遮罩不会关闭页面。
+function openPanel(panel: 'settings' | 'plugins') {
+  if (activePanel.value) return
+  ctx.hide()
+  document.getElementById('title-more')?.focus()
+  dragCounter = 0
+  dragOver.value = false
+  activePanel.value = panel
+}
+
+async function openProjectPage() {
+  const opened = await api('open_project_page').catch(() => false)
+  if (!opened) showToast('无法打开 GitHub 项目页')
 }
 function toggleSidebar(event: MouseEvent) {
   const button = event.currentTarget as HTMLButtonElement
@@ -1444,6 +1455,7 @@ const titleMenuOptions = computed<DropdownMixedOption[]>(() => [
   ...(connectionState.failure.value ? [{ label: '连接状态加载失败，重试', key: 'plugins_retry', icon: () => h(RefreshCw, { size: 16 }) }] : []),
   { label: rescanPending.value ? '正在扫描…' : '重新扫描', key: 'rescan', disabled: rescanPending.value, icon: () => h(RefreshCw, { size: 16 }) },
   { type: 'divider', key: 'menu-divider-rescan' },
+  { label: '插件', key: 'plugins', icon: () => h(Puzzle, { size: 16 }) },
   { label: '设置', key: 'settings', icon: () => h(Settings, { size: 16 }) },
 ])
 
@@ -1455,7 +1467,7 @@ function onTitleMenuSelect(key: string | number) {
   else if (action === 'plugins_retry') void connectionState.refreshAll()
   else if (action === 'rescan') rescanCache()
   else if (action === 'import') showImportMenu()
-  else if (action === 'settings') openSettings()
+  else if (action === 'plugins' || action === 'settings') openPanel(action)
 }
 
 function hideWindow() {
@@ -1464,7 +1476,7 @@ function hideWindow() {
 
 async function onTitlebarMouseDown(e: MouseEvent) {
   if (e.button !== 0) return
-  if ((e.target as HTMLElement).closest('.title-btn, .icon-btn, #search-wrap')) return
+  if ((e.target as HTMLElement).closest('.title-btn, .icon-btn, #search-wrap, .logo')) return
   try {
     const nativeDrag = await api('start_window_drag', e.button + 1, e.screenX, e.screenY)
     if (nativeDrag) return
@@ -1904,7 +1916,7 @@ function onDocDragStart(e: DragEvent) {
 
 function onDragEnter(e: DragEvent) {
   e.preventDefault()
-  if (nativeDragActive) return
+  if (nativeDragActive || activePanel.value) return
   dragCounter++
   dragOver.value = true
 }
@@ -1916,16 +1928,16 @@ function onDragOver(e: DragEvent) {
 
 function onDragLeave(e: DragEvent) {
   e.preventDefault()
-  if (nativeDragActive) return
+  if (nativeDragActive || activePanel.value) return
   dragCounter--
   if (dragCounter <= 0) { dragCounter = 0; dragOver.value = false }
 }
 
 async function onDrop(e: DragEvent) {
   e.preventDefault()
-  if (nativeDragActive) { dragCounter = 0; dragOver.value = false; return }
   dragCounter = 0
   dragOver.value = false
+  if (nativeDragActive || activePanel.value) return
   const dt = e.dataTransfer
   if (!dt) return
   let uri = ''
@@ -2002,6 +2014,7 @@ async function onDrop(e: DragEvent) {
 
 // ESC：右键菜单 → 活动框选/排序手势 → 整理模式 → 隐藏窗口。
 function onDocKeydown(e: KeyboardEvent) {
+  if (activePanel.value || importVisible.value || e.defaultPrevented) return
   if (sortEnabled.value && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')
     && e.target instanceof Element && e.target.closest('#grid-wrap')) {
     e.preventDefault()
@@ -2067,6 +2080,7 @@ onUnmounted(() => {
   window.refreshMemes = () => {}
   window.refreshTags = () => {}
   window.refreshCollections = () => {}
+  delete window.openSettingsPanel
   document.removeEventListener('dragstart', onDocDragStart)
   document.removeEventListener('dragenter', onDragEnter)
   document.removeEventListener('dragover', onDragOver)
@@ -2232,7 +2246,7 @@ watch(folderCards, () => {
   <div id="app">
     <header id="titlebar" @mousedown="onTitlebarMouseDown">
       <div class="titlebar__left">
-        <div class="logo">OhMy<span>Meme</span></div>
+        <button type="button" class="logo" aria-label="OhMyMeme GitHub 项目页" title="双击打开 GitHub 项目页" @dblclick="openProjectPage" @keydown.enter.prevent="openProjectPage" @keydown.space.prevent="openProjectPage">OhMy<span>Meme</span></button>
       </div>
       <div id="search-wrap">
         <NInput
@@ -2256,7 +2270,7 @@ watch(folderCards, () => {
           </template>
         </NButton>
         <NDropdown trigger="click" placement="bottom-end" :options="titleMenuOptions" @select="onTitleMenuSelect">
-          <NButton class="icon-btn" quaternary title="更多操作" aria-label="更多操作">
+          <NButton id="title-more" class="icon-btn" quaternary title="更多操作" aria-label="更多操作">
             <template #icon>
               <Ellipsis :size="16" />
             </template>
@@ -2471,6 +2485,8 @@ watch(folderCards, () => {
     </div>
   </div>
 
+  <WindowResizeGrip />
+  <WorkspacePanels :panel="activePanel" @close="activePanel = null" />
   <CollectionBuilder />
   <ImportMenu v-model:make-group="importMakeGroup" :visible="importVisible" :pending="importPending" @close="closeImport" @local="importLocal" @folder="importFolder" @clipboard="importClipboard" />
   <SyncOverlay v-bind="syncRun.view" @hide-progress="syncRun.hideProgress" @hide-done="syncRun.view.doneVisible = false" @cancel-warning="syncRun.confirm(false)" @confirm-warning="syncRun.confirm(true)" />

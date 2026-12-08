@@ -200,9 +200,9 @@ async function save() {
 
 <template>
   <section aria-label="SDK 3 扩展管理" class="extension-manager">
-    <h3>通用扩展（SDK 3）</h3>
+    <h2>通用扩展（SDK 3）</h2>
     <section class="github-import" aria-labelledby="official-plugins-heading">
-      <h4 id="official-plugins-heading">官方插件</h4>
+      <h3 id="official-plugins-heading">官方插件</h3>
       <NButton size="small" :disabled="busy" @click="discoverGithub">查找官方插件</NButton>
       <label v-if="githubPlugins.length" class="github-field">
         官方插件名称
@@ -236,7 +236,7 @@ async function save() {
       <NButton size="small" :disabled="busy || loading || !!error" @click="uninstall(plugin)">卸载</NButton>
     </article>
     <div v-if="selected">
-      <h4>{{ selected }} 配置 schema 与当前状态</h4>
+      <h3>{{ selected }} 配置 schema 与当前状态</h3>
       <p v-if="migrationRequired.length" role="status">以下路径需要在扩展界面中重新选择并授权：{{ migrationRequired.join('、') }}</p>
       <pre>{{ schemaText }}</pre>
       <p>提交 JSON 对象。秘密字段：{"operation":"keep"} 保持；{"operation":"clear"} 清除；{"operation":"set","value":"新值"} 设置。</p>

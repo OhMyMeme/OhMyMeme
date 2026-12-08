@@ -79,7 +79,7 @@ class Container:
             _webview_adapter(webui),
             role,
             lambda: webui.open_settings(),
-            lambda: webui.close_settings(),
+            lambda: None,
             lambda: webui.hide(),
         )
 
@@ -108,7 +108,7 @@ class Container:
             # 文件选择与内存日志快照由对应能力提供。
             return export_logs(
                 lambda: _webview_adapter(webui).file_dialog(
-                    "settings",
+                    "main",
                     "save",
                     file_types=("文本文件 (*.txt)",),
                     save_filename="OhMyMeme-logs.txt",
@@ -189,7 +189,7 @@ class Container:
             storage,
             lambda: self.backups,
             lambda kind, **options: _webview_adapter(webui).file_dialog(
-                "settings", kind, **options
+                "main", kind, **options
             ),
         )
 

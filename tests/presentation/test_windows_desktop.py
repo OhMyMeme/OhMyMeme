@@ -117,7 +117,7 @@ def test_main_size_fit_defers_silent_start_and_runs_once():
     ui._window = window
     ui._fitted_main_window = None
     ui._visible = False
-    fit = ui._bind_windows_size_fit(window, (960, 640), main=True)
+    fit = ui._bind_windows_size_fit(window, (960, 640))
     window.events.shown.callback()
     window.resize.assert_not_called()
 
@@ -129,20 +129,75 @@ def test_main_size_fit_defers_silent_start_and_runs_once():
     assert ui._fitted_main_window is window
 
 
-def test_settings_size_fit_handles_late_subscription_and_recreated_window():
-    ui = window_manager.WebUI.__new__(window_manager.WebUI)
-    first = Mock(events=SimpleNamespace(shown=_Shown()))
-    ui._settings_window = first
-    ui._bind_windows_size_fit(first, (720, 560), main=False)
-    first.events.shown.callback()
+def test_open_settings_dispatches_to_main_page(window_ui):
+    window = window_ui._window
+    assert window_ui.open_settings() is True
+    window.evaluate_js.assert_called_once_with("window.openSettingsPanel?.()")
+    window_ui._closing_window = True
+    assert window_ui.open_settings() is False
+    window.evaluate_js.assert_called_once()
 
-    second = Mock(events=SimpleNamespace(shown=_Shown(shown=True)))
-    ui._settings_window = second
-    ui._bind_windows_size_fit(second, (720, 560), main=False)
-    second.events.shown.callback()
 
-    first.resize.assert_called_once_with(720, 560)
-    second.resize.assert_called_once_with(720, 560)
+def test_project_link_uses_fixed_repository_url(monkeypatch, window_ui):
+    open_url = Mock(return_value=True)
+    monkeypatch.setattr(pywebview_adapter.webbrowser, "open", open_url)
+    assert window_ui._pywebview.open_project_page() is True
+    open_url.assert_called_once_with("https://github.com/OhMyMeme/OhMyMeme")
+
+
+def test_extension_dialog_always_uses_main_window(window_ui):
+    adapter = window_ui._pywebview
+    adapter.confirm = Mock(return_value=True)
+    adapter.file_dialog = Mock(return_value=("selected.png",))
+    assert window_ui._extension_dialog("confirm", {"message": "message"}) == {
+        "approved": True
+    }
+    assert window_ui._extension_dialog(
+        "select", {"kind": "file", "filters": ["图片 (*.png)"]}
+    ) == {"selected_paths": ["selected.png"]}
+    adapter.confirm.assert_called_once_with("main", "确认", "message")
+    adapter.file_dialog.assert_called_once_with(
+        "main", "open", allow_multiple=False, file_types=("图片 (*.png)",)
+    )
+
+
+def test_resize_main_window_clamps_dimensions_and_reports_failure(window_ui):
+    window = window_ui._window
+    adapter = window_ui._pywebview
+    assert adapter.resize_main_window(30, 700) is True
+    assert adapter.resize_main_window(900, 20) is True
+    assert [call.args for call in window.resize.call_args_list] == [(200, 700), (900, 100)]
+    window.resize.side_effect = RuntimeError
+    assert adapter.resize_main_window(960, 640) is False
+
+
+def test_linux_resize_dispatches_bottom_right_edge_and_reports_failure(
+    monkeypatch, window_ui
+):
+    adapter = window_ui._pywebview
+    begin = Mock()
+    window_ui._window.native.begin_resize_drag = begin
+    edge = object()
+    glib = SimpleNamespace(
+        MainContext=SimpleNamespace(
+            default=lambda: SimpleNamespace(is_owner=lambda: False)
+        ),
+        idle_add=Mock(side_effect=lambda callback: callback()),
+    )
+    repository = SimpleNamespace(
+        GLib=glib,
+        Gdk=SimpleNamespace(WindowEdge=SimpleNamespace(SOUTH_EAST=edge), CURRENT_TIME=0),
+    )
+    monkeypatch.setitem(sys.modules, "gi", SimpleNamespace(repository=repository))
+    monkeypatch.setitem(sys.modules, "gi.repository", repository)
+    assert adapter.start_window_resize(1, -20, 300) is False
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: "Linux")
+    assert adapter.start_window_resize(2, -20, 300) is False
+    glib.idle_add.assert_not_called()
+    assert adapter.start_window_resize(1, -20, 300) is True
+    begin.assert_called_once_with(edge, 1, -20, 300, 0)
+    begin.side_effect = RuntimeError
+    assert adapter.start_window_resize(1, -20, 300) is False
 
 
 def test_hotkey_placement_is_discarded_after_another_visibility_change(

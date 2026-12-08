@@ -129,12 +129,18 @@ def test_window_and_api_logs_share_one_buffer_and_export(tmp_path, monkeypatch):
     owner = _owner()
     destination = tmp_path / "logs.txt"
     owner._pywebview.file_dialog.return_value = (str(destination),)
-    system = Container.create_system_controller(owner._container, owner, True)
+    system = Container.create_system_controller(owner._container, owner)
     window_manager.logger.warning("existing-log-before-export")
     window_manager.logger.warning("window-log-for-export")
     system.log("api-log-for-export")
     result = system.export_logs()
     assert result["ok"] is True
+    owner._pywebview.file_dialog.assert_called_once_with(
+        "main",
+        "save",
+        file_types=("文本文件 (*.txt)",),
+        save_filename="OhMyMeme-logs.txt",
+    )
     assert len(captured) == 1
     snapshot = captured[0]
     assert any("existing-log-before-export" in entry for entry in snapshot)

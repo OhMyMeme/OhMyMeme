@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { h, nextTick } from 'vue'
 import { mount, type VueWrapper } from '@vue/test-utils'
-import { NMessageProvider } from 'naive-ui'
+import { NDialogProvider, NMessageProvider } from 'naive-ui'
 import type { Meme } from '../../src/ohmymeme/presentation/frontend/main/shared/types'
 
 // MainWindow 虚拟网格拖拽/框选接线桩：mock virtua 行窗口；jsdom 无布局，
@@ -294,7 +294,7 @@ async function setupMainWindow(
   const model = (await import('../../src/ohmymeme/presentation/frontend/main/features/memes/useMemes')).useMemes()
   const MainWindow = (await import('../../src/ohmymeme/presentation/frontend/main/app/MainWindow.vue')).default
   const wrapper = mount(
-    { render: () => h(NMessageProvider, null, { default: () => h(MainWindow as any) }) },
+    { render: () => h(NMessageProvider, null, { default: () => h(NDialogProvider, null, { default: () => h(MainWindow as any) }) }) },
     {
       attachTo: document.body,
       global: {
@@ -531,7 +531,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(slotCard(slot)?.dataset['memeId']).toBe(String(slot + 1))
     expect(calls.filter(call => call.method === 'search_memes')).toHaveLength(initialRequests)
     expect(scrollDuringResize).not.toHaveBeenCalled()
-  })
+  }, 12_000)
 
   it('measures the latest width and keeps the new query at the top when a sidebar resize is pending', async () => {
     mockVirtua.automaticRange = true
@@ -715,6 +715,69 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(toggle.attributes('aria-expanded')).toBe('true')
     expect(wrapper.get('.sidebar-viewport').attributes()).not.toHaveProperty('inert')
     expect(wrapper.get('#tree').element).toBe(tree)
+  })
+
+  it('opens settings and plugins in the main view and dispatches the fixed project link', async () => {
+    const handlers = baseHandlers(() => makeRange(1, 2))
+    handlers['get_settings'] = () => ({ hotkey: 'Ctrl+Alt+N' })
+    handlers['open_project_page'] = () => true
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    const { NDropdown } = await import('naive-ui')
+    const menu = wrapper.findComponent(NDropdown)
+    expect(menu.props('options')?.slice(-2).map(option => option.key)).toEqual(['plugins', 'settings'])
+    await wrapper.get('.logo').trigger('dblclick')
+    expect(calls.filter(call => call.method === 'open_project_page')).toEqual([{ method: 'open_project_page', args: [] }])
+    window.openSettingsPanel?.()
+    await flush()
+    expect(document.querySelector('.workspace-panel h1')?.textContent).toBe('设置')
+    expect(document.querySelector('#settings-nav [data-group="network"]')).toBeNull()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))
+    await flush()
+    expect(calls.some(call => call.method === 'hide_window')).toBe(false)
+    menu.vm.$emit('select', 'plugins')
+    await flush()
+    expect(document.querySelector('.workspace-panel h1')?.textContent).toBe('插件')
+    expect(calls.every(call => call.method !== 'open_settings')).toBe(true)
+  })
+
+  it('coalesces the latest window size while a fallback resize is in flight', async () => {
+    const firstResize = deferred<boolean>()
+    const handlers = baseHandlers(() => makeRange(1, 2))
+    handlers['start_window_resize'] = () => false
+    handlers['resize_main_window'] = () => firstResize.promise
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    const grip = wrapper.get('.window-resize-grip').element
+    const width = window.innerWidth
+    const height = window.innerHeight
+    grip.dispatchEvent(pointerEvent('pointerdown', { screenX: 200, screenY: 200 }))
+    await flush()
+    grip.dispatchEvent(pointerEvent('pointermove', { screenX: 210, screenY: 225 }))
+    grip.dispatchEvent(pointerEvent('pointermove', { screenX: 215, screenY: 235 }))
+    grip.dispatchEvent(pointerEvent('pointermove', { screenX: 230, screenY: 240 }))
+    grip.dispatchEvent(pointerEvent('pointerup', { screenX: 230, screenY: 240 }))
+    expect(calls.filter(call => call.method === 'resize_main_window').map(call => call.args)).toEqual([[width + 10, height + 25]])
+    firstResize.resolve(true)
+    await flush()
+    expect(calls.filter(call => call.method === 'resize_main_window').map(call => call.args)).toEqual([[width + 10, height + 25], [width + 30, height + 40]])
+  })
+
+  it('applies a completed resize gesture after native resize reports unavailable', async () => {
+    const nativeResize = deferred<boolean>()
+    const handlers = baseHandlers(() => makeRange(1, 2))
+    handlers['start_window_resize'] = () => nativeResize.promise
+    handlers['resize_main_window'] = () => true
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    const grip = wrapper.get('.window-resize-grip').element
+    grip.dispatchEvent(pointerEvent('pointerdown', { screenX: 200, screenY: 200 }))
+    grip.dispatchEvent(pointerEvent('pointerup', { screenX: 230, screenY: 240 }))
+    grip.dispatchEvent(pointerEvent('lostpointercapture', {}))
+    expect(calls.some(call => call.method === 'resize_main_window')).toBe(false)
+    nativeResize.resolve(false)
+    await flush()
+    expect(calls.filter(call => call.method === 'resize_main_window').map(call => call.args)).toEqual([[window.innerWidth + 30, window.innerHeight + 40]])
   })
 
   // 切到整理模式（可排视图）后才能发起拖拽

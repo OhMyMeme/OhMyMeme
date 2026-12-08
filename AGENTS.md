@@ -21,7 +21,7 @@
         ↓ show/hide
 WebView 窗口 (pywebview) → Bottle HTTP 服务器 (localhost)
         ↓ JS API 桥 (pywebview.api.method)
-通用 JsApi / SettingsApi → 图库应用服务 → SQLite (WAL) + 本地缓存
+通用 JsApi → 图库应用服务 → SQLite (WAL) + 本地缓存
 通用扩展 HTTP / iframe → ExtensionHost / HostServices / ServiceOwner
         ↓ SDK3 action / service / callback（stdio JSON-RPC）
 独立 sidecar CPython + SDK（stdlib）+ 当前插件完整 payload
@@ -32,7 +32,7 @@ WebView 窗口 (pywebview) → Bottle HTTP 服务器 (localhost)
 ## 技术栈
 - **Python 3.12** + **pywebview** (frameless 窗口) + **Bottle** (静态文件/缩略图路由)
 - **SQLite** (WAL, `threading.local()` 连接, `threading.Lock()` 写锁)
-- **Vue 3 + Naive UI + Lucide**（两窗口独立 Vite IIFE 入口，共用主题与设计 token；界面图标统一用 `@lucide/vue`）
+- **Vue 3 + Naive UI + Lucide**（桌面使用一个 Vite IIFE 入口，设置和插件在主窗口弹层内使用共用主题与 token，图标使用 `@lucide/vue`）
 - **PIL/Pillow** (缩略图, 剪贴板图像)
 - **pystray** (托盘, 惰性导入避免 headless CI 崩溃)
 - **InnoSetup** (Windows 安装包) / **PyInstaller** (打包)
@@ -111,25 +111,25 @@ src/              # 源码根与固定运行时静态资产
     application/lifecycle.py # 桌面资源释放；依赖 ports/lifecycle.py
     presentation/ # pywebview、Bottle 与前端源码
       contracts/ # Pydantic Bridge/HTTP 唯一契约真源
-      desktop/api/controllers/ # 两窗口显式绑定的公共控制器
+      desktop/api/controllers/ # 主 WebView 显式绑定的公共控制器
       desktop/api/windows_file_dialog.py # Windows 打开、保存和目录选择对话框的 STA 实现
       desktop/api/shared.py # Bridge 与窗口共用的辅助能力和日志状态
       desktop/routes/extensions.py # SDK3 通用管理、动作/任务、设置与 iframe 路由
-  ohmymeme/presentation/frontend/ # 两窗口前端源码（Vue 3 + Naive UI）
-    shared/      # 两窗口共用主题、token、Markdown 与 extension-state.ts
-    main/        # 主窗口（Vite 构建，产物到 src/webui/dist/ohmymeme.js）
+  ohmymeme/presentation/frontend/ # 主窗口及弹层组件（Vue 3 + Naive UI）
+    shared/      # 共用主题、token、Markdown 与 extension-state.ts
+    main/        # 主窗口（Vite 构建，产物到 src/webui/dist/ohmymeme-desktop.js）
       app/       # App.vue provider 壳、MainWindow 启动/生命周期、Vite 入口与主窗口样式
       features/  # memes/collections/tags/sorting/imports/sync/updates/dialogs
       shared/    # 唯一 pywebview bridge、转义/焦点工具、TS 类型与 generated DTO
-    settings-vue/ # 设置窗口（Vite 构建，产物到 src/webui/dist/settings-vue.js）
+    settings-vue/ # 主窗口内的设置和插件弹层，共用主前端产物
       app/       # App.vue provider 壳与初始化、SettingsShell 导航装配、Vite 入口与布局样式
       features/  # 通用分组与 plugins/ExtensionSlot.vue、ExtensionManager.vue
       shared/    # 设置窗口受控桥接、store 与 markdown；来源表单在插件 iframe
   webui/          # 前端静态文件
     vue.html      # 主窗口唯一入口（Vue）
-    vue-settings.html # 设置窗口入口（Vue）
+    vue-settings.html # 独立设置预览入口，供前端测试
     # 旧 import-frame.js/plugin-ui.json 不能用于 SDK3 包
-    dist/         # [generated] Vite 构建产物（gitignored）：ohmymeme.js + settings-vue.js
+    dist/         # [generated] Vite 构建产物（gitignored）：ohmymeme-desktop.js + settings-vue.js
 packages/plugin-sdk/ # 独立纯 stdlib SDK3：descriptor/Registrar/context/worker/object_store/runtime_bundle
 plugins/          # 各包自有 plugin.json、schema、UI、依赖/工具与 tests；不以固定数量限制运行时
   source.qqnt/    # QQNT 源插件
@@ -179,7 +179,7 @@ tests/
 ```
 
 ## js_api 桥接规范
-- 两窗口的通用图库/窗口功能仍经受控 Bridge 调用 `JsApi` / `SettingsApi`，参数与结果限 JSON；缩略图走 `/api/thumb/{id}`，不塞入 Bridge JSON。不得为新来源增加专属方法、动态 Bridge 或任意 execute。
+- 主 WebView 的图库、窗口和设置经 `JsApi` 的显式 Bridge 调用，参数与结果限 JSON。缩略图走 `/api/thumb/{id}`。不得为新来源增加专属方法、动态 Bridge 或任意 execute。
 - `plugin.json` 是 SDK3 唯一声明源：`schema_version: 3`、引擎范围、`ohmymeme.plugins.v3` 入口、完整平台 payload、settings/schema、actions、services、contributes、resources、migrations、permissions、triggers 与版本依赖。`create_plugin()` 返回独立实例并显式 `register(registrar)`；注册集合与声明一致，不按前端传来的名称做任意 `getattr`。
 - `ExtensionHost` 负责已安装描述符、资格、动作/任务、配置快照和 generation；`PackageStore` 负责静态安装/活动版本，`PluginSettingsStore` 负责命名空间/归档/加密。SDK3 不依赖旧固定 provider registry、旧 action 矩阵或来源枚举；旧 SDK1/2 项只列出需升级，不能由新 worker 执行。
 - SDK3 HTTP 入口位于 `presentation/desktop/routes/extensions.py`，统一 `/api/extensions` 的目录、安装、连接、设置、invoke、tasks 与 UI 资源。窗口只装配路由；`api/shared.py` 仍是共用日志/辅助状态的唯一归属。旧路由、专属方法及固定投影已移除，不恢复兼容 shim。
@@ -230,8 +230,8 @@ tests/
 - WebUI 维护非持久的快捷键显示会话状态。隐藏主窗口由全局快捷键显示后，成功复制或成功原生向外拖拽默认会自动隐藏。用户可在设置中关闭这一行为。普通显示、托盘显示、内部排序和失败交互均不触发自动隐藏。
 
 ### 窗口
-- 主窗口 ~960×640 frameless, 设置窗口 720×560 frameless（每次 `_create_settings_window` 以主窗口当前位置居中创建——`x = 主窗口x + (宽-720)//2`，主窗口坐标不可用时交由系统摆放）
-- 设置窗口是独立 webview：`open_settings` 每次销毁重建，`focus_settings_window` 仅做 z-order 提升
+- 主窗口初始 960×640，支持从右下角拖动调整尺寸，下限 200×100。GTK 优先用合成器原生缩放，回退按屏幕指针增量提交绝对尺寸。
+- 设置和插件从「更多」菜单在主 WebView 弹出，均有关闭按钮，点击遮罩保持打开。`open_settings` 只向主页面分派 `openSettingsPanel`。GitHub 项目页由双击标志触发，宿主从 `__repository__` 构建固定地址。
 - Windows 全局热键显示位置仅在隐藏到显示的转换时计算，使用鼠标所在显示器工作区；不改变托盘激活或其他窗口显示路径
 - 自定义 JS 拖拽: 鼠标事件 → `pywebview.api.move_window(dx, dy)`
 - 增量回退（Windows/macOS）用 `screenX/screenY`（**勿改 `clientX/clientY`** — clientX 是相对窗口坐标，窗口自身滞后位移会被下一次 mousemove 当作反向增量回传，形成反馈振荡导致高频抖动）；Linux 走合成器原生拖动不经过此路径
@@ -268,7 +268,7 @@ tests/
 - 远端路径: `{root}/memes/`, `{root}/meme-index.json`
 - 同步进度：`SyncService` 实例持有 `SyncStatus`，锁内更新并返回深拷贝快照，`get_sync_progress()` 供 JS 轮询；无模块级兼容状态或全局配置/数据库回退。传输线程显式接收同一操作上下文
 - `push()`/`pull()` 内循环中更新 files_done/bytes_done/current_file 等字段
-- 前端两窗口复用 `shared/useSyncRun.ts` 的同步交互。进度展开时每 300ms 轮询 `get_sync_progress()`，显示当前文件、百分比与速度。后台运行后从发起窗口重开当前进度或最近一次结果。终态区分完成、部分完成、取消和失败，并保留已提交的变更信息。
+- 前端通过 `shared/useSyncRun.ts` 发起同步。展开进度时每 300ms 轮询 `get_sync_progress()`，显示当前文件、百分比与速度。从主窗口更多菜单可重开当前进度或最近一次结果。
 - 手动同步预览绑定方向、清理选项、连接、缓存根和清单。启用删除或存在已知覆盖时需要用户确认。执行在写租约内复核计划，发现变化要求重新预览。四个设置项控制进度和完成弹窗是否主动显示。`sync_auto_remove_local` 独立控制启动下载的本地清理，旧配置默认保留本地独有文件。「检查文件名差异」只读，不保存设置草稿。
 - **同步分层**：`application/sync/service.py` 负责准入、owner/lease 与排空；`push.py`、`pull.py` 是算法主体，`transfer.py` 负责独立连接、push worker 屏障和心跳；`plan.py` 负责计划，`status.py` 管实例进度，`cancellation.py` 管协作取消
 - 并发数: 配置项 `sync_threads`（默认 3，范围 1-8），通过 `config.json` 或 `SettingsApi` 修改
@@ -308,8 +308,7 @@ tests/
 - 文件名安全：`_safe_serve_filename`（webui）与同步计划的文件名规则拒绝含 `/` `\`、以 `.` `/` `\` `~` `..` 开头的名字；`_find_meme_file` 入口校验，远端 manifest 和 pull 暂存定位再次防御
 - 前端 XSS：两窗口共用 `frontend/shared/markdown.ts` 的 `esc()`/`renderMarkdown()`；通过现有 Bridge/Markdown 模块导出，动态文本默认使用 Vue 转义，仅转义后的更新说明允许 `v-html`
 - **键盘无障碍（主窗口）**：全局 `:focus-visible` 焦点环（2px `var(--primary)`）；meme 卡/文件夹卡 `role="button" tabindex="0"` + Enter/Space 复制或打开分组（整理模式下卡片 Enter/Space 为勾选切换），标签栏 span 同理（`aria-pressed`）；标题栏图标按钮全部带 `aria-label`；弹窗焦点管理：`frontend/main/shared/bridge.ts` 的 `rememberFocus()`/`restoreFocus()`/`trapTabFocus()`（模块级 `_focusTarget` 记录打开前焦点、关闭归还、Tab 在弹窗内循环），InputDialog/TagEditor 打开聚焦输入框、ConfirmDialog 默认聚焦「取消」（危险操作需显式点「确定」）、CollectionBuilder 聚焦 `#cb-name`；`#meme-grid.sort-enabled .meme-card:focus-visible` 为 2px 实线焦点环
-- **键盘无障碍（设置窗口）**：Naive 组件自带焦点样式，设置窗口布局与 `.nav-item.danger`/`.immediate-hint`/`.status-ok`/`.status-error` 等类在 `frontend/settings-vue/app/style.css`；`SettingsShell.vue` 处理全局按键（Esc 关闭设置窗口、弹窗打开时不触发；Ctrl+Enter 保存），弹窗与覆盖层焦点交由 Naive `NModal`；全局提示走 Naive `NMessage`（设置窗口 `store.ts` 的 `showToast` 由 `SettingsShell` 在 `NMessageProvider` 内注册的 `useMessage` 实例驱动；主窗口各组件直接 `useMessage`，`#toast` DOM 已移除）
-- **设置窗口 UX**：表单控件改动经 `shared/store.ts` 的 `markDirty()` 置脏；`SettingsShell.vue` 在脏时关闭弹 Naive 确认「有未保存的更改」再关（取消/×/Esc 均触发），`save()`/`reset()` 成功后清脏；宿主真正立即生效的控件（如存储位置「应用更改」）带 `.immediate-hint`「立即生效」标注，插件动作的生效/重启说明归其 iframe；状态色收敛为 token `--success`/`--danger`，用 `.status-ok`/`.status-error` 类切换；复制处理等下拉走 Naive `NSelect`
+- **弹层键盘与保存**：`WorkspacePanels.vue` 使用 Naive `NModal` 管理焦点与 Escape，设置页支持 Ctrl+Enter 保存。表单经 `markDirty()` 标记，关闭时有未保存改动会弹确认。只有当前打开的设置或插件页面可以处理对应关闭事件。
 - **关于页**：设置窗口左侧导航末项由 `frontend/settings-vue/features/about/AboutGroup.vue` 渲染 logo、版本/检查更新、Naive `NModal` 下载进度/重试及贡献者卡片。头像不外部直连：`routes/contributors.py` 注册 `/api/contributors`，宿主抓 SVG 后替换固定白底 rect 并返回 image/svg+xml，窗口负责调用路由注册；`@error` 隐藏图片并显示「贡献者名单加载失败」。
 - **色彩体系（H2）**：采用 Radix Colors（dark）原生色阶（`@radix-ui/colors` 3.0.0），单处维护于 `frontend/shared/tokens.ts` 并注入 `:root`，组件直接使用原生变量。普通文字用 11/12 档，选中底用 5 档或 alpha 3 档，边框用 6/7 档。两窗口的 Naive 主按钮使用 `gray-1` 文字。默认和焦点态配 `blue-9`，计算对比度为 5.78:1。悬停和按下态配 `blue-10`，计算对比度为 6.76:1。`shared/theme.css` 提供独立的键盘焦点环。
 
@@ -320,7 +319,7 @@ tests/
 ### 启动流程 (关键时序)
 - 启动器在装配图库前检查数据库身份。已识别的旧图库必须由用户确认，才会备份并迁移；取消时直接退出。数据库迁移原语位于 `adapters/sqlite/legacy_migration.py`，旧插件配置与密钥转换仍走离线工具。
 - **单实例互斥（防多开）**：`main()` 在 logging 配置后、`OhMyMemeApp()` 创建前调 `platform_util.acquire_single_instance()`——Windows 用 `CreateMutexW("OhMyMeme_SingleInstance")`（`GetLastError()==ERROR_ALREADY_EXISTS` 即已有实例，句柄存模块级 `_single_instance_handle` 防 GC，进程退出内核自动释放，崩溃安全），POSIX（Linux/macOS/WSL）对 `tempdir/ohmymeme-<uid>.lock` `fcntl.flock(LOCK_EX|LOCK_NB)`（fd 保持打开）；已有实例运行时 Windows 弹 MessageBoxW「OhMyMeme 已在运行」后 `sys.exit(0)`，其余平台仅日志退出；互斥机制自身异常一律返回 True 不阻塞正常启动。Bottle 端口随机分配不构成冲突防线，故必须显式互斥
-- **源码运行自动编译前端**：`composition/app.py` 注入 `adapters/platform/vite_build.py::ensure_vue_frontend()` 检查 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`，按缺失项分别跑 `vite build` 与 `vite build --config vite.settings.config.ts`（冻结运行跳过），失败仅告警不阻断启动；对应产物缺失时页面返回 503 构建提示。唯一 CLI 入口为 `composition/cli.py`。
+- **源码运行自动编译前端**：`composition/app.py` 注入 `adapters/platform/vite_build.py::ensure_vue_frontend()`，缺少 `src/webui/dist/ohmymeme-desktop.js` 时运行 `vite build`。冻结运行跳过。构建失败时记录告警，主页面在产物缺失时返回 503 构建提示。唯一 CLI 入口为 `composition/cli.py`。
 - **启动动画**：`MainWindow.vue` 挂载播放 `src/resources/OhMyMeme.mp4`；`presentation/desktop/window_manager.py` 注册 `/resources/<filepath:path>` 并持有 `RESOURCES_DIR`/`_STARTUP_BG_COLOR="#000000"`，保持路径校验及资源路由在兜底前注册。冻结资源目标为 `ohmymeme/resources`。视频结束或达到 6s 兜底时，遮罩保留 0.4s 淡出。点击遮罩时立即隐藏，淡出过程中点击也生效。快捷键和托盘只切换显隐。`show_startup_animation` 默认开并由 init/settings/reset 透传：开启时 loadInitData 后立即挂视频并并行后台工作；关闭时 dismiss 后延迟 300ms。纯黑背景经 startup_bg_color 应用至遮罩及 html/body，不增加运行时 ffmpeg 采样。系统减少动态效果时跳过动画并走 300ms 降级路径
 - Vue `MainWindow.vue` 挂载后:
   1. 立即: `loadInitData()` → `get_init_data()` 加载数据库数据 → 秒开
@@ -451,8 +450,7 @@ tests/
 - **`collection_id = -4`** 标识「未分类」虚拟分组：即**根目录文件**（`memes.rel_path = ''`，不在任何分组目录下），**不写入 DB/manifest，动态生成**
 - `MemeDB.search()/count()` 的 `uncategorized_only` 参数（`meme_collections` 无记录，`NOT EXISTS`）判定，`search_memes` 中 `collection_id == -4` 路由到该参数，同时过滤隐写载体；目录模型下重建器已把目录归属写入成员关系，`NOT EXISTS` 与「不在任何分组目录」等价
 - `get_init_data`/`get_collections` 按配置 `show_uncategorized`（默认开）决定是否追加 `-4` 条目（`get_collections` 中放于 `-2`/`-3` 之后）；设置页「分组显示 → 显示未分类分组」开关（`s-show-uncategorized`），保存到 `save_settings` 的 `show_uncategorized`
-- 前端走通用集合渲染路径：计数为 0 时自动隐藏（`MainWindow.vue` 过滤 `count === 0` 的分组）；可拖拽排序（复用全局 `sort_order`，走 `reorder_memes` 持久化，`canReorder()` 对 -4 返回 true）；无特殊右键菜单
-- 未分类集合内的删除/加入分组等操作经 `refreshCollections` 后计数自动刷新，全部归类后 `-4` 从标签栏消失
+- 开启「显示未分类分组」时，未分类固定在侧栏最近使用下方，计数为零仍可进入。删除或移入分组后经 `refreshCollections` 更新计数。可拖拽排序并复用全局 `sort_order`。
 
 ### 最近使用
 - `recent_uses` 表：`meme_id` + `used_at`
@@ -479,10 +477,10 @@ mise exec -- python scripts/build.py --worker-runtime "PATH_TO_LOCKED_RUNTIME"
 - `mise run package-smoke -- --contract-only` 只校验 Windows x64、AppImage、deb、rpm、macOS arm64/x86_64 的构建/安装/启动/升级/回滚/卸载定义，不执行产物生命周期。
 - 离线入口：`plugins/tools/build.py runtime --lock --artifact --sdk-root [--launcher-input] --out` 与 `payload --lock --wheelhouse --out [--payload-root]`；均需显式真实输入，不自动补系统库存。`package --plugin-root --payload-root --target --out` 校验并组装平台 ZIP。参数值及有效锁由构建输入提供，不伪造可复制的发布摘要；这些是开发接口说明，不授权本任务运行构建。
 - `runtime_bundle.validate_runtime_bundle` 只做静态库存/锁/目标核对。独立解释器、stdlib、SDK 和原生扩展保留原布局；原生 launcher 仅有源码未编译，所有本轮库存/ZIP 报告保持 `release_verified: false`。Nuitka 携 runtime 只考虑已实现的 standalone 输入，onefile/macOS app 明确 fail-closed。
-- **构建自动编译 Vue 前端**: `build.py` 的 `ensure_vue_frontend()` 在打包前检查 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`（被 gitignore，CI 全新检出缺失），缺失时自动 `npm ci`（有 lockfile，否则 `npm install`）→ 分别 `npx vite build` 与 `npx vite build --config vite.settings.config.ts`，失败则中止构建；构建机需 node/npm（GitHub Actions runner 预装），dist 已存在时直接跳过
+- **构建自动编译 Vue 前端**：打包前检查 `src/webui/dist/ohmymeme-desktop.js`。缺失时安装前端依赖并运行 `npx vite build`，失败则中止打包。独立设置入口用于前端预览。
 - **Linux 打包（GTK）**: `--linux` 时 `build.py` 自动传 `--additional-hooks-dir scripts/hooks`（收集 WebKit2/Soup typelib）并 `--collect-all gi`，把 PyGObject/GTK 打进产物，脱离系统 python3-gi 运行；构建机需装 `python3-gi gir1.2-webkit2-4.1 libgirepository1.0-dev libgirepository-2.0-dev gobject-introspection` 并 `pip install PyGObject`（对应 `build.yml`/`nightly.yml` build-linux job）；**PyGObject ≥3.52 硬依赖 girepository-2.0**（Ubuntu 24.04 对应 `libgirepository-2.0-dev`），只装 1.0-dev 会在 meson 元数据阶段报 `Dependency 'girepository-2.0' is required but not found`；deb `Depends: python3-gi, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0`
 
-**前端架构**：主窗口与设置窗口均为 Vue 3 + Naive UI（`ohmymeme/presentation/frontend/main/` 与 `frontend/settings-vue/`，共用 `frontend/shared/` 的 Naive 主题，分别由 `vite.config.ts`/`vite.settings.config.ts` 构建 IIFE 单文件到 `src/webui/dist/`），每个窗口独立 webview。修改对应窗口前端后需重新构建（`npm run build` 或对应配置）再运行。
+**前端架构**：主窗口与设置、插件弹层共用主 WebView。桌面启动及打包消费 `vite.config.ts` 输出的 `src/webui/dist/ohmymeme-desktop.js`。`vite.settings.config.ts` 服务独立前端预览与测试。
 
 `make` 命令仅供参考（`make run`/`make test`/`make lint`/`make format`/`make build`），macOS/Linux 下可能不可用，优先使用原生 Python 命令。
 

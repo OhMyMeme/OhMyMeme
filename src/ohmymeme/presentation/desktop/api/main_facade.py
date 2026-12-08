@@ -5,6 +5,7 @@ from ohmymeme.presentation.contracts.bridge import MAIN_BRIDGE_CONTRACT
 from .controllers.imports import ImportController
 from .controllers.library import LibraryController
 from .controllers.media import MediaController
+from .controllers.settings import SettingsController
 from .controllers.sync import SyncController
 from .controllers.system import SystemController
 from .controllers.window import WindowController
@@ -48,6 +49,7 @@ _MEDIA_METHODS = (
     MediaController.start_native_drag,
     MediaController.delete_meme,
     MediaController.delete_memes,
+    MediaController.delete_all_local,
 )
 
 _IMPORT_METHODS = (
@@ -64,6 +66,9 @@ _SYNC_METHODS = (
     SyncController.sync_preview,
     SyncController.run_auto_sync,
     SyncController.sync_test,
+    SyncController.delete_all_cloud,
+    SyncController.get_remote_orphans,
+    SyncController.check_sync_status,
 )
 
 _SYSTEM_METHODS = (
@@ -74,13 +79,21 @@ _SYSTEM_METHODS = (
     SystemController.get_download_progress,
     SystemController.run_downloaded_installer,
     SystemController.download_update,
+    SystemController.export_logs,
+    SystemController.get_current_version,
 )
 
 _WINDOW_METHODS = (
     WindowController.open_settings,
     WindowController.move_window,
     WindowController.start_window_drag,
+    WindowController.open_project_page,
+    WindowController.resize_main_window,
+    WindowController.start_window_resize,
     WindowController.hide_window,
+    WindowController.refresh_memes,
+    WindowController.refresh_tags,
+    WindowController.refresh_collections,
 )
 
 
@@ -144,9 +157,25 @@ class MainBridgeFacade(FacadeBase):
         )
         self._bindings.update(
             {
-                "get_settings": self._settings_controller.get_settings,
-                "save_settings": self._settings_controller.save_settings,
-                "reset_settings": self._settings_controller.reset_settings,
+                method.__name__: method.__get__(
+                    self._settings_controller, SettingsController
+                )
+                for method in (
+                    SettingsController.get_settings,
+                    SettingsController.save_settings,
+                    SettingsController.reset_settings,
+                    SettingsController.get_storage_info,
+                    SettingsController.pick_storage_dir,
+                    SettingsController.apply_storage_dir,
+                    SettingsController.backup_get_info,
+                    SettingsController.backup_pick_dir,
+                    SettingsController.backup_delete,
+                    SettingsController.backup_create,
+                    SettingsController.backup_pick_zip,
+                    SettingsController.backup_restore,
+                    SettingsController.backup_restore_listed,
+                    SettingsController.backup_progress,
+                )
             }
         )
         self._contract = MAIN_BRIDGE_CONTRACT
@@ -344,11 +373,82 @@ class MainBridgeFacade(FacadeBase):
     def reset_settings(self) -> dict:
         return self._call("reset_settings", (), {})
 
+    def export_logs(self) -> dict:
+        return self._call("export_logs", (), {"ok": False})
+
+    def get_current_version(self) -> str:
+        return self._call("get_current_version", (), "")
+
+    def get_storage_info(self):
+        return self._call("get_storage_info", (), {})
+
+    def pick_storage_dir(self):
+        return self._call("pick_storage_dir", (), {"ok": False})
+
+    def apply_storage_dir(self, path, move_files=False):
+        return self._call("apply_storage_dir", (path, move_files), {"ok": False})
+
+    def delete_all_local(self) -> dict:
+        return self._call("delete_all_local", (), {"ok": False})
+
+    def delete_all_cloud(self) -> dict:
+        return self._call("delete_all_cloud", (), {"ok": False})
+
+    def get_remote_orphans(
+        self, delete: bool = False, approval: str | None = None
+    ) -> dict:
+        return self._call("get_remote_orphans", (delete, approval), {"ok": False})
+
+    def check_sync_status(self) -> dict:
+        return self._call("check_sync_status", (), {"ok": False})
+
+    def backup_get_info(self) -> dict:
+        return self._call("backup_get_info", (), {"ok": False})
+
+    def backup_pick_dir(self) -> dict:
+        return self._call("backup_pick_dir", (), {"ok": False})
+
+    def backup_delete(self, name) -> dict:
+        return self._call("backup_delete", (name,), {"ok": False})
+
+    def backup_create(self) -> dict:
+        return self._call("backup_create", (), {"ok": False})
+
+    def backup_pick_zip(self) -> dict:
+        return self._call("backup_pick_zip", (), {"ok": False})
+
+    def backup_restore(self, path) -> dict:
+        return self._call("backup_restore", (path,), {"ok": False})
+
+    def backup_restore_listed(self, name) -> dict:
+        return self._call("backup_restore_listed", (name,), {"ok": False})
+
+    def backup_progress(self) -> dict:
+        return self._call("backup_progress", (), {"ok": False})
+
+    def refresh_memes(self):
+        return self._call("refresh_memes", (), None)
+
+    def refresh_tags(self):
+        return self._call("refresh_tags", (), None)
+
+    def refresh_collections(self):
+        return self._call("refresh_collections", (), None)
+
     def move_window(self, dx: int, dy: int):
         return self._call("move_window", (dx, dy), None)
 
     def start_window_drag(self, button: int, root_x: int, root_y: int) -> bool:
         return self._call("start_window_drag", (button, root_x, root_y), False)
+
+    def open_project_page(self) -> bool:
+        return self._call("open_project_page", (), False)
+
+    def resize_main_window(self, width: int, height: int) -> bool:
+        return self._call("resize_main_window", (width, height), False)
+
+    def start_window_resize(self, button: int, root_x: int, root_y: int) -> bool:
+        return self._call("start_window_resize", (button, root_x, root_y), False)
 
     def hide_window(self):
         return self._call("hide_window", (), None)

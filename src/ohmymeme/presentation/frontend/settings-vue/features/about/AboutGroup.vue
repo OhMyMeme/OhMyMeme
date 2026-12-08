@@ -144,7 +144,7 @@ onUnmounted(() => {
       <p style="font-size:13px;color:var(--gray-11);line-height:1.6">当前版本: {{ updateCurrent }}<br>最新版本: {{ latest }}</p>
       <div v-if="notes" style="margin-top:16px">
         <div style="font-size:13px;font-weight:600;color:var(--gray-12);margin-bottom:6px">更新内容</div>
-        <div class="upd-notes" style="font-size:12px;color:var(--gray-11);line-height:1.7;background:var(--gray-2);border:1px solid var(--gray-6);border-radius:var(--radius-sm);padding:10px 12px;max-height:220px;overflow-y:auto;overflow-x:hidden" v-html="renderMarkdown(notes)"></div>
+        <div class="settings-update-notes" style="font-size:12px;color:var(--gray-11);line-height:1.7;background:var(--gray-2);border:1px solid var(--gray-6);border-radius:var(--radius-sm);padding:10px 12px;max-height:220px;overflow-y:auto;overflow-x:hidden" v-html="renderMarkdown(notes)"></div>
       </div>
       <div style="display:flex;flex-direction:column;gap:8px;margin-top:16px">
         <NButton v-if="phase === 'idle'" type="primary" style="width:100%" @click="startDownload">更新</NButton>

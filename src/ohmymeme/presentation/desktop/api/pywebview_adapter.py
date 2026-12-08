@@ -2,14 +2,19 @@
 
 import logging
 import threading
+import webbrowser
 from collections.abc import Sequence
+from concurrent.futures import Future, TimeoutError
 from platform import system
 from typing import Literal, Protocol
+
+from ohmymeme import __repository__
 
 from .windows_file_dialog import windows_file_dialog
 
 logger = logging.getLogger(__name__)
 _FOCUS_SEARCH = "if (typeof focusSearch === 'function') focusSearch()"
+MAIN_MIN_SIZE = (200, 100)
 
 
 class Window(Protocol):
@@ -21,6 +26,8 @@ class Window(Protocol):
     def evaluate_js(self, script: str) -> None: ...
 
     def move(self, x: int, y: int) -> None: ...
+
+    def resize(self, width: int, height: int) -> None: ...
 
     def create_file_dialog(
         self,
@@ -38,7 +45,6 @@ class WindowHost(Protocol):
     """Desktop owner that keeps explicit window-role handles."""
 
     _window: Window | None
-    _settings_window: Window | None
 
 
 class FileDialogValues(Protocol):
@@ -76,9 +82,8 @@ class PyWebViewAdapter:
 
     def main_window(self) -> Window | None:
         """Return the explicitly owned main window, never a settings window."""
-        owned = getattr(self._host, "_window", None)
-        if owned is not None:
-            return owned
+        if self._host is not None:
+            return self._host._window
         return self._window_at(0)
 
     def settings_window(self) -> Window | None:
@@ -399,6 +404,74 @@ class PyWebViewAdapter:
             )
             return True
         except Exception:
+            return False
+
+    @staticmethod
+    def open_project_page():
+        # 目标由应用元数据固定，Bridge 不接收 URL。
+        try:
+            return webbrowser.open(f"https://github.com/{__repository__}")
+        except (OSError, webbrowser.Error) as error:
+            logger.debug("open project page: %s", error)
+            return False
+
+    def resize_main_window(self, width, height):
+        # pywebview 使用逻辑像素，边界与创建窗口时一致。
+        window = self.main_window()
+        if window is None:
+            return False
+        try:
+            min_width, min_height = MAIN_MIN_SIZE
+            window.resize(max(width, min_width), max(height, min_height))
+        except Exception as error:
+            logger.debug("resize main window: %s", error)
+            return False
+        return True
+
+    def start_window_resize(self, button, root_x, root_y):
+        # GTK 原生缩放必须由 GUI 线程发起，回报分派失败以启用尺寸回退。
+        if system() != "Linux" or button != 1:
+            return False
+        window = self.main_window()
+        native = getattr(window, "native", None)
+        begin_resize = getattr(native, "begin_resize_drag", None)
+        if not callable(begin_resize):
+            return False
+        try:
+            from gi.repository import Gdk, GLib
+
+            started = Future()
+
+            def begin():
+                # 已超时或窗口已替换时，避免迟到的拖拽与前端回退并行。
+                if not started.set_running_or_notify_cancel():
+                    return False
+                try:
+                    if self.main_window() is not window or window.native is not native:
+                        started.set_result(False)
+                    else:
+                        begin_resize(
+                            Gdk.WindowEdge.SOUTH_EAST,
+                            button,
+                            root_x,
+                            root_y,
+                            Gdk.CURRENT_TIME,
+                        )
+                        started.set_result(True)
+                except Exception as error:
+                    started.set_exception(error)
+                return False
+
+            if GLib.MainContext.default().is_owner():
+                begin()
+            else:
+                GLib.idle_add(begin)
+            try:
+                return started.result(timeout=0.25)
+            except TimeoutError:
+                return not started.cancel()
+        except Exception as error:
+            logger.debug("start native window resize: %s", error)
             return False
 
     def confirm(self, role: WindowRole, title: str, message: str) -> bool | None:

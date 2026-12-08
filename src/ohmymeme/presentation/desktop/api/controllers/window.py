@@ -10,7 +10,7 @@ class WindowController:
         self._hide = hide
 
     def open_settings(self):
-        # 请求设置窗口。
+        # 请求打开主窗口内的设置面板。
         return self._open_settings()
 
     def close_settings(self):
@@ -29,17 +29,26 @@ class WindowController:
         # 原生拖动由平台适配器提供。
         return self._adapter.start_window_drag(self._role, button, root_x, root_y)
 
+    def open_project_page(self):
+        # 使用系统浏览器打开项目主页。
+        return self._adapter.open_project_page()
+
+    def resize_main_window(self, width, height):
+        # 将绝对尺寸交给平台窗口接口。
+        return self._adapter.resize_main_window(width, height)
+
+    def start_window_resize(self, button, root_x, root_y):
+        # 优先交给平台的原生缩放手势。
+        return self._adapter.start_window_resize(button, root_x, root_y)
+
     def refresh_memes(self):
         # 通知主窗口刷新图集。
         self._adapter.evaluate_main("refreshMemes();")
-        return {"ok": True}
 
     def refresh_tags(self):
         # 通知主窗口刷新标签。
         self._adapter.evaluate_main("refreshTags();")
-        return {"ok": True}
 
     def refresh_collections(self):
         # 通知主窗口刷新分组。
         self._adapter.evaluate_main("refreshCollections();")
-        return {"ok": True}
