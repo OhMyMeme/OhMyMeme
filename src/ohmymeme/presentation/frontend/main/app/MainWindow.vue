@@ -4,7 +4,7 @@ import { Virtualizer } from 'virtua/vue'
 import type { VirtualizerHandle } from 'virtua/vue'
 import { useMemes } from '../features/memes/useMemes'
 import { useDragSort, type DragDirection, type DragDropResult, type PointerSample, type ScrollFrame } from '../features/sorting/useDragSort'
-import { applyMarqueeSelection, gridSlotIndex, normalizeMarqueeRect, rectIntersects, slotOrigin, type GridGeometry, type RectLike } from '../features/sorting/gridInteraction'
+import { applyMarqueeSelection, buildDropOrder, gridSlotIndex, normalizeMarqueeRect, rectIntersects, slotOrigin, type GridGeometry, type RectLike } from '../features/sorting/gridInteraction'
 import { useContextMenu, type MenuItem } from '../features/dialogs/useContextMenu'
 import { useCollectionBuilder } from '../features/collections/useCollectionBuilder'
 import ContextMenu from '../features/dialogs/ContextMenu.vue'
@@ -72,6 +72,11 @@ const showBackToTop = ref(false)
 // 底部错误重试：本地单飞与票号（查询换代/卸载后旧 Promise 不得覆盖新的点击状态）
 const retryPending = ref(false)
 let retryTicket = 0
+const rescanPending = ref(false)
+let rescanRequest: Promise<boolean> | null = null
+const moveQueryGen = ref<number | null>(null)
+const movePending = computed(() => moveQueryGen.value !== null)
+const moveAnnouncement = ref('')
 
 interface VirtualRow {
   start: number
@@ -315,7 +320,7 @@ function requestVisibleRange() {
 }
 
 function requestVisibleRangeNow() {
-  if (drag.dragState.saving) return
+  if (drag.dragState.saving || moveQueryGen.value === state.queryGen) return
   if (state.total === 0) return
   const wrap = gridWrapRef.value
   if (!wrap) return
@@ -420,10 +425,10 @@ const marqueeBusy = ref(false)
 const marqueeBox = reactive({ active: false, x: 0, y: 0, width: 0, height: 0 })
 
 // 工具栏统一忙碌态：活动框选/排序（含保存）期间禁用全选/取消选择/批量删除
-const interactionBusy = computed(() => marqueeBusy.value || drag.dragState.active || drag.dragState.saving)
+const interactionBusy = computed(() => marqueeBusy.value || drag.dragState.active || drag.dragState.saving || movePending.value)
 
 // 窄手势门禁：框选（含 armed）/排序（含保存）期间禁用重试与回顶
-const gridActionBusy = computed(() => marqueeBusy.value || drag.dragState.memeId !== null || drag.dragState.saving)
+const gridActionBusy = computed(() => marqueeBusy.value || drag.dragState.memeId !== null || drag.dragState.saving || movePending.value)
 // 重试按钮禁用：本地单飞、请求中与手势期间都不可再次触发
 const retryDisabled = computed(() => retryPending.value || gridActionBusy.value || state.loading || state.rangeLoading)
 
@@ -458,7 +463,7 @@ function marqueePointAllowed(clientX: number, clientY: number): boolean {
 // 空白起手资格：仅整理模式、主按钮/主指针、非保存、无现有手势、虚拟化就绪且有数据
 function marqueeStartable(target: EventTarget | null, button: number, isPrimary?: boolean): boolean {
   if (!sortEnabled.value || !virtualReady.value) return false
-  if (drag.dragState.memeId != null || drag.dragState.saving || marqueeSession) return false
+  if (drag.dragState.memeId != null || drag.dragState.saving || marqueeSession || movePending.value) return false
   if (button !== 0 || isPrimary === false) return false
   if (state.total <= 0) return false
   const element = target as HTMLElement | null
@@ -734,6 +739,81 @@ function maybeShowUpdate(upd: UpdateInfo | null) {
 }
 
 const sortEnabled = ref(false)
+const selectedSlot = computed(() => {
+  if (state.selectedIds.size !== 1) return -1
+  const { start, items } = loadedSlice()
+  const index = items.findIndex(item => state.selectedIds.has(item.id))
+  return index < 0 ? -1 : start + index
+})
+
+// 按绝对槽位判断边界，未加载的相邻页在移动时补齐。
+function canMoveSelected(step: -1 | 1): boolean {
+  const index = selectedSlot.value
+  return sortEnabled.value && canReorder() && !gridActionBusy.value && !state.loading
+    && index >= 0 && index + step >= 0 && index + step < state.total
+}
+
+// 收藏列表沿用全库排序，最近使用按使用时间排序，普通分组独立排序。
+function orderScope(collectionId: number | null): number | null {
+  return collectionId !== null && (collectionId > 0 || collectionId === -3) ? collectionId : null
+}
+
+// 只提交互换的相邻 ID，确认持久化后更新已加载窗口。
+async function moveSelected(step: -1 | 1) {
+  if (windowUnmounted || !canMoveSelected(step)) return
+  const source = selectedSlot.value
+  const destination = source + step
+  const record = slot(source)
+  if (!record) return
+  const { queryGen, total } = state
+  const query = browseKey.value
+  const scope = orderScope(state.activeCollection)
+  const stillCurrent = () => !windowUnmounted && queryGen === state.queryGen && query === browseKey.value
+  moveQueryGen.value = queryGen
+  moveAnnouncement.value = ''
+  const releaseExtension = pinLoadedRange({ allowExtension: true })
+  let releaseSave: (() => void) | undefined
+  try {
+    if (!slot(destination)) {
+      await ensureRange(Math.min(source, destination), Math.max(source, destination) + 1, step < 0 ? 'backward' : 'forward')
+    }
+    if (!stillCurrent() || state.selectedIds.size !== 1 || !state.selectedIds.has(record.id)) return
+    const neighbor = slot(destination)
+    if (!neighbor || state.total !== total || slot(source)?.id !== record.id) {
+      showToast('无法加载相邻表情，请重试')
+      return
+    }
+    const baseline = loadedSlice()
+    const order = buildDropOrder(baseline, record.id, destination)
+    if (!order) return
+    invalidateRangeRequests()
+    releaseSave = pinLoadedRange()
+    const ids = step < 0 ? [record.id, neighbor.id] : [neighbor.id, record.id]
+    const saved = await reorderMemes(ids).catch(() => false)
+    if (!stillCurrent()) {
+      // 返回原排序作用域时，新查询可能早于本次提交读取了旧顺序。
+      if (!windowUnmounted && scope === orderScope(state.activeCollection)) await search()
+      return
+    }
+    if (!saved || !applyWindowOrder(baseline.start, order)) {
+      showToast(saved ? '顺序已保存，正在重新加载图库' : '无法确认顺序已保存，正在重新加载图库')
+      await search()
+      return
+    }
+    moveAnnouncement.value = `${record.name}已${step < 0 ? '前移' : '后移'}到第 ${destination + 1} 位`
+  } catch {
+    if (!stillCurrent()) return
+    showToast(releaseSave ? '无法确认顺序已保存，正在重新加载图库' : '无法加载相邻表情，请重试')
+    if (releaseSave) await search()
+  } finally {
+    releaseSave?.()
+    releaseExtension()
+    if (!windowUnmounted) {
+      moveQueryGen.value = null
+      if (stillCurrent()) restoreViewportBudget()
+    }
+  }
+}
 
 // ── 整理拖拽接线：全局槽位数学 + 连续扩展窗口（引擎持有手势/基准/持久化门禁与 rAF） ──
 
@@ -1146,7 +1226,7 @@ async function handleCopy(meme: Meme) {
 // 卡片点击/回车：整理模式=勾选切换；普通模式=复制（拖拽/框选手势后的首次点击由 ignoreClick 吞掉）
 function onCardClick(meme: Meme) {
   if (ignoreClick) { ignoreClick = false; return }
-  if (marqueeSession) return
+  if (marqueeSession || movePending.value) return
   if (sortEnabled.value) { toggleSelected(meme.id); return }
   void handleCopy(meme)
 }
@@ -1206,7 +1286,9 @@ async function openSettings() {
 function toggleSidebar() { sidebarCollapsed.value = !sidebarCollapsed.value }
 
 function toggleSort() {
+  if (movePending.value) return
   sortEnabled.value = !sortEnabled.value
+  moveAnnouncement.value = ''
   if (sortEnabled.value) drag.enable()
   else {
     cancelGridDrag('sort-off')
@@ -1247,10 +1329,32 @@ function onSyncDone() {
   refreshCollections()
 }
 
-function rescanCache() {
-  showToast('缓存刷新中...')
-  search()
-  refreshCollections()
+// 启动与手动入口共享在途扫描，结算后允许发起下一次。
+function requestRescan(): Promise<boolean> {
+  return rescanRequest ??= api('rescan_cache')
+    .then(result => result === true, () => false)
+    .finally(() => { rescanRequest = null })
+}
+
+async function rescanCache() {
+  if (windowUnmounted || rescanPending.value) return
+  rescanPending.value = true
+  try {
+    const scanned = await requestRescan()
+    if (windowUnmounted) return
+    if (scanned !== true) {
+      showToast('重新扫描失败，请重试')
+      return
+    }
+    const refreshed = await Promise.allSettled([search(), refreshCollections(), refreshTags()])
+    if (windowUnmounted) return
+    const complete = refreshed.every(result => result.status === 'fulfilled' && result.value !== false)
+    showToast(complete ? '重新扫描完成' : '扫描已完成，图库刷新失败，请重试')
+  } catch {
+    if (!windowUnmounted) showToast('重新扫描失败，请重试')
+  } finally {
+    if (!windowUnmounted) rescanPending.value = false
+  }
 }
 
 // 标题栏「更多」菜单：同步 / 维护 / 应用三类，非同类之间以分割线分隔
@@ -1262,7 +1366,7 @@ const titleMenuOptions = computed<DropdownMixedOption[]>(() => [
   ...(syncRun.busy.value || syncRun.view.doneTitle ? [{ label: '查看同步进度或结果', key: 'sync_reopen' }] : []),
   ...(canSync.value || syncRun.busy.value || syncRun.view.doneTitle ? [{ type: 'divider' as const, key: 'menu-divider-sync' }] : []),
   ...(connectionState.failure.value ? [{ label: '连接状态加载失败，重试', key: 'plugins_retry', icon: () => h(RefreshCw, { size: 16 }) }] : []),
-  { label: '重新扫描', key: 'rescan', icon: () => h(RefreshCw, { size: 16 }) },
+  { label: rescanPending.value ? '正在扫描…' : '重新扫描', key: 'rescan', disabled: rescanPending.value, icon: () => h(RefreshCw, { size: 16 }) },
   { type: 'divider', key: 'menu-divider-rescan' },
   { label: '设置', key: 'settings', icon: () => h(Settings, { size: 16 }) },
 ])
@@ -1609,7 +1713,7 @@ function onCardPointerDown(e: PointerEvent, meme: Meme, card: HTMLElement) {
   // 整理模式接管指针：只从当前挂载且已加载的真卡发起（源行卸载由独立预览承担）
   if (sortEnabled.value) {
     if (!canReorder()) return
-    if (drag.dragState.saving || marqueeSession) return
+    if (drag.dragState.saving || marqueeSession || movePending.value) return
     if (e.button !== 0 || e.isPrimary === false) return
     const slotIndex = Number(card.dataset['slotIndex'])
     const record = Number.isInteger(slotIndex) ? state.slots[slotIndex] : undefined
@@ -1898,10 +2002,12 @@ function logBridgeIssue(method: string, detail = '') {
   // 动画关闭时：不播放动画，降级为 300ms 延时
   const runBackground = async () => {
     if (windowUnmounted) return
-    if ((await api('rescan_cache')) === null) logBridgeIssue('rescan_cache')
+    const scanned = await requestRescan()
+    if (windowUnmounted) return
+    if (!scanned) logBridgeIssue('rescan_cache')
     await connectionState.migrate()
     if (windowUnmounted) return
-    const autoSync = canSync.value ? await api('run_auto_sync') : null
+    const autoSync = scanned && canSync.value ? await api('run_auto_sync') : null
     if (windowUnmounted) return
     if (autoSync && typeof autoSync === 'object' && !Array.isArray(autoSync)) {
       const error = (autoSync as Record<string, unknown>)['error']
@@ -1940,6 +2046,7 @@ watch(() => state.queryGen, () => {
   // 新查询立即复位重试 UI 状态，并让旧重试 Promise 的结算失效
   retryTicket += 1
   retryPending.value = false
+  moveAnnouncement.value = ''
   cancelGridDrag('query')
   cancelMarquee('query')
   if (gridWrapRef.value) gridWrapRef.value.scrollTop = 0
@@ -1981,7 +2088,7 @@ watch(folderCards, () => {
       <span class="spacer"></span>
       <div class="titlebar__actions">
         <ExtensionToolbar :view="state.activeCollection === -4 ? 'uncategorized' : state.activeCollection === -3 ? 'recent' : state.activeCollection === -2 ? 'favorites' : state.activeCollection ? 'collection' : 'all'" :selection-count="state.selectedIds.size" :search-active="!!state.searchQuery" />
-        <NButton class="icon-btn" :class="{ on: sortEnabled }" quaternary :type="sortEnabled ? 'primary' : 'default'" title="整理模式" aria-label="整理模式" :aria-pressed="sortEnabled" @click="toggleSort">
+        <NButton class="icon-btn" :class="{ on: sortEnabled }" quaternary :type="sortEnabled ? 'primary' : 'default'" title="整理模式" aria-label="整理模式" :aria-pressed="sortEnabled" :aria-disabled="movePending" @click="toggleSort">
           <template #icon>
             <ArrowUpDown :size="16" />
           </template>
@@ -2071,13 +2178,18 @@ watch(folderCards, () => {
           </template>
         </div>
 
-        <div v-if="sortEnabled" id="organize-bar" role="toolbar" aria-label="整理模式工具栏">
+        <div v-if="sortEnabled" id="organize-bar" :class="{ 'with-back-to-top': virtualReady && state.total > 0 && showBackToTop }" role="toolbar" aria-label="整理模式工具栏">
           <span class="count">已选 {{ state.selectedIds.size }} 项</span>
           <NButton class="btn btn-sm" size="small" :disabled="state.total === 0 || interactionBusy" @click="selectAllResults">全选</NButton>
           <NButton class="btn btn-sm btn-secondary" size="small" :disabled="state.selectedIds.size === 0 || interactionBusy" @click="clearSelection">取消选择</NButton>
           <NButton class="btn btn-sm btn-danger" size="small" type="error" :disabled="state.selectedIds.size === 0 || interactionBusy" @click="batchDelete">批量删除</NButton>
-          <span v-if="canReorder()" class="hint">拖动卡片调整顺序</span>
-          <NButton class="bar-close" quaternary size="tiny" title="退出整理" aria-label="退出整理" @click="toggleSort">
+          <div v-if="canReorder()" class="sort-move-controls">
+            <span id="sort-move-hint" class="hint">可拖动排序，逐位移动需只选一项</span>
+            <NButton size="small" :aria-disabled="!canMoveSelected(-1)" aria-describedby="sort-move-hint" @click="moveSelected(-1)">前移一位</NButton>
+            <NButton size="small" :aria-disabled="!canMoveSelected(1)" aria-describedby="sort-move-hint" @click="moveSelected(1)">后移一位</NButton>
+          </div>
+          <span class="sort-announcement" role="status" aria-live="polite">{{ moveAnnouncement }}</span>
+          <NButton class="bar-close" quaternary size="tiny" title="退出整理" aria-label="退出整理" :aria-disabled="movePending" @click="toggleSort">
             <template #icon>
               <X :size="14" />
             </template>

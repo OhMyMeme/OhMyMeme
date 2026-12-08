@@ -7,3 +7,9 @@
   --shadow-lg: 0 20px 25px -5px rgba(0,0,0,.3), 0 8px 10px -6px rgba(0,0,0,.3);
   --transition: 150ms cubic-bezier(0.4,0,0.2,1);
 }
+
+/* 主按钮键盘焦点环独立于 Naive 的悬停和按下态。 */
+.n-button.n-button--primary-type:focus-visible {
+  outline: 2px solid var(--blue-9);
+  outline-offset: 2px;
+}

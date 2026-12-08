@@ -267,6 +267,7 @@ function pointerEvent(type: string, init: Partial<MouseEventInit> & { pointerId?
 async function setupMainWindow(
   handlers: Record<string, BridgeHandler>,
   range: [number, number],
+  startupDelay = 300,
 ): Promise<{ wrapper: VueWrapper; state: any; model: any; calls: Call[] }> {
   mockVirtua.range = range
   const calls = installBridge(handlers)
@@ -283,7 +284,7 @@ async function setupMainWindow(
     },
   )
   // 启动流程：init 数据 → 300ms 降级后台（rescan → auto_sync → search）
-  await vi.advanceTimersByTimeAsync(300)
+  await vi.advanceTimersByTimeAsync(startupDelay)
   await flush()
   return { wrapper, state: model.state, model, calls }
 }
@@ -441,6 +442,304 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     await button.trigger('click')
     await nextTick()
   }
+
+  function moveButton(wrapper: VueWrapper, label: string): HTMLButtonElement {
+    const button = wrapper.findAll<HTMLButtonElement>('#organize-bar button').find(item => item.text() === label)
+    expect(button).toBeDefined()
+    return button!.element
+  }
+
+  function stubUsableSync() {
+    const reference = { plugin_id: 'arbitrary.remote', service_id: 'objects', arguments: {} }
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const data = url.endsWith('/connections/migrate') ? { selected: reference }
+        : url.endsWith('/connections') ? { selected: reference, connections: [{ ...reference, label: 'Opaque store', can_use: true, reason: '' }] }
+          : { api_version: 3, plugins: [{ id: reference.plugin_id, schema_version: 3, can_use: true, descriptor: { actions: [], contributes: [], services: [{ id: reference.service_id, protocol: 'object-store', version: 1 }] } }] }
+      return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) }
+    }))
+  }
+
+  it.each(['manual first', 'startup first'])('shares the delayed rescan with %s', async (first) => {
+    stubUsableSync()
+    const pending = deferred<boolean>()
+    const handlers = baseHandlers(() => makeRange(1, 12))
+    handlers['rescan_cache'] = () => pending.promise
+    handlers['run_auto_sync'] = () => ({ fetched: false, synced: false, error: '' })
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 1], first === 'manual first' ? 0 : 300)
+    wrappers.push(wrapper)
+    const { NDropdown } = await import('naive-ui')
+    const menu = wrapper.findComponent(NDropdown)
+    expect(calls.filter(call => call.method === 'rescan_cache')).toHaveLength(first === 'manual first' ? 0 : 1)
+    menu.vm.$emit('select', 'rescan')
+    menu.vm.$emit('select', 'rescan')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(calls.filter(call => call.method === 'rescan_cache')).toHaveLength(1)
+    expect(calls.some(call => ['run_auto_sync', 'search_memes', 'get_tags', 'get_collections'].includes(call.method))).toBe(false)
+    pending.resolve(true)
+    await flush()
+    expect(calls.filter(call => call.method === 'run_auto_sync')).toHaveLength(1)
+    expect(calls.filter(call => call.method === 'search_memes')).toHaveLength(2)
+    menu.vm.$emit('select', 'rescan')
+    await flush()
+    expect(calls.filter(call => call.method === 'rescan_cache')).toHaveLength(2)
+  })
+
+  it.each([false, 'throw'] as const)('skips startup sync after rescan returns %s and keeps local search available', async (failure) => {
+    stubUsableSync()
+    const handlers = baseHandlers(() => makeRange(1, 12))
+    handlers['rescan_cache'] = () => {
+      if (failure === 'throw') throw new Error('scan failed')
+      return failure
+    }
+    const { wrapper, calls, state } = await setupMainWindow(handlers, [0, 1])
+    wrappers.push(wrapper)
+    const { NDropdown } = await import('naive-ui')
+    expect((wrapper.findComponent(NDropdown).props('options') as { key?: string }[]).some(option => option.key === 'sync_upload')).toBe(true)
+    expect(calls.some(call => call.method === 'run_auto_sync')).toBe(false)
+    expect(calls.map(call => call.method)).toEqual(expect.arrayContaining(['rescan_cache', 'search_memes', 'get_tags', 'get_collections']))
+    expect(state.total).toBe(12)
+    expect(state.loading).toBe(false)
+  })
+
+  it.each([false, 'throw'] as const)('retries manual rescan after %s without refreshing before success', async (failure) => {
+    const pending = deferred<boolean>()
+    let scanCount = 0
+    const handlers = baseHandlers(() => makeRange(1, 12))
+    handlers['rescan_cache'] = () => {
+      scanCount += 1
+      if (scanCount === 1) return true
+      if (scanCount === 2) {
+        if (failure === 'throw') throw new Error('scan failed')
+        return failure
+      }
+      return pending.promise
+    }
+    const { wrapper, model, calls } = await setupMainWindow(handlers, [0, 1])
+    wrappers.push(wrapper)
+    model.setActiveCollection(7)
+    await flush()
+    const { NDropdown } = await import('naive-ui')
+    const menu = wrapper.findComponent(NDropdown)
+    const scanOption = () => (menu.props('options') as { key?: string; disabled?: boolean }[]).find(option => option.key === 'rescan')
+    const start = calls.length
+    menu.vm.$emit('select', 'rescan')
+    await flush()
+    expect(calls.slice(start).map(call => call.method)).toEqual(['rescan_cache'])
+    expect(document.body.textContent).toContain('重新扫描失败，请重试')
+    expect(scanOption()?.disabled).toBe(false)
+
+    menu.vm.$emit('select', 'rescan')
+    menu.vm.$emit('select', 'rescan')
+    await nextTick()
+    expect(scanOption()?.disabled).toBe(true)
+    expect(calls.slice(start).map(call => call.method)).toEqual(['rescan_cache', 'rescan_cache'])
+    pending.resolve(true)
+    await flush()
+    const refreshes = calls.slice(start + 2).map(call => call.method)
+    expect(refreshes).toEqual(['count_memes', 'search_memes', 'get_collections', 'get_tags'])
+    expect(calls[start + 3]?.args[2]).toBe(7)
+    expect(document.body.textContent).toContain('重新扫描完成')
+    expect(scanOption()?.disabled).toBe(false)
+  })
+
+  it('ignores successful manual rescan after unmount', async () => {
+    const pending = deferred<boolean>()
+    const handlers = baseHandlers(() => makeRange(1, 12))
+    let startup = true
+    handlers['rescan_cache'] = () => {
+      if (!startup) return pending.promise
+      startup = false
+      return true
+    }
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 1])
+    const { NDropdown } = await import('naive-ui')
+    const start = calls.length
+    wrapper.findComponent(NDropdown).vm.$emit('select', 'rescan')
+    wrapper.unmount()
+    pending.resolve(true)
+    await flush()
+    expect(calls.slice(start).map(call => call.method)).toEqual(['rescan_cache'])
+    expect(document.body.textContent).not.toContain('重新扫描完成')
+  })
+
+  it.each(['query', 'rescan'])('shows a usable grid retry when the active %s count throws', async (entry) => {
+    let failCount = false
+    const handlers = baseHandlers(() => makeRange(1, 12))
+    handlers['count_memes'] = () => {
+      if (failCount) throw new Error('count failed')
+      return 12
+    }
+    const { wrapper, model, state, calls } = await setupMainWindow(handlers, [0, 1])
+    wrappers.push(wrapper)
+    failCount = true
+    if (entry === 'rescan') {
+      const { NDropdown } = await import('naive-ui')
+      wrapper.findComponent(NDropdown).vm.$emit('select', 'rescan')
+    } else {
+      model.setActiveCollection(7)
+    }
+    await flush()
+    expect(state.loading).toBe(false)
+    expect(state.loadError).toBe(true)
+    const retry = wrapper.find<HTMLButtonElement>('#grid-retry')
+    expect(retry.element.disabled).toBe(false)
+    if (entry === 'rescan') expect(document.body.textContent).toContain('扫描已完成，图库刷新失败，请重试')
+
+    failCount = false
+    const gen = state.queryGen
+    const start = calls.length
+    await retry.trigger('click')
+    await flush()
+    expect(calls.slice(start).map(call => call.method)).toEqual(['count_memes', 'search_memes'])
+    expect(state.queryGen).toBe(gen)
+    expect(state.loadError).toBe(false)
+    expect(state.loading).toBe(false)
+    expect(state.total).toBe(12)
+  })
+
+  it('moves one selected meme across the unloaded frontier and supports repeated button activation', async () => {
+    const pending = deferred<boolean>()
+    let first = true
+    const handlers = baseHandlers(() => makeRange(1, 240), () => {
+      if (!first) return true
+      first = false
+      return pending.promise
+    })
+    const { wrapper, state, calls } = await setupMainWindow(handlers, [49, 49])
+    wrappers.push(wrapper)
+    expect(state.hi).toBe(200)
+    expect(cardOf(201)).toBeNull()
+    await enableSortMode(wrapper)
+    cardOf(200).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await nextTick()
+    const next = moveButton(wrapper, '后移一位')
+    const previous = moveButton(wrapper, '前移一位')
+    expect(next.getAttribute('aria-disabled')).toBe('false')
+    expect(next.tabIndex).toBe(0)
+    const start = calls.length
+    next.focus()
+    next.click()
+    await flush()
+    expect(calls.slice(start).map(call => [call.method, call.method === 'search_memes' ? call.args[3] : call.args])).toEqual([
+      ['search_memes', 200], ['reorder_memes', [[201, 200]]],
+    ])
+    expect(state.slots[199].id).toBe(200)
+    expect(next.getAttribute('aria-disabled')).toBe('true')
+    previous.click()
+    next.click()
+    expect(calls.filter(call => call.method === 'reorder_memes')).toHaveLength(1)
+
+    pending.resolve(true)
+    await flush()
+    expect(document.activeElement).toBe(next)
+    expect(state.slots[200].id).toBe(200)
+    expect([...state.selectedIds]).toEqual([200])
+    expect(wrapper.find('.sort-announcement').text()).toContain('后移到第 201 位')
+    next.click()
+    await flush()
+    previous.click()
+    await flush()
+    expect(calls.filter(call => call.method === 'reorder_memes').map(call => call.args)).toEqual([
+      [[201, 200]], [[202, 200]], [[200, 202]],
+    ])
+    expect(state.slots[200].id).toBe(200)
+    expect(wrapper.find('.sort-announcement').text()).toContain('前移到第 201 位')
+  })
+
+  it.each([false, true])('persists the adjacent pair in a group and ignores late result %s in another scope', async (saved) => {
+    const pending = deferred<boolean>()
+    const handlers = baseHandlers(() => makeRange(1, 12))
+    handlers['reorder_collection_members'] = () => pending.promise
+    const { wrapper, state, model, calls } = await setupMainWindow(handlers, [0, 2])
+    wrappers.push(wrapper)
+    model.setActiveCollection(7)
+    await flush()
+    await enableSortMode(wrapper)
+    cardOf(1).click()
+    await nextTick()
+    const previous = moveButton(wrapper, '前移一位')
+    const next = moveButton(wrapper, '后移一位')
+    expect(previous.getAttribute('aria-disabled')).toBe('true')
+    previous.click()
+    expect(calls.some(call => call.method.startsWith('reorder_'))).toBe(false)
+    cardOf(2).click()
+    await nextTick()
+    expect(next.getAttribute('aria-disabled')).toBe('true')
+    cardOf(2).click()
+    await nextTick()
+    next.click()
+    await flush()
+    expect(calls.filter(call => call.method.startsWith('reorder_'))).toEqual([
+      { method: 'reorder_collection_members', args: [7, [2, 1]] },
+    ])
+    model.setActiveCollection(-2)
+    await flush()
+    expect(wrapper.find('.sort-move-controls').exists()).toBe(false)
+    const afterSwitch = calls.length
+    pending.resolve(saved)
+    await flush()
+    expect(calls.slice(afterSwitch)).toEqual([])
+    expect(state.slots[0].id).toBe(1)
+    expect(document.body.textContent).not.toContain('无法确认顺序已保存')
+  })
+
+  it.each([
+    [7, 7, 'success'],
+    [null, -4, 'throw'],
+    [null, -2, 'success'],
+  ] as const)('re-reads scope %s after returning to view %s before a late %s', async (from, back, outcome) => {
+    const pending = deferred<boolean>()
+    const oldItems = makeRange(1, 12)
+    let items = oldItems
+    const persist = async () => {
+      await pending.promise
+      const [first, second, ...rest] = oldItems
+      items = [second!, first!, ...rest]
+      if (outcome === 'throw') throw new Error('response lost after commit')
+      return true
+    }
+    const handlers = baseHandlers(() => items, persist)
+    handlers['reorder_collection_members'] = persist
+    const { wrapper, state, model, calls } = await setupMainWindow(handlers, [0, 2])
+    wrappers.push(wrapper)
+    if (from !== null) {
+      model.setActiveCollection(from)
+      await flush()
+    }
+    await enableSortMode(wrapper)
+    cardOf(1).click()
+    await nextTick()
+    moveButton(wrapper, '后移一位').click()
+    await flush()
+    model.setActiveCollection(8)
+    await flush()
+    model.setSearch('meme')
+    model.setActiveCollection(back)
+    await flush()
+    expect(state.slots[0].id).toBe(1)
+    const beforeSettle = calls.length
+    pending.resolve(true)
+    await flush()
+    expect(calls.slice(beforeSettle).map(call => [call.method, call.args.slice(0, 3)])).toEqual([
+      ['count_memes', ['meme', [], back]], ['search_memes', ['meme', [], back]],
+    ])
+    expect(calls.filter(call => call.method.startsWith('reorder_'))).toHaveLength(1)
+    expect(state.slots[0].id).toBe(2)
+  })
+
+  it('keeps the old order and re-reads the current query when saving a move fails', async () => {
+    const { wrapper, state, calls } = await setupMainWindow(baseHandlers(() => makeRange(1, 12), () => false), [0, 2])
+    wrappers.push(wrapper)
+    await enableSortMode(wrapper)
+    cardOf(2).click()
+    await nextTick()
+    const start = calls.length
+    moveButton(wrapper, '前移一位').click()
+    await flush()
+    expect(calls.slice(start).map(call => call.method)).toEqual(['reorder_memes', 'count_memes', 'search_memes'])
+    expect(state.slots.slice(0, 3).map((item: Meme) => item.id)).toEqual([1, 2, 3])
+    expect(document.body.textContent).toContain('无法确认顺序已保存')
+  })
 
   it.each([[false, true], [true, true], [true, false]])('gates remote menu and startup by plugin=%s and declared service=%s', async (usable, declared) => {
     const reference = { plugin_id: 'arbitrary.remote', service_id: 'objects', arguments: {} }

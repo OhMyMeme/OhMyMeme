@@ -69,10 +69,14 @@ async function exec() {
       :mask-closable="false"
     >
       <p style="font-size:13px;color:var(--gray-11);line-height:1.6;margin-bottom:12px">{{ desc }}</p>
-      <p style="font-size:11.5px;color:var(--gray-11);margin-bottom:8px;line-height:1.6">请在下方两个输入框中输入 confirm 以确认</p>
-      <div style="display:flex;flex-direction:column;gap:8px">
-        <NInput :value="input1" :input-props="{ id: 'danger-input-1' }" placeholder="输入 confirm" @update:value="(v) => input1 = v" />
-        <NInput :value="input2" :input-props="{ id: 'danger-input-2' }" placeholder="再次输入 confirm" @update:value="(v) => input2 = v" />
+      <p id="danger-confirm-hint" style="font-size:11.5px;color:var(--gray-11);margin-bottom:8px;line-height:1.6">请在下方两个输入框中输入 confirm 以确认</p>
+      <div class="form-group">
+        <label for="danger-input-1">第一次确认</label>
+        <NInput v-model:value="input1" :input-props="{ id: 'danger-input-1', 'aria-describedby': 'danger-confirm-hint' }" />
+      </div>
+      <div class="form-group">
+        <label for="danger-input-2">第二次确认</label>
+        <NInput v-model:value="input2" :input-props="{ id: 'danger-input-2', 'aria-describedby': 'danger-confirm-hint' }" />
       </div>
       <template #footer>
         <div style="display:flex;justify-content:flex-end;gap:8px">

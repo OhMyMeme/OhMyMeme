@@ -29,7 +29,10 @@ export const naiveThemeOverrides: GlobalThemeOverrides = {
     colorHoverPrimary: blueDark[10],
     colorPressedPrimary: blueDark[10],
     colorFocusPrimary: blueDark[9],
-    textColorPrimary: '#ffffff',
+    textColorPrimary: grayDark[1],
+    textColorHoverPrimary: grayDark[1],
+    textColorPressedPrimary: grayDark[1],
+    textColorFocusPrimary: grayDark[1],
   },
   Input: {
     color: grayDark[1],
