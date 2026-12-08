@@ -118,7 +118,6 @@ MAIN_METHODS = (
     "get_download_progress",
     "run_downloaded_installer",
     "download_update",
-    "check_connectivity",
     "download_original_image",
     "get_sync_progress",
     "sync_push",
@@ -139,7 +138,6 @@ MAIN_METHODS = (
 ) + PLUGIN_METHODS
 
 SETTINGS_METHODS = (
-    "check_connectivity",
     "get_settings",
     "refresh_memes",
     "refresh_tags",

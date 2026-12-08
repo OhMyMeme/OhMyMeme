@@ -347,7 +347,6 @@ export type SyncRemoveLocal = boolean;
 export type SyncThreads = number;
 export type Theme = string;
 export type ThumbnailSize = number;
-export type TryOriginalImage = boolean;
 export type Version4 = string;
 export type WindowX = number;
 export type WindowY = number;
@@ -382,7 +381,6 @@ export type SyncRemoveLocal1 = boolean | null;
 export type SyncThreads1 = number | null;
 export type Theme1 = string | null;
 export type ThumbnailSize1 = number | null;
-export type TryOriginalImage1 = boolean | null;
 export type Version5 = string | null;
 export type WindowX1 = number | null;
 export type WindowY1 = number | null;
@@ -1082,7 +1080,6 @@ export interface SettingsData {
   sync_threads: SyncThreads;
   theme: Theme;
   thumbnail_size: ThumbnailSize;
-  try_original_image: TryOriginalImage;
   version: Version4;
   window_x: WindowX;
   window_y: WindowY;
@@ -1139,7 +1136,6 @@ export interface SettingsPatch {
   sync_threads?: SyncThreads1;
   theme?: Theme1;
   thumbnail_size?: ThumbnailSize1;
-  try_original_image?: TryOriginalImage1;
   version?: Version5;
   window_x?: WindowX1;
   window_y?: WindowY1;
@@ -1168,7 +1164,6 @@ export interface PluginBridgeApi {
 export interface MainBridgeApi {
   add_to_collection(meme_id: number, name: string): Promise<BridgeResult<boolean>>;
   add_to_existing_collection(meme_id: number, collection_id: number): Promise<BridgeResult<boolean>>;
-  check_connectivity(): Promise<BridgeResult<JsonObjectModel>>;
   check_update(debug?: boolean, force?: boolean): Promise<BridgeResult<JsonObjectModel>>;
   clear_recent(): Promise<BridgeResult<boolean>>;
   copy_meme(meme_id: number): Promise<BridgeResult<CopyResult>>;
@@ -1242,7 +1237,6 @@ export interface SettingsBridgeApi {
   backup_progress(): Promise<BridgeResult<JsonObjectModel>>;
   backup_restore(path: string): Promise<BridgeResult<JsonObjectModel>>;
   backup_restore_listed(name: string): Promise<BridgeResult<JsonObjectModel>>;
-  check_connectivity(): Promise<BridgeResult<JsonObjectModel>>;
   check_sync_status(): Promise<BridgeResult<JsonObjectModel>>;
   check_update(debug?: boolean, force?: boolean): Promise<BridgeResult<JsonObjectModel>>;
   close_settings(): Promise<BridgeResult<null>>;

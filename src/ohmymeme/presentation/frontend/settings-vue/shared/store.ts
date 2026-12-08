@@ -67,7 +67,6 @@ export async function save(): Promise<void> {
     disable_auto_hide: s.disable_auto_hide === true,
     auto_play_gif: s.auto_play_gif !== false,
     hover_to_play: s.hover_to_play === true,
-    try_original_image: s.try_original_image === true,
     copy_resize_mode: toInt(s.copy_resize_mode, 1),
     auto_start: s.auto_start === true,
     silent_start: s.silent_start === true,
@@ -91,7 +90,6 @@ export async function save(): Promise<void> {
 }
 
 // 恢复公共默认设置，不识别或控制具体扩展任务。
-export const resetSignal = ref(0)
 export async function reset(): Promise<void> {
   const resolved = await api('reset_settings').catch(() => null)
   if (!resolved || typeof resolved.hotkey !== 'string') {
@@ -99,7 +97,6 @@ export async function reset(): Promise<void> {
     return
   }
   replaceSettings(resolved as SettingsData)
-  resetSignal.value++
   notifyExtensionsChanged()
   showToast('已恢复默认设置')
   dirty.value = false

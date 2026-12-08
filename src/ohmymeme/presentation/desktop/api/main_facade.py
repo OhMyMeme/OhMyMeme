@@ -74,7 +74,6 @@ _SYSTEM_METHODS = (
     SystemController.get_download_progress,
     SystemController.run_downloaded_installer,
     SystemController.download_update,
-    SystemController.check_connectivity,
 )
 
 _WINDOW_METHODS = (
@@ -286,9 +285,6 @@ class MainBridgeFacade(FacadeBase):
         return self._call(
             "download_update", (url,), {"ok": False, "error": "download failed"}
         )
-
-    def check_connectivity(self) -> dict:
-        return self._call("check_connectivity", (), {"ok": False, "latency": ""})
 
     def download_original_image(self, url: str) -> dict:
         return self._call(

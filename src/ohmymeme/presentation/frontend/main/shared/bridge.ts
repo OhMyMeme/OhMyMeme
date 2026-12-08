@@ -47,7 +47,7 @@ const objectMethods = [
   'get_init_data', 'get_meme_paths', 'copy_meme', 'get_settings',
   'get_download_progress', 'get_sync_progress', 'sync_push', 'sync_pull', 'sync_preview',
   'run_auto_sync', 'import_memes', 'import_folder', 'import_from_clipboard',
-  'download_update', 'check_connectivity', 'download_original_image',
+  'download_update', 'download_original_image',
 ] as const
 
 function includes<T extends string>(values: readonly T[], value: string): boolean {

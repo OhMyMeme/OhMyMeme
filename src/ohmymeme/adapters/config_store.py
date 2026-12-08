@@ -19,7 +19,12 @@ logger = logging.getLogger(__name__)
 # 当前配置文件版本（与软件版本同步，用于数据迁移）
 _CONFIG_VERSION = __version__
 
-_REMOVED_KEYS = {"auto_paste_meme", "window_width", "window_height"}
+_REMOVED_KEYS = {
+    "auto_paste_meme",
+    "try_original_image",
+    "window_width",
+    "window_height",
+}
 _CONFIG_LOCKS = {}
 _CONFIG_LOCKS_GUARD = threading.Lock()
 _DIRECTORY_RECHECK_SECONDS = 5

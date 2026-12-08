@@ -16,8 +16,6 @@ class ImportActions:
         clipboard_source,
         local_path,
         download,
-        config,
-        connectivity,
     ):
         # 扫描与导入均通过外部能力，图库服务负责可选分组。
         self._import_paths = import_paths
@@ -26,8 +24,6 @@ class ImportActions:
         self._clipboard_source = clipboard_source
         self._local_path = local_path
         self._download = download
-        self._config = config
-        self._connectivity = connectivity
 
     def files(self, paths):
         # 导入结果沿用 ImageImportService 的 ID 和拒绝计数。
@@ -93,10 +89,6 @@ class ImportActions:
             return self._original_result(self._import_paths([local]))
         parsed = urlparse(value)
         cleaned = urlunparse(parsed._replace(path=parsed.path.split("@", 1)[0]))
-        if not self._config.get("try_original_image", False):
-            return {"ok": False, "error": "功能未启用"}
-        if not self._connectivity()["ok"]:
-            return {"ok": False, "error": "无网络连接"}
         try:
             with self._download(cleaned) as path:
                 return self._original_result(self._import_paths([path]))

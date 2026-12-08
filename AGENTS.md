@@ -341,6 +341,7 @@ tests/
 - `_do_import`（拖入/导入对话框）同样有哈希去重，且文件重命名为 `{hash[:16]}{ext}`
 - **导入去重的当前证据**：`application/imports/service.py::ImageImportService` 通过共享 `LibraryWriteGate` 租约、哈希查询、原子文件仓储和导入 journal 协调写入；`tests/application/test_import_service.py` 有并发同图单条记录用例。DB 仍保留 `perceptual_hash` 列/访问方法，但当前源码没有旧文档所述 `_perceptual_hash`、相似候选回填与 `SimilarImportDialog` 完整交互接线，不把历史 pHash 功能或已不存在的测试文件当作现行保证。
 - **导入限制**：最长边 2560px / 20MiB 的公共图库准入不能因插件迁移绕过；本地导入、扫描、同步接收和扩展 `library.import@1` 最终仍经宿主校验/去重。插件可以有更窄的来源格式策略，但不替代 sink 校验；跳过超限文件并返回计数/原因。
+- **浏览器拖放导入**：主窗口收到远程图片链接时，`ImportActions.original_image` 直接经受控下载适配器取图，再提交图库准入。设置页无独立开关或网络预检，旧 `try_original_image` 配置在保存时清除。
 - **文件夹导入**：受控 facade 经 `ImportController` 和 `application/imports/desktop.py` 选择目录并收集图片；桌面 `_do_import` 经 `presentation/desktop/imports.py::import_paths` 适配到当前 Container 的 sink，按需通过图库用例加入同名分组。不是旧文档中的 `start_import_job`/`ImportProgressOverlay` 后台进度与取消实现，不能从已移除的名字推断功能。
 - **插件分组与导出的证据边界**：来源产物经公共 sink 入库，是否分组/导出以实际请求与消费方为准，不能从品牌名或历史向导推断。文件夹导入可选同名建组不等于所有扩展自动按渠道建组；插件的库内导入与外部导出职责见包内 README。
 

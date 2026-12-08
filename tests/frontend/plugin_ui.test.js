@@ -158,7 +158,7 @@ describe('通用连接与公共同步面板', () => {
 })
 
 describe('基础设置不依赖固定投影或扩展状态', () => {
-  it('keeps settings edits and reset generation when reset is rejected', async () => {
+  it('keeps settings edits when reset is rejected', async () => {
     const { store } = await loadFresh()
     const reset = vi.fn().mockRejectedValueOnce(new Error('reset failed'))
       .mockResolvedValueOnce({ hotkey: 'Ctrl+Alt+N' })
@@ -167,18 +167,15 @@ describe('基础设置不依赖固定投影或扩展状态', () => {
     store.registerMessage({ info })
     store.settings.hotkey = 'Ctrl+Shift+X'
     store.markDirty()
-    const generation = store.resetSignal.value
 
     await store.reset()
     expect(store.settings.hotkey).toBe('Ctrl+Shift+X')
     expect(store.dirty.value).toBe(true)
-    expect(store.resetSignal.value).toBe(generation)
     expect(info).toHaveBeenLastCalledWith('恢复默认设置失败，请重试', expect.anything())
 
     await store.reset()
     expect(store.settings.hotkey).toBe('Ctrl+Alt+N')
     expect(store.dirty.value).toBe(false)
-    expect(store.resetSignal.value).toBe(generation + 1)
     expect(info).toHaveBeenLastCalledWith('已恢复默认设置', expect.anything())
   })
 
@@ -201,7 +198,7 @@ describe('基础设置不依赖固定投影或扩展状态', () => {
   })
 
   it('mounts the base shell after settings load even when extension queries fail', async () => {
-    await loadFresh()
+    const { store } = await loadFresh()
     const calls = bridgeStub()
     const fetcher = vi.fn(async () => { throw new Error('extension unavailable') })
     globalThis.fetch = fetcher
@@ -210,6 +207,10 @@ describe('基础设置不依赖固定投影或扩展状态', () => {
     await flushPromises()
     expect(wrapper.vm.ready).toBe(true)
     expect(calls.some(row => row.method === 'get_settings')).toBe(true)
+    expect(wrapper.text()).not.toContain('浏览器来源尝试获取原图')
+    await store.reset()
+    await flushPromises()
+    expect(calls.some(row => row.method === 'check_connectivity')).toBe(false)
     expect(fetcher.mock.calls.every(([url]) => url.startsWith('/api/extensions'))).toBe(true)
   })
 
@@ -223,6 +224,7 @@ describe('基础设置不依赖固定投影或扩展状态', () => {
     expect(payload.hotkey).toBe('Ctrl+Shift+X')
     expect(payload).not.toHaveProperty('disabled_plugins')
     expect(payload).not.toHaveProperty('sync_connection')
+    expect(payload).not.toHaveProperty('try_original_image')
     calls.length = 0
     await ui.store.reset()
     expect(calls.map(row => row.method)).toEqual(['reset_settings'])

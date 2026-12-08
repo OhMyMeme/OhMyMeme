@@ -39,7 +39,6 @@ _SYNC_METHODS = (
 )
 
 _SYSTEM_METHODS = (
-    SystemController.check_connectivity,
     SystemController.export_logs,
     SystemController.get_current_version,
     SystemController.check_update,
@@ -118,9 +117,6 @@ class SettingsBridgeFacade(FacadeBase):
         self._library = webui._library
         self._settings = settings
         self._sync = webui._container.sync
-
-    def check_connectivity(self) -> dict:
-        return self._call("check_connectivity", (), {"ok": False, "latency": ""})
 
     def get_settings(self) -> dict:
         return self._call("get_settings", (), {})

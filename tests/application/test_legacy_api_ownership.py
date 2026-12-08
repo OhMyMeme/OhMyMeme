@@ -165,19 +165,3 @@ def test_settings_snapshot_has_no_unreachable_config_fallback():
     assert SettingsController(
         settings, Mock(), Mock(), Mock(), Mock()
     ).get_settings() == {"hotkey": "Ctrl+Alt+N"}
-
-
-def test_shared_connectivity_uses_only_container_policy(monkeypatch):
-    # 两个窗口共用容器注入的受控策略；不访问真实网络。
-    from ohmymeme.adapters.network import connectivity
-
-    probe = Mock(side_effect=[OSError("offline"), None, None])
-    monkeypatch.setattr(connectivity.time, "time", lambda: 1)
-    owner = _owner()
-    owner._container.fetch_policy = SimpleNamespace(probe=probe)
-    for is_settings in (False, True):
-        controller = Container.create_system_controller(
-            owner._container, owner, is_settings
-        )
-        assert controller.check_connectivity() == {"ok": True, "latency": "0ms"}
-    assert probe.call_count == 3

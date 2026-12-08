@@ -24,7 +24,6 @@ from ohmymeme.adapters.filesystem.media_locator import WebPAnimation
 from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
 from ohmymeme.adapters.filesystem.storage_recovery import StorageRecovery
 from ohmymeme.adapters.media.import_decoder import ImportDecoder, decode_stego
-from ohmymeme.adapters.network.connectivity import check_connectivity
 from ohmymeme.adapters.network.fetch_policy import FetchPolicy
 from ohmymeme.adapters.platform.hotkey import GlobalHotkey
 from ohmymeme.adapters.platform.system import is_auto_start_enabled, set_auto_start
@@ -125,7 +124,6 @@ class Container:
         )
         return SystemController(
             actions,
-            lambda: check_connectivity(self.fetch_policy),
             log,
             save_logs,
             lambda: webui.rescan_cache(),
@@ -219,8 +217,6 @@ class Container:
                 clipboard_import_source,
                 local_image_path,
                 lambda url: downloaded_image(self.fetch_policy.fetch_bytes, url),
-                self.config,
-                lambda: check_connectivity(self.fetch_policy),
             ),
             lambda kind, **options: _webview_adapter(webui).file_dialog(
                 surface, kind, **options

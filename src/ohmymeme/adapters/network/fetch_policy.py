@@ -104,18 +104,6 @@ class FetchPolicy:
         target, address = self.prepare(url, trusted_hosts)
         return f"{target.hostname}:{target.port}:{address.ip}"
 
-    def fetch(
-        self,
-        url: str,
-        *,
-        headers: Mapping[str, str] | None = None,
-        trusted_hosts: Collection[str] = (),
-    ) -> ResponsePort:
-        deadline = time.monotonic() + self._total_timeout
-        return self._fetch_with_deadline(
-            url, headers=headers, trusted_hosts=trusted_hosts, deadline=deadline
-        )
-
     def _fetch_with_deadline(
         self,
         url: str,
@@ -244,11 +232,6 @@ class FetchPolicy:
         if image:
             validate_image_bytes(data)
         return data
-
-    def probe(self, url: str) -> None:
-        """建立一次受策略保护的连接，用于网络连通性探测。"""
-        response = self.fetch(url)
-        response.close()
 
     def download_to(
         self,

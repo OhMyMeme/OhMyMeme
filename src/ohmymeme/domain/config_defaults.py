@@ -32,7 +32,6 @@ DEFAULTS = {
     "window_y": -1,
     "auto_play_gif": True,
     "hover_to_play": False,
-    "try_original_image": False,
     "show_uncategorized": True,
     "record_recent_use": True,
     "show_startup_animation": True,

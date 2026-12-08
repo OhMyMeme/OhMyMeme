@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted, watch } from 'vue'
+import { ref, onMounted, onUnmounted } from 'vue'
 import { NCheckbox, NSelect, NInput, NButton } from 'naive-ui'
 import { api } from '../../shared/bridge'
-import { settings, markDirty, showToast, resetSignal } from '../../shared/store'
+import { settings, markDirty, showToast } from '../../shared/store'
 
 // 快捷键捕获：点击输入框后在捕获阶段监听下一组组合键（契约对齐原 startHotkeyCapture）
 const capturing = ref(false)
@@ -31,27 +31,6 @@ function startHotkeyCapture() {
     if (hotkeyHandler) { document.removeEventListener('keydown', hotkeyHandler, true); hotkeyHandler = null }
   }
   document.addEventListener('keydown', hotkeyHandler, true)
-}
-
-// 浏览器来源连通性探测（文案与状态色对齐原 checkConnectivity）
-const netStatus = ref('')
-const netStatusMode = ref<'' | 'ok' | 'error'>('')
-async function checkConnectivity() {
-  netStatus.value = '正在检查网络...'
-  netStatusMode.value = ''
-  try {
-    const r = await api('check_connectivity')
-    if (r && r.ok) {
-      netStatus.value = '● 已连接 (' + (r.latency || '') + ')'
-      netStatusMode.value = 'ok'
-    } else {
-      netStatus.value = '● 无网络连接'
-      netStatusMode.value = 'error'
-    }
-  } catch (_) {
-    netStatus.value = '● 检查失败'
-    netStatusMode.value = 'error'
-  }
 }
 
 const copyModeOptions = [
@@ -124,18 +103,10 @@ async function applyStorageDir() {
   }
 }
 
-onMounted(() => {
-  loadStorageInfo()
-  checkConnectivity()
-})
+onMounted(loadStorageInfo)
 onUnmounted(() => {
   if (hotkeyHandler) document.removeEventListener('keydown', hotkeyHandler, true)
 })
-
-// 恢复默认后重跑连通性探测（对齐旧 resetSettings 的 checkConnectivity 调用）
-watch(resetSignal, () => { checkConnectivity() })
-
-defineExpose({ loadStorageInfo, checkConnectivity })
 </script>
 
 <template>
@@ -206,21 +177,6 @@ defineExpose({ loadStorageInfo, checkConnectivity })
         动图悬停播放（性能不足时启用）
       </NCheckbox>
     </div>
-  </div>
-
-  <div class="section">
-    <div class="section-title">图片来源</div>
-    <div class="check-row">
-      <NCheckbox :checked="settings.try_original_image === true" @update:checked="(v) => { settings.try_original_image = v; markDirty(); checkConnectivity() }">
-        浏览器来源尝试获取原图
-      </NCheckbox>
-    </div>
-    <div
-      v-if="netStatus"
-      class="s-net-status"
-      :class="{ 'status-ok': netStatusMode === 'ok', 'status-error': netStatusMode === 'error' }"
-      style="font-size:12px;margin-top:4px;padding-left:4px"
-    >{{ netStatus }}</div>
   </div>
 
   <div class="section">

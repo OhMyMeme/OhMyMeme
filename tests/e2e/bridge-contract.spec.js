@@ -56,26 +56,24 @@ test('main bridge rejects malformed init payload without breaking the shell', as
   }
 })
 
-test('settings decoder turns a malformed bridge result into a fail-closed UI state', async ({ page }) => {
+test('settings loads without a browser image toggle or connectivity probe', async ({ page }) => {
   const server = await startServer()
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('server address unavailable')
   try {
     await page.addInitScript(() => {
+      window.connectivityProbes = 0
       window.pywebview = { api: {
         get_settings: async () => ({ hotkey: 'Ctrl+Alt+N' }),
-        check_connectivity: async () => 'malformed',
+        check_connectivity: async () => { window.connectivityProbes++; return { ok: true } },
       } }
     })
     await page.goto(`http://127.0.0.1:${address.port}/settings/`)
 
-    // 外壳挂载后，BaseGroup 挂载即探测；坏 bridge 结果只呈现可读 fail-closed 文案
     await expect(page.locator('#settings-nav [data-group="base"]')).toBeVisible()
-    await expect(page.getByText('● 无网络连接')).toBeVisible()
-    // 用户再次触发同一探测，仍返回同一 fail-closed 结果（不暴露全局 api）
-    await page.getByText('浏览器来源尝试获取原图').click()
-    await expect(page.getByText('● 无网络连接')).toBeVisible()
-    await expect(page.locator('#settings-nav [data-group="base"]')).toBeVisible()
+    await expect(page.getByText('复制处理', { exact: true })).toBeVisible()
+    await expect(page.getByText('图片来源', { exact: true })).toHaveCount(0)
+    expect(await page.evaluate(() => window.connectivityProbes)).toBe(0)
   } finally {
     await page.close()
     server.closeAllConnections()

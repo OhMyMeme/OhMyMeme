@@ -272,7 +272,6 @@ class SettingsData(BridgeModel):
     window_y: int
     auto_play_gif: bool
     hover_to_play: bool
-    try_original_image: bool
     show_uncategorized: bool
     record_recent_use: bool
     show_startup_animation: bool
@@ -312,7 +311,6 @@ class SettingsPatch(BridgeModel):
     window_y: int | None = None
     auto_play_gif: bool | None = None
     hover_to_play: bool | None = None
-    try_original_image: bool | None = None
     show_uncategorized: bool | None = None
     record_recent_use: bool | None = None
     show_startup_animation: bool | None = None
@@ -658,7 +656,6 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "check_update",
         "get_download_progress",
         "download_update",
-        "check_connectivity",
         "download_original_image",
         "get_sync_progress",
         "sync_push",
@@ -673,7 +670,6 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
     }:
         specs[name] = _spec(_JSON_VALUE, None, *argument_map.get(name, empty))
     for name in {
-        "check_connectivity",
         "get_settings",
         "refresh_memes",
         "refresh_tags",
