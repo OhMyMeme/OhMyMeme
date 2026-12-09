@@ -19,11 +19,11 @@
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 8px 12px 8px 16px;
+  padding: 4px 12px 4px 16px;
   border-bottom: 1px solid var(--gray-6);
 }
 .workspace-panel-header h1 { margin: 0; font-size: 16px; font-weight: 600; }
-.workspace-panel .workspace-panel-close { width: 36px; height: 36px; padding: 0; }
+.workspace-panel .workspace-panel-close { width: 32px; height: 32px; padding: 0; }
 .workspace-panel-status { padding: 16px; color: var(--gray-11); }
 
 .settings-panel-body { flex: 1; display: flex; min-height: 0; }
