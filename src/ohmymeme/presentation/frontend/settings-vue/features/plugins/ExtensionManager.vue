@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { NButton, NInput } from 'naive-ui'
+import { computed, h, ref, watch } from 'vue'
+import { NButton, NInput, NCard, NBadge, NEmpty, NCollapse, NCollapseItem } from 'naive-ui'
+import { CircleAlert, CircleCheck, CircleX, Download, Settings, AlertTriangle, Package } from '@lucide/vue'
 import ExtensionSlot from './ExtensionSlot.vue'
 import { installFailureText } from './installFailure'
 import { decodeExtensionResponse, extensionPath, extensionRequest, extensionStatus, isObject, notifyExtensionsChanged, useExtensionState } from '../../../shared/extension-state'
@@ -34,6 +35,12 @@ const selectedGithubAsset = computed(() => githubAssets.value.length === 1
   ? githubAssets.value[0]
   : githubAssets.value.find(asset => asset.name === githubAsset.value))
 let editorGeneration = 0
+
+// 分组插件：已安装、需升级、已禁用
+const installedPlugins = computed(() => plugins.value.filter(p => p.configured_enabled !== false && p.schema_version === 3))
+const upgradablePlugins = computed(() => plugins.value.filter(p => p.schema_version !== 3))
+const disabledPlugins = computed(() => plugins.value.filter(p => p.configured_enabled === false))
+const hasAnyPlugins = computed(() => plugins.value.length > 0)
 
 // 刷新时丢弃旧配置编辑会话，避免向已替换或卸载的插件写入。
 watch(state.revision, () => { editorGeneration++; selected.value = ''; settingsText.value = ''; schemaText.value = ''; migrationRequired.value = [] }, { flush: 'sync' })
@@ -196,76 +203,800 @@ async function save() {
     message.value = '配置已保存'
   } catch (e) { failure(e) } finally { busy.value = false; if (changed) notifyExtensionsChanged() }
 }
+
+// 获取插件状态样式
+function getPluginStatusBadge(plugin: ExtensionPlugin) {
+  if (plugin.schema_version !== 3) return { type: 'warning' as const, text: '需升级到 SDK 3', icon: AlertTriangle }
+  if (plugin.configured_enabled === false) return { type: 'default' as const, text: '已禁用', icon: CircleX }
+  if (!plugin.can_use) return { type: 'error' as const, text: '不可用', icon: CircleAlert }
+  if (plugin.effective_enabled && plugin.runtime_health && typeof plugin.runtime_health === 'object' && (plugin.runtime_health as Record<string, unknown>)['status'] === 'ok') return { type: 'success' as const, text: '运行中', icon: CircleCheck }
+  if (plugin.pending_restart) return { type: 'info' as const, text: '等待重启', icon: AlertTriangle }
+  return { type: 'default' as const, text: '已就绪', icon: CircleCheck }
+}
+
+// 获取插件详细描述
+function getPluginDescription(plugin: ExtensionPlugin): string {
+  const parts: string[] = []
+  
+  const contributes: string[] = []
+  if (plugin.descriptor?.actions?.length) contributes.push(`${plugin.descriptor.actions.length} 个动作`)
+  if (plugin.descriptor?.services?.length) contributes.push(`${plugin.descriptor.services.length} 个服务`)
+  if (plugin.descriptor?.contributes?.length) contributes.push(`${plugin.descriptor.contributes.length} 个界面槽位`)
+  
+  if (contributes.length) {
+    parts.push(`提供：${contributes.join('、')}`)
+  }
+  
+  return parts.join(' · ') || '无描述'
+}
 </script>
 
 <template>
   <section aria-label="SDK 3 扩展管理" class="extension-manager">
-    <h2>通用扩展（SDK 3）</h2>
-    <section class="github-import" aria-labelledby="official-plugins-heading">
-      <h3 id="official-plugins-heading">官方插件</h3>
-      <NButton size="small" :disabled="busy" @click="discoverGithub">查找官方插件</NButton>
-      <label v-if="githubPlugins.length" class="github-field">
-        官方插件名称
-        <select v-model="githubPlugin" :disabled="busy">
-          <option disabled value="">选择插件</option>
-          <option v-for="plugin in githubPlugins" :key="plugin.value" :value="plugin.value">{{ plugin.label }}</option>
-        </select>
-      </label>
-      <label v-if="githubAssets.length > 1" class="github-field">
-        插件版本与平台
-        <select v-model="githubAsset" :disabled="busy">
-          <option disabled value="">选择版本与平台</option>
-          <option v-for="asset in githubAssets" :key="asset.name" :value="asset.name">{{ asset.version }} · {{ asset.target_tag }}</option>
-        </select>
-      </label>
-      <p v-if="selectedGithubAsset" class="github-asset">{{ selectedGithubAsset.version }} · {{ selectedGithubAsset.target_tag }} · {{ selectedGithubAsset.size.toLocaleString() }} 字节</p>
-      <NButton v-if="githubPlugin" size="small" :disabled="busy || !selectedGithubAsset" @click="installGithub">安装所选插件</NButton>
-      <div role="status"><p v-if="githubMessage">{{ githubMessage }}</p></div>
-    </section>
-    <label>安装本地 ZIP <input type="file" accept=".zip" :disabled="busy" @change="install" /></label>
-    <NButton size="small" :disabled="busy || loading" @click="state.refresh">刷新</NButton>
-    <p v-if="loading" role="status">加载中，扩展操作暂不可用</p>
-    <p v-if="error" role="alert">{{ error }} <NButton size="small" @click="state.refresh">重试</NButton></p>
-    <p v-if="message" role="status">{{ message }}</p>
-    <article v-for="plugin in plugins" :key="plugin.id">
-      <strong>{{ plugin.label || plugin.id }}</strong> · {{ plugin.id }} · {{ plugin.version }}
-      <p role="status">{{ extensionStatus(plugin) }}</p>
-      <pre v-if="plugin.runtime_health">{{ JSON.stringify(plugin.runtime_health) }}</pre>
-      <NButton size="small" :disabled="busy || loading || !!error || plugin.schema_version !== 3" @click="edit(plugin)">查看 / 编辑配置</NButton>
-      <NButton size="small" :disabled="busy || loading || !!error || plugin.schema_version !== 3" @click="toggleEnabled(plugin)">{{ plugin.configured_enabled === false ? '启用' : '禁用' }}（重启生效）</NButton>
-      <NButton size="small" :disabled="busy || loading || !!error" @click="uninstall(plugin)">卸载</NButton>
-    </article>
-    <div v-if="selected">
-      <h3>{{ selected }} 配置 schema 与当前状态</h3>
-      <p v-if="migrationRequired.length" role="status">以下路径需要在扩展界面中重新选择并授权：{{ migrationRequired.join('、') }}</p>
-      <pre>{{ schemaText }}</pre>
-      <p>提交 JSON 对象。秘密字段：{"operation":"keep"} 保持；{"operation":"clear"} 清除；{"operation":"set","value":"新值"} 设置。</p>
-      <NInput v-model:value="settingsText" type="textarea" aria-label="扩展配置 JSON" :input-props="{ 'aria-label': '扩展配置 JSON' }" :autosize="{ minRows: 6, maxRows: 18 }" />
-      <NButton :disabled="busy || loading || !!error" @click="save">保存配置</NButton>
+    <div class="header">
+      <div class="title-row">
+        <h2>插件管理</h2>
+        <NButton 
+          size="small" 
+          :disabled="busy || loading" 
+          @click="state.refresh"
+          quaternary
+        >
+          刷新
+        </NButton>
+      </div>
+      <p class="subtitle">扩展 OhMyMeme 的功能，支持更多表情来源和同步方式</p>
     </div>
+
+    <!-- 全局状态提示 -->
+    <div v-if="loading" class="status-banner info" role="status">
+      加载中，扩展操作暂不可用
+    </div>
+    <div v-if="error" class="status-banner error" role="alert">
+      <span>{{ error }}</span>
+      <NButton size="small" @click="state.refresh" text>重试</NButton>
+    </div>
+    <div v-if="message" class="status-banner success" role="status">
+      {{ message }}
+    </div>
+
+    <!-- 安装新插件区域 -->
+    <NCard class="install-section" size="small" :bordered="false">
+      <template #header>
+        <div class="section-header">
+          <Download :size="18" />
+          <span>安装新插件</span>
+        </div>
+      </template>
+
+      <NCollapse default-expanded-names="github">
+        <NCollapseItem title="从官方仓库安装" name="github">
+          <div class="github-install">
+            <NButton 
+              size="small" 
+              :disabled="busy" 
+              @click="discoverGithub"
+              :loading="busy && !githubPlugins.length"
+            >
+              查找官方插件
+            </NButton>
+
+            <div v-if="githubPlugins.length" class="github-select-group">
+              <label class="github-field">
+                <span>选择插件</span>
+                <select v-model="githubPlugin" :disabled="busy" class="plugin-select">
+                  <option disabled value="">请选择插件</option>
+                  <option v-for="plugin in githubPlugins" :key="plugin.value" :value="plugin.value">
+                    {{ plugin.label }}
+                  </option>
+                </select>
+              </label>
+
+              <label v-if="githubAssets.length > 1" class="github-field">
+                <span>选择版本与平台</span>
+                <select v-model="githubAsset" :disabled="busy" class="plugin-select">
+                  <option disabled value="">请选择版本</option>
+                  <option v-for="asset in githubAssets" :key="asset.name" :value="asset.name">
+                    {{ asset.version }} · {{ asset.target_tag }}
+                  </option>
+                </select>
+              </label>
+
+              <div v-if="selectedGithubAsset" class="asset-info">
+                <Package :size="16" />
+                <span>{{ selectedGithubAsset.version }} · {{ selectedGithubAsset.target_tag }}</span>
+                <span class="size">{{ (selectedGithubAsset.size / 1024 / 1024).toFixed(2) }} MB</span>
+              </div>
+
+              <NButton 
+                v-if="githubPlugin"
+                type="primary"
+                size="small"
+                :disabled="busy || !selectedGithubAsset"
+                :loading="busy && !!selectedGithubAsset"
+                @click="installGithub"
+              >
+                安装所选插件
+              </NButton>
+            </div>
+
+            <div v-if="githubMessage" class="github-message" role="status">
+              {{ githubMessage }}
+            </div>
+          </div>
+        </NCollapseItem>
+      </NCollapse>
+
+      <div class="local-install-section">
+        <label class="file-upload-label">
+          安装本地 ZIP
+          <input 
+            type="file" 
+            accept=".zip" 
+            :disabled="busy" 
+            @change="install"
+          />
+        </label>
+      </div>
+    </NCard>
+
+    <!-- 已安装插件列表 -->
+    <div class="plugins-list">
+      <h3 class="list-title">已安装的插件</h3>
+
+      <!-- 空状态 -->
+      <NEmpty 
+        v-if="!hasAnyPlugins && !loading"
+        description="还没有安装任何插件"
+        class="empty-state"
+      >
+        <template #extra>
+          <NButton size="small" @click="discoverGithub">
+            浏览官方插件
+          </NButton>
+        </template>
+      </NEmpty>
+
+      <!-- 需要升级的插件 -->
+      <div v-if="upgradablePlugins.length" class="plugin-group">
+        <div class="group-header warning">
+          <AlertTriangle :size="16" />
+          <span>需要升级（{{ upgradablePlugins.length }}）</span>
+        </div>
+        <article
+          v-for="plugin in upgradablePlugins"
+          :key="plugin.id"
+          class="plugin-card upgrade-required"
+        >
+          <div class="plugin-header">
+            <div class="plugin-info">
+              <div class="plugin-title">
+                <strong>{{ plugin.label || plugin.id }}</strong>
+                <NBadge 
+                  :type="getPluginStatusBadge(plugin).type" 
+                  :value="getPluginStatusBadge(plugin).text"
+                  class="status-badge"
+                />
+              </div>
+              <div class="plugin-meta">
+                <span class="plugin-id">{{ plugin.id }}</span>
+                <span class="separator">·</span>
+                <span class="plugin-version">{{ plugin.version }}</span>
+              </div>
+              <p class="status-text">upgrade_required：需要升级为 SDK 3</p>
+            </div>
+            <div class="plugin-actions">
+              <NButton 
+                size="small" 
+                :disabled="busy || loading || !!error || plugin.schema_version !== 3" 
+                @click="uninstall(plugin)"
+              >
+                卸载
+              </NButton>
+            </div>
+          </div>
+          <p class="upgrade-notice">此插件需要升级到 SDK 3。请从官方仓库重新安装。</p>
+        </article>
+      </div>
+
+      <!-- 正常运行的插件 -->
+      <div v-if="installedPlugins.length" class="plugin-group">
+        <div class="group-header">
+          <CircleCheck :size="16" />
+          <span>已启用（{{ installedPlugins.length }}）</span>
+        </div>
+        <article
+          v-for="plugin in installedPlugins"
+          :key="plugin.id"
+          class="plugin-card"
+        >
+          <div class="plugin-header">
+            <div class="plugin-info">
+              <div class="plugin-title">
+                <strong>{{ plugin.label || plugin.id }}</strong>
+                <NBadge 
+                  :type="getPluginStatusBadge(plugin).type" 
+                  :value="getPluginStatusBadge(plugin).text"
+                  class="status-badge"
+                />
+              </div>
+              <div class="plugin-meta">
+                <span class="plugin-id">{{ plugin.id }}</span>
+                <span class="separator">·</span>
+                <span class="plugin-version">{{ plugin.version }}</span>
+              </div>
+              <p class="plugin-description">{{ getPluginDescription(plugin) }}</p>
+              <p v-if="plugin.schema_version !== 3" class="status-text">upgrade_required：需要升级为 SDK 3</p>
+              <p v-else-if="plugin.reason === 'runtime_missing' || plugin.runtime_health === 'runtime_missing'" class="status-text">runtime_missing：运行时未安装</p>
+              <p v-else-if="!plugin.can_use" class="status-text">{{ plugin.reason || '不可用' }}</p>
+            </div>
+            <div class="plugin-actions">
+              <NButton 
+                v-if="plugin.schema_version === 3"
+                size="small" 
+                :disabled="busy || loading || !!error" 
+                @click="edit(plugin)"
+              >
+                查看 / 编辑配置
+              </NButton>
+              <NButton 
+                v-if="plugin.schema_version === 3"
+                size="small" 
+                :disabled="busy || loading || !!error" 
+                @click="toggleEnabled(plugin)"
+              >
+                {{ plugin.configured_enabled === false ? '启用' : '禁用' }}（重启生效）
+              </NButton>
+              <NButton 
+                size="small" 
+                :disabled="busy || loading || !!error" 
+                @click="uninstall(plugin)"
+              >
+                卸载
+              </NButton>
+            </div>
+          </div>
+          <div v-if="plugin.runtime_health && typeof plugin.runtime_health === 'object' && (plugin.runtime_health as Record<string, unknown>)['status'] !== 'ok'" class="runtime-health">
+            <CircleAlert :size="14" />
+            <span>运行状态：{{ JSON.stringify(plugin.runtime_health) }}</span>
+          </div>
+        </article>
+      </div>
+
+      <!-- 已禁用的插件 -->
+      <div v-if="disabledPlugins.length" class="plugin-group">
+        <div class="group-header disabled">
+          <CircleX :size="16" />
+          <span>已禁用（{{ disabledPlugins.length }}）</span>
+        </div>
+        <article
+          v-for="plugin in disabledPlugins"
+          :key="plugin.id"
+          class="plugin-card disabled"
+        >
+          <div class="plugin-header">
+            <div class="plugin-info">
+              <div class="plugin-title">
+                <strong>{{ plugin.label || plugin.id }}</strong>
+                <NBadge 
+                  type="default"
+                  value="已禁用"
+                  class="status-badge"
+                />
+              </div>
+              <div class="plugin-meta">
+                <span class="plugin-id">{{ plugin.id }}</span>
+                <span class="separator">·</span>
+                <span class="plugin-version">{{ plugin.version }}</span>
+              </div>
+            </div>
+            <div class="plugin-actions">
+              <NButton 
+                v-if="plugin.schema_version === 3"
+                size="small" 
+                :disabled="busy || loading || !!error" 
+                @click="toggleEnabled(plugin)"
+              >
+                启用（重启生效）
+              </NButton>
+              <NButton 
+                size="small" 
+                :disabled="busy || loading || !!error" 
+                @click="uninstall(plugin)"
+              >
+                卸载
+              </NButton>
+            </div>
+          </div>
+        </article>
+      </div>
+    </div>
+
+    <!-- 配置编辑器 -->
+    <NCard v-if="selected" class="config-editor" size="small" :bordered="false">
+      <template #header>
+        <div class="section-header">
+          <Settings :size="18" />
+          <span>{{ selected }} 配置</span>
+        </div>
+      </template>
+
+      <div v-if="migrationRequired.length" class="migration-notice">
+        <AlertTriangle :size="16" />
+        <span>以下路径需要在扩展界面中重新选择并授权：{{ migrationRequired.join('、') }}</span>
+      </div>
+
+      <details class="schema-details">
+        <summary>查看 Schema 和当前状态</summary>
+        <pre class="schema-text">{{ schemaText }}</pre>
+      </details>
+
+      <div class="config-form">
+        <p class="config-hint">
+          提交 JSON 对象。秘密字段：<code>{"operation":"keep"}</code> 保持；<code>{"operation":"clear"}</code> 清除；<code>{"operation":"set","value":"新值"}</code> 设置。
+        </p>
+        <NInput 
+          v-model:value="settingsText" 
+          type="textarea" 
+          aria-label="扩展配置 JSON"
+          placeholder="输入 JSON 配置"
+          :autosize="{ minRows: 8, maxRows: 20 }"
+          :input-props="{ spellcheck: 'false' }"
+          class="config-input"
+        />
+        <div class="config-actions">
+          <NButton 
+            type="primary"
+            :disabled="busy || loading || !!error" 
+            @click="save"
+          >
+            保存配置
+          </NButton>
+          <NButton 
+            @click="selected = ''"
+          >
+            取消
+          </NButton>
+        </div>
+      </div>
+    </NCard>
+
+    <!-- 扩展槽位 -->
     <ExtensionSlot slot="settings" />
     <ExtensionSlot slot="menus" />
   </section>
 </template>
 
 <style scoped>
-.extension-manager { margin-top: 16px; }
-.github-import { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 16px; }
-.github-import .n-button { justify-self: start; }
-.github-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
-.github-field select {
-  min-height: 34px;
-  padding-inline: 8px;
-  border: 1px solid var(--gray-9);
-  border-radius: var(--radius-sm);
-  color: var(--gray-12);
-  background: var(--gray-3);
-  color-scheme: dark;
-  font: inherit;
+.extension-manager {
+  max-width: 900px;
+  margin: 0 auto;
+  padding: 24px;
 }
-.github-field select:disabled { opacity: 0.6; }
-.github-field select:focus-visible { outline: 2px solid var(--blue-11); outline-offset: 2px; }
-.github-asset, .github-import [role="status"] { overflow-wrap: anywhere; }
-article { margin: 12px 0; padding: 12px; border: 1px solid var(--gray-6); border-radius: 8px; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+
+/* 头部 */
+.header {
+  margin-bottom: 24px;
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+
+.title-row h2 {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 600;
+  color: var(--gray-12);
+}
+
+.subtitle {
+  margin: 0;
+  color: var(--gray-11);
+  font-size: 14px;
+}
+
+/* 状态横幅 */
+.status-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  margin-bottom: 16px;
+  border-radius: var(--radius-md);
+  font-size: 14px;
+}
+
+.status-banner.info {
+  background: var(--blue-3);
+  color: var(--blue-11);
+  border: 1px solid var(--blue-6);
+}
+
+.status-banner.success {
+  background: var(--green-3);
+  color: var(--green-11);
+  border: 1px solid var(--green-6);
+}
+
+.status-banner.error {
+  background: var(--red-3);
+  color: var(--red-11);
+  border: 1px solid var(--red-6);
+}
+
+/* 安装区域 */
+.install-section {
+  margin-bottom: 32px;
+  background: var(--gray-2);
+  border: 1px solid var(--gray-6);
+}
+
+.section-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  color: var(--gray-12);
+}
+
+.github-install {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.github-select-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px;
+  background: var(--gray-3);
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--gray-6);
+}
+
+.github-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  font-size: 13px;
+  color: var(--gray-11);
+}
+
+.plugin-select {
+  min-height: 36px;
+  padding: 0 12px;
+  border: 1px solid var(--gray-7);
+  border-radius: var(--radius-sm);
+  background: var(--gray-1);
+  color: var(--gray-12);
+  font: inherit;
+  transition: all 0.2s;
+}
+
+.plugin-select:hover:not(:disabled) {
+  border-color: var(--gray-8);
+}
+
+.plugin-select:focus {
+  outline: 2px solid var(--blue-9);
+  outline-offset: 1px;
+  border-color: var(--blue-9);
+}
+
+.plugin-select:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.asset-info {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  background: var(--gray-2);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--gray-11);
+}
+
+.asset-info .size {
+  margin-left: auto;
+  font-weight: 500;
+  color: var(--gray-12);
+}
+
+.github-message {
+  padding: 10px 12px;
+  background: var(--blue-3);
+  border: 1px solid var(--blue-6);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--blue-11);
+  line-height: 1.5;
+}
+
+.local-install-section {
+  margin-top: 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--gray-6);
+}
+
+.file-upload-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  color: var(--gray-12);
+  cursor: pointer;
+}
+
+.file-upload-label input[type="file"] {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  color: var(--gray-12);
+}
+
+.file-upload-label input[type="file"]:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+/* 插件列表 */
+.plugins-list {
+  margin-top: 32px;
+}
+
+.list-title {
+  margin: 0 0 16px;
+  font-size: 18px;
+  font-weight: 600;
+  color: var(--gray-12);
+}
+
+.empty-state {
+  padding: 48px 24px;
+}
+
+.plugin-group {
+  margin-bottom: 24px;
+}
+
+.group-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  background: var(--gray-3);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--gray-11);
+}
+
+.group-header.warning {
+  background: var(--amber-3);
+  color: var(--amber-11);
+}
+
+.group-header.disabled {
+  background: var(--gray-3);
+  color: var(--gray-10);
+}
+
+/* 插件卡片 */
+.plugin-card {
+  margin-bottom: 8px;
+  padding: 16px;
+  background: var(--gray-1);
+  border: 1px solid var(--gray-6);
+  border-radius: var(--radius-md);
+  transition: all 0.2s;
+}
+
+.plugin-card:hover {
+  border-color: var(--gray-7);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
+}
+
+.plugin-card.upgrade-required {
+  border-color: var(--amber-6);
+  background: var(--amber-2);
+}
+
+.plugin-card.disabled {
+  opacity: 0.6;
+}
+
+.plugin-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.plugin-info {
+  flex: 1;
+  min-width: 0;
+}
+
+.plugin-actions {
+  display: flex;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.plugin-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.plugin-title strong {
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--gray-12);
+}
+
+.status-badge {
+  font-size: 11px;
+}
+
+.plugin-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  color: var(--gray-10);
+}
+
+.plugin-id {
+  font-family: var(--font-mono);
+}
+
+.separator {
+  color: var(--gray-8);
+}
+
+.plugin-version {
+  font-weight: 500;
+}
+
+.plugin-description {
+  margin: 0;
+  font-size: 13px;
+  color: var(--gray-11);
+  line-height: 1.5;
+}
+
+.status-text {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: var(--gray-10);
+  font-family: var(--font-mono);
+}
+
+.upgrade-notice {
+  margin: 12px 0 0;
+  padding: 10px 12px;
+  background: var(--amber-4);
+  border: 1px solid var(--amber-6);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--amber-11);
+  line-height: 1.5;
+}
+
+.runtime-health {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 12px;
+  padding: 8px 12px;
+  background: var(--red-3);
+  border: 1px solid var(--red-6);
+  border-radius: var(--radius-sm);
+  font-size: 12px;
+  color: var(--red-11);
+}
+
+/* 配置编辑器 */
+.config-editor {
+  margin-top: 24px;
+  background: var(--gray-2);
+  border: 1px solid var(--gray-6);
+}
+
+.migration-notice {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px;
+  margin-bottom: 16px;
+  background: var(--amber-3);
+  border: 1px solid var(--amber-6);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--amber-11);
+  line-height: 1.5;
+}
+
+.schema-details {
+  margin-bottom: 16px;
+  border: 1px solid var(--gray-6);
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+}
+
+.schema-details summary {
+  padding: 10px 12px;
+  background: var(--gray-3);
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--gray-11);
+  user-select: none;
+}
+
+.schema-details summary:hover {
+  background: var(--gray-4);
+}
+
+.schema-text {
+  margin: 0;
+  padding: 12px;
+  background: var(--gray-1);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--gray-12);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 300px;
+  overflow: auto;
+}
+
+.config-form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.config-hint {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--blue-3);
+  border: 1px solid var(--blue-6);
+  border-radius: var(--radius-sm);
+  font-size: 13px;
+  color: var(--blue-11);
+  line-height: 1.5;
+}
+
+.config-hint code {
+  padding: 2px 6px;
+  background: var(--blue-4);
+  border-radius: 3px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+}
+
+.config-input {
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+.config-actions {
+  display: flex;
+  gap: 8px;
+}
 </style>
