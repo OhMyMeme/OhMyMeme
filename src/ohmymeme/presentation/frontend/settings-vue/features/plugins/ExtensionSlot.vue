@@ -1,26 +1,31 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NModal } from 'naive-ui'
-import { extensionPath, extensionRequest, isObject, useExtensionState } from '../../../shared/extension-state'
-import type { ExtensionContribution, ExtensionPlugin } from '../../../shared/extension-state'
+import { extensionPath, extensionRequest, extensionRows, isObject, useExtensionState } from '../../../shared/extension-state'
+import type { ContributionSlot, ExtensionContribution, ExtensionPlugin } from '../../../shared/extension-state'
+import { abortMenuTaskReads, canStopMenuTask, menuInvocations, menuTaskRunning, menuTasks, menuTaskStatus, readMenuTask, rememberMenuTask, stopMenuTask } from '../../../shared/extension-menu-tasks'
+import { BridgeError } from '../../../shared/bridge/errors'
+import type { InvokeBody } from '../../../main/shared/generated/bridge'
+import { designTokenNames } from '../../../shared/tokens'
 
-const props = defineProps<{ slot: 'imports' | 'settings' | 'menus' }>()
+const props = defineProps<{ slot?: ContributionSlot; pluginId?: string; menuOnly?: boolean }>()
+const emit = defineEmits<{ feedback: [text: string] }>()
 const state = useExtensionState()
 const { loading, error } = state
-const rows = computed(() => state.plugins.value.filter(state.canUse).flatMap(plugin =>
-  (Array.isArray(plugin.point_projection?.points) ? plugin.point_projection.points : []).filter(contribution => {
-    if (!isObject(contribution) || contribution.renderer !== props.slot || typeof contribution.id !== 'string' || typeof contribution.label !== 'string' || !isObject(contribution.view) || !Array.isArray(contribution.actions)) return false
-    const declared = plugin.descriptor?.contributes.find(item => item.id === contribution.id && item.point === contribution.point)
-    if (!declared?.view || !Array.isArray(declared.actions) || declared.view.entry !== contribution.view.entry || declared.view.assets_root !== contribution.view.assets_root) return false
-    return contribution.actions.every(action => declared.actions?.includes(action) && plugin.descriptor?.actions.some(item => item.id === action))
-  }).map(contribution => ({ plugin, contribution }))))
+const rows = computed(() => extensionRows(state, props.slot, props.pluginId))
+const feedback = ref('')
+let disposed = false
 const active = shallowRef<{ plugin: ExtensionPlugin; contribution: ExtensionContribution } | null>(null)
 const frame = ref<HTMLIFrameElement | null>(null)
 const settings = ref<Record<string, unknown> | null>(null)
 const migrationRequired = ref<string[]>([])
 const frameError = ref('')
 let session = 0
-let ready = false
+let frameGeneration: number | undefined
+const ready = ref(false)
+const handshakeTimeoutMs = 30_000
+let handshakeTimer: ReturnType<typeof setTimeout> | undefined
+const taskPanelOpen = ref(false)
 const tasks = new Map<string, Record<string, unknown>>()
 const requests = new Set<string>()
 const frameUrl = computed(() => active.value?.contribution.view ? '/api/extensions' + extensionPath(active.value.plugin.id) + '/ui/' + active.value.contribution.view.entry.split('/').map(encodeURIComponent).join('/') : '')
@@ -31,17 +36,33 @@ function cancelTask(task: Record<string, unknown>) {
   if (running(task) && task['cancellable'] !== false && !task['cancel_requested'] && typeof task['task_id'] === 'string') void extensionRequest('/tasks/' + encodeURIComponent(task['task_id']) + '/cancel', {}).catch(() => {})
 }
 
-// 显式撤销/authority 变化时移除旧 frame，并尽力取消其活动任务。
-function close() {
+// 重开、加载失败或撤销时结束旧 iframe 会话，并尽力取消它持有的任务。
+function resetFrame() {
   session++
-  ready = false
+  frameGeneration = undefined
+  ready.value = false
+  clearTimeout(handshakeTimer)
+  handshakeTimer = undefined
   tasks.forEach(cancelTask)
   tasks.clear()
   requests.clear()
-  active.value = null
   settings.value = null
   migrationRequired.value = []
   frameError.value = ''
+}
+
+function close() {
+  resetFrame()
+  active.value = null
+}
+
+function failFrame(message: string) {
+  resetFrame()
+  frameError.value = message
+}
+
+function frameLoadError(event: Event) {
+  if (active.value && event.currentTarget === frame.value) failFrame('扩展界面加载失败，请重试。')
 }
 
 // 用户显式点击后才读取配置并挂载插件代码。
@@ -50,24 +71,106 @@ async function open(row: { plugin: ExtensionPlugin; contribution: ExtensionContr
   if (!state.canUse(row.plugin)) return
   const current = session
   active.value = row
+  handshakeTimer = setTimeout(() => {
+    if (current === session) failFrame('等待扩展界面初始化超时，请重试。')
+  }, handshakeTimeoutMs)
   try {
     const data = await extensionRequest(extensionPath(row.plugin.id) + '/settings')
     if (!isObject(data['values']) || !Array.isArray(data['migration_required']) || !data['migration_required'].every((field: unknown) => typeof field === 'string')) throw new Error('配置格式错误')
     if (current === session) { settings.value = data['values']; migrationRequired.value = data['migration_required'] }
-  } catch (e) { if (current === session) frameError.value = e instanceof Error ? e.message : String(e) }
+  } catch (e) { if (current === session) failFrame(`读取扩展配置失败，请重试。${e instanceof Error ? e.message : String(e)}`) }
 }
+
+async function activate(key: string) {
+  const row = rows.value.find(item => item.key === key)
+  if (!row || menuInvocations.has(key)) return
+  feedback.value = ''
+  if (!row.action) { await open(row); return }
+  menuInvocations.add(key)
+  const revision = state.revision.value
+  const generation = row.plugin.generation
+  const report = (text: string) => {
+    if (disposed || revision !== state.revision.value) return
+    feedback.value = text
+    emit('feedback', text)
+  }
+  try {
+    const body: InvokeBody = { action: row.action.id, arguments: {} }
+    if (typeof generation === 'number') body.expected_generation = generation
+    const response = await extensionRequest(extensionPath(row.plugin.id) + '/invoke', body)
+    if (row.action.execution === 'task') {
+      rememberMenuTask(response['result'], row.plugin.id, row.action.id, row.contribution.label, generation)
+      report('扩展任务已启动，可在「更多 → 扩展任务」查看')
+    } else report('扩展动作已完成')
+  } catch (e) {
+    if (e instanceof BridgeError && e.code === 'stale_generation') {
+      report('插件版本或运行环境已变化，请重新选择扩展动作。')
+      void state.refresh()
+    } else report(`扩展动作失败，请重试。${e instanceof Error ? e.message : String(e)}`)
+  }
+  finally { menuInvocations.delete(key) }
+}
+
+function openTasks() { taskPanelOpen.value = true }
+
+// 仅面板可见时轮询。关闭或卸载只解除观察，任务身份保留在共享状态。
+const tasksToPoll = () => [...menuTasks.values()].filter(task => menuTaskRunning(task) && !task.readFailure)
+watch(() => taskPanelOpen.value && tasksToPoll().length > 0, (polling, _previous, onCleanup) => {
+  if (!polling) return
+  let timer: ReturnType<typeof setTimeout> | undefined
+  onCleanup(() => clearTimeout(timer))
+  function poll() {
+    for (const task of tasksToPoll()) void readMenuTask(task)
+    timer = setTimeout(poll, 800)
+  }
+  poll()
+})
+watch(taskPanelOpen, (open, _previous, onCleanup) => {
+  if (open) onCleanup(abortMenuTaskReads)
+})
+
+defineExpose({ activate, openTasks, opened: computed(() => active.value !== null || taskPanelOpen.value) })
+
+function themeSnapshot(motion?: MediaQueryList) {
+  const style = getComputedStyle(document.documentElement)
+  const tokens = Object.fromEntries(designTokenNames.map(name => [name, style.getPropertyValue(name).trim()])
+    .filter(([, value]) => value))
+  return { version: 1, colorScheme: style.colorScheme === 'light' ? 'light' : 'dark', tokens, reducedMotion: motion?.matches ?? false }
+}
+
+const motionPreference = () => typeof window.matchMedia === 'function' ? window.matchMedia('(prefers-reduced-motion: reduce)') : undefined
+
+watch(ready, (initialized, _previous, onCleanup) => {
+  const target = frame.value?.contentWindow
+  if (!initialized || !target) return
+  const current = session
+  const motion = motionPreference()
+  let previous = JSON.stringify(themeSnapshot(motion))
+  function update() {
+    if (current !== session || !ready.value || target !== frame.value?.contentWindow) return
+    const theme = themeSnapshot(motion)
+    const serialized = JSON.stringify(theme)
+    if (serialized === previous) return
+    previous = serialized
+    target?.postMessage({ type: 'theme', sdk: 3, theme }, '*')
+  }
+  const observer = new MutationObserver(update)
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] })
+  motion?.addEventListener?.('change', update)
+  onCleanup(() => { observer.disconnect(); motion?.removeEventListener?.('change', update) })
+}, { flush: 'sync' })
 
 // sandbox 的 null origin 不作认证；始终绑定当前 contentWindow 与会话。
 async function receive(event: MessageEvent) {
   const row = active.value
   const target = frame.value?.contentWindow
-  if (!row || !target || event.source !== target || !isObject(event.data)) return
+  if (!row || frameError.value || !target || event.source !== target || !isObject(event.data)) return
   const data = event.data
   const current = session
   const initializing = data['type'] === 'ready' && data['sdk'] === 3
   const ownsFrame = () => current === session && active.value === row && target === frame.value?.contentWindow
   if (!initializing) {
-    if ((!ready && !state.loading.value) || typeof data['request_id'] !== 'string' || requests.has(data['request_id'])) return
+    if ((!ready.value && !state.loading.value) || typeof data['request_id'] !== 'string' || requests.has(data['request_id'])) return
     if (data['type'] !== 'call' && data['type'] !== 'task.get' && data['type'] !== 'task.cancel') return
     requests.add(data['request_id'])
   }
@@ -77,24 +180,36 @@ async function receive(event: MessageEvent) {
     if (!ownsFrame()) return
     if (!state.canUse(row.plugin)) throw new Error(state.loading.value ? 'state_refreshing' : 'state_unavailable')
     if (initializing) {
+      // 同一个 iframe 会话只认宿主第一次握手时的代次。
+      const generation = frameGeneration ?? row.plugin.generation
+      if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 0) {
+        failFrame('无法确认扩展运行代次，请刷新后重试。')
+        return
+      }
       // JSON 协议快照去掉深层 Vue Proxy，不能只对顶层对象 toRaw。
       const payload = JSON.parse(JSON.stringify({ type: 'init', sdk: 3, plugin: row.plugin, contribution: row.contribution, settings: settings.value, migration_required: migrationRequired.value,
-        actions: row.plugin.descriptor?.actions.filter(a => row.contribution.actions?.includes(a.id)),
-        theme: { colorScheme: getComputedStyle(document.documentElement).colorScheme || 'dark' } }))
+        actions: row.plugin.descriptor?.actions.filter(a => row.contribution.actions?.includes(a.id)) ?? [],
+        theme: themeSnapshot(motionPreference()) }))
       target.postMessage(payload, '*')
-      ready = true
+      frameGeneration = generation
+      ready.value = true
+      clearTimeout(handshakeTimer)
+      handshakeTimer = undefined
       return
     }
-    if (!ready) throw new Error('frame_not_ready')
+    const generation = frameGeneration
+    if (!ready.value || generation === undefined) throw new Error('frame_not_ready')
     let result: unknown
     if (data['type'] === 'call') {
       if (typeof data['name'] !== 'string' || !row.contribution.actions?.includes(data['name'])) throw new Error('action_not_allowed')
       const action = row.plugin.descriptor?.actions.find(a => a.id === data['name'])
       if (!action || (data['arguments'] !== undefined && !isObject(data['arguments']))) throw new Error('invalid_arguments')
-      const response = await extensionRequest(extensionPath(row.plugin.id) + '/invoke', { action: data['name'], arguments: data['arguments'] || {} })
+      const response = await extensionRequest(extensionPath(row.plugin.id) + '/invoke', {
+        action: data['name'], arguments: data['arguments'] || {}, expected_generation: generation,
+      })
       result = response['result']
       if (action.execution === 'task') {
-        if (!isObject(result) || typeof result['task_id'] !== 'string' || result['plugin_id'] !== row.plugin.id || result['action_id'] !== action.id) throw new Error('invalid_task')
+        if (!isObject(result) || typeof result['task_id'] !== 'string' || result['plugin_id'] !== row.plugin.id || result['action_id'] !== action.id || result['generation'] !== generation) throw new Error('invalid_task')
         if (!ownsFrame()) { cancelTask(result); return }
         tasks.set(result['task_id'], result)
       }
@@ -113,34 +228,67 @@ async function receive(event: MessageEvent) {
     if (!state.canUse(row.plugin)) throw new Error(state.loading.value ? 'state_refreshing' : 'state_unavailable')
     target.postMessage({ type: 'result', request_id: data['request_id'], result }, '*')
   } catch (e) {
-    if (ownsFrame()) target.postMessage({ type: 'error', request_id: data['request_id'], error: e instanceof Error ? e.message : String(e) }, '*')
+    if (ownsFrame()) {
+      if (initializing) failFrame('扩展界面初始化失败，请重试。')
+      else if (data['type'] === 'call' && e instanceof BridgeError && e.code === 'stale_generation') {
+        target.postMessage({ type: 'error', request_id: data['request_id'], error: e.code }, '*')
+        close()
+        feedback.value = '插件版本或运行环境已变化，请重新打开扩展界面。'
+        emit('feedback', feedback.value)
+        void state.refresh()
+      } else target.postMessage({ type: 'error', request_id: data['request_id'], error: e instanceof Error ? e.message : String(e) }, '*')
+    }
   } finally { if (current === session && typeof data['request_id'] === 'string') requests.delete(data['request_id']) }
 }
 
 watch(state.revision, close, { flush: 'sync' })
-watch(() => props.slot, close)
+watch(() => [props.slot, props.pluginId], () => { close(); feedback.value = '' }, { flush: 'sync' })
 onMounted(() => window.addEventListener('message', receive))
-onUnmounted(() => { close(); window.removeEventListener('message', receive) })
+onUnmounted(() => { disposed = true; close(); window.removeEventListener('message', receive) })
 </script>
 
 <template>
-  <div class="extension-slot" :data-extension-slot="slot">
-    <p v-if="loading" role="status">正在加载扩展</p>
-    <p v-if="error" role="alert">{{ error }} <NButton size="small" @click="state.refresh">重试</NButton></p>
-    <NButton v-for="row in rows" :key="row.plugin.id + ':' + row.contribution.id" class="import-row" @click="open(row)">{{ row.contribution.label }}</NButton>
+  <div class="extension-slot" :data-extension-slot="slot" :hidden="menuOnly">
+    <template v-if="!menuOnly">
+      <p v-if="loading && !pluginId" role="status">正在加载扩展</p>
+      <p v-if="error && !pluginId" role="alert">{{ error }} <NButton size="small" @click="state.refresh">重试</NButton></p>
+      <div v-if="rows.length" class="extension-actions">
+        <NButton v-for="row in rows" :key="row.key" class="import-row" :disabled="menuInvocations.has(row.key)" @click="activate(row.key)">{{ row.contribution.label }}</NButton>
+      </div>
+      <p v-if="feedback" role="status">{{ feedback }}</p>
+    </template>
     <NModal :show="!!active" :mask-closable="false" preset="card" :title="active?.contribution.label || ''" style="width: min(720px, 95vw)" @update:show="(show: boolean) => { if (!show) close() }">
       <template v-if="active">
         <p v-if="migrationRequired.length" role="status">以下路径需要在扩展界面中重新选择并授权：{{ migrationRequired.join('、') }}</p>
         <p v-if="frameError" role="alert">{{ frameError }} <NButton @click="open(active)">重试</NButton></p>
         <p v-else-if="!settings" role="status">正在读取扩展配置</p>
-        <iframe v-else :key="session" ref="frame" :src="frameUrl" :title="active.contribution.label" sandbox="allow-scripts" referrerpolicy="no-referrer" @error="frameError = '扩展界面加载失败'" />
+        <template v-else>
+          <p v-if="!ready" role="status">正在初始化扩展界面</p>
+          <iframe :key="session" ref="frame" :src="frameUrl" :title="active.contribution.label" sandbox="allow-scripts" referrerpolicy="no-referrer" @error="frameLoadError" />
+        </template>
         <NButton @click="close">关闭</NButton>
         <NButton v-if="settings && !frameError" @click="open(active)">重新加载扩展界面</NButton>
       </template>
+    </NModal>
+    <NModal v-if="menuOnly" v-model:show="taskPanelOpen" preset="card" title="扩展任务" :mask-closable="false" style="width: min(560px, 95vw)">
+      <ul class="extension-task-list">
+        <li v-for="task in menuTasks.values()" :key="task.identity.task_id">
+          <strong>{{ task.label }}</strong> · {{ task.identity.plugin_id }}
+          <p role="status">{{ menuTaskStatus(task) }}</p>
+          <pre v-if="task.snapshot['progress'] != null">{{ JSON.stringify(task.snapshot['progress'], null, 2) }}</pre>
+          <p v-if="task.snapshot['error']" role="alert">{{ task.snapshot['error'] }}</p>
+          <p v-if="task.readFailure" role="alert">{{ task.readFailure }} <NButton size="small" :disabled="task.stopping" @click="readMenuTask(task)">刷新任务</NButton></p>
+          <p v-if="task.stopFailure" role="alert">{{ task.stopFailure }}</p>
+          <NButton v-if="canStopMenuTask(task)" size="small" :disabled="task.stopping" @click="stopMenuTask(task)">停止任务</NButton>
+        </li>
+      </ul>
     </NModal>
   </div>
 </template>
 
 <style scoped>
+.extension-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.extension-task-list { max-height: 60vh; overflow: auto; overscroll-behavior: contain; padding-inline-start: 20px; overflow-wrap: anywhere; }
+.extension-task-list pre { white-space: pre-wrap; }
 iframe { width: 100%; height: 420px; border: 0; }
 </style>

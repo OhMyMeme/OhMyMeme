@@ -273,7 +273,7 @@ describe('基础设置不依赖固定投影或扩展状态', () => {
     expect(document.getElementById(plugins.getAttribute('aria-labelledby')).textContent).toBe('插件')
     expect(plugins.textContent).toContain('安装本地 ZIP')
     expect(plugins.querySelector('#settings-nav')).toBeNull()
-    expect(calls.filter(row => row.method === 'get_settings')).toHaveLength(2)
+    expect(calls.filter(row => row.method === 'get_settings')).toHaveLength(1)
     expect(store.dirty.value).toBe(false)
     plugins.querySelector('[aria-label="关闭插件"]').click()
     await nextTick()

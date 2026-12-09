@@ -5,6 +5,7 @@ import type { VueWrapper } from '@vue/test-utils'
 import ExtensionSlot from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionSlot.vue'
 import { createConnectionState, createExtensionState, notifyExtensionsChanged, useExtensionState } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
 import type { ExtensionPlugin } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
+import { menuTasks, rememberMenuTask } from '../../src/ohmymeme/presentation/frontend/shared/extension-menu-tasks'
 
 const id = 'example.unknown'
 const base = '/api/extensions/' + id
@@ -17,7 +18,7 @@ const stubs = {
 }
 
 // 每次返回独立 JSON 快照，模拟 fetch.json 而非共享可变的服务对象。
-function response(data: unknown) {
+function response(data: unknown): { ok: boolean; status: number; json: () => Promise<unknown> } {
   const snapshot: unknown = JSON.parse(JSON.stringify(data))
   return { ok: true, status: 200, json: async () => ({ ok: true, status: 'success', data: snapshot, failures: [] }) }
 }
@@ -96,11 +97,80 @@ function replies(post: ReturnType<typeof vi.mocked<Window['postMessage']>>, requ
 
 afterEach(() => {
   wrappers.splice(0).forEach(wrapper => wrapper.unmount())
+  menuTasks.clear()
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
 
+it('posts a versioned theme to the active iframe and stops theme updates when it closes', async () => {
+  const root = document.documentElement
+  const original = root.getAttribute('style')
+  const motion = Object.assign(new EventTarget(), { matches: false })
+  vi.stubGlobal('matchMedia', () => motion)
+  api()
+  const { wrapper } = mounted()
+  try {
+    root.style.colorScheme = 'dark'
+    root.style.setProperty('--blue-9', '#123456')
+    const { post } = await opened(wrapper)
+    expect(post.mock.calls[0]?.[0]).toMatchObject({ type: 'init', theme: {
+      version: 1, colorScheme: 'dark', tokens: { '--blue-9': '#123456' }, reducedMotion: false,
+    } })
+    root.style.colorScheme = 'light'
+    await flushPromises()
+    expect(post.mock.lastCall?.[0]).toMatchObject({ type: 'theme', sdk: 3, theme: { colorScheme: 'light' } })
+    motion.matches = true
+    motion.dispatchEvent(new Event('change'))
+    expect(post.mock.lastCall?.[0]).toMatchObject({ type: 'theme', theme: { reducedMotion: true } })
+    await wrapper.findAll('button').find(button => button.text() === '关闭')!.trigger('click')
+    const updates = post.mock.calls.length
+    root.style.colorScheme = 'dark'
+    await flushPromises()
+    expect(post.mock.calls).toHaveLength(updates)
+  } finally {
+    if (original === null) root.removeAttribute('style')
+    else root.setAttribute('style', original)
+  }
+})
+
 describe('只读快照与显式撤销的区别', () => {
+  it('keeps in-flight and remounted consumers revoked until every mutation token settles', async () => {
+    const f = api()
+    const { wrapper, state } = mounted()
+    const frame = await opened(wrapper)
+    const old = deferred<Reply>()
+    f.values.read = () => old.promise
+    const stale = state.refresh()
+    const first = state.beginMutation()
+    const second = state.beginMutation()
+    await flushPromises()
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    const count = f.fetcher.mock.calls.filter(([url]) => url === '/api/extensions').length
+    wrappers.pop()!.unmount()
+    const remounted = mounted()
+    window.dispatchEvent(new Event('focus'))
+    notifyExtensionsChanged()
+    old.resolve(response({ api_version: 3, plugins: [plugin({ label: 'Stale' })] }))
+    await stale
+    await flushPromises()
+    expect(f.fetcher.mock.calls.filter(([url]) => url === '/api/extensions')).toHaveLength(count)
+    expect(remounted.wrapper.find('button.import-row').exists()).toBe(false)
+    expect(frame.post.mock.calls).toHaveLength(1)
+    expect(first()).toBe(false)
+    expect(first()).toBe(false)
+    await state.refresh()
+    expect(state.canUse(state.plugins.value[0]!)).toBe(false)
+    expect(second()).toBe(true)
+    delete f.values.read
+    f.values.snapshot = plugin({ generation: 8 })
+    notifyExtensionsChanged()
+    await flushPromises()
+    expect(f.fetcher.mock.calls.filter(([url]) => url === '/api/extensions')).toHaveLength(count + 1)
+    expect(state.plugins.value[0]?.generation).toBe(8)
+    expect(remounted.wrapper.find('button.import-row').exists()).toBe(true)
+  })
+
   it('retains the same authority object while updating health/label/configured metadata', async () => {
     const f = api()
     const state = createExtensionState()
@@ -160,6 +230,222 @@ describe('只读快照与显式撤销的区别', () => {
     old.resolve(response({ api_version: 3, plugins: [plugin()] }))
     await stale
     expect(state.loading.value).toBe(true)
+  })
+})
+
+describe('握手等待与菜单任务', () => {
+  it('pins iframe calls to the handshake generation after the host replaces an action with the same ID', async () => {
+    const f = api()
+    const { wrapper } = mounted()
+    const old = await opened(wrapper)
+    expect(old.post).toHaveBeenCalledWith(expect.objectContaining({ type: 'init', plugin: expect.objectContaining({ generation: 7 }) }), '*')
+    f.values.snapshot = plugin({ generation: 8, version: '2.0', active: 'active-two' })
+    const starts: number[] = []
+    f.values.invoke = async body => {
+      if (body['expected_generation'] !== f.values.snapshot.generation) {
+        return { ok: false, status: 409, json: async () => ({ ok: false, status: 'error', error: {
+          code: 'stale_generation', message: 'Extension request failed', retryable: true, details: {},
+        } }) }
+      }
+      starts.push(Number(body['expected_generation']))
+      return response({ result: { ...task(), generation: 8 } })
+    }
+    send(old.source, { type: 'call', name: 'listen', request_id: 'old-listen', generation: 8, expected_generation: 8 })
+    await flushPromises()
+    expect(old.post).toHaveBeenLastCalledWith({ type: 'error', request_id: 'old-listen', error: 'stale_generation' }, '*')
+    const invokes = () => f.fetcher.mock.calls.filter(([url]) => url === base + '/invoke')
+    expect(JSON.parse(String(invokes()[0]?.[1]?.body))).toEqual({ action: 'listen', arguments: {}, expected_generation: 7 })
+    expect(starts).toEqual([])
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.text()).toContain('请重新打开扩展界面')
+    send(old.source, { type: 'call', name: 'listen', request_id: 'late-listen' })
+    await flushPromises()
+    expect(invokes()).toHaveLength(1)
+    const fresh = await opened(wrapper)
+    send(fresh.source, { type: 'call', name: 'listen', request_id: 'fresh-listen', expected_generation: 7 })
+    await flushPromises()
+    expect(starts).toEqual([8])
+    expect(fresh.post).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'result', request_id: 'fresh-listen' }), '*')
+  })
+
+  it('sends the generation shown at click time and never retries a stale action automatically', async () => {
+    const f = api()
+    const action = { id: 'listen', execution: 'task' as const, input_schema: { type: 'object' } }
+    const contribution = { id: 'menu', point: 'menu.item', label: '监听任务', action: action.id }
+    const projection = { points: [{ ...contribution, renderer: 'menus', execution: 'task' as const }], diagnostics: [] }
+    f.values.snapshot = plugin({ descriptor: { actions: [action], contributes: [contribution] }, point_projection: projection })
+    f.values.invoke = async body => {
+      // 模拟 HTTP 到达 host 准入前代次已切换。
+      f.values.snapshot = { ...f.values.snapshot, generation: 8, descriptor: { actions: [], contributes: [] }, point_projection: { points: [], diagnostics: [] } }
+      expect(body).toEqual({ action: 'listen', arguments: {}, expected_generation: 7 })
+      return { ok: false, status: 409, json: async () => ({ ok: false, status: 'error', error: {
+        code: 'stale_generation', message: 'Extension request failed', retryable: true, details: {},
+      } }) }
+    }
+    const launcher = mount(ExtensionSlot, { props: { slot: 'menus' }, global: { stubs } })
+    wrappers.push(launcher)
+    await flushPromises()
+    await launcher.get('button.import-row').trigger('click')
+    await flushPromises()
+    expect(launcher.text()).toContain('插件版本或运行环境已变化')
+    expect(launcher.find('button.import-row').exists()).toBe(false)
+    expect(f.fetcher.mock.calls.filter(([url]) => url.endsWith('/invoke'))).toHaveLength(1)
+    expect(menuTasks.size).toBe(0)
+  })
+
+  it('polls other tasks and sends stop while a GET is stuck, aborting old reads and ignoring late replies', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const f = api()
+    const stuck = deferred<Reply>()
+    const stopping = deferred<Reply>()
+    const other = { ...task(), task_id: 'another-task' }
+    const anotherPath = '/api/extensions/tasks/' + other.task_id
+    rememberMenuTask(task(), id, 'listen', '缓慢任务', 7)
+    rememberMenuTask(other, id, 'listen', '第二任务', 7)
+    let otherReads = 0
+    let slowSignal: AbortSignal | null | undefined
+    const baseFetch = f.fetcher.getMockImplementation()!
+    f.fetcher.mockImplementation((url, options) => {
+      if (url === taskPath + '/cancel') return stopping.promise
+      if (url === taskPath) { slowSignal = options?.signal; return stuck.promise }
+      if (url === anotherPath) {
+        otherReads++
+        if (otherReads > 2) return new Promise<Reply>(() => {})
+        return Promise.resolve(response({ task: { ...other, progress: { done: otherReads } } }))
+      }
+      return baseFetch(url, options)
+    })
+    const observer = mount(ExtensionSlot, { props: { slot: 'menus', menuOnly: true }, global: { stubs } })
+    wrappers.push(observer)
+    observer.vm.openTasks()
+    await flushPromises()
+    await vi.advanceTimersByTimeAsync(800)
+    expect(otherReads).toBe(2)
+    expect(slowSignal?.aborted).toBe(false)
+    const stop = observer.get('li button').element as HTMLButtonElement
+    stop.click()
+    stop.click()
+    expect(slowSignal?.aborted).toBe(true)
+    expect(f.fetcher.mock.calls.filter(([url]) => url === taskPath + '/cancel')).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(800)
+    expect(otherReads).toBe(3)
+    stopping.resolve(response({ task: { ...task(), state: 'cancelled', cancel_requested: true } }))
+    await flushPromises()
+    stuck.resolve(response({ task: { ...task(), progress: { done: 99 } } }))
+    await flushPromises()
+    expect(menuTasks.get(taskId)?.snapshot['state']).toBe('cancelled')
+    expect(observer.text()).not.toContain('"done": 99')
+    const otherSignal = f.fetcher.mock.calls.filter(([url]) => url === anotherPath).at(-1)?.[1]?.signal
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(otherSignal?.aborted).toBe(true)
+    expect(observer.text()).toContain('读取任务状态超时')
+    expect(menuTasks.get(other.task_id)?.reading).toBeNull()
+    expect(vi.getTimerCount()).toBe(0)
+    await observer.findAll('button').find(button => button.text() === '刷新任务')!.trigger('click')
+    await flushPromises()
+    const pendingSignal = f.fetcher.mock.calls.filter(([url]) => url === anotherPath).at(-1)?.[1]?.signal
+    wrappers.pop()!.unmount()
+    expect(pendingSignal?.aborted).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('times out a frame that never sends ready and accepts only the retried SDK3 handshake', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    api()
+    const { wrapper } = mounted()
+    const first = await opened(wrapper, false)
+    expect(wrapper.text()).toContain('正在初始化扩展界面')
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(wrapper.get('[role=alert]').text()).toContain('初始化超时')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    send(first.source, { type: 'ready', sdk: 3 })
+    expect(first.post).not.toHaveBeenCalled()
+    await wrapper.get('[role=alert] button').trigger('click')
+    await flushPromises()
+    const retried = wrapper.get('iframe')
+    const target = { postMessage: vi.fn() } as unknown as Window
+    Object.defineProperty(retried.element, 'contentWindow', { configurable: true, value: target })
+    send(target, { type: 'ready', sdk: 2 })
+    send(target, { type: 'ready', sdk: 3 })
+    await flushPromises()
+    expect(target.postMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'init', sdk: 3 }), '*')
+    expect(vi.getTimerCount()).toBe(0)
+    expect(wrapper.find('[role=alert]').exists()).toBe(false)
+  })
+
+  it('clears the handshake deadline on iframe load error, re-open, revocation and unmount', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    api()
+    const { wrapper, state } = mounted()
+    await opened(wrapper, false)
+    await wrapper.get('iframe').trigger('error')
+    expect(wrapper.get('[role=alert]').text()).toContain('界面加载失败')
+    expect(vi.getTimerCount()).toBe(0)
+    await wrapper.get('[role=alert] button').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('button').find(button => button.text() === '重新加载扩展界面')!.trigger('click')
+    await flushPromises()
+    expect(vi.getTimerCount()).toBe(1)
+    state.revoke()
+    await flushPromises()
+    expect(vi.getTimerCount()).toBe(0)
+    await state.refresh()
+    await opened(wrapper, false)
+    wrappers.pop()!.unmount()
+    expect(vi.getTimerCount()).toBe(0)
+  })
+
+  it('retains menu task identity after the launch view unmounts and reopens progress and stop', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const f = api()
+    const action = { id: 'listen', execution: 'task' as const, input_schema: { type: ['object', 'null'], enum: [{}], minProperties: 0 } }
+    const contribution = { id: 'listen-menu', point: 'menu.item', label: '监听任务', action: action.id }
+    f.values.snapshot = plugin({ descriptor: { actions: [action], contributes: [contribution] },
+      point_projection: { points: [{ ...contribution, renderer: 'menus', execution: 'task' }], diagnostics: [] },
+    })
+    const launching = deferred<Reply>()
+    f.values.invoke = () => launching.promise
+    const launcher = mount(ExtensionSlot, { props: { slot: 'menus' }, global: { stubs } })
+    await flushPromises()
+    await launcher.get('button.import-row').trigger('click')
+    launcher.unmount()
+    launching.resolve(response({ result: task() }))
+    await flushPromises()
+    const observer = mount(ExtensionSlot, { props: { slot: 'menus', menuOnly: true }, global: { stubs } })
+    wrappers.push(observer)
+    let cancelled = false
+    let wrongGeneration = true
+    const baseFetch = f.fetcher.getMockImplementation()!
+    f.fetcher.mockImplementation((url, options) => {
+      if (url === taskPath + '/cancel') {
+        cancelled = true
+        return Promise.resolve(response({ task: { ...task(), cancel_requested: true } }))
+      }
+      if (url === taskPath) return Promise.resolve(response({ task: { ...task(), generation: wrongGeneration ? 8 : 7, state: cancelled ? 'cancelled' : 'running', progress: { done: 3 } } }))
+      return baseFetch(url, options)
+    })
+    observer.vm.openTasks()
+    await flushPromises()
+    expect(observer.get('[role=alert]').text()).toContain('扩展任务响应无效')
+    expect(observer.text()).not.toContain('"done": 3')
+    wrongGeneration = false
+    await observer.findAll('button').find(button => button.text() === '刷新任务')!.trigger('click')
+    await flushPromises()
+    expect(observer.text()).toContain('运行中')
+    expect(observer.text()).toContain('"done": 3')
+    observer.findAllComponents(stubs.Modal).at(-1)!.vm.$emit('update:show', false)
+    await flushPromises()
+    expect(f.fetcher.mock.calls.filter(([url]) => url.endsWith('/cancel'))).toHaveLength(0)
+    expect(vi.getTimerCount()).toBe(0)
+    observer.vm.openTasks()
+    await flushPromises()
+    await observer.findAll('button').find(button => button.text() === '停止任务')!.trigger('click')
+    await flushPromises()
+    expect(observer.text()).toContain('已请求停止，等待任务退出')
+    await vi.advanceTimersByTimeAsync(800)
+    expect(observer.text()).toContain('已停止')
+    expect(observer.findAll('button').some(button => button.text() === '停止任务')).toBe(false)
+    expect(vi.getTimerCount()).toBe(0)
   })
 })
 

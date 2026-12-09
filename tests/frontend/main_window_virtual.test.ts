@@ -739,7 +739,87 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     menu.vm.$emit('select', 'plugins')
     await flush()
     expect(document.querySelector('.workspace-panel h1')?.textContent).toBe('插件')
+    const headerButtons = document.querySelectorAll('.workspace-panel header button')
+    expect(Array.from(headerButtons, button => button.getAttribute('aria-label'))).toEqual(['刷新插件来源', '关闭插件'])
     expect(calls.every(call => call.method !== 'open_settings')).toBe(true)
+  })
+
+  it('dispatches same-named extension menu actions and views using their active plugin identity', async () => {
+    const action = { id: 'run', execution: 'request', input_schema: { type: 'object', additionalProperties: false } }
+    const required = { id: 'needs-input', execution: 'request', input_schema: { type: 'object', properties: { name: { type: 'string', default: 'example' } }, required: ['name'] } }
+    const command = { id: 'tool', point: 'menu.item', label: '同名工具', action: action.id }
+    const notEligible = { id: 'required', point: 'menu.item', label: '需要输入参数', action: required.id }
+    const view = { id: 'tool', point: 'menu.item', label: '同名工具', view: { kind: 'iframe', entry: 'ui/index.html', assets_root: 'ui' }, actions: [] }
+    const first = { id: 'first.tool', schema_version: 3, version: '1', can_use: true, effective_enabled: true,
+      descriptor: { actions: [action, required], contributes: [command, notEligible] }, point_projection: { points: [command, notEligible].map(row => ({ ...row, renderer: 'menus', execution: 'request' })) } }
+    const second = { id: 'second.tool', schema_version: 3, version: '1', can_use: true, effective_enabled: true, generation: 1,
+      descriptor: { actions: [], contributes: [view] }, point_projection: { points: [{ ...view, renderer: 'menus' }] } }
+    let plugins = [first, second]
+    const fetcher = vi.fn(async (url: string, _options?: RequestInit) => {
+      const data = url === '/api/extensions' ? { api_version: 3, plugins }
+        : url.endsWith('/settings') ? { values: {}, migration_required: [] }
+          : url.endsWith('/invoke') ? { result: 'ok' } : { selected: {}, connections: [] }
+      return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) }
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const { wrapper, calls } = await setupMainWindow(baseHandlers(() => makeRange(1, 2)), [0, 0])
+    wrappers.push(wrapper)
+    const { NDropdown } = await import('naive-ui')
+    const menu = wrapper.findComponent(NDropdown)
+    const tools = () => menu.props('options')?.find(option => option.key === 'extension-tools')?.['children'] as { label: string; key: string }[] | undefined
+    expect(tools()?.map(row => row.label)).toEqual(['同名工具（first.tool）', '同名工具（second.tool）'])
+    await enableSortMode(wrapper)
+    const more = wrapper.get('#title-more')
+    const pressKey = (target: EventTarget, key: string, repeat = false) => target.dispatchEvent(new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true }))
+    const escapeFromMenu = async (navigate: boolean) => {
+      await more.trigger('click')
+      await flush()
+      expect(more.attributes('aria-expanded')).toBe('true')
+      const submenuEntry = [...document.querySelectorAll('.n-dropdown-option-body')].find(el => el.textContent?.trim() === '扩展工具')
+      expect(submenuEntry).toBeTruthy()
+      if (navigate) {
+        pressKey(more.element, 'ArrowDown')
+        pressKey(more.element, 'ArrowDown')
+        await flush()
+        expect(submenuEntry!.classList.contains('n-dropdown-option-body--pending')).toBe(true)
+      }
+      // 从实际传送到 body 的下拉节点发送原生事件，覆盖 document 捕获与冒泡顺序。
+      pressKey(submenuEntry!, 'Escape')
+      await flush()
+      expect(more.attributes('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(more.element)
+      pressKey(more.element, 'Escape', true)
+    }
+    await escapeFromMenu(true)
+    expect(wrapper.get('button[title="整理模式"]').attributes('aria-pressed')).toBe('true')
+    pressKey(more.element, 'Escape')
+    await flush()
+    expect(wrapper.get('button[title="整理模式"]').attributes('aria-pressed')).toBe('false')
+    await escapeFromMenu(false)
+    expect(calls.some(call => call.method === 'hide_window')).toBe(false)
+
+    const [firstTool, secondTool] = tools()!
+    menu.vm.$emit('select', firstTool!.key)
+    await flush()
+    expect(fetcher.mock.calls.find(([url]) => url === '/api/extensions/first.tool/invoke')?.[1]?.body).toBe(JSON.stringify({ action: 'run', arguments: {} }))
+    menu.vm.$emit('select', secondTool!.key)
+    await flush()
+    expect(document.querySelector('iframe[title="同名工具"]')?.getAttribute('src')).toBe('/api/extensions/second.tool/ui/ui/index.html')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))
+    await flush()
+    expect(calls.some(call => call.method === 'hide_window')).toBe(false)
+    expect(document.querySelector('iframe[title="同名工具"]')).toBeNull()
+    menu.vm.$emit('select', secondTool!.key)
+    await flush()
+    expect(document.querySelector('iframe[title="同名工具"]')).toBeTruthy()
+    plugins = [{ ...first, version: '2', descriptor: { actions: [], contributes: [] }, point_projection: { points: [] } }]
+    window.dispatchEvent(new Event('ohmymeme:extensions-changed'))
+    await flush()
+    expect(tools()).toBeUndefined()
+    expect(document.querySelector('iframe[title="同名工具"]')).toBeNull()
+    menu.vm.$emit('select', firstTool!.key)
+    await flush()
+    expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/invoke'))).toHaveLength(1)
   })
 
   it('coalesces the latest window size while a fallback resize is in flight', async () => {

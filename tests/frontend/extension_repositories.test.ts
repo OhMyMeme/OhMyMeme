@@ -1,0 +1,242 @@
+import { afterEach, expect, it, vi } from 'vitest'
+import { flushPromises, mount } from '@vue/test-utils'
+import type { VueWrapper } from '@vue/test-utils'
+import ExtensionManager from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionManager.vue'
+import { isVersionNewer } from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/repositoryApi'
+import exampleIndex from '../../schemas/plugin-repository/index.example.json'
+
+const base = '/api/extensions/repositories'
+const preview = 'a'.repeat(64)
+const { assets, ...example } = exampleIndex.plugins[0]!
+const { name, tag, ref } = assets[0]!
+const { id } = example
+const asset = { name, tag, ref }
+const candidate = { ...example, compatible: true, reason: '', asset }
+const legacy = { id, label: '旧插件', schema_version: 1, version: '0.9.0', can_use: false }
+const official = { id: 'official', name: '官方仓库', url: 'https://github.com/OhMyMeme/OhMyMeme-Plugins.git', builtin: true }
+const other = { id: 'b'.repeat(32), name: '另一个仓库', url: exampleIndex.repository.url, builtin: false }
+const newId = 'c'.repeat(32)
+const wrappers: VueWrapper[] = []
+
+type MockResponse = { ok: boolean; json: () => Promise<unknown> }
+function response(data: unknown): MockResponse { return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) } }
+function failed(code: string): MockResponse { return { ok: false, json: async () => ({ ok: false, status: 'error', error: { code, message: 'failed', retryable: false, details: {} } }) } }
+
+function fixture(installed: (typeof legacy & { source?: { kind: string; repository_url: string } })[] = [legacy]) {
+  let sources = [official, other]
+  const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
+    const body = options?.body ? JSON.parse(String(options.body)) : {}
+    const repository = sources.find(row => row.id === body.repository_id) ?? official
+    if (url === '/api/extensions') return response({ api_version: 3, plugins: installed })
+    if (url === base && options?.method === 'GET') return response({ repositories: sources })
+    if (url === base + '/discover') return response({ repository, plugins: [{ ...candidate, name: repository.name + '插件' }] })
+    if (url === base + '/inspect') {
+      const current = installed.find(plugin => plugin.id === body.plugin_id)
+      const requires_source_confirmation = !!(current && current.source?.repository_url.toLowerCase() !== repository.url.toLowerCase())
+      return response({ repository, plugin: candidate, asset: { ...asset, size: 321 }, preview, requires_source_confirmation })
+    }
+    if (url === base + '/install') return response({ ok: true, plugin: id, version: candidate.version })
+    if (url === base + '/preview') return response({ repository: { id: '', name: '预览仓库', url: body.url, builtin: false }, plugins: [candidate], preview })
+    if (url === base && options?.method === 'POST') {
+      const saved = { ...other, id: body.repository_id ?? newId, name: '预览仓库', url: body.url }
+      sources = [...sources.filter(row => row.id !== saved.id), saved]
+      return response({ repository: saved })
+    }
+    if (url === base + '/remove') { sources = sources.filter(row => row.id !== body.repository_id); return response({ ok: true }) }
+    throw new Error(`Unexpected endpoint ${url}`)
+  })
+  vi.stubGlobal('fetch', fetcher)
+  const wrapper = mount(ExtensionManager, { global: { stubs: { ExtensionSlot: true, NetworkGroup: true } } })
+  wrappers.push(wrapper)
+  const button = (text: string) => wrapper.findAll('button').find(value => value.text() === text)
+  const source = () => wrapper.get('.source-picker select')
+  const requests = (path: string) => fetcher.mock.calls.filter(([url, options]) => url === base + path && options?.method === 'POST').map(([, options]) => JSON.parse(String(options?.body)))
+  const click = async (text: string) => { await button(text)!.trigger('click'); await flushPromises() }
+  const choose = async (value: string) => { await source().setValue(value); await flushPromises() }
+  return { wrapper, fetcher, source, button, requests, click, choose }
+}
+
+afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+it('lists installed plugins initially and discovers sources explicitly, keeping identical IDs distinct across sources', async () => {
+  const { wrapper, source, requests, choose, button } = fixture()
+  await flushPromises()
+  expect(requests('/discover')).toEqual([])
+  expect(source().text()).toContain(official.url)
+  expect(wrapper.get('.plugin-detail h2').text()).toBe(legacy.label)
+  expect(button('卸载')?.attributes('disabled')).toBeUndefined()
+  await choose(official.id)
+  expect(wrapper.get('.plugin-detail h2').text()).toBe('官方仓库插件')
+  await choose(other.id)
+  expect(wrapper.get('.plugin-detail h2').text()).toBe('另一个仓库插件')
+  expect(requests('/discover')).toEqual([{ repository_id: official.id }, { repository_id: other.id }])
+  expect(requests('/inspect')).toEqual([])
+  expect(requests('/install')).toEqual([])
+})
+
+it('requires a separate source and attachment confirmation before upgrading a legacy installation', async () => {
+  const { wrapper, requests, choose, click } = fixture()
+  await flushPromises()
+  await choose(other.id)
+  await click('预览升级')
+  expect(requests('/inspect')).toEqual([{ repository_id: other.id, plugin_id: id, version: candidate.version }])
+  expect(requests('/install')).toEqual([])
+  expect(wrapper.text()).toContain(asset.name)
+  expect(wrapper.text()).toContain('来源未知')
+  await click('确认升级')
+  expect(requests('/install')).toEqual([{ repository_id: other.id, plugin_id: id, version: candidate.version, preview, confirm_source: true }])
+})
+
+it.each([true, false])('shows a recorded source and only submits source confirmation for a cross-repository upgrade (%s)', async crosses => {
+  const installed = { ...legacy, schema_version: 3, source: { kind: 'plugin-repository', repository_url: official.url } }
+  const { wrapper, requests, choose, click } = fixture([installed])
+  await flushPromises()
+  expect(wrapper.get('.plugin-detail').text()).toContain(official.url)
+  await choose(crosses ? other.id : official.id)
+  await click('预览升级')
+  expect(requests('/install')).toEqual([])
+  expect(wrapper.text().includes('确认后将改用上方仓库')).toBe(crosses)
+  await click('确认升级')
+  expect(requests('/install')).toEqual([{ repository_id: crosses ? other.id : official.id, plugin_id: id,
+    version: candidate.version, preview, ...(crosses ? { confirm_source: true } : {}),
+  }])
+})
+
+it('reports failed install revalidation, clears the stale confirmation and preserves the installed version', async () => {
+  const { wrapper, fetcher, choose, click, button } = fixture()
+  await flushPromises()
+  await choose(official.id)
+  await click('预览升级')
+  fetcher.mockImplementationOnce(async () => failed('repository_preview_changed'))
+  await click('确认升级')
+  expect(wrapper.get('[role=alert]').text()).toContain('请重新预览')
+  expect(button('确认升级')).toBeUndefined()
+  expect(wrapper.get('.plugin-detail').text()).toContain(legacy.version)
+})
+
+it('ignores an older discovery response after changing source and preserves the selected plugin on refresh', async () => {
+  const { wrapper, fetcher, choose } = fixture()
+  await flushPromises()
+  let resolve!: (value: ReturnType<typeof response>) => void
+  fetcher.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+  await choose(official.id)
+  await choose(other.id)
+  resolve(response({ repository: official, plugins: [candidate] }))
+  await flushPromises()
+  expect(wrapper.get('.plugin-detail h2').text()).toBe('另一个仓库插件')
+  const plugin = { ...candidate, id: 'second.plugin', name: '第二项' }
+  const fallback = fetcher.getMockImplementation()!
+  fetcher.mockImplementation((url, options) => url === base + '/discover' ? Promise.resolve(response({ repository: other, plugins: [candidate, plugin] })) : fallback(url, options))
+  const refresh = (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh
+  await refresh()
+  await wrapper.findAll('.plugin-row')[1]!.trigger('click')
+  await refresh()
+  expect(wrapper.get('.plugin-detail h2').text()).toBe('第二项')
+})
+
+it('revokes the old catalog and install preview when the selected repository ID gets a new URL', async () => {
+  const { wrapper, fetcher, choose, click, button } = fixture()
+  await flushPromises()
+  await choose(other.id)
+  await click('预览升级')
+  expect(button('确认升级')).toBeTruthy()
+  const updated = { ...other, url: 'https://github.com/example-org/renamed.git' }
+  let resolve!: (value: MockResponse) => void
+  const discovery = new Promise<MockResponse>(done => { resolve = done })
+  const normal = fetcher.getMockImplementation()!
+  fetcher.mockImplementation((url, options) => {
+    if (url === base && options?.method === 'GET') return Promise.resolve(response({ repositories: [official, updated] }))
+    if (url === base + '/discover') return discovery
+    return normal(url, options)
+  })
+  const refresh = (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh
+  await refresh()
+  await flushPromises()
+  expect(button('确认升级')).toBeUndefined()
+  expect(wrapper.find('.plugin-row').exists()).toBe(false)
+  expect(wrapper.text()).toContain('正在读取插件')
+  resolve(response({ repository: updated, plugins: [{ ...candidate, name: '新地址插件' }] }))
+  await flushPromises()
+  expect(wrapper.get('.plugin-detail h2').text()).toBe('新地址插件')
+  expect(wrapper.get('.plugin-detail').text()).toContain(updated.url)
+})
+
+it('reloads repository identities on repository_not_found and recovers through installed or another source', async () => {
+  const { wrapper, fetcher, choose, source } = fixture()
+  await flushPromises()
+  const normal = fetcher.getMockImplementation()!
+  let removed = false
+  fetcher.mockImplementation((url, options) => {
+    if (url === base + '/discover' && JSON.parse(String(options?.body)).repository_id === other.id) {
+      removed = true
+      return Promise.resolve(failed('repository_not_found'))
+    }
+    if (url === base && options?.method === 'GET' && removed) return Promise.resolve(response({ repositories: [official] }))
+    return normal(url, options)
+  })
+  await choose(other.id)
+  expect((source().element as HTMLSelectElement).value).toBe('')
+  expect(source().text()).not.toContain(other.url)
+  expect(wrapper.text()).toContain('当前仓库已移除')
+  expect(wrapper.get('.plugin-detail h2').text()).toBe(legacy.label)
+  await choose(official.id)
+  expect(wrapper.get('.plugin-detail h2').text()).toBe('官方仓库插件')
+})
+
+it('distinguishes missing platform packages, empty catalogs and failed discovery', async () => {
+  const { wrapper, fetcher, choose, click, button } = fixture([])
+  await flushPromises()
+  fetcher.mockImplementationOnce(async () => failed('github_request_failed'))
+  await choose(official.id)
+  expect(wrapper.get('[role=alert]').text()).toContain('暂时无法读取仓库')
+  expect(wrapper.text()).not.toContain('此仓库暂无插件')
+  const normal = fetcher.getMockImplementation()!
+  fetcher.mockImplementation((url, options) => url === base + '/discover' ? Promise.resolve(response({ repository: official, plugins: [] })) : normal(url, options))
+  await click('重试')
+  expect(wrapper.text()).toContain('此仓库暂无插件')
+  fetcher.mockImplementation((url, options) => url === base + '/discover' ? Promise.resolve(response({ repository: official, plugins: [{ ...candidate, asset: null, compatible: false, reason: 'payload_build_required' }] })) : normal(url, options))
+  await (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh()
+  expect(wrapper.text()).toContain('仓库未提供当前平台的 ZIP')
+  expect(button('预览安装')).toBeUndefined()
+  expect(wrapper.get('input[type=file]').attributes('disabled')).toBeUndefined()
+})
+
+it('adds and edits a previewed repository, then removes the source without uninstalling plugins', async () => {
+  const { wrapper, fetcher, requests, click, button } = fixture()
+  await flushPromises()
+  await wrapper.get('[aria-label="管理仓库"]').trigger('click')
+  expect(button('移除 官方仓库')).toBeUndefined()
+  const url = wrapper.get('input[type=url]')
+  const first = 'https://github.com/sample/repo.git'
+  const next = 'https://github.com/sample/edited.git'
+  await url.setValue(first)
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(requests('/preview')).toEqual([{ url: first }])
+  await url.setValue(next)
+  expect(button('添加仓库')).toBeUndefined()
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  await click('添加仓库')
+  expect(requests('')).toEqual([{ url: next, preview }])
+  await click('编辑 预览仓库')
+  await url.setValue(first)
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  await click('保存仓库')
+  expect(requests('').at(-1)).toEqual({ repository_id: newId, url: first, preview })
+  vi.spyOn(window, 'confirm').mockReturnValue(true)
+  await click('移除 预览仓库')
+  expect(requests('/remove')).toEqual([{ repository_id: newId }])
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/uninstall'))).toBe(false)
+  expect(wrapper.text()).toContain(legacy.label)
+})
+
+it('compares stable, prerelease and old unrecognized plugin versions', () => {
+  expect(isVersionNewer('1.2.0', '1.2')).toBe(false)
+  expect(isVersionNewer('1.2.0', '1.2.0-beta.10')).toBe(true)
+  expect(isVersionNewer('1.2.0-beta.9', '1.2.0-beta.10')).toBe(false)
+  expect(isVersionNewer('1', '0.999999999999999999999999.0')).toBe(true)
+  expect(isVersionNewer('1.0.0+build2', '1.0.0+build1')).toBe(false)
+  expect(isVersionNewer('1.0.0', 'legacy-foo')).toBe(true)
+})

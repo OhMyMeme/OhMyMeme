@@ -22,9 +22,11 @@ import StartupOverlay from '../components/StartupOverlay.vue'
 import ExtensionToolbar from '../components/ExtensionToolbar.vue'
 import WindowResizeGrip from '../components/WindowResizeGrip.vue'
 import WorkspacePanels from '../../settings-vue/app/WorkspacePanels.vue'
+import ExtensionSlot from '../../settings-vue/features/plugins/ExtensionSlot.vue'
 import type { Meme } from '../shared/types'
 import { api } from '../shared/bridge'
-import { useConnectionState } from '../../shared/extension-state'
+import { extensionRows, useConnectionState, useExtensionState } from '../../shared/extension-state'
+import { menuTasks } from '../../shared/extension-menu-tasks'
 import { NButton, NInput, NTag, NSpin, NDropdown, useMessage, type DropdownDividerOption, type DropdownGroupOption, type DropdownOption, type DropdownRenderOption } from 'naive-ui'
 import { ArrowUpDown, ArrowUp, ChevronRight, X, Heart, Folder, ImagePlus, Check, Ellipsis, CloudUpload, CloudDownload, RefreshCw, Puzzle, Settings } from '@lucide/vue'
 
@@ -46,6 +48,11 @@ const ctx = useContextMenu()
 const cb = useCollectionBuilder()
 const message = useMessage()
 const connectionState = useConnectionState()
+const extensions = useExtensionState()
+const extensionMenu = ref<InstanceType<typeof ExtensionSlot> | null>(null)
+const extensionTools = computed(() => extensionRows(extensions, 'menus'))
+const extensionToolOpen = computed(() => extensionMenu.value?.opened === true)
+const titleMenuOpen = ref(false)
 const canSync = connectionState.canUse
 const activePanel = ref<'settings' | 'plugins' | null>(null)
 const dragCountBadge = ref<HTMLElement | null>(null)
@@ -1418,6 +1425,13 @@ async function rescanCache() {
 // 标题栏「更多」菜单：同步 / 维护 / 应用三类，非同类之间以分割线分隔
 const titleMenuOptions = computed<DropdownMixedOption[]>(() => [
   { label: '导入表情包', key: 'import', icon: () => h(ImagePlus, { size: 16 }) },
+  ...(extensionTools.value.length ? [{ label: '扩展工具', key: 'extension-tools', icon: () => h(Puzzle, { size: 16 }),
+    children: extensionTools.value.map(({ key, plugin, contribution }) => ({ key,
+      label: extensionTools.value.some(item => item.key !== key && item.contribution.label === contribution.label)
+        ? `${contribution.label}（${plugin.id}${extensionTools.value.some(item => item.key !== key && item.plugin === plugin && item.contribution.label === contribution.label) ? ` / ${contribution.id}` : ''}）` : contribution.label,
+    })),
+  }] : []),
+  ...(menuTasks.size ? [{ label: '扩展任务', key: 'extension-tasks' }] : []),
   ...(canSync.value ? [
   { label: '上传到远端', key: 'sync_upload', disabled: syncRun.busy.value, icon: () => h(CloudUpload, { size: 16 }) },
   { label: '从远端下载', key: 'sync_download', disabled: syncRun.busy.value, icon: () => h(CloudDownload, { size: 16 }) },
@@ -1432,6 +1446,7 @@ const titleMenuOptions = computed<DropdownMixedOption[]>(() => [
 ])
 
 function onTitleMenuSelect(key: string | number) {
+  titleMenuOpen.value = false
   const action = String(key)
   if (action === 'sync_upload') syncUpload()
   else if (action === 'sync_download') syncDownload()
@@ -1440,6 +1455,22 @@ function onTitleMenuSelect(key: string | number) {
   else if (action === 'rescan') rescanCache()
   else if (action === 'import') showImportMenu()
   else if (action === 'plugins' || action === 'settings') openPanel(action)
+  else if (action === 'extension-tasks') {
+    document.getElementById('title-more')?.focus()
+    extensionMenu.value?.openTasks()
+  }
+  else if (action.startsWith('extension:')) {
+    document.getElementById('title-more')?.focus()
+    void extensionMenu.value?.activate(action)
+  }
+}
+
+function closeTitleMenuOnEscape(event: KeyboardEvent) {
+  if (event.key !== 'Escape' || !titleMenuOpen.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  titleMenuOpen.value = false
+  document.getElementById('title-more')?.focus()
 }
 
 function hideWindow() {
@@ -1892,7 +1923,7 @@ function onDocDragStart(e: DragEvent) {
 
 function onDragEnter(e: DragEvent) {
   e.preventDefault()
-  if (nativeDragActive || activePanel.value) return
+  if (nativeDragActive || activePanel.value || extensionToolOpen.value) return
   dragCounter++
   dragOver.value = true
 }
@@ -1904,7 +1935,7 @@ function onDragOver(e: DragEvent) {
 
 function onDragLeave(e: DragEvent) {
   e.preventDefault()
-  if (nativeDragActive || activePanel.value) return
+  if (nativeDragActive || activePanel.value || extensionToolOpen.value) return
   dragCounter--
   if (dragCounter <= 0) { dragCounter = 0; dragOver.value = false }
 }
@@ -1913,7 +1944,7 @@ async function onDrop(e: DragEvent) {
   e.preventDefault()
   dragCounter = 0
   dragOver.value = false
-  if (nativeDragActive || activePanel.value) return
+  if (nativeDragActive || activePanel.value || extensionToolOpen.value) return
   const dt = e.dataTransfer
   if (!dt) return
   let uri = ''
@@ -1990,14 +2021,14 @@ async function onDrop(e: DragEvent) {
 
 // ESC：右键菜单 → 活动框选/排序手势 → 整理模式 → 隐藏窗口。
 function onDocKeydown(e: KeyboardEvent) {
-  if (activePanel.value || importVisible.value || e.defaultPrevented) return
+  if (activePanel.value || importVisible.value || extensionToolOpen.value || e.defaultPrevented) return
   if (sortEnabled.value && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')
     && e.target instanceof Element && e.target.closest('#grid-wrap')) {
     e.preventDefault()
     void moveSelected(e.key === 'ArrowUp' ? -1 : 1)
     return
   }
-  if (e.key !== 'Escape') return
+  if (e.key !== 'Escape' || e.repeat) return
   if (ctx.visible.value) { ctx.hide(); return }
   if (marqueeSession) { cancelMarquee('esc'); return }
   if (drag.dragState.active || drag.dragState.saving) { cancelGridDrag('esc'); return }
@@ -2020,6 +2051,7 @@ onMounted(() => {
   document.addEventListener('mousemove', onMarqueeMouseMove)
   document.addEventListener('mouseup', onMarqueeMouseUp)
   document.addEventListener('keydown', onDocKeydown)
+  document.addEventListener('keydown', closeTitleMenuOnEscape, true)
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('blur', onDocPointerCancel)
   // 框选/拖拽丢失指针捕获即取消（正常释放时状态已复位）
@@ -2070,6 +2102,7 @@ onUnmounted(() => {
   document.removeEventListener('mousemove', onMarqueeMouseMove)
   document.removeEventListener('mouseup', onMarqueeMouseUp)
   document.removeEventListener('keydown', onDocKeydown)
+  document.removeEventListener('keydown', closeTitleMenuOnEscape, true)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('blur', onDocPointerCancel)
   gridWrapRef.value?.removeEventListener('lostpointercapture', onGridLostPointerCapture)
@@ -2238,8 +2271,8 @@ watch(folderCards, () => {
             <ArrowUpDown :size="16" />
           </template>
         </NButton>
-        <NDropdown trigger="click" placement="bottom-end" :options="titleMenuOptions" @select="onTitleMenuSelect">
-          <NButton id="title-more" class="icon-btn" quaternary title="更多操作" aria-label="更多操作">
+        <NDropdown v-model:show="titleMenuOpen" trigger="click" placement="bottom-end" :options="titleMenuOptions" @select="onTitleMenuSelect">
+          <NButton id="title-more" class="icon-btn" quaternary title="更多操作" aria-label="更多操作" aria-haspopup="menu" :aria-expanded="titleMenuOpen">
             <template #icon>
               <Ellipsis :size="16" />
             </template>
@@ -2454,6 +2487,7 @@ watch(folderCards, () => {
   <WorkspacePanels :panel="activePanel" @close="activePanel = null" />
   <CollectionBuilder />
   <ImportMenu v-model:make-group="importMakeGroup" :visible="importVisible" :pending="importPending" @close="closeImport" @local="importLocal" @folder="importFolder" @clipboard="importClipboard" />
+  <ExtensionSlot ref="extensionMenu" slot="menus" menu-only @feedback="showToast" />
   <SyncOverlay v-bind="syncRun.view" @hide-progress="syncRun.hideProgress" @hide-done="syncRun.view.doneVisible = false" @cancel-warning="syncRun.confirm(false)" @confirm-warning="syncRun.confirm(true)" />
   <TagEditor ref="tagEditor" />
   <UpdateDialog ref="updateDialog" />

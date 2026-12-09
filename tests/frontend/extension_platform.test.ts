@@ -148,7 +148,7 @@ const stubs = {
 // 每个测试使用随机未知身份及输入字段，证明没有固定 provider 消费。
 function plugin(overrides: Partial<ExtensionPlugin> = {}): ExtensionPlugin {
   const result: ExtensionPlugin = {
-    id, label: 'Unknown extension', version: '2.3', schema_version: 3, can_use: true,
+    id, label: 'Unknown extension', version: '2.3', schema_version: 3, can_use: true, generation: 9,
     descriptor: {
       settings: { schema: { type: 'object', properties: { [inputField]: { type: 'string' }, [secretField]: { type: 'string', 'x-secret': true } } } },
       actions: [{ id: action, execution: 'request' }, { id: taskAction, execution: 'task' }, { id: 'not_contributed', execution: 'request' }],
@@ -166,6 +166,7 @@ function task(state = 'running', cancelRequested = false) { return { task_id: ta
 function mockApi(plugins = [plugin()]) {
   const fetcher = vi.fn(async (url: string, options?: RequestInit): Promise<ReturnType<typeof response>> => {
     if (url === '/api/extensions') return response({ api_version: 3, plugins })
+    if (url === '/api/extensions/repositories') return response({ repositories: [] })
     if (url === path + '/settings') return response({ ok: true, schema: plugin().descriptor!.settings!.schema, values: { [inputField]: 'sample', [secretField]: { configured: true } }, migration_required: [] })
     if (url === path + '/invoke') {
       const body = JSON.parse(String(options?.body))
@@ -323,7 +324,7 @@ describe('通用贡献 iframe 协议', () => {
     expect(post).toHaveBeenCalledWith(expect.objectContaining({ type: 'init', sdk: 3, settings: { [inputField]: 'sample', [secretField]: { configured: true } }, actions: expect.arrayContaining([expect.objectContaining({ id: action })]) }), '*')
     send(source, { type: 'call', request_id: 'one', name: action, arguments: { [inputField]: 'new' } })
     await flushPromises()
-    expect(JSON.parse(String(fetcher.mock.calls.find(call => call[0] === path + '/invoke')?.[1]?.body))).toEqual({ action, arguments: { [inputField]: 'new' } })
+    expect(JSON.parse(String(fetcher.mock.calls.find(call => call[0] === path + '/invoke')?.[1]?.body))).toEqual({ action, arguments: { [inputField]: 'new' }, expected_generation: 9 })
     expect(post).toHaveBeenLastCalledWith({ type: 'result', request_id: 'one', result: { [inputField]: 'new' } }, '*')
   })
 
@@ -461,7 +462,25 @@ describe('通用贡献 iframe 协议', () => {
 })
 
 describe('通用扩展管理实际入口', () => {
-  it('revokes iframe sessions as soon as uninstall starts, before the HTTP transaction finishes', async () => {
+  it('only shows the selected installed plugin contributions and mounts the same iframe on explicit activation', async () => {
+    const primary = plugin({ configured_enabled: false, effective_enabled: true, pending_restart: true })
+    const secondary = plugin({ id: 'other.extension', can_use: false, effective_enabled: false })
+    const fetcher = mockApi([primary, secondary])
+    const wrapper = mount(ExtensionManager, { global: { stubs } })
+    wrappers.push(wrapper)
+    await flushPromises()
+    expect(wrapper.text()).toContain('禁用设置已保存，重启后生效')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(fetcher.mock.calls.some(([url]) => url.endsWith('/settings') || url.endsWith('/invoke'))).toBe(false)
+    await wrapper.get('.extension-actions button').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('iframe').attributes('src')).toBe(`${path}/ui/ui/index.html`)
+    await wrapper.findAll('.plugin-row')[1]!.trigger('click')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.find('.extension-actions').exists()).toBe(false)
+  })
+
+  it.each([true, false])('keeps entry points revoked during uninstall until it settles (success: %s)', async success => {
     const fetcher = mockApi()
     const wrapper = slot()
     const manager = mount(ExtensionManager, { global: { stubs } })
@@ -470,15 +489,29 @@ describe('通用扩展管理实际入口', () => {
     send(source, { type: 'call', request_id: 'start', name: taskAction })
     await flushPromises()
     let finish: (value: ReturnType<typeof response>) => void = () => {}
+    let reject!: (reason: Error) => void
     const base = fetcher.getMockImplementation()!
-    fetcher.mockImplementation((url, options) => url === path + '/uninstall' ? new Promise(resolve => { finish = resolve }) : base(url, options))
+    fetcher.mockImplementation((url, options) => url === path + '/uninstall' ? new Promise((resolve, fail) => { finish = resolve; reject = fail })
+      : success && didUninstall && url === '/api/extensions' ? Promise.resolve(response({ api_version: 3, plugins: [] })) : base(url, options))
+    let didUninstall = false
     vi.spyOn(window, 'confirm').mockReturnValue(true)
     await manager.findAll('button').find(button => button.text() === '卸载')!.trigger('click')
     expect(wrapper.find('iframe').exists()).toBe(false)
     expect(manager.text()).not.toContain('已卸载')
     expect(fetcher.mock.calls.some(call => call[0] === taskPath + '/cancel')).toBe(true)
-    finish(response({ ok: true }))
+    const catalogReads = fetcher.mock.calls.filter(([url]) => url === '/api/extensions').length
+    window.dispatchEvent(new Event('focus'))
+    const remounted = slot()
     await flushPromises()
+    expect(fetcher.mock.calls.filter(([url]) => url === '/api/extensions')).toHaveLength(catalogReads)
+    expect(remounted.find('button.import-row').exists()).toBe(false)
+    didUninstall = success
+    if (success) finish(response({ ok: true }))
+    else reject(new Error('卸载失败'))
+    await flushPromises()
+    expect(fetcher.mock.calls.filter(([url]) => url === '/api/extensions')).toHaveLength(catalogReads + 1)
+    expect(remounted.find('button.import-row').exists()).toBe(!success)
+    expect(manager.text()).toContain(success ? '已卸载插件' : '卸载失败')
   })
 
   it('keeps SDK1 and broken-runtime packages visible and still offers real ZIP installation', async () => {
@@ -492,10 +525,11 @@ describe('通用扩展管理实际入口', () => {
     wrappers.push(wrapper)
     await flushPromises()
     expect(wrapper.text()).toContain('upgrade_required')
+    expect(wrapper.findAll('.plugin-row')).toHaveLength(2)
+    expect(wrapper.findAll('button').find(button => button.text() === '卸载')?.attributes('disabled')).toBeUndefined()
+    await wrapper.findAll('.plugin-row')[1]!.trigger('click')
     expect(wrapper.text()).toContain('runtime_missing')
     expect((wrapper.get('input[type=file]').element as HTMLInputElement).disabled).toBe(false)
-    expect(wrapper.findAll('article')).toHaveLength(2)
-    expect((wrapper.findAll('article')[0]!.findAll('button')[0]!.element as HTMLButtonElement).disabled).toBe(true)
   })
 
   it('installs ZIP bytes, edits schema JSON with secret operations, refreshes and uninstalls', async () => {

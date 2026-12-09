@@ -2,6 +2,8 @@
 import { computed, ref } from 'vue'
 import { NButton, useMessage } from 'naive-ui'
 import { Puzzle } from '@lucide/vue'
+import { BridgeError } from '../../shared/bridge/errors'
+import type { InvokeBody } from '../shared/generated/bridge'
 import { extensionPath, extensionRequest, isObject, useExtensionState, type ExtensionPlugin } from '../../shared/extension-state'
 
 const props = defineProps<{ view: string; selectionCount: number; searchActive: boolean }>()
@@ -46,14 +48,20 @@ async function invoke(item: typeof items.value[number]) {
   if (busy.value.has(key) || !extensions.canUse(item.plugin)) return
   busy.value = new Set(busy.value).add(key)
   try {
-    const response = await extensionRequest(extensionPath(item.plugin.id) + '/invoke', { action: item.action, arguments: {} })
+    const generation = item.plugin.generation
+    const body: InvokeBody = { action: item.action, arguments: {} }
+    if (typeof generation === 'number') body.expected_generation = generation
+    const response = await extensionRequest(extensionPath(item.plugin.id) + '/invoke', body)
     if (item.execution === 'task') {
       const task = response['result']
       if (!isObject(task) || typeof task['task_id'] !== 'string' || task['plugin_id'] !== item.plugin.id || task['action_id'] !== item.action) throw new Error('invalid_task')
       message.success('扩展任务已启动')
     }
   } catch (error) {
-    message.error(error instanceof Error ? error.message : String(error))
+    if (error instanceof BridgeError && error.code === 'stale_generation') {
+      message.error('插件版本或运行环境已变化，请重新选择扩展动作。')
+      void extensions.refresh()
+    } else message.error(error instanceof Error ? error.message : String(error))
   } finally {
     const next = new Set(busy.value); next.delete(key); busy.value = next
   }

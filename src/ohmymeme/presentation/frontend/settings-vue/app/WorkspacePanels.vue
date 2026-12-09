@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { computed, nextTick, onUnmounted, ref, useId, watch } from 'vue'
 import { NButton, NModal, useMessage } from 'naive-ui'
-import { X } from '@lucide/vue'
+import { RefreshCw, X } from '@lucide/vue'
 import { activeGroup, dirty, invalidateSettingsDraft, loadSettings, registerMessage, save } from '../shared/store'
-import PluginsGroup from '../features/plugins/PluginsGroup.vue'
+import ExtensionManager from '../features/plugins/ExtensionManager.vue'
 import SettingsShell from './SettingsShell.vue'
 import panelStyles from './style.css?inline'
 
@@ -21,6 +21,7 @@ const discardDescriptionId = useId()
 const discardOpen = ref(false)
 const ready = ref(false)
 const failed = ref(false)
+const extensionManager = ref<InstanceType<typeof ExtensionManager> | null>(null)
 
 // 每次打开都从持久配置加载，关闭后丢弃尚未返回的响应。
 watch(() => props.panel, (panel, _previous, onCleanup) => {
@@ -30,6 +31,7 @@ watch(() => props.panel, (panel, _previous, onCleanup) => {
   activeGroup.value = 'base'
   ready.value = false
   failed.value = false
+  if (panel === 'plugins') { ready.value = true; return }
 
   let current = true
   let retryTimer: ReturnType<typeof setTimeout> | undefined
@@ -64,6 +66,7 @@ function requestClose() {
 
 async function discardAndClose() {
   discardOpen.value = false
+  dirty.value = false
   await nextTick()
   emit('close')
 }
@@ -83,13 +86,18 @@ function saveFromShortcut(event: KeyboardEvent) {
     <div class="workspace-panel" role="dialog" aria-modal="true" :aria-labelledby="titleId" @keydown.capture="saveFromShortcut">
       <header class="workspace-panel-header">
         <h1 :id="titleId">{{ title }}</h1>
-        <NButton quaternary class="workspace-panel-close" :aria-label="`关闭${title}`" @click="requestClose">
-          <X :size="18" aria-hidden="true" />
-        </NButton>
+        <div class="workspace-panel-actions">
+          <NButton v-if="displayedPanel === 'plugins'" quaternary class="workspace-panel-close" aria-label="刷新插件来源" title="刷新插件来源" @click="extensionManager?.refresh()">
+            <RefreshCw :size="16" aria-hidden="true" />
+          </NButton>
+          <NButton quaternary class="workspace-panel-close" :aria-label="`关闭${title}`" @click="requestClose">
+            <X :size="18" aria-hidden="true" />
+          </NButton>
+        </div>
       </header>
       <template v-if="ready">
         <SettingsShell v-if="displayedPanel === 'settings'" @close="requestClose" />
-        <div v-else class="plugins-panel-content"><PluginsGroup /></div>
+        <div v-else-if="panel === 'plugins'" class="plugins-panel-content"><ExtensionManager ref="extensionManager" /></div>
       </template>
       <p v-else-if="failed" class="workspace-panel-status" role="alert">无法连接应用后端，请关闭后重试。</p>
       <p v-else class="workspace-panel-status" role="status">正在加载{{ title }}…</p>

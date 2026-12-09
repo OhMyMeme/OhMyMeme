@@ -31,6 +31,7 @@ from ohmymeme.application.imports.service import HostImportSink, ImageImportServ
 from ohmymeme.application.library.manifest import build
 from ohmymeme.application.operations.coordinator import OperationCoordinator
 from ohmymeme.application.plugin.host import ExtensionHost
+from ohmymeme.presentation.desktop.routes.extensions import register_extension_routes
 
 
 def _host(config, *args, **kwargs):
@@ -498,6 +499,61 @@ def test_http_action_generation_must_match_at_task_admission(
         == "ready"
     )
     assert value.invoke_action(plugin_id, "inspect", {}) == "ready"
+
+
+def test_old_iframe_cannot_start_same_named_action_after_plugin_upgrade(host, tmp_path):
+    value, _, _ = host
+    plugin_id = "future.unlisted"
+    callbacks = {}
+
+    class App:
+        def route(self, path, method="GET"):
+            def register(callback):
+                callbacks[method, path] = callback
+                return callback
+
+            return register
+
+    bottle = SimpleNamespace(
+        request=SimpleNamespace(json={}), response=SimpleNamespace(status=200)
+    )
+    register_extension_routes(
+        SimpleNamespace(_container=SimpleNamespace(extensions=value), _port=51234),
+        App(),
+        bottle,
+    )
+    catalog = callbacks["GET", "/api/extensions"]
+    invoke = callbacks["POST", "/api/extensions/<plugin_id>/invoke"]
+    old = catalog()["data"]["plugins"][0]
+
+    upgraded = descriptor()
+    upgraded["version"] = "2.0.0"
+    package = tmp_path / "upgraded.zip"
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("plugin.json", json.dumps(upgraded))
+        add_payload(archive)
+    value.install_zip(package)
+    current = catalog()["data"]["plugins"][0]
+    assert current["generation"] > old["generation"]
+    assert current["version"] == "2.0.0"
+    assert "submit" in {row["id"] for row in current["descriptor"]["actions"]}
+
+    bottle.request.json = {
+        "action": "submit",
+        "expected_generation": old["generation"],
+    }
+    before = set(value._tasks)
+    assert invoke(plugin_id)["error"]["code"] == "stale_generation"
+    assert bottle.response.status == 409
+    assert set(value._tasks) == before
+    assert not value.executor.starts
+
+    bottle.request.json["expected_generation"] = current["generation"]
+    started = invoke(plugin_id)["data"]["result"]
+    assert started["generation"] == current["generation"]
+    assert started["task_id"] not in before
+    value.coordinator.wait(started["task_id"], 5)
+    assert value.executor.starts == [(plugin_id, current["generation"])]
 
 
 def test_cancel_before_worker_start_never_activates_plugin(host, monkeypatch):
