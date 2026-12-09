@@ -194,13 +194,40 @@ def launcher_artifact(lock, lock_path, launcher_input):
 
 
 # 物化明确的 runtime artifact 与 SDK，不执行解释器且保持归档标准布局。
-def build_runtime(lock_path, artifact_path, sdk_root, destination, launcher_input=None):
+def build_runtime(
+    lock_path, artifact_path, sdk_root, destination, launcher_input=None, uv_input=None
+):
     lock_path, lock, raw = read_build_lock(lock_path)
     lock_digest = hashlib.sha256(raw).hexdigest()
     artifact = lock.get("artifact")
     require(isinstance(artifact, dict), "runtime artifact lock missing")
     evidence(lock_path.parent, artifact)
     launcher = launcher_artifact(lock, lock_path, launcher_input)
+    managed = lock.get("managed_environment")
+    require((managed is None) == (uv_input is None), "uv lock and input required together")
+    uv = None
+    if managed is not None:
+        require(
+            isinstance(managed, dict) and set(managed) <= {"uv", "indexes", "offline"}
+            and isinstance(managed.get("uv"), dict),
+            "invalid managed environment lock",
+        )
+        indexes = managed.get("indexes", [])
+        require(
+            isinstance(indexes, list) and all(
+                isinstance(url, str) and url.startswith(("https://", "http://"))
+                for url in indexes
+            ) and type(managed.get("offline", False)) is bool,
+            "invalid managed environment indexes",
+        )
+        uv_row = managed["uv"]
+        evidence(lock_path.parent, uv_row)
+        uv = Path(uv_input).resolve(strict=True)
+        require(
+            uv.is_file() and uv.name == uv_row.get("filename")
+            and digest(uv) == uv_row.get("sha256"),
+            "uv artifact digest or filename mismatch",
+        )
     artifact_path = Path(artifact_path).resolve(strict=True)
     require(
         artifact_path.name == artifact.get("filename")
@@ -215,6 +242,7 @@ def build_runtime(lock_path, artifact_path, sdk_root, destination, launcher_inpu
         and not sdk.is_relative_to(destination)
         and not artifact_path.is_relative_to(destination)
         and (launcher is None or not launcher.is_relative_to(destination))
+        and (uv is None or not uv.is_relative_to(destination))
         and not lock_path.is_relative_to(destination),
         "destination overlaps inputs",
     )
@@ -272,6 +300,23 @@ def build_runtime(lock_path, artifact_path, sdk_root, destination, launcher_inpu
             )
             document["launcher"] = relative
             document["launcher_sha256"] = digest(target)
+        if uv is not None:
+            require(
+                any((inside(staging / "python", name) / "venv/__init__.py").is_file()
+                    for name in stdlib),
+                "managed environment requires full CPython with venv",
+            )
+            uv_name = "uv.exe" if "-win" in lock["target_tag"] else "uv"
+            relative = "tools/" + uv_name
+            target = inside(staging, relative)
+            target.parent.mkdir()
+            shutil.copyfile(uv, target)
+            target.chmod(0o755)
+            require(digest(target) == managed["uv"]["sha256"], "uv changed during build")
+            document["managed_environment"] = {
+                "python": document["executable"], "uv": relative,
+                "indexes": indexes, "offline": managed.get("offline", False),
+            }
         write_json(staging / "runtime.json", document)
         seal(staging, document["provenance"], links)
         os.replace(staging, destination)

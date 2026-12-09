@@ -40,6 +40,11 @@ class PluginTaskRunner:
             operation.register_process(lease)
             operation.register_temp(lease.release)
             leases.append(lease)
+            with self._condition:
+                scope.process_lease = lease
+            if operation.cancel_requested:
+                lease.kill()
+                raise ValueError("cancelled")
 
         try:
             workspace = self._workspaces.create("task")
@@ -74,7 +79,7 @@ class PluginTaskRunner:
                     scope.plugin_id, scope.revision, scope.descriptor
                 ),
                 points=point_specs(),
-                features=self._features(),
+                features=self._features(scope.descriptor),
             )
             if operation.cancel_requested:
                 return
@@ -96,15 +101,24 @@ class PluginTaskRunner:
             if operation.cancel_requested:
                 scope.result = None
                 return
-            scope.error = type(error).__name__
+            failure = getattr(error, "code", None)
+            scope.error = {
+                "channel_closed": "worker_exited",
+                "timeout": "worker_timeout",
+            }.get(failure, getattr(error, "reason", type(error).__name__))
             scope.result = None
-            if scope.handle is None and getattr(error, "reason", None) not in (
+            startup_or_transport = scope.handle is None or failure in (
+                "channel_closed",
+                "timeout",
+            )
+            reason = getattr(error, "reason", None)
+            if startup_or_transport and reason not in (
                 "worker_busy",
                 "runtime_closed",
                 "plugin_changing",
             ):
                 self._mark_failure(scope, scope.error)
-            raise
+            operation.fail(scope.error)
         finally:
             try:
                 with self._condition:
@@ -121,6 +135,8 @@ class PluginTaskRunner:
                 self._callbacks.wait_drained(scope)
                 with self._condition:
                     self._services.close_path_scope(scope)
+                    if getattr(scope, "cancel_timer", None) is not None:
+                        scope.cancel_timer.cancel()
                     scope.active = False
                     scope.handle = None
                     scope.arguments = None

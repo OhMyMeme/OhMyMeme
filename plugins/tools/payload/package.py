@@ -39,10 +39,10 @@ STATIC_SUFFIXES = {
     ".mp4",
     ".webm",
 }
-IGNORED_UI_DIRS = {".venv", "venv", ".git", "node_modules", "__pycache__"}
+DEVELOPMENT_DIRS = {".venv", "venv", ".git", "node_modules", "__pycache__"}
 
 
-# 所有缺失或不可信输入均拒绝生成 source-only 可运行包。
+# 拒绝缺少完整输入的包。
 class PackagingError(ValueError):
     pass
 
@@ -121,19 +121,33 @@ def json_bytes(value):
     ).encode("utf-8")
 
 
-# 只遍历明确的 payload 或 UI 子树，绝不遍历整个插件仓库。
-def tree(root, ui=False):
+# 只遍历明确声明的子树。
+def tree(root, omit_development=False):
     for current, directories, files in os.walk(root, followlinks=False):
         parent = Path(current)
-        if ui:
+        if omit_development:
             directories[:] = [
-                name for name in directories if name not in IGNORED_UI_DIRS
+                name for name in directories if name not in DEVELOPMENT_DIRS
             ]
         for name in sorted(directories + files):
             path = parent / name
             relative(root, path.relative_to(root).as_posix())
             require(path.is_dir() or path.is_file(), "nonregular input")
             yield path
+
+
+# 静态确认安装后可定位入口模块。
+def require_entry_module(root, entrypoint, members=None):
+    module = entrypoint.split(":", 1)[0].replace(".", "/")
+    candidates = [root / (module + ".py"), root / module / "__init__.py"]
+    native_parent = root / str(PurePosixPath(module).parent)
+    native_name = PurePosixPath(module).name
+    candidates.extend(native_parent.glob(native_name + ".*.so"))
+    candidates.extend(native_parent.glob(native_name + ".*.pyd"))
+    candidates.extend([root / (module + ".so"), root / (module + ".pyd")])
+    if members is not None:
+        candidates = [path for path in candidates if path in members]
+    require(any(path.is_file() for path in candidates), "plugin entry module missing")
 
 
 # 逐项核对精确库存并验证运行期所需的入口与窄环境声明。
@@ -171,14 +185,7 @@ def payload_files(payload, selected, entrypoint):
         require(digest(actual[name]) == expected, "payload hash mismatch: " + name)
     site = relative(payload, "site-packages")
     require(site.is_dir(), "site-packages missing")
-    module = entrypoint.split(":", 1)[0].replace(".", "/")
-    candidates = [site / (module + ".py"), site / module / "__init__.py"]
-    native_parent = site / str(PurePosixPath(module).parent)
-    native_name = PurePosixPath(module).name
-    candidates.extend(native_parent.glob(native_name + ".*.so"))
-    candidates.extend(native_parent.glob(native_name + ".*.pyd"))
-    candidates.extend([site / (module + ".so"), site / (module + ".pyd")])
-    require(any(path.is_file() for path in candidates), "plugin entry module missing")
+    require_entry_module(site, entrypoint)
     environment = relative(payload, "runtime.env.json")
     require(environment.is_file(), "runtime.env.json missing")
     values = read_json(environment)
@@ -242,7 +249,7 @@ def declared_files(plugin, document):
         require(entry.is_file(), "UI entry missing")
         require(assets.is_dir() and assets != plugin, "ambiguous UI root")
         require(entry.suffix.lower() in (".html", ".htm"), "unsupported UI entry")
-        for path in tree(assets, ui=True):
+        for path in tree(assets, omit_development=True):
             if path.is_file() and path.suffix.lower() in STATIC_SUFFIXES:
                 if path.suffix.lower() in (".html", ".htm"):
                     validate_ui_html(path.read_bytes())
@@ -266,6 +273,39 @@ def declared_files(plugin, document):
         require(path.is_file(), "declared file missing: " + name)
         result[name] = path
     return result
+
+
+# 托管包保留代码根及本地依赖的原始相对路径。
+def managed_files(plugin, runtime, files):
+    environment = runtime["environment"]
+    code = relative(plugin, environment["code_root"])
+    require(code.is_dir(), "environment code root missing")
+    directories = {environment["code_root"]}
+    for path in tree(code, omit_development=True):
+        name = path.relative_to(plugin).as_posix()
+        if path.is_dir():
+            directories.add(name)
+        elif path.suffix.lower() != ".pyc":
+            files[name] = path
+    require_entry_module(code, runtime["entry_point"]["value"], set(files.values()))
+    for requirement in environment.get("requirements", []):
+        require(not requirement.startswith("../"), "local dependency escapes plugin")
+        if requirement.startswith("./"):
+            name = requirement[2:].rstrip("/")
+            relative(plugin, name)
+            require(
+                name in files or name in directories,
+                "local dependency omitted from archive: " + name,
+            )
+            if name in directories:
+                require(
+                    any(
+                        f"{name}/{metadata}" in files
+                        for metadata in ("pyproject.toml", "setup.py")
+                    ),
+                    "local dependency missing build metadata: " + name,
+                )
+    return directories
 
 
 # 打包计划拒绝重复、大小超额和文件/目录冲突，配额与 PackageStore 一致。
@@ -342,15 +382,12 @@ def write_archive(path, members, directories):
             )
 
 
-# 只封装 SDK3 已物化 payload；不调用旧固定 ID 清单、pip、网络或插件入口。
+# SDK3 的两种运行时共用归档校验、命名和原子发布。
 def pack_extension(plugin_root, payload_root, target_tag, output_dir):
     try:
-        for root in (Path(plugin_root), Path(payload_root)):
-            require(
-                not root.is_symlink() and not root.is_junction(), "linked input root"
-            )
-        plugin = Path(plugin_root).resolve(strict=True)
-        payload = Path(payload_root).resolve(strict=True)
+        root = Path(plugin_root)
+        require(not root.is_symlink() and not root.is_junction(), "linked input root")
+        plugin = root.resolve(strict=True)
         require(plugin.is_dir(), "plugin root missing")
         relative(plugin, "plugin.json")
         document = copy.deepcopy(load_descriptor(plugin)["raw_document"])
@@ -358,47 +395,68 @@ def pack_extension(plugin_root, payload_root, target_tag, output_dir):
             document["id"] not in ("installed.json", "installed.json.lock"),
             "reserved package identity",
         )
-        rows = [
-            row for row in document["runtime"]["payloads"] if row["tag"] == target_tag
-        ]
-        require(len(rows) == 1, "target not declared")
-        selected = copy.deepcopy(rows[0])
-        contents, directories, inventory, lock_sha, pinned = payload_files(
-            payload, selected, document["runtime"]["entry_point"]["value"]
-        )
-        if lock_sha is not None:
-            selected["lock_sha256"] = lock_sha
-        document["runtime"]["payloads"] = [selected]
         files = declared_files(plugin, document)
         pinned_members = {}
-        for name, path in contents.items():
-            member = selected["root"] + "/" + name
-            require(member not in files, "payload overlaps declared resource")
-            files[member] = path
-            pinned_members[member] = pinned[name]
+        payload = None
+        runtime = document["runtime"]
+        if "environment" in runtime:
+            require(
+                payload_root is None, "environment mode does not take --payload-root"
+            )
+            require(
+                isinstance(target_tag, str)
+                and re.fullmatch(
+                    r"[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+", target_tag
+                ),
+                "invalid environment target tag",
+            )
+            directories = managed_files(plugin, runtime, files)
+            provenance = {"kind": "managed-environment-source"}
+            lock_sha = None
+        else:
+            require(payload_root is not None, "payload mode requires --payload-root")
+            root = Path(payload_root)
+            require(
+                not root.is_symlink() and not root.is_junction(), "linked input root"
+            )
+            payload = root.resolve(strict=True)
+            rows = [row for row in runtime["payloads"] if row["tag"] == target_tag]
+            require(len(rows) == 1, "target not declared")
+            selected = rows[0]
+            contents, children, inventory, lock_sha, pinned = payload_files(
+                payload, selected, runtime["entry_point"]["value"]
+            )
+            if lock_sha is not None:
+                selected["lock_sha256"] = lock_sha
+            runtime["payloads"] = [selected]
+            provenance = inventory.get("provenance", {"kind": "unrecorded"})
+            for name, path in contents.items():
+                member = selected["root"] + "/" + name
+                require(member not in files, "payload overlaps declared resource")
+                files[member] = path
+                pinned_members[member] = pinned[name]
+            directories = [
+                selected["root"], *[selected["root"] + "/" + name for name in children]
+            ]
         for name in ("plugin.json", "package-report.json"):
             require(name not in files, "reserved package metadata overlap")
         report = {
             "id": document["id"],
             "version": document["version"],
             "target": target_tag,
-            "source_provenance": inventory.get("provenance", {"kind": "unrecorded"}),
+            "source_provenance": provenance,
             "release_verified": False,
             "license_approved": False,
             "runtime_execution": "not-performed",
             "lock_sha256": lock_sha,
             "report_tag": (
                 "prototype-package"
-                if inventory.get("provenance", {}).get("release_verified") is not True
+                if provenance.get("release_verified") is not True
                 else "unverified-package"
             ),
         }
         files["plugin.json"] = json_bytes(document)
         files["package-report.json"] = json_bytes(report)
-        directories = [
-            selected["root"],
-            *[selected["root"] + "/" + name for name in directories],
-        ]
         members = plan_members(files, directories, pinned_members)
         filename = (
             f"OhMyMeme-extension-{document['id']}-v{document['version']}"
@@ -414,7 +472,8 @@ def pack_extension(plugin_root, payload_root, target_tag, output_dir):
         )
         output = Path(output_dir).resolve()
         require(
-            not output.is_relative_to(plugin) and not output.is_relative_to(payload),
+            not output.is_relative_to(plugin)
+            and (payload is None or not output.is_relative_to(payload)),
             "output overlaps inputs",
         )
         output.mkdir(parents=True, exist_ok=True)

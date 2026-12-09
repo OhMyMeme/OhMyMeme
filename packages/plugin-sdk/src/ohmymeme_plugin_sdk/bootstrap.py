@@ -1,4 +1,5 @@
 import argparse
+import importlib
 import json
 import os
 import sys
@@ -81,31 +82,59 @@ def protocol_streams():
 def main(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument("--runtime-root", required=True)
-    parser.add_argument("--payload-root", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--payload-root")
+    mode.add_argument("--environment-root")
     parser.add_argument("--package-root", required=True)
     parser.add_argument("--plugin-id", required=True)
     parser.add_argument("--generation", required=True)
     arguments = parser.parse_args(argv)
-    _, handles = configure(arguments.runtime_root, arguments.payload_root)
-    from ohmymeme_plugin_sdk.worker import ImportBoundary, check_module_origins, run
-
-    document = json.loads(
-        (Path(arguments.runtime_root) / "runtime.json").read_text("utf-8")
-    )
-    root = Path(arguments.runtime_root)
-    check_module_origins(arguments.payload_root, contained(root, document["sdk_root"]),
-                         [contained(root, value) for value in document["stdlib_paths"]],
-                         interpreter_root(root, document))
-    sys.meta_path.insert(0, ImportBoundary(sys.path))
-
     reader, writer = protocol_streams()
+    handles = []
     try:
+        root = Path(arguments.runtime_root)
+        document = json.loads((root / "runtime.json").read_text("utf-8"))
+        sdk = contained(root, document["sdk_root"])
+        if arguments.environment_root:
+            configure_environment(arguments.environment_root, sdk, document)
+        else:
+            _, handles = configure(root, arguments.payload_root)
+        from ohmymeme_plugin_sdk.worker import ImportBoundary, check_module_origins, run
+
+        if not arguments.environment_root:
+            check_module_origins(
+                arguments.payload_root, sdk,
+                [contained(root, value) for value in document["stdlib_paths"]],
+                interpreter_root(root, document),
+            )
+            sys.meta_path.insert(0, ImportBoundary(sys.path))
         return run(arguments, reader, writer)
     finally:
         reader.close()
         writer.close()
         for handle in handles:
             handle.close()
+
+
+# 先保护协议输出，再初始化 venv 的 site-packages 和 .pth。
+def configure_environment(environment_root, sdk, document):
+    import site
+
+    root = Path(environment_root).resolve(strict=True)
+    executable = Path(sys.executable).absolute()
+    if not sys.flags.isolated or not sys.flags.no_site:
+        raise ValueError("worker requires -I -S")
+    if executable.parent.parent.resolve() != root:
+        raise ValueError("unexpected environment executable")
+    if document.get("python_version") != "%d.%d" % sys.version_info[:2]:
+        raise ValueError("runtime Python version mismatch")
+    sdk = str(sdk)
+    sys.path.insert(0, sdk)
+    importlib.import_module("ohmymeme_plugin_sdk.worker")
+
+    site.main()
+    if Path(sys.prefix).resolve() != root:
+        raise ValueError("unexpected environment prefix")
 
 
 if __name__ == "__main__":

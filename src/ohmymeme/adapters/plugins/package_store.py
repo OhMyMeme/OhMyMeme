@@ -63,6 +63,18 @@ def _constant(value):
     raise PackageStoreError("invalid_json_number")
 
 
+# 旧库存可能曾照抄 ZIP 的同名字段。相同值不能作为宿主发布的依据。
+def _trusted_environment_base(value, raw):
+    if (
+        isinstance(value, str)
+        and re.fullmatch("[a-f0-9]{32}", value)
+        and raw["runtime"].get("environment") is not None
+        and value != raw.get("environment_base")
+    ):
+        return value
+    return None
+
+
 # 目录内容指纹不依赖 ZIP 排序或时间戳。
 def _fingerprint(root):
     digest = hashlib.sha256()
@@ -284,13 +296,25 @@ class PackageStore:
         }
 
     # 复制到同卷唯一暂存目录后发布不可变版本，最后原子切换状态。
-    def commit(self, prepared, source=None):
+    def commit(
+        self,
+        prepared,
+        source=None,
+        *,
+        expected_installation=None,
+        environment_base=None,
+    ):
         if (
             not isinstance(prepared, PreparedPackage)
             or prepared._data_dir != self.data_dir
         ):
             raise PackageStoreError("invalid_prepared_package")
         descriptor = load_descriptor(prepared.package_dir)
+        raw = copy.deepcopy(prepared.raw_descriptor)
+        if environment_base is not None and not _trusted_environment_base(
+            environment_base, raw
+        ):
+            raise PackageStoreError("environment_identity_invalid")
         if source is not None:
             if not isinstance(source, dict):
                 raise PackageStoreError("invalid_source_metadata")
@@ -309,6 +333,16 @@ class PackageStore:
         self._path("installed.json.lock")
         with locked_file(self.state_path):
             state = self._read_state()
+            if expected_installation is not None:
+                current = state["plugins"].get(plugin_id, {})
+                active = current.get("active")
+                installed = current.get("versions", {}).get(active, {})
+                if (
+                    active,
+                    installed.get("source"),
+                    installed.get("version"),
+                ) != expected_installation:
+                    raise PackageStoreError("repository_preview_changed")
             parent = self._path(plugin_id)
             target = self._path(plugin_id, revision)
             parent.mkdir(parents=True, exist_ok=True)
@@ -326,17 +360,41 @@ class PackageStore:
                     os.replace(candidate, target)
             record = state["plugins"].setdefault(plugin_id, {"versions": {}})
             metadata = copy.deepcopy(record["versions"].get(revision, {}))
-            metadata.update(copy.deepcopy(prepared.raw_descriptor))
+            base = environment_base or _trusted_environment_base(
+                metadata.pop("environment_base", None), raw
+            )
+            raw.pop("environment_base", None)
+            metadata.update(raw)
             metadata["entry"] = descriptor["runtime"]["entry_point"]["value"]
             metadata["api_version"] = 3
             metadata["origin"] = "installed"
             if source is not None:
                 metadata["source"] = copy.deepcopy(source)
+            if base is not None:
+                metadata["environment_base"] = base
             record["versions"][revision] = metadata
             record.update(active=revision, origin="installed")
             spec = self._spec(plugin_id, record)
             self._write_state(state)
             return spec
+
+    # 首代环境与包修订共享同一次 installed.json 提交。
+    def environment_base(self, plugin_id, revision):
+        _plugin_id(plugin_id)
+        self._path("installed.json.lock")
+        with locked_file(self.state_path):
+            record = self._read_state()["plugins"].get(plugin_id, {})
+            version = record.get("versions", {}).get(revision, {})
+            base = version.get("environment_base")
+            if version.get("schema_version") != 3 or base is None:
+                return None
+            manifest = self._path(plugin_id, revision, "plugin.json")
+            raw = json.loads(
+                manifest.read_text("utf-8"),
+                object_pairs_hook=_object,
+                parse_constant=_constant,
+            )
+            return _trusted_environment_base(base, raw)
 
     # 只解析当前活动指针，不启动 worker。
     def resolve(self, plugin_id):
@@ -357,6 +415,7 @@ class PackageStore:
             for plugin_id, record in state["plugins"].items():
                 version = record["versions"][record["active"]]
                 row = copy.deepcopy(version)
+                row.pop("environment_base", None)
                 row.update(
                     id=plugin_id,
                     active=record["active"],

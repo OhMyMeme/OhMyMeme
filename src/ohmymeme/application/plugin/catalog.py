@@ -71,8 +71,8 @@ class PluginCatalog:
             if spec["active"] in state["healthy"]:
                 row["runtime_health"] = "ready"
             if spec["active"] in state["failures"]:
-                row.update(reason="activation_failed", runtime_health="failed")
-            elif not effective:
+                row["runtime_health"] = "failed"
+            if not effective:
                 row["reason"] = "provider_disabled"
             elif state["changing"]:
                 row["reason"] = "plugin_changing"

@@ -532,7 +532,10 @@ def test_process_tree_exited_root_closes_registered_windows_job(monkeypatch):
     process = fake_process()
     process.returncode = 0
     kernel = SimpleNamespace(
-        TerminateJobObject=Mock(), CloseHandle=Mock(return_value=True)
+        TerminateJobObject=Mock(),
+        SetInformationJobObject=Mock(return_value=True),
+        QueryInformationJobObject=Mock(return_value=True),
+        CloseHandle=Mock(return_value=True),
     )
     monkeypatch.setattr(process_tree, "os", SimpleNamespace(name="nt"))
     monkeypatch.setattr(process_tree, "_kernel32", lambda: kernel)
@@ -546,12 +549,14 @@ def test_process_tree_exited_root_closes_registered_windows_job(monkeypatch):
     taskkill.assert_not_called()
 
 
-# Job 终止异常也必须关闭 KILL_ON_JOB_CLOSE 句柄。
+# 已证实活动计数归零时，Job 终止异常不影响回收。
 def test_process_tree_windows_job_close_on_terminate_error(monkeypatch):
     process = fake_process()
     process.returncode = 0
     kernel = SimpleNamespace(
         TerminateJobObject=Mock(side_effect=OSError("injected")),
+        SetInformationJobObject=Mock(return_value=True),
+        QueryInformationJobObject=Mock(return_value=True),
         CloseHandle=Mock(return_value=True),
     )
     monkeypatch.setattr(process_tree, "os", SimpleNamespace(name="nt"))
@@ -568,13 +573,18 @@ def test_process_tree_posix_retains_group_after_root_exit(monkeypatch, already_e
     process._ohmymeme_pgid = 777
     if already_exited:
         process.returncode = 0
-    fake_os = SimpleNamespace(name="posix", killpg=Mock(), getpgid=Mock())
+    fake_os = SimpleNamespace(
+        name="posix",
+        killpg=Mock(side_effect=[None, None, ProcessLookupError]),
+        getpgid=Mock(),
+    )
     monkeypatch.setattr(process_tree, "os", fake_os)
     monkeypatch.setattr(process_tree, "signal", SimpleNamespace(SIGTERM=15, SIGKILL=9))
     process_tree.kill_tree(process, timeout=0)
     assert fake_os.killpg.call_args_list == [
         call(777, 15),
         call(777, 9),
+        call(777, 0),
     ]
     fake_os.getpgid.assert_not_called()
     assert not hasattr(process, "_ohmymeme_pgid")

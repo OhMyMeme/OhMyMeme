@@ -10,12 +10,13 @@
 
 ## 执行与传输边界
 
-- 宿主 `IsolatedRuntime/RuntimeSupervisor` 只使用显式 sidecar CPython、stdlib/SDK 和
-  当前插件平台 payload。解释器以 `-I -S -u -B` 等隔离参数启动，缺运行时/原生
-  launcher（目标环境要求时）/匹配 payload 明确失败，不能回退宿主 EXE、venv/site-packages 或邻插件。
+- 宿主 `IsolatedRuntime/Supervisor` 按描述符使用 sidecar CPython 和完整平台 payload，
+  或由该插件活动代次的 venv 解释器启动。两条路径都以 `-I -S -u -B` 启动。
+  托管路径先保留协议管道，再加载 venv 的 `site-packages` 和 `.pth`。
+  缺少所需运行时、环境或原生 launcher 时返回明确原因。
 - 新 worker 入口在独立 SDK，不以 `python -m ohmymeme` 或冻结宿主 EXE 解释插件。
   模块边界拒绝宿主命名空间；原生依赖须完整落盘，不能把 wheel ZIP 加 sys.path 冒充安装。
-  sys.path 由 runtime.json 固定为 stdlib、解释器目录、SDK 与当前 payload；embeddable
+  离线路径的 sys.path 由 runtime.json 固定为 stdlib、解释器目录、SDK 与当前 payload；embeddable
   布局的解释器目录（含 `_socket.pyd` 等原生标准库扩展）属 runtime 内部，一同进入模块
   来源允许根，`built-in`/`frozen` 模块放行，其下 `site-packages`/`Scripts` 不放行。
 - stdio 承载 JSON-RPC 2.0，帧为 `Content-Length: <UTF-8字节数>\r\n\r\n<JSON>`。
@@ -26,10 +27,10 @@
 
 ## 初始化、动作与任务
 
-宿主启动前已固定插件 ID、活动版本、payload 与 generation；worker 收到
+宿主启动前已固定插件 ID、活动版本、payload 或环境代次与 generation；worker 收到
 `runtime.initialize {plugin_id,generation,protocol_version:3,host:{host_api,features}}` 后重新读取包内 plugin.json，核对身份、
 API/平台与入口，加载 `module:create_plugin` 并执行显式注册/冻结。
-SDK3 不接受 `runtime.dependencies`；安装和运行期不物化依赖，须提供完整 payload。
+SDK3 使用完整 `runtime.payloads` 或 `runtime.environment`。托管环境的依赖由独立安装任务在候选代次中准备。
 成功返回协议版本 `3`、plugin_id、generation 和声明动作列表。旧 SDK 条目不能作为 SDK3 执行，
 升级前须备份并按离线迁移流程处理；不提供运行期别名。
 
@@ -46,6 +47,8 @@ request 和 task 都有受控上下文；宿主 UI 对长 task 先返回 task_id
 描述符及当前执行器仅支持 single 普通动作策略。
 
 插件通过 `ctx.host` / `ctx.supports(feature)` 查询快照，不推测宿主特性。
+托管包可协商 `python.environment@1`。声明 `uses` 后，用现有 `callback.call`
+提交安装、回滚或查询及取消所属安装任务。安装返回任务 ID，旧 worker 完成本次调用后才允许代次切换。
 `ctx.command(id,arguments)` 需协商 `x-commands`，并由宿主验证命令、权限、目标和
 `extension_dependencies` 的 `{id,version}` 版本范围。实验命令默认关闭；显式启用后重启才协商，
 运行期关闭即时拒绝新调用。命令能力仍须以实际协商和宿主接线为准。

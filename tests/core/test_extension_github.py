@@ -1,15 +1,24 @@
+import base64
 import hashlib
 import io
 import json
 import urllib.error
 import urllib.request
 import zipfile
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
 
+from ohmymeme import __repository__
 from ohmymeme.adapters.plugins import github_source as github
 from ohmymeme.adapters.plugins.package_store import PackageStore
+from ohmymeme.adapters.plugins.repository_store import PluginRepositoryStore
+from ohmymeme.application.plugin.install import PluginInstaller
+from ohmymeme.application.plugin.repositories import PluginRepositories
+from ohmymeme.domain.plugin_repository import OFFICIAL_URL, validate_repository_index
 
 REPO = "someone/arbitrary"
 IDENTITY = "vendor.unexpected"
@@ -38,7 +47,15 @@ class Response(io.BytesIO):
 
 
 # 合成有效 SDK3 包和真实静态库存，不执行包内的故意失败入口。
-def package(identity=IDENTITY, version=VERSION, payload=True, corrupt=False):
+def package(
+    identity=IDENTITY,
+    version=VERSION,
+    payload=True,
+    corrupt=False,
+    *,
+    managed=False,
+    code=True,
+):
     descriptor = {
         "schema_version": 3,
         "id": identity,
@@ -55,10 +72,18 @@ def package(identity=IDENTITY, version=VERSION, payload=True, corrupt=False):
         },
         "actions": [],
     }
+    if managed:
+        del descriptor["runtime"]["payloads"]
+        descriptor["runtime"]["environment"] = {
+            "code_root": "python",
+            "requirements": [],
+        }
     data = io.BytesIO()
     with zipfile.ZipFile(data, "w") as archive:
         archive.writestr("plugin.json", json.dumps(descriptor))
-        if payload:
+        if managed and code:
+            archive.writestr("python/never_execute.py", "raise RuntimeError()")
+        if payload and not managed:
             files = {
                 "site-packages/never_execute/__init__.py": b"raise RuntimeError()",
                 "runtime.env.json": b'{"schema_version":1,"dll_dirs":[]}',
@@ -332,3 +357,318 @@ def test_invalid_inputs_rejected_without_http(tmp_path, field, value):
     with pytest.raises(github.GitHubSourceError):
         importer.inspect(**arguments)
     opener.assert_not_called()
+
+
+@pytest.fixture
+def repositories(tmp_path):
+    # 同一套真实安装器、状态文件与目录，只有网络和业务审批准入用桩。
+    packages = PackageStore(tmp_path)
+    replies = {}
+    opener = Mock(side_effect=lambda url: Response(replies[url](), url))
+    installer = PluginInstaller(
+        Mock(data_dir=tmp_path),
+        packages,
+        lambda: None,
+        Mock(side_effect=lambda *_: nullcontext()),
+        Mock(),
+        lambda root, tags: github.GithubSource(root, opener, tags, packages=packages),
+        Mock(),
+    )
+    store = PluginRepositoryStore(tmp_path)
+
+    def publish(
+        url, version, *, engine=">=3.0,<4", target=TAG, managed=False, code=True
+    ):
+        slug = url.removeprefix("https://github.com/").removesuffix(".git")
+        ref = f"release-{version}"
+        name = f"OhMyMeme-extension-{IDENTITY}-v{version}-{target}.zip"
+        blob = package(version=version, managed=managed, code=code)
+        download_url = f"https://github.com/{slug}/releases/download/{ref}/{name}"
+        asset = {"name": name, "size": len(blob), "browser_download_url": download_url}
+        selected = {
+            "tag": target,
+            "ref": ref,
+            "name": name,
+            "sha256": hashlib.sha256(blob).hexdigest(),
+        }
+        index = {
+            "schema_version": 1,
+            "repository": {"name": slug, "url": url},
+            "plugins": [
+                {
+                    "id": IDENTITY,
+                    "name": "名称",
+                    "description": "说明",
+                    "version": version,
+                    "engine": engine,
+                    "assets": [selected],
+                }
+            ],
+        }
+        replies[f"https://api.github.com/repos/{slug}/contents/index.json"] = (
+            lambda: json.dumps(
+                {
+                    "type": "file",
+                    "path": "index.json",
+                    "encoding": "base64",
+                    "content": base64.encodebytes(json.dumps(index).encode()).decode(),
+                }
+            ).encode()
+        )
+        replies[f"https://api.github.com/repos/{slug}/releases/tags/{ref}"] = (
+            lambda: json.dumps(
+                {
+                    "id": 17,
+                    "tag_name": ref,
+                    "assets": [asset],
+                }
+            ).encode()
+        )
+        replies[download_url] = lambda: blob
+        return index, selected, asset, download_url
+
+    return PluginRepositories(store, installer), packages, opener, publish
+
+
+def test_repository_example_and_index_identity():
+    example = Path(__file__).parents[2] / "schemas/plugin-repository/index.example.json"
+    index = json.loads(example.read_text(encoding="utf-8"))
+    assert validate_repository_index(index, index["repository"]["url"]) == index
+    with pytest.raises(github.GitHubSourceError, match="repository_identity_mismatch"):
+        validate_repository_index(index, OFFICIAL_URL)
+    index["plugins"].append(index["plugins"][0])
+    with pytest.raises(github.GitHubSourceError, match="invalid_repository_index"):
+        validate_repository_index(index, index["repository"]["url"])
+
+
+def test_repository_management_validates_before_persistence_and_keeps_source_identity(
+    repositories,
+):
+    service, _, opener, publish = repositories
+    assert service.list()["repositories"][0]["id"] == "official"
+    opener.assert_not_called()
+    url = f"https://github.com/{REPO}.git"
+    with pytest.raises(github.GitHubSourceError, match="invalid_repo"):
+        service.preview("https://example.invalid/plugins")
+    opener.assert_not_called()
+    index, _, _, _ = publish(url, "1.0.0", target="cp399-cp399-other_arch")
+    preview = service.preview(url)
+    assert preview["plugins"][0]["reason"] == "payload_build_required"
+    assert len(service.list()["repositories"]) == 1
+    index["repository"]["name"] = "已更新"
+    with pytest.raises(github.GitHubSourceError, match="repository_preview_changed"):
+        service.save(url, preview["preview"])
+    saved = service.save(url, service.preview(url)["preview"])["repository"]
+    assert saved["name"] == "已更新"
+    assert PluginRepositoryStore(service.store.path.parent).list()[1] == saved
+    with pytest.raises(github.GitHubSourceError, match="duplicate_repository"):
+        service.save(url, service.preview(url)["preview"])
+    publish(OFFICIAL_URL, "2.0.0", engine=">=4,<5")
+    assert service.discover("official")["plugins"][0]["reason"] == "incompatible_host"
+    replacement = "https://github.com/someone/replacement.git"
+    publish(replacement, "2.0.0")
+    edited = service.save(
+        replacement, service.preview(replacement)["preview"], saved["id"]
+    )["repository"]
+    assert edited["id"] == saved["id"] and edited["url"] == replacement
+    service.remove(saved["id"])
+    with pytest.raises(github.GitHubSourceError, match="repository_not_found"):
+        service.discover(saved["id"])
+
+
+def test_repository_upgrade_confirms_legacy_and_cross_source_and_keeps_old_on_failure(
+    repositories, tmp_path
+):
+    service, packages, opener, publish = repositories
+    legacy = tmp_path / "legacy.zip"
+    legacy.write_bytes(package(version="0.6.3"))
+    with packages.prepare_zip(legacy) as prepared:
+        original = packages.commit(prepared)
+    url = f"https://github.com/{REPO}.git"
+    _, expected, asset, download = publish(url, "1.0.0")
+    chosen = service.save(url, service.preview(url)["preview"])["repository"]["id"]
+    preview = service.inspect(chosen, IDENTITY, "1.0.0")
+    assert preview["requires_source_confirmation"] is True
+    with pytest.raises(
+        github.GitHubSourceError, match="repository_source_confirmation_required"
+    ):
+        service.install(chosen, IDENTITY, "1.0.0", preview["preview"])
+    assert all(call.args[0] != download for call in opener.call_args_list)
+    asset["updated_at"] = "changed"
+    with pytest.raises(github.GitHubSourceError, match="repository_preview_changed"):
+        service.install(chosen, IDENTITY, "1.0.0", preview["preview"], True)
+    expected["sha256"] = "f" * 64
+    preview = service.inspect(chosen, IDENTITY, "1.0.0")
+    with pytest.raises(github.GitHubSourceError, match="asset_digest_mismatch"):
+        service.install(chosen, IDENTITY, "1.0.0", preview["preview"], True)
+    assert packages.resolve(IDENTITY)["active"] == original["active"]
+    service.installer.change.assert_not_called()
+    publish(url, "1.0.0")
+    preview = service.inspect(chosen, IDENTITY, "1.0.0")
+    assert (
+        service.install(chosen, IDENTITY, "1.0.0", preview["preview"], True)["version"]
+        == "1.0.0"
+    )
+    publish(url, "1.1.0")
+    preview = service.inspect(chosen, IDENTITY, "1.1.0")
+    assert preview["requires_source_confirmation"] is False
+    service.install(chosen, IDENTITY, "1.1.0", preview["preview"])
+    with pytest.raises(github.GitHubSourceError, match="repository_version_not_newer"):
+        service.inspect(chosen, IDENTITY, "1.1.0")
+    publish(OFFICIAL_URL, "2.0.0")
+    assert service.discover("official")["plugins"][0]["id"] == IDENTITY
+    assert (
+        service.inspect("official", IDENTITY, "2.0.0")["requires_source_confirmation"]
+        is True
+    )
+    service.remove(chosen)
+    (row,) = packages.list()
+    assert row["source"]["repository_url"] == url and row["version"] == "1.1.0"
+    assert row["source"]["release_verified"] is False
+
+
+def test_repository_removed_while_downloading_cannot_commit(repositories):
+    service, packages, opener, publish = repositories
+    url = f"https://github.com/{REPO}.git"
+    _, _, _, download = publish(url, "1.0.0")
+    chosen = service.save(url, service.preview(url)["preview"])["repository"]["id"]
+    preview = service.inspect(chosen, IDENTITY, "1.0.0")
+    original_open = opener.side_effect
+
+    def remove_during_download(request_url):
+        if request_url == download:
+            service.remove(chosen)
+        return original_open(request_url)
+
+    opener.side_effect = remove_during_download
+    with pytest.raises(github.GitHubSourceError, match="repository_preview_changed"):
+        service.install(chosen, IDENTITY, "1.0.0", preview["preview"])
+    assert packages.list() == []
+    service.installer.change.assert_not_called()
+
+
+def test_repository_managed_package_matches_target_and_requires_runtime(repositories):
+    service, packages, _, publish = repositories
+    url = f"https://github.com/{REPO}.git"
+    publish(url, "1.0.0", managed=True, code=False)
+    chosen = service.save(url, service.preview(url)["preview"])["repository"]["id"]
+    preview = service.inspect(chosen, IDENTITY, "1.0.0")
+    with pytest.raises(github.GitHubSourceError, match="environment_code_missing"):
+        service.install(chosen, IDENTITY, "1.0.0", preview["preview"])
+    publish(url, "1.0.0", managed=True, target="cp399-cp399-other_arch")
+    with pytest.raises(github.GitHubSourceError, match="payload_build_required"):
+        service.inspect(chosen, IDENTITY, "1.0.0")
+    publish(url, "1.0.0", managed=True)
+    preview = service.inspect(chosen, IDENTITY, "1.0.0")
+    with pytest.raises(ValueError, match="environment_runtime_missing"):
+        service.install(chosen, IDENTITY, "1.0.0", preview["preview"])
+    assert packages.list() == []
+    service.installer.change.assert_not_called()
+
+    environments = Mock()
+    environments.active.side_effect = github.GitHubSourceError("environment_not_ready")
+    generation = "a" * 32
+    environments.candidate.return_value = nullcontext((Path(generation), {}))
+    service.installer.runtime = lambda: SimpleNamespace(
+        target_tags=lambda: (TAG,), environments=lambda: environments
+    )
+    assert (
+        service.install(chosen, IDENTITY, "1.0.0", preview["preview"])["version"]
+        == "1.0.0"
+    )
+    environments.candidate.assert_called_once()
+    assert packages.environment_base(IDENTITY, packages.resolve(IDENTITY)["active"]) == generation
+    service.installer.validate_payload.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "schema_version,version,source_kind",
+    [
+        (1, "0.6.3", None),
+        (2, "0.7.0", "local-zip"),
+        (2, "nightly", "github-release"),
+        (2, "0.6.3,<2.0", "github-release"),
+        (2, 9, "github-release"),
+        (1, None, None),
+    ],
+)
+def test_real_legacy_installation_records_require_explicit_takeover(
+    repositories, schema_version, version, source_kind
+):
+    service, packages, _, publish = repositories
+    old = {"entry": "never_execute:create_plugin", "name": "旧插件"}
+    if version is not None:
+        old["version"] = version
+    if schema_version == 2:
+        old.update(schema_version=2, api_version=2, origin="installed")
+    if source_kind is not None:
+        old["source"] = {"kind": source_kind, "repo": __repository__}
+    packages.state_path.parent.mkdir(parents=True)
+    packages.state_path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "plugins": {
+                    IDENTITY: {"active": "old", "versions": {"old": old}},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (packages.root / IDENTITY / "old").mkdir(parents=True)
+    (row,) = packages.list()
+    assert row["upgrade_required"] is True
+
+    legacy_url = f"https://github.com/{__repository__}.git"
+    _, asset, _, _ = publish(legacy_url, "1.0.0")
+    with pytest.raises(
+        github.GitHubSourceError, match="repository_source_confirmation_required"
+    ):
+        service.installer.install_github(None, asset["ref"], IDENTITY, asset["name"])
+    assert packages.list()[0]["active"] == "old"
+
+    publish(OFFICIAL_URL, "1.0.0")
+    preview = service.inspect("official", IDENTITY, "1.0.0")
+    assert preview["requires_source_confirmation"] is True
+    with pytest.raises(
+        github.GitHubSourceError, match="repository_source_confirmation_required"
+    ):
+        service.install("official", IDENTITY, "1.0.0", preview["preview"])
+    service.install("official", IDENTITY, "1.0.0", preview["preview"], True)
+    assert packages.list()[0]["source"]["repository_url"] == OFFICIAL_URL
+    assert packages.activate(IDENTITY, "old")["upgrade_required"] is True
+
+
+def test_legacy_github_allows_same_source_upgrade_and_checks_commit_atomically(
+    repositories, tmp_path
+):
+    service, packages, _, publish = repositories
+    legacy_url = f"https://github.com/{__repository__}.git"
+
+    def install(version):
+        _, asset, _, _ = publish(legacy_url, version)
+        return service.installer.install_github(
+            None, asset["ref"], IDENTITY, asset["name"]
+        )
+
+    install("1.0.0")
+    install("1.1.0")
+    for version in ("1.0.0", "1.1.0"):
+        with pytest.raises(
+            github.GitHubSourceError, match="repository_version_not_newer"
+        ):
+            install(version)
+
+    prior = tmp_path / "same-revision.zip"
+    prior.write_bytes(package(version="1.1.0"))
+
+    def change(*_):
+        with packages.prepare_zip(prior) as prepared:
+            packages.commit(prepared, source={"kind": "local-zip"})
+        return nullcontext()
+
+    service.installer.change.side_effect = change
+    with pytest.raises(ValueError, match="repository_preview_changed"):
+        install("1.2.0")
+    (row,) = packages.list()
+    assert row["version"] == "1.1.0" and row["source"] == {"kind": "local-zip"}

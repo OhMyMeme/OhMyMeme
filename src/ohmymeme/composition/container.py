@@ -37,6 +37,7 @@ from ohmymeme.adapters.plugins.isolated_runtime import (
 from ohmymeme.adapters.plugins.package_store import PackageStore
 from ohmymeme.adapters.plugins.path_grants import PathGrantStore
 from ohmymeme.adapters.plugins.permissions import PermissionStore
+from ohmymeme.adapters.plugins.repository_store import PluginRepositoryStore
 from ohmymeme.adapters.plugins.settings_store import PluginSettingsStore
 from ohmymeme.adapters.plugins.storage import StorageService
 from ohmymeme.adapters.sqlite.events import EventStore
@@ -391,6 +392,7 @@ class Container:
             self.operations,
             self.create_import_sink,
             github_source_factory=GithubSource,
+            repository_store=PluginRepositoryStore(self.config.data_dir),
             validate_payload=payload_digest,
             packages=PackageStore(self.config.data_dir),
             settings=PluginSettingsStore(self.config.data_dir),
@@ -421,7 +423,8 @@ class Container:
         runtime = IsolatedRuntime(
             self._worker_runtime_root
             if self._worker_runtime_root is not None
-            else self.resource_locator.worker_runtime_dir
+            else self.resource_locator.worker_runtime_dir,
+            self.config.data_dir / "plugin-environments",
         )
 
         def extension_request(plugin_id, generation, method, params):
@@ -442,6 +445,7 @@ class Container:
             on_notification=extension_notification,
         )
         self.extensions.attach_executor(executor, runtime)
+        runtime.recover_environments()
         self.sync.bind_extensions(self.extensions)
         self.sync.bind_events(self.events)
         from ohmymeme.adapters.sqlite.triggers import TriggerState

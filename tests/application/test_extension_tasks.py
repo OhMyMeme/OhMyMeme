@@ -3,7 +3,6 @@ from uuid import uuid4
 
 import pytest
 
-from ohmymeme.application.operations.coordinator import OperationCoordinator
 from ohmymeme.application.operations.contracts import (
     OperationBusyError,
     OperationClosedError,
@@ -13,6 +12,7 @@ from ohmymeme.application.operations.contracts import (
     UnsupportedTaskKindError,
     parse_task_kind,
 )
+from ohmymeme.application.operations.coordinator import OperationCoordinator
 from ohmymeme.domain import TaskId, TaskKind, TaskState
 
 
@@ -219,6 +219,10 @@ def test_failed_cleanup_remains_recoverable_and_cannot_be_pruned() -> None:
         result = coordinator.wait(key, 1)
         assert result.state is TaskState.FAILED
         assert result.inventory.temporary
+        report = coordinator.shutdown(timeout=0)
+        assert report.shutdown_blocked
+        assert report.timed_out == ()
+        assert report.inventory.temporary == (result.task_id,)
         assert coordinator.prune_plugin_records(0) == ()
         assert coordinator.retry_cleanup(key)
         assert len(attempts) == 2

@@ -3,14 +3,24 @@ import json
 import os
 import platform
 import re
+import shutil
 import subprocess
 import sys
 import threading
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from .runtime import process_tree
 from .runtime.channel import RpcChannel
+from .runtime.environment import EnvironmentError, PythonEnvironments
+
+# 源码运行时用完整 CPython 等待 Job 登记。精确读取门闩，保留后续 RPC 字节。
+_MANAGED_LAUNCHER = (
+    "import os, subprocess, sys; marker = b'OHMYMEME-LAUNCHER-1\\n'; "
+    "raise SystemExit(subprocess.call(sys.argv[1:]) "
+    "if b''.join(os.read(0, 1) for _ in marker) == marker else 1)"
+)
 
 
 class IsolatedRuntimeError(ValueError):
@@ -137,10 +147,127 @@ def _release_launcher(process):
     process.stdin.flush()
 
 
+# 隔离运行时和安装器共享固定的基础环境；不继承 UV/PYTHON 注入项。
+def _process_environment():
+    allow = {
+        "SYSTEMROOT",
+        "WINDIR",
+        "COMSPEC",
+        "TEMP",
+        "TMP",
+        "HOME",
+        "USERPROFILE",
+        "APPDATA",
+        "LOCALAPPDATA",
+        "LANG",
+        "LC_ALL",
+    }
+    env = {key: value for key, value in os.environ.items() if key.upper() in allow}
+    if os.name == "nt":
+        env["PATH"] = str(
+            Path(os.environ.get("SYSTEMROOT", r"C:\Windows")) / "System32"
+        )
+    else:
+        env["PATH"] = "/usr/bin:/bin"
+    return env
+
+
 class IsolatedRuntime:
     # 不搜索系统 Python、当前解释器或开发虚拟环境。
-    def __init__(self, runtime_root):
+    def __init__(self, runtime_root, environments_root=None):
         self.root = Path(runtime_root).resolve()
+        self.environments_root = environments_root
+        self._environment_base = None
+
+    # 首代环境指针由包库存提供，离线 worker 无需读取这一字段。
+    def bind_environment_base(self, resolve):
+        self._environment_base = resolve
+
+    # 重启清理只读进程记录与包指针，不需要 uv 或基础解释器。
+    def recover_environments(self, plugin_id=None):
+        if self.environments_root is not None:
+            store = PythonEnvironments(
+                self.environments_root, base=self._environment_base
+            )
+            store.recover_candidates(plugin_id)
+
+    # uv 与完整 CPython 由显式运行时库存提供，不能从宿主 PATH 搜索。
+    def environments(self):
+        document = _json(self.root / "runtime.json", "runtime_missing")
+        managed = document.get("managed_environment")
+        if self.environments_root is None or managed is None:
+            raise IsolatedRuntimeError("environment_runtime_missing")
+        if not isinstance(managed, dict) or set(managed) - {
+            "python",
+            "uv",
+            "indexes",
+            "wheelhouse",
+            "offline",
+            "build_path",
+        }:
+            raise IsolatedRuntimeError("environment_runtime_invalid")
+        python = _inside(self.root, managed.get("python"))
+        uv = _inside(self.root, managed.get("uv"))
+        if not python.is_file() or not uv.is_file():
+            raise IsolatedRuntimeError("environment_runtime_missing")
+        indexes = managed.get("indexes", [])
+        if (
+            not isinstance(indexes, list)
+            or any(
+                not isinstance(url, str) or not url.startswith(("https://", "http://"))
+                for url in indexes
+            )
+            or type(managed.get("offline", False)) is not bool
+        ):
+            raise IsolatedRuntimeError("environment_runtime_invalid")
+        options = [option for url in indexes for option in ("--index", url)]
+        if "wheelhouse" in managed:
+            wheelhouse = _inside(self.root, managed["wheelhouse"])
+            if not wheelhouse.is_dir():
+                raise IsolatedRuntimeError("environment_runtime_missing")
+            options += ["--find-links", str(wheelhouse)]
+        if managed.get("offline", False):
+            options += ["--offline", "--no-index"]
+        env = _process_environment()
+        build_path = managed.get("build_path", [])
+        if not isinstance(build_path, list) or any(
+            not isinstance(value, str)
+            or not Path(value).is_absolute()
+            or not Path(value).is_dir()
+            for value in build_path
+        ):
+            raise IsolatedRuntimeError("environment_runtime_invalid")
+        env["PATH"] = os.pathsep.join([*build_path, env["PATH"]])
+        _target_tags(document)
+        return PythonEnvironments(
+            self.environments_root,
+            python,
+            uv,
+            document["revision"],
+            document["python_version"],
+            env,
+            options,
+            self._environment_base,
+        )
+
+    # 卸载只移除该插件的环境目录，排空失败时保留安装指针和现场。
+    def environment_removal(self, plugin_id):
+        if self.environments_root is None:
+            return lambda: None
+        if not re.fullmatch(r"[a-z][a-z0-9_-]*(\.[a-z0-9][a-z0-9_-]*)*", plugin_id):
+            raise IsolatedRuntimeError("environment_identity_invalid")
+        root = Path(self.environments_root).resolve() / plugin_id
+        if root.resolve() != root:
+            raise IsolatedRuntimeError("environment_identity_invalid")
+        self.recover_environments(plugin_id)
+        if any(root.glob("*/*/cleanup.pending")) or any(root.glob("*/.build-*")):
+            raise IsolatedRuntimeError("environment_cleanup_failed")
+
+        def remove():
+            if root.is_dir():
+                shutil.rmtree(root)
+
+        return remove
 
     # 缺运行时只能明确匹配无原生扩展的平台无关包，不回退宿主 Python ABI。
     def target_tags(self):
@@ -183,6 +310,46 @@ class IsolatedRuntime:
             raise IsolatedRuntimeError("runtime_missing", "stdlib missing")
         package = Path(package_dir).resolve()
         tags = _target_tags(document)
+        managed = descriptor.get("runtime", {}).get("environment")
+        if managed is not None:
+            environments = self.environments()
+            code = _inside(package, managed["code_root"])
+            if not code.is_dir():
+                raise IsolatedRuntimeError("environment_code_missing")
+            path, _ = environments.active(descriptor["id"], package.name)
+            argv = (
+                str(environments.executable(path)),
+                "-I",
+                "-S",
+                "-u",
+                "-B",
+                "-X",
+                "utf8",
+                str(bootstrap),
+                "--runtime-root",
+                str(self.root),
+                "--environment-root",
+                str(path),
+                "--package-root",
+                str(package),
+            )
+            if launcher is not None:
+                argv = (str(launcher), "--", *argv)
+            elif os.name == "nt":
+                argv = (
+                    str(environments.python),
+                    "-I",
+                    "-S",
+                    "-c",
+                    _MANAGED_LAUNCHER,
+                    *argv,
+                )
+            env = _process_environment()
+            env["PATH"] = os.pathsep.join(
+                [str(environments.executable(path).parent), env["PATH"]]
+            )
+            env["VIRTUAL_ENV"] = str(path)
+            return LaunchSpec(argv, env, code, path, path.name, os.name == "nt")
         rows = descriptor.get("runtime", {}).get("payloads", [])
         selected = next(
             (row for tag in tags for row in rows if row.get("tag") == tag), None
@@ -225,25 +392,7 @@ class IsolatedRuntime:
             for directory in values.get("dll_dirs", []):
                 if not _inside(payload, directory).is_dir():
                     raise IsolatedRuntimeError("payload_environment_invalid")
-        allow = {
-            "SYSTEMROOT",
-            "WINDIR",
-            "COMSPEC",
-            "TEMP",
-            "TMP",
-            "HOME",
-            "USERPROFILE",
-            "APPDATA",
-            "LOCALAPPDATA",
-            "LANG",
-            "LC_ALL",
-        }
-        env = {key: value for key, value in os.environ.items() if key.upper() in allow}
-        if os.name == "nt":
-            system = os.environ.get("SYSTEMROOT", r"C:\Windows")
-            env["PATH"] = str(Path(system) / "System32")
-        else:
-            env["PATH"] = "/usr/bin:/bin"
+        env = _process_environment()
         argv = (
             str(executable),
             "-I",
@@ -274,7 +423,7 @@ class IsolatedRuntime:
                 "reason": "",
                 "payload_digest": spec.digest,
             }
-        except IsolatedRuntimeError as error:
+        except (IsolatedRuntimeError, EnvironmentError) as error:
             return {
                 "environment_compatible": False,
                 "runtime_health": "untested",
@@ -298,6 +447,7 @@ class IsolatedWorker:
         self._calling = False
         self._stopping = False
         self._disposed = False
+        self._initialized = False
         self._dispose_lock = threading.Lock()
 
     # 代理同步调用；超时后任务须显式取消。
@@ -382,7 +532,10 @@ class Supervisor:
         self._channel_factory = channel_factory or RpcChannel
         self._workers = {}
         self._lock = threading.RLock()
+        self._changed = threading.Condition(self._lock)
         self._start_locks = {}
+        self._starting = set()
+        self._epochs = {}
         self._closed = False
 
     # 同插件启动串行化，不占有监管锁等待 RPC 或进程排空。
@@ -398,18 +551,31 @@ class Supervisor:
         features=None,
     ):
         with self._lock:
+            if self._closed:
+                raise IsolatedRuntimeError("runtime_closed")
             lock = self._start_locks.setdefault(plugin_id, threading.Lock())
+            epoch = self._epochs.get(plugin_id, 0)
         with lock:
-            return self._start(
-                plugin_id,
-                package_dir,
-                descriptor,
-                generation,
-                register_process,
-                grants,
-                points,
-                features,
-            )
+            with self._changed:
+                if self._closed or epoch != self._epochs.get(plugin_id, 0):
+                    raise IsolatedRuntimeError("runtime_closed")
+                self._starting.add(plugin_id)
+            try:
+                return self._start(
+                    plugin_id,
+                    package_dir,
+                    descriptor,
+                    generation,
+                    register_process,
+                    grants,
+                    points,
+                    features,
+                    epoch=epoch,
+                )
+            finally:
+                with self._changed:
+                    self._starting.discard(plugin_id)
+                    self._changed.notify_all()
 
     # 同身份复用健康进程，变更不得夺走活动租约。
     def _start(
@@ -422,6 +588,8 @@ class Supervisor:
         grants=None,
         points=None,
         features=None,
+        *,
+        epoch,
     ):
         generation = str(generation)
         if descriptor.get("id") != plugin_id:
@@ -445,7 +613,7 @@ class Supervisor:
         )
         reusable = None
         with self._lock:
-            if self._closed:
+            if self._closed or epoch != self._epochs.get(plugin_id, 0):
                 raise IsolatedRuntimeError("runtime_closed")
             existing = self._workers.get(plugin_id)
             if existing is not None:
@@ -453,6 +621,7 @@ class Supervisor:
                 healthy = (
                     not existing._stopping
                     and not existing._disposed
+                    and existing._initialized
                     and alive
                     and not existing.channel.is_closed()
                 )
@@ -490,8 +659,6 @@ class Supervisor:
         try:
             if os.name == "nt" and not process_tree.has_worker_job(process):
                 raise IsolatedRuntimeError("worker_job_required")
-            if spec.launcher:
-                _release_launcher(process)
             channel = self._channel_factory(
                 process.stdout,
                 process.stdin,
@@ -507,11 +674,13 @@ class Supervisor:
                 plugin_id, generation, spec, process, channel, self, identity
             )
             with self._lock:
-                if self._closed:
-                    raise IsolatedRuntimeError("runtime_closed")
                 self._workers[plugin_id] = handle
+                if self._closed or epoch != self._epochs.get(plugin_id, 0):
+                    raise IsolatedRuntimeError("runtime_closed")
             if register_process is not None:
                 register_process(self.process_lease(handle))
+            if spec.launcher:
+                _release_launcher(process)
             threading.Thread(target=self._stderr, args=(handle,), daemon=True).start()
             channel.start()
             result = handle.call(
@@ -539,6 +708,7 @@ class Supervisor:
             with self._lock:
                 if self._closed or handle._stopping or handle._disposed:
                     raise IsolatedRuntimeError("runtime_closed")
+                handle._initialized = True
             return handle
         except BaseException:
             if handle is not None:
@@ -580,7 +750,12 @@ class Supervisor:
     def _worker_request(self, handle, plugin_id, generation, method, params):
         # 每个请求与发起它的实际进程通道绑定。
         with self._lock:
-            if handle is None or self._workers.get(plugin_id) is not handle:
+            if (
+                handle is None
+                or self._workers.get(plugin_id) is not handle
+                or not handle._initialized
+                or handle._stopping
+            ):
                 raise IsolatedRuntimeError("worker_unavailable")
         return self._request(plugin_id, generation, method, params)
 
@@ -609,12 +784,13 @@ class Supervisor:
                 or handle._disposed
                 or handle._stopping
                 or handle._lease is None
+                or not handle._initialized
                 or handle.process.poll() is not None
                 or handle.channel.is_closed()
             ):
                 return False
-            handle.channel.notify("event.deliver", event)
-            return True
+        handle.channel.notify("event.deliver", event)
+        return True
 
     # 排空原生/Python stderr，避免日志管道阻塞业务。
     def _stderr(self, handle):
@@ -639,7 +815,10 @@ class Supervisor:
     # 停止准入后请求协作关闭，再整树回收。
     def stop(self, plugin_id):
         with self._lock:
+            self._epochs[plugin_id] = self._epochs.get(plugin_id, 0) + 1
             handle = self._workers.get(plugin_id)
+            if handle is not None:
+                handle._stopping = True
         if handle is not None:
             self._dispose(handle, force=False)
 
@@ -650,21 +829,34 @@ class Supervisor:
                 if handle._disposed:
                     return
                 handle._stopping = True
+            if os.name == "nt" and not (
+                process_tree.has_worker_job(handle.process)
+                or process_tree.worker_job_drained(handle.process)
+            ):
+                raise IsolatedRuntimeError("worker_job_required")
+            drained = False
             try:
-                if os.name == "nt" and not process_tree.has_worker_job(handle.process):
-                    raise IsolatedRuntimeError("worker_job_required")
-                if not force:
+                if not force and handle.process.poll() is None:
+
+                    def request_shutdown():
+                        try:
+                            handle.channel.call("runtime.shutdown", {}, timeout=1.0)
+                        except Exception:
+                            pass
+
+                    threading.Thread(target=request_shutdown, daemon=True).start()
                     try:
-                        handle.channel.call("runtime.shutdown", {}, timeout=1.0)
                         handle.process.wait(timeout=1.0)
-                    except Exception:
+                    except subprocess.TimeoutExpired:
                         pass
                 process_tree.kill_tree(handle.process)
                 returncode = handle.process.poll()
                 if returncode is None:
                     raise subprocess.TimeoutExpired("isolated-worker", 5.0)
+                drained = True
             finally:
-                handle.channel.close("worker stopped")
+                if drained:
+                    handle.channel.close("worker stopped")
             with self._lock:
                 handle._disposed = True
                 if self._workers.get(handle.plugin_id) is handle:
@@ -684,5 +876,14 @@ class Supervisor:
                 self._dispose(handle, force=True)
             except Exception as error:
                 failure = error
+        deadline = time.monotonic() + 10
+        with self._changed:
+            while self._starting:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise IsolatedRuntimeError("runtime_cleanup_pending")
+                self._changed.wait(remaining)
+            if self._workers and failure is None:
+                failure = IsolatedRuntimeError("runtime_cleanup_pending")
         if failure is not None:
             raise failure

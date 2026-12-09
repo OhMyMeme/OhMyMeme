@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OhMyMeme 插件仓库索引 v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "repository", "plugins"],
+  "properties": {
+    "schema_version": {"type": "integer", "const": 1},
+    "repository": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "url"],
+      "properties": {
+        "name": {"$ref": "#/$defs/name"},
+        "url": {"type": "string", "pattern": "^https://github\\.com/[A-Za-z0-9_-]{1,100}/[A-Za-z0-9_.-]{1,100}/?$"}
+      }
+    },
+    "plugins": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/plugin"}}
+  },
+  "$defs": {
+    "name": {"type": "string", "minLength": 1, "maxLength": 120, "pattern": "^[^\\u0000-\\u001f]*\\S[^\\u0000-\\u001f]*$"},
+    "plugin": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "description", "version", "engine", "assets"],
+      "properties": {
+        "id": {"type": "string", "maxLength": 128, "pattern": "^[a-z][a-z0-9_-]*(\\.[a-z0-9][a-z0-9_-]*)*$"},
+        "name": {"$ref": "#/$defs/name"},
+        "description": {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": "^[^\\u0000-\\u001f]*\\S[^\\u0000-\\u001f]*$"},
+        "version": {"type": "string", "maxLength": 64, "pattern": "^(0|[1-9][0-9]*)(\\.(0|[1-9][0-9]*)){0,2}(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$"},
+        "engine": {"type": "string", "minLength": 1, "maxLength": 200},
+        "assets": {"type": "array", "maxItems": 64, "items": {"$ref": "#/$defs/asset"}}
+      }
+    },
+    "asset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["tag", "ref", "name", "sha256"],
+      "properties": {
+        "tag": {"type": "string", "maxLength": 80, "pattern": "^[A-Za-z0-9_.]+-[A-Za-z0-9_.]+-[A-Za-z0-9_.]+$"},
+        "ref": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._/+\\-]{0,199}$"},
+        "name": {"type": "string", "pattern": "^OhMyMeme-extension-[A-Za-z0-9._+\\-]+\\.zip$"},
+        "sha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"}
+      }
+    }
+  }
+}

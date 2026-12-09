@@ -430,7 +430,7 @@ def test_task_deadline_requests_cancel_and_waits_for_cleanup(host, monkeypatch):
     assert value.task_settled_state(task["task_id"]) == "cancelled"
 
 
-def test_startup_activation_only_after_executor_attached_and_granted(host, monkeypatch):
+def test_startup_activation_metadata_does_not_start_worker(host, monkeypatch):
     value, _, _ = host
     original = value.descriptor
     started = threading.Event()
@@ -442,13 +442,11 @@ def test_startup_activation_only_after_executor_attached_and_granted(host, monke
 
     monkeypatch.setattr(value, "descriptor", declaration)
     monkeypatch.setattr(value.executor, "start", lambda *args, **kwargs: started.set())
-    value.revoke_permissions("future.unlisted")
-    value._activate_startup()
-    assert not started.is_set()
     spec, _, descriptor = declaration("future.unlisted")
     value.permissions.authorize("future.unlisted", spec["active"], descriptor)
     value.attach_executor(value.executor, value.runtime)
-    assert started.wait(5)
+    assert value.list_plugins()
+    assert not started.is_set()
 
 
 def test_requests_use_declared_action_and_reject_unknown_before_execution(host):
@@ -460,6 +458,46 @@ def test_requests_use_declared_action_and_reject_unknown_before_execution(host):
         value.invoke("future.unlisted", "submit", {})
     assert not value.executor.starts
     assert value.invoke("future.unlisted", "inspect", {}) == "ready"
+
+
+@pytest.mark.parametrize(
+    "action,entry", [("inspect", "invoke"), ("submit", "start_task")]
+)
+def test_http_action_generation_must_match_at_task_admission(
+    host, monkeypatch, action, entry
+):
+    value, _, _ = host
+    plugin_id = "future.unlisted"
+    clicked_generation = value.catalog_state(plugin_id)["generation"]
+    start = getattr(value, entry)
+
+    def change_before_admission(*args, **kwargs):
+        with value.change(plugin_id):
+            pass
+        return start(*args, **kwargs)
+
+    monkeypatch.setattr(value, entry, change_before_admission)
+    before = set(value._tasks)
+    with pytest.raises(ValueError, match="stale_generation"):
+        value.invoke_action(
+            plugin_id, action, {}, expected_generation=clicked_generation
+        )
+    assert set(value._tasks) == before
+    assert not value.executor.starts
+
+    monkeypatch.setattr(value, entry, start)
+    with pytest.raises(ValueError, match="stale_generation"):
+        value.invoke_action(
+            plugin_id, action, {}, expected_generation=clicked_generation
+        )
+    assert set(value._tasks) == before
+    assert not value.executor.starts
+    fresh = value.catalog_state(plugin_id)["generation"]
+    assert (
+        value.invoke_action(plugin_id, "inspect", {}, expected_generation=fresh)
+        == "ready"
+    )
+    assert value.invoke_action(plugin_id, "inspect", {}) == "ready"
 
 
 def test_cancel_before_worker_start_never_activates_plugin(host, monkeypatch):

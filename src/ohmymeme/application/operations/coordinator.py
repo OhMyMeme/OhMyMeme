@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
-from threading import Lock, Thread, current_thread
+from threading import Condition, Lock, Thread, current_thread
 from time import monotonic
 from types import MappingProxyType
 from typing import Final, final
@@ -67,6 +67,7 @@ class OperationCoordinator:
 
     def __init__(self, on_leases_released: Callable[[], None] | None = None) -> None:
         self._lock = Lock()
+        self._changed = Condition(self._lock)
         self._records: dict[TaskKind | str, OperationRecord] = {}
         self._sequence = 0
         self._accepting = True
@@ -104,7 +105,7 @@ class OperationCoordinator:
             if current is not None and is_active(current):
                 return self._snapshot(current)
             for record in self._records.values():
-                if record.group == group and is_active(record):
+                if record.group == group and not self._settled(record):
                     raise OperationBusyError(group)
             self._sequence += 1
             record = OperationRecord(TaskId(f"{kind}:{self._sequence}"), kind, group)
@@ -131,18 +132,30 @@ class OperationCoordinator:
             record = self._records.get(kind)
             if record is None:
                 raise OperationNotFoundError(kind)
-            if (
-                is_active(record)
-                or kind in self._cleanup_retrying
-                or record.processes
-                or record.draining_processes
-                or record.sockets
-                or record.temporary
-                or record.database_leases
-                or record.config_leases
-            ):
+            if not self._settled(record):
                 return None
             return str(record.state)
+
+    def query_settled(self, task_kind: TaskKind | str) -> OperationSnapshot | None:
+        # 在同一次加锁内读取清理完成的终态。
+        kind = parse_task_kind(task_kind)
+        with self._lock:
+            record = self._records.get(kind)
+            if record is not None and self._settled(record):
+                return self._snapshot(record)
+            return None
+
+    def _settled(self, record: OperationRecord) -> bool:
+        return not (
+            is_active(record)
+            or record.kind in self._cleanup_retrying
+            or record.processes
+            or record.draining_processes
+            or record.sockets
+            or record.temporary
+            or record.database_leases
+            or record.config_leases
+        )
 
     def prune_plugin_records(self, retain: int = 256) -> tuple[str, ...]:
         # 仅回收完全退出且资源已排空的插件任务；内建任务和运行中任务保留。
@@ -153,15 +166,8 @@ class OperationCoordinator:
                 (kind, record)
                 for kind, record in self._records.items()
                 if not isinstance(kind, TaskKind)
-                and kind not in self._cleanup_retrying
                 and kind not in self._pinned
-                and not is_active(record)
-                and not record.processes
-                and not record.draining_processes
-                and not record.sockets
-                and not record.temporary
-                and not record.database_leases
-                and not record.config_leases
+                and self._settled(record)
             ]
             by_plugin: dict[str, list[tuple[str, OperationRecord]]] = {}
             for kind, record in completed:
@@ -188,7 +194,8 @@ class OperationCoordinator:
             record = self._records.get(kind)
             if record is None:
                 return None
-            record.cancel.set()
+            if record.state is TaskState.RUNNING:
+                record.cancel.set()
             return self._snapshot(record)
 
     def shutdown_deadline(self) -> float | None:
@@ -216,20 +223,15 @@ class OperationCoordinator:
         with self._lock:
             self._accepting = False
             self._shutdown_requested = True
-            self._shutdown_deadline = deadline
-            self._child_grace = child_grace
+            if self._shutdown_deadline is None:
+                self._shutdown_deadline = deadline
+                self._child_grace = child_grace
             records = tuple(self._records.values())
             for record in records:
                 if is_active(record):
                     record.cancel.set()
             batches = take_processes(records)
-        forced = terminate_children(batches, child_grace, deadline)
-        with self._lock:
-            for record, processes in batches:
-                exited = tuple(
-                    process for process in processes if process.poll() is not None
-                )
-                finish_process_drain(record, exited, record.task_id in forced)
+        self._drain_processes(batches, child_grace, deadline)
         for record in records:
             thread = record.thread
             if (
@@ -238,7 +240,38 @@ class OperationCoordinator:
                 and thread.is_alive()
             ):
                 thread.join(max(0.0, deadline - monotonic()))
-        with self._lock:
+        with self._changed:
+            _ = self._changed.wait_for(
+                lambda: not any(record.draining_processes for record in records),
+                timeout=max(0.0, deadline - monotonic()),
+            )
+            for record in records:
+                if monotonic() >= deadline:
+                    break
+                if (
+                    is_active(record)
+                    or record.processes
+                    or record.draining_processes
+                    or not record.temporary
+                    or record.kind in self._cleanup_retrying
+                ):
+                    continue
+                self._cleanup_retrying.add(record.kind)
+                retry = Thread(
+                    target=self._retry_shutdown_temporaries,
+                    args=(record, deadline),
+                    daemon=True,
+                )
+                try:
+                    retry.start()
+                except RuntimeError:
+                    self._cleanup_retrying.discard(record.kind)
+            _ = self._changed.wait_for(
+                lambda: not any(
+                    record.kind in self._cleanup_retrying for record in records
+                ),
+                timeout=max(0.0, deadline - monotonic()),
+            )
             timed_out = tuple(
                 record.task_id
                 for record in records
@@ -249,7 +282,7 @@ class OperationCoordinator:
             return shutdown_report(
                 records,
                 timed_out,
-                forced,
+                tuple(record.task_id for record in records if record.forced_children),
                 resource_inventory(records, is_active),
             )
 
@@ -333,24 +366,19 @@ class OperationCoordinator:
             record.temporary.append(cleanup)
 
     def _cleanup(self, record: OperationRecord) -> None:
+        with self._changed:
+            _ = self._changed.wait_for(lambda: not record.draining_processes)
+            batches = take_processes((record,))
+        deadline = monotonic() + CHILD_TERMINATE_GRACE_SECONDS
+        self._drain_processes(batches, CHILD_TERMINATE_GRACE_SECONDS, deadline)
         with self._lock:
-            _ = take_processes((record,))
-            batches = (
-                ((record, tuple(record.draining_processes)),)
-                if record.draining_processes
-                else ()
-            )
+            if record.processes or record.draining_processes:
+                record.state = TaskState.FAILED
+                record.error = "resource_cleanup_failed"
+                return
             sockets = tuple(record.sockets)
             temporary = tuple(record.temporary)
         failed = False
-        try:
-            self._drain_processes(
-                batches,
-                CHILD_TERMINATE_GRACE_SECONDS,
-                monotonic() + CHILD_TERMINATE_GRACE_SECONDS,
-            )
-        except Exception:
-            failed = True
         for resource in sockets:
             try:
                 resource.close()
@@ -359,7 +387,22 @@ class OperationCoordinator:
             else:
                 with self._lock:
                     record.sockets.remove(resource)
+        temporary_failed = self._cleanup_temporaries(record, temporary)
+        with self._lock:
+            if failed or temporary_failed:
+                record.state = TaskState.FAILED
+                record.error = "resource_cleanup_failed"
+
+    def _cleanup_temporaries(
+        self,
+        record: OperationRecord,
+        temporary: tuple[Callable[[], None], ...],
+        deadline: float | None = None,
+    ) -> bool:
+        failed = False
         for cleanup in temporary:
+            if deadline is not None and monotonic() >= deadline:
+                break
             try:
                 cleanup()
             except Exception:
@@ -367,10 +410,27 @@ class OperationCoordinator:
             else:
                 with self._lock:
                     record.temporary.remove(cleanup)
-        with self._lock:
-            if failed or record.draining_processes:
-                record.state = TaskState.FAILED
-                record.error = "resource_cleanup_failed"
+        return failed
+
+    def _retry_shutdown_temporaries(
+        self, record: OperationRecord, deadline: float
+    ) -> None:
+        # 任意清理回调都可能阻塞。关停只等待到原 deadline，期间保留领取与清单。
+        try:
+            with self._lock:
+                temporary = tuple(record.temporary)
+            failed = self._cleanup_temporaries(record, temporary, deadline)
+            if failed:
+                with self._lock:
+                    record.state = TaskState.FAILED
+                    record.error = "resource_cleanup_failed"
+        finally:
+            self._finish_cleanup_retry(record)
+
+    def _finish_cleanup_retry(self, record: OperationRecord) -> None:
+        with self._changed:
+            self._cleanup_retrying.discard(record.kind)
+            self._changed.notify_all()
 
     def retry_cleanup(self, task_kind: TaskKind | str) -> bool:
         # 显式重试保留下来的资源，不与存活线程或另一重试并发。
@@ -394,21 +454,28 @@ class OperationCoordinator:
                     or record.config_leases
                 )
         finally:
-            with self._lock:
-                self._cleanup_retrying.discard(kind)
+            self._finish_cleanup_retry(record)
 
     def _drain_processes(
         self, batches: tuple[ProcessBatch, ...], child_grace: float, deadline: float
     ) -> None:
-        forced = terminate_children(batches, child_grace, deadline)
-        with self._lock:
+        forced: tuple[TaskId, ...] = ()
+        try:
+            forced = terminate_children(batches, child_grace, deadline)
+        finally:
             for process_record, processes in batches:
-                exited = tuple(
-                    process for process in processes if process.poll() is not None
-                )
-                finish_process_drain(
-                    process_record, exited, process_record.task_id in forced
-                )
+                exited: list[ChildProcessPort] = []
+                for process in processes:
+                    try:
+                        if process.poll() is not None:
+                            exited.append(process)
+                    except Exception:
+                        continue
+                with self._changed:
+                    finish_process_drain(
+                        process_record, tuple(exited), process_record.task_id in forced
+                    )
+                    self._changed.notify_all()
 
     def _snapshot(self, record: OperationRecord) -> OperationSnapshot:
         return OperationSnapshot(

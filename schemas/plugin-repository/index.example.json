@@ -1,0 +1,24 @@
+{
+  "schema_version": 1,
+  "repository": {
+    "name": "示例插件仓库",
+    "url": "https://github.com/example-org/example-plugins.git"
+  },
+  "plugins": [
+    {
+      "id": "example.utility",
+      "name": "示例工具",
+      "description": "演示插件仓库索引及平台附件声明。",
+      "version": "1.2.0",
+      "engine": ">=3.0,<4",
+      "assets": [
+        {
+          "tag": "cp312-cp312-win_amd64",
+          "ref": "example-utility-v1.2.0",
+          "name": "OhMyMeme-extension-example.utility-v1.2.0-cp312-cp312-win_amd64.zip",
+          "sha256": "0000000000000000000000000000000000000000000000000000000000000000"
+        }
+      ]
+    }
+  ]
+}

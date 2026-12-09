@@ -1,6 +1,7 @@
 import hashlib
 import importlib.util
 import json
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -154,6 +155,129 @@ def inputs(tmp_path):
     )
     seal(payload)
     return plugin, payload, document, tmp_path / "out"
+
+
+@pytest.fixture
+def managed_inputs(inputs):
+    plugin, payload, descriptor, out = inputs
+    wheel = "python/wheels/synthetic-1.0-py3-none-any.whl"
+    descriptor["runtime"].pop("payloads")
+    descriptor["runtime"]["environment"] = {
+        "code_root": "python", "requirements": ["./" + wheel],
+    }
+    save(plugin / "plugin.json", descriptor)
+    write(plugin / "python/arbitrary_extension/__init__.py", "raise AssertionError()")
+    write(plugin / "python/arbitrary_extension/data.txt", "package data")
+    write(plugin / "python/__pycache__/private.pyc", "development cache")
+    write(plugin / wheel, "placeholder wheel bytes for static packaging test")
+    return plugin, payload, descriptor, out, wheel
+
+
+def test_managed_archive_matches_host_package_preflight(
+    packer, managed_inputs, tmp_path
+):
+    plugin, _, descriptor, out, wheel = managed_inputs
+    report = packer.pack_extension(plugin, None, "py3-none-any", out)
+    assert report == packer.pack_extension(plugin, None, "py3-none-any", out)
+    assert report["source_provenance"] == {"kind": "managed-environment-source"}
+    assert report["lock_sha256"] is None and report["release_verified"] is False
+    store = PackageStore(tmp_path / "unused-data")
+    with store.prepare_zip(report["path"]) as prepared:
+        assert prepared.raw_descriptor == descriptor
+        root = prepared.package_dir
+        assert (root / wheel).is_file()
+        assert (root / "python/arbitrary_extension/data.txt").is_file()
+        assert (root / "schemas/settings.json").is_file()
+        assert not (root / "python/__pycache__").exists()
+        assert not (root / "tests").exists()
+
+
+def test_managed_package_cli_only_needs_packaging_modules(managed_inputs, tmp_path):
+    plugin, _, _, out, wheel = managed_inputs
+    original = Path(__file__).resolve().parents[2] / "plugins/tools"
+    tools = tmp_path / "independent tools"
+    (tools / "payload").mkdir(parents=True)
+    for name in ("build.py", "payload/package.py"):
+        shutil.copyfile(original / name, tools / name)
+    result = subprocess.run(
+        [
+            sys.executable, "-I", str(tools / "build.py"), "package",
+            "--plugin-root", str(plugin), "--target", "py3-none-any", "--out", str(out),
+        ],
+        cwd=tmp_path, capture_output=True, encoding="utf-8", timeout=30, check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    with zipfile.ZipFile(report["path"]) as archive:
+        assert wheel in archive.namelist()
+
+
+@pytest.mark.parametrize(
+    "metadata, contents",
+    [
+        ("pyproject.toml", "[project]\nname='local-dependency'\nversion='1.0'\n"),
+        (
+            "setup.py",
+            "from setuptools import setup\n"
+            "setup(name='local-dependency', version='1.0')\n",
+        ),
+    ],
+)
+def test_managed_directory_dependency_has_packaged_metadata(
+    packer, managed_inputs, metadata, contents
+):
+    plugin, _, descriptor, out, wheel = managed_inputs
+    name = "python/local-dependency"
+    descriptor["runtime"]["environment"]["requirements"].append("./" + name)
+    save(plugin / "plugin.json", descriptor)
+    write(plugin / name / "README.md", "Local dependency")
+    entry = plugin / name / metadata
+    write(entry, contents)
+    report = packer.pack_extension(plugin, None, "py3-none-any", out)
+    with zipfile.ZipFile(report["path"]) as archive:
+        assert {wheel, f"{name}/{metadata}", f"{name}/README.md"} <= set(
+            archive.namelist()
+        )
+
+    entry.unlink()
+    assert (plugin / name / "README.md").is_file()
+    invalid_out = out / "invalid"
+    with pytest.raises(
+        packer.PackagingError, match=f"local dependency missing build metadata: {name}"
+    ):
+        packer.pack_extension(plugin, None, "py3-none-any", invalid_out)
+    assert not invalid_out.exists()
+
+
+@pytest.mark.parametrize("invalid", ["payload", "target", "wheel", "entry", "outside"])
+def test_managed_archive_rejects_missing_or_conflicting_input(
+    packer, managed_inputs, invalid
+):
+    plugin, payload, descriptor, out, _ = managed_inputs
+    target = "py3-none-any"
+    error = "environment mode does not take --payload-root"
+    if invalid != "payload":
+        payload = None
+    if invalid == "target":
+        target = "invalid"
+        error = "invalid environment target tag"
+    if invalid == "wheel":
+        write(plugin / "outside-code/extra.whl", "file omitted from archive")
+        descriptor["runtime"]["environment"]["requirements"] = [
+            "./outside-code/extra.whl"
+        ]
+        save(plugin / "plugin.json", descriptor)
+        error = "local dependency omitted from archive"
+    if invalid == "entry":
+        (plugin / "python/arbitrary_extension/__init__.py").unlink()
+        error = "plugin entry module missing"
+    if invalid == "outside":
+        descriptor["runtime"]["environment"]["requirements"] = ["../unbundled.whl"]
+        save(plugin / "plugin.json", descriptor)
+        error = "local dependency escapes plugin"
+    with pytest.raises(packer.PackagingError, match=error):
+        packer.pack_extension(plugin, payload, target, out)
+    assert not out.exists()
 
 
 @pytest.mark.parametrize(

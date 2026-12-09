@@ -180,6 +180,8 @@ def copy_licenses(lock, source, target):
     )
     if "launcher" in lock:
         rows.append(lock["launcher"])
+    if "artifact" in lock and "managed_environment" in lock:
+        rows.append(lock["managed_environment"]["uv"])
     for row in rows:
         for item in row["licenses"]:
             path = inside(target / "licenses", item["path"])

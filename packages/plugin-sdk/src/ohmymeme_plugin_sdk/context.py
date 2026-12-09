@@ -1,6 +1,7 @@
 from copy import deepcopy
 
 from .contracts import TaskCancelled
+from .descriptor import PYTHON_ENVIRONMENT, python_requirements
 from .validation import validate_json
 
 
@@ -42,6 +43,26 @@ class PluginContext:
     # 仅根据协商快照检查能力，不推测宿主提供的接口。
     def supports(self, feature):
         return isinstance(feature, str) and feature in self._host.get("features", [])
+
+    # 提交候选构建后返回，当前 worker 应结束本次调用以释放旧环境。
+    def install_python(self, requirements):
+        if not self.supports(PYTHON_ENVIRONMENT):
+            raise ValueError("python environment: unsupported")
+        return self.call(PYTHON_ENVIRONMENT, "install", {
+            "requirements": python_requirements(requirements),
+        })
+
+    # 查询独立安装任务结果，可在后续显式操作中使用新环境。
+    def python_install_status(self, task_id):
+        return self.call(PYTHON_ENVIRONMENT, "status", {"task_id": task_id})
+
+    # 取消本插件的候选构建或待切换任务。
+    def cancel_python_install(self, task_id):
+        return self.call(PYTHON_ENVIRONMENT, "cancel", {"task_id": task_id})
+
+    # 回滚也是异步代次切换，复用同一任务状态与取消接口。
+    def rollback_python_environment(self):
+        return self.call(PYTHON_ENVIRONMENT, "rollback", {})
 
     # 命令必须经过宿主复核依赖、权限和目标状态。
     def command(self, command_id, arguments):
