@@ -6,7 +6,7 @@
 
 **当前重构状态**：宿主专属链已移除；SDK3、十个插件、离线迁移、持久化及协议正在同批联调，最终六层迁址和整体验证尚未完成。最新实现与验证边界见 [执行记录 §25](docs/architecture-redesign-2026-11.md#25-w1w8-全量实施2026-11-10)。
 
-[纯标准库 SDK3](packages/plugin-sdk/README.md) 配合独立 sidecar CPython 和每插件完整平台 payload，不回退宿主 Python/依赖。缺 runtime 或匹配 payload 时插件不可用，基础图库仍可独立使用；运行期和安装期均不 pip。`plugins/tools/build.py` 是构建期 runtime、wheel payload、平台 ZIP、库存及隔离 QA 的唯一 CLI，详见[构建](#构建)。
+[纯标准库 SDK3](packages/plugin-sdk/README.md) 使用独立 sidecar CPython。插件可以交付完整平台 payload，或在宿主提供完整 CPython 和 uv 时声明每插件独立环境。基础图库可独立使用。`plugins/tools/build.py` 负责构建期 runtime、wheel payload、平台 ZIP、库存及隔离 QA，详见[构建](#构建)。
 
 本轮未发布。R8 真实冻结、安装、浏览器与设备验收一直未授权、未执行；本机 `Temp/opencode` 隔离假数据原型、最小单元、历史 staging、许可证矩阵或 CI 定义都不替代发布批准，报告保持 `release_verified: false`。原生 launcher 源码尚未编译，不承诺各平台 native 制品已验收。
 
@@ -85,9 +85,9 @@ request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/i
 - **插件**拥有专属算法、字段及校验、依赖/工具、复杂 iframe、来源协议和 LAN 网络/加密/审批/命令。通过 context 的窄 `settings`、临时 `workspace` 和声明的 `uses` 调公共服务；图片相对产物最终经宿主 sink 校验、去重、入库和维护 manifest。
 - **UI**来自描述符 `contributes[].point` 的稳定扩展点投影；显式打开后在 `sandbox="allow-scripts"` iframe 内运行。统一 `ready/init/call/task.get/task.cancel`，绑定当前 frame、request_id、任务和 generation；未知或 proposed 点不渲染，不直连 pywebview、不向宿主 DOM 注入脚本。
 - **配置**在 `plugin-data/<id>` 按 schema 存储；`x-secret` 密钥用显式 set/clear/keep 操作，通用 UI 不回显。瞬时密码/Cookie 只作为本次动作参数。旧字段及服务选择分别由 `legacy-flat-config-v1`、`legacy-service-selection-v1` 描述；SDK 只解析数据，宿主通用迁移保留旧原始字节，未知/卸载别名不乱选，已有连接不覆盖，冲突明确失败。
-- **运行环境**为独立 sidecar CPython + 纯 stdlib SDK + 当前插件完整平台 payload，缺失即 `runtime_missing/payload_missing` 等不可用状态，不能借宿主 venv/site-packages、冻结 EXE 或邻插件依赖。源码存在或 editable 工厂能 import 都不证明依赖交付。
+- **运行环境**按描述符选择离线 payload 或托管 venv。托管模式使用宿主库存中提供的 uv，候选环境在独立任务和源码副本中构建。首代环境与包修订一起提交，后续环境在旧 worker 排空后切换。重启后回收已确认排空的候选现场。
 - **资格与生命周期**由 `/api/extensions` 与 `extension-state.ts` 消费声明。`can_use` 不等于正在运行或远端已连通；有效启用与保存意图分别显示，状态查询不启动 worker/不联网。任务取消不是排空，回调、连接与进程退出后才释放 workspace/lease；关闭失败不能伪装完成。
-- **分发**消费独立完整平台 ZIP，不随宿主启动种子，安装期与运行期均不 pip。旧源码导入、SDK1 canonical ZIP 或工厂探针不证明 SDK3 payload；SDK2 包需升级。没有 marketplace、签名背书或不受信任 Python 沙箱，iframe 隔离不等于 OS 权限隔离。
+- **分发**支持完整离线平台 ZIP 和本地托管环境 ZIP。应用仅在实际动作、服务或已配置的触发器需要时启动业务 worker。旧 SDK 包需升级。
 
 完整公共 API 见 [SDK 文档](packages/plugin-sdk/README.md) 与 [worker 协议](docs/plugin-worker-protocol.md)；各插件条件及未经验证的限制以包内说明为准。
 
@@ -103,6 +103,10 @@ PyPI 始终最后回退；运行期仍不 pip、不联网。设置窗口「通�
 ### 下载
 
 从 [Releases](https://github.com/OhMyMeme/OhMyMeme/releases/latest) 下载对应系统的安装包或可执行文件，直接运行。
+
+插件发行方可通过公开 GitHub 仓库的根索引声明插件版本和平台 ZIP。索引格式、示例与管理接口见[插件仓库索引](docs/plugin-repositories.md)。
+
+插件可使用 [OpenUI UI SDK](packages/plugin-ui-sdk/README.md) 构建 SDK3 iframe 面板。SDK 提供 Naive UI 组件清单、主题快照、动作与任务客户端，以及两份离线构建示例。
 
 ### 从源码运行
 
@@ -160,6 +164,8 @@ OhMyMeme 在一个 WebView 中运行 **Vue 3 + Naive UI**。主窗口源码位�
 mise exec -- npm ci       # 按 package-lock.json 安装前端依赖
 mise exec -- npm exec -- vite build   # 构建桌面入口 → src/webui/dist/ohmymeme-desktop.js
 ```
+
+根目录的 `.npmrc` 为 `@openuidev/lang-core` 的安装脚本设置其上游遥测退出变量。直接在仓库内运行 `npm ci`、`mise run setup`、CI 和打包补装都使用这份配置，并继续执行其他依赖的安装脚本。
 
 `src/webui` 与 `src/resources` 是宿主静态资源，不是 Python 包；对应产物缺失时页面返回 503 构建提示。冻结构建的宿主目标为 `ohmymeme/webui` 与 `ohmymeme/resources`；来源工具、偏移与 UI 归插件，不能恢复宿主专属工具打包输入。官方发行索引不编入宿主，运行时只读安装描述符。
 
@@ -407,12 +413,21 @@ SDK 的 `runtime_bundle.validate_runtime_bundle` 静态验证锁、目标和完�
 宿主构建可额外传 `--worker-runtime "PATH_TO_LOCKED_RUNTIME"`；没有该输入时基础图库
 仍可用，但插件不可运行。原生 launcher 源码未编译，不能据 mock 或库存声明 frozen launcher 已可用。
 
-`plugins/tools/build.py package --plugin-root --payload-root --target --out`
-按描述符、schema/UI 资源及完整 payload 组装 SDK3 平台 ZIP；不得用旧 SDK1 canonical
-打包器或源码 factory import 替代。运行期不安装 Python 依赖；所有当前报告
-`release_verified: false`，库存检查和 ZIP 生成不是许可证/发布批准。
-payload 构建可经构建机 mise 管理的 `pip --no-index` 正确展开离线 wheels；
-这不是运行期 pip，也不是从宿主 venv 拷贝专属依赖。
+`package` 按 `plugin.json` 的运行时声明选择打包方式。托管环境包使用以下命令。
+
+```sh
+mise exec -- python plugins/tools/build.py package --plugin-root "path/to/plugin" --target py3-none-any --out "dist/plugins"
+```
+
+CLI 收集 `runtime.environment.code_root` 下的代码与包内数据、描述符声明的资源和 UI，
+并保留相对路径。用于离线安装的本地 wheel 放在代码根内，或用 `resources` 声明代码根外的
+wheel 文件。`requirements` 中 `./` 路径相对于插件包根。
+打包只生成 ZIP，宿主公共安装器在用户安装时用 uv 准备托管环境。
+
+完整 payload 模式还须传 `--payload-root "path/to/materialized-payload"`，且 `--target`
+须与 `runtime.payloads` 的目标匹配。此模式校验已物化的离线库存。两种模式都生成
+`OhMyMeme-extension-<id>-v<version>-<target>.zip`，输出 ZIP 路径及 SHA-256，报告保持
+`release_verified: false`。
 
 `scripts/nuitka/build.py` 对携 runtime 的 onefile/macOS app 明确拒绝，不能漏装原生文件后
 声称支持；standalone 的库存接线也不等于真实产物验收。输出仍位于 `dist/`，宿主静态

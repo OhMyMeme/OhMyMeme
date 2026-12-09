@@ -41,6 +41,7 @@ WebView 窗口 (pywebview) → Bottle HTTP 服务器 (localhost)
 ## 开发工具链
 - `mise.toml` 与 `mise.lock` 是共享工具链版本的来源；使用 `mise install python node npm --locked` 安装锁定版本
 - 使用 `mise run <task>` 执行项目工作流；运行 `mise tasks ls` 查看可用任务
+- 根 `.npmrc` 通过 npm 生命周期的 `node-options` 只给 `@openuidev/lang-core` 的 `postinstall` 设置 `OPENUI_TELEMETRY_DISABLED=1`，保留其他依赖的安装脚本。升级该依赖时复核上游退出变量与脚本入口。
 - `mise.local.toml`、`mise.local.lock` 及其他本地 mise 状态不得提交
 - 前端类型门禁采用 `tsconfig.json` 的严格配置：主窗口 `app/`/`features/` 的 TS/Vue、`main/shared` TS、设置窗口与 `tests/frontend` TS 纳入根文件；`main/app/main.ts` 与 `main/shared/bridge.ts` 暂不作为根文件，被 import 的 bridge 仍进入依赖检查；`main_window_virtual` 接线测试不再临时排除，类型检查不等于运行时 Bridge 数据验证
 
@@ -48,7 +49,7 @@ WebView 窗口 (pywebview) → Bottle HTTP 服务器 (localhost)
 
 - SDK3 公共契约归 `packages/plugin-sdk`，宿主只实现通用扩展边界，不新增来源分支；独立运行时/payload 缺失必须 fail-closed，不能借宿主 Python/依赖。本机原型不是发布制品证据。
 - `plugins/tools/build.py` 是离线构建唯一 CLI，实际实现归 `payload/{runtime,wheels,package}.py`；SDK 的 `runtime_bundle.py` 校验宿主构建前库存。`--worker-runtime` 不代表发布批准；不支持的 Nuitka onefile/macOS 携 runtime 模式须明确拒绝。
-- SDK3 平台 ZIP 必须含完整 payload，安装期和运行期均不物化依赖、不 pip 或执行编译脚本。不能把源码工厂或旧 canonical ZIP 当作依赖交付证明。Telegram 专属测试/夹具归 `plugins/source.telegram/tests`。
+- SDK3 离线平台 ZIP 必须包含完整 payload。托管环境 ZIP 通过 `runtime.environment` 声明代码根与依赖，由显式交付的完整 CPython 和 uv 构建候选代次。Telegram 专属测试/夹具归 `plugins/source.telegram/tests`。
 - 来源算法、iframe、字段迁移、辅助工具与专属测试归 `plugins/source.*`；手机版 QQ 使用 `source.qq-mobile`。微信 C++/CMake 归 `plugins/source.wechat/tools`，偏移归该包资源；不能恢复宿主 helper/昵称/ADB 专用 callback 或为原 ADB 下载功能凭空增加阻断性摘要要求。
 - **不做无关重构** — 严格插件化授权内完成必要调用方与迁移，授权外保持现有架构、设计模式和代码组织
 - **尽量不创建新文件** — 优先修改现有文件
@@ -194,18 +195,20 @@ tests/
 - 取消只请求停止，不能当作已排空。先登记 worker/临时资源，再允许阻塞；任务、工厂、会话、回调和子进程退出后才释放 lease/workspace。关闭失败保留可回收记录，超时由通用进程树 deadline 兜底，不能清理仍被使用的目录。
 - `can_use` 为已安装、有效启用、兼容且 runtime/payload 完整的静态资格，不等于 worker 已启动或网络已通过；`configured_enabled/effective_enabled/pending_restart` 区分意图与本进程状态，`runtime_health` 单列实际启动健康。查询不 import 插件、不启动 worker、不访问远端；前端初始/失败不放行，重试与聚焦/可见刷新通过 `extension-state.ts`，不做状态高频轮询。
 - 公开边界与线路细节见 [SDK 文档](packages/plugin-sdk/README.md) 和 [worker 协议](docs/plugin-worker-protocol.md)。旧矩阵 JSON 已删除；其历史兼容证据不替代 SDK3 描述符或实际调用链。
+- `packages/plugin-ui-sdk` 提供静态 OpenUI Lang、Naive UI 覆盖清单、SDK3 iframe 客户端和两份离线示例。宿主通过 `init.theme` 与 `theme` 消息发送 v1 主题快照。源码和清单入库，SDK 与示例的 `dist` 由构建生成。
 
 ## 插件实现与交付边界
 
 - 插件交互通过 Container 注入的通用原生确认；托盘就绪并支持通知时才绑定通知，桌面窗口创建且文本剪贴板后端可用时才绑定剪贴板，关闭时解除绑定。插件文本不可进入拼接命令的剪贴板回退；模拟测试不代表真实 GUI/设备验收。
 - SDK3 iframe 的 HTML 静态约束与样式 CSP 摘要由 `packages/plugin-sdk/src/ohmymeme_plugin_sdk/ui_policy.py` 单处实现，构建器和宿主复用同一原语；不允许 `unsafe-inline`、事件属性或放宽 sandbox，实际 WebView 行为仍需另行授权验证。
 - `plugins/index.json` 为官方发行项目索引，不作为运行时品牌白名单，也不编进宿主。执行身份、动作、服务和 UI 来自活动安装版本的描述符，不扫描宿主环境 entry point。
+- `/api/extensions/repositories` 使用[公开仓库索引 v1](docs/plugin-repositories.md)。仓库配置独立保存于 `data_dir/plugin-repositories.json`，安装来源随包版本保存。安装复核所选仓库、版本、平台、Release 附件和 ZIP 摘要，再经公共安装器切换活动版本。仓库配置移除后，已安装版本继续可管理。
 - 算法、字段/校验、工具/资源、iframe 和专属回归均在各插件。详细实现与依赖见各包 README： [QQNT](plugins/source.qqnt/README.md)、[手机版 QQ](plugins/source.qq-mobile/README.md)、[Telegram](plugins/source.telegram/README.md)、[抖音](plugins/source.douyin/README.md)、[微信](plugins/source.wechat/README.md)、[FTP](plugins/sync.ftp/README.md)、[S3](plugins/sync.s3/README.md)、[R2](plugins/sync.r2/README.md)、[WebDAV](plugins/sync.webdav/README.md)、[LAN](plugins/transport.lan/README.md)。不得在根指南维护第二份专属算法或来源参数矩阵。
-- 基础图库不依赖安装任何业务插件。独立 sidecar CPython 保持 stdlib/动态扩展布局，`-I -S -u -B` 启动；只加载 sidecar stdlib/SDK 与当前包已物化 payload。缺 runtime、匹配 payload，或目标环境要求但缺原生 launcher 时必须 fail-closed，不能借宿主冻结 EXE、venv/site-packages、PATH 工具或其他插件依赖补齐。
-- `plugins/tools/build.py` 消费显式锁、离线 wheelhouse、runtime artifact 和 SDK 输入，在构建期生成完整库存及平台 ZIP；SDK 的 `runtime_bundle.py` 在宿主构建前校验库存。旧宿主安装期依赖物化、镜像测速和编译链已删除，不能恢复。源码目录、工厂 import、editable 或旧 canonical ZIP 都不是交付证明；缺少 payload 必须 fail-closed，报告保持 `release_verified: false`。
+- 基础图库可独立运行。离线 worker 以 `-I -S -u -B` 启动，加载 sidecar stdlib、SDK 与当前包 payload。托管 worker 用活动 venv 的解释器，以同一组隔离参数启动，在准备好协议管道后初始化该环境的 `site-packages`。缺必要库存明确失败。激活声明、列表和静态 UI 都不预热业务 worker。
+- `plugins/tools/build.py` 消费显式锁、离线 wheelhouse、runtime artifact 和 SDK 输入，在构建期生成库存与平台 ZIP。托管运行时可在锁中追加 uv 证据，再通过 `--uv-input` 纳入库存。SDK 的 `runtime_bundle.py` 在宿主构建前校验库存，报告保持 `release_verified: false`。
 - `--worker-runtime` 是宿主构建的可选显式输入；缺省不包含可执行扩展环境，但基础图库可用。Nuitka 携 runtime 的 onefile/macOS app 未实现，必须明确拒绝。原生 launcher 当前只有源码及假数据证据、未编译；不保证任意平台 native payload 已实际运行，库存/ZIP 报告不是发布批准。
-- 设置页按应用发行仓库的 Release 和 sidecar 平台标签查找官方插件。用户选择后，安装前复核附件身份与预览指纹。SDK3 管理只消费完整平台 ZIP，第三方仍用本地 ZIP。缺制品报 `payload_build_required`；应用启动时不自动安装。卸载不删图库，启用意图与本进程有效状态分离，安装来源不代表发布批准。
-- SDK3 描述符拒绝旧 `runtime.dependencies`；宿主不提供安装期镜像、`allow_build`、pip 或编译脚本入口。wheel 校验、闭包物化与离线打包归插件构建工作区，不回到宿主。
+- 设置页安装仓库附件前复核发行身份及预览指纹。托管 venv 按插件、包修订和代次放入 `data_dir/plugin-environments`。首代引用与包修订一起提交，后续切换持有同一首代标识并先排空 worker 和回调。候选在独立副本构建包内源码依赖。重启回收已确认排空的候选现场，未确认的现场保留。托管 worker 通过 SDK 的 `python.environment@1` 提交按需安装任务。
+- SDK3 描述符拒绝旧 `runtime.dependencies`。离线 wheel 校验与闭包物化归构建工作区。托管模式使用显式配置的 uv 和索引，安装与 PEP 517 构建只在受监管的候选环境任务中运行。
 - 第三方许可矩阵与 NOTICE 打包工具链已移除，仅保留项目根 `LICENSE`（GPL-3.0）。缺失 payload/runtime 仍须 fail-closed，不得以历史证据冒充新发布批准。微信插件内 C++/CMake/offsets 源码不证明外部 helper EXE 可复现。
 - 不提供 marketplace、签名背书或不受信任 Python 沙箱。iframe 的 DOM/网络隔离不等于 OS 权限隔离；插件进程仍以用户权限运行。SDK3 以声明发现业务，不新增任意 Bridge、宿主代码反射或脚本/条件 DSL。
 
@@ -475,7 +478,7 @@ mise exec -- python scripts/build.py  # 文档示例：不携 sidecar 时只提�
 mise exec -- python scripts/build.py --worker-runtime "PATH_TO_LOCKED_RUNTIME"
 ```
 - `mise run package-smoke -- --contract-only` 只校验 Windows x64、AppImage、deb、rpm、macOS arm64/x86_64 的构建/安装/启动/升级/回滚/卸载定义，不执行产物生命周期。
-- 离线入口：`plugins/tools/build.py runtime --lock --artifact --sdk-root [--launcher-input] --out` 与 `payload --lock --wheelhouse --out [--payload-root]`；均需显式真实输入，不自动补系统库存。`package --plugin-root --payload-root --target --out` 校验并组装平台 ZIP。参数值及有效锁由构建输入提供，不伪造可复制的发布摘要；这些是开发接口说明，不授权本任务运行构建。
+- 离线入口：`plugins/tools/build.py runtime --lock --artifact --sdk-root [--launcher-input] --out` 与 `payload --lock --wheelhouse --out [--payload-root]` 使用显式构建输入。`package --plugin-root --target --out` 组装 SDK3 平台 ZIP。完整 payload 模式须传 `--payload-root`；托管模式收集声明的代码根和资源，供公共安装器构建 venv。
 - `runtime_bundle.validate_runtime_bundle` 只做静态库存/锁/目标核对。独立解释器、stdlib、SDK 和原生扩展保留原布局；原生 launcher 仅有源码未编译，所有本轮库存/ZIP 报告保持 `release_verified: false`。Nuitka 携 runtime 只考虑已实现的 standalone 输入，onefile/macOS app 明确 fail-closed。
 - **构建自动编译 Vue 前端**：打包前检查 `src/webui/dist/ohmymeme-desktop.js`。缺失时安装前端依赖并运行 `npx vite build`，失败则中止打包。独立设置入口用于前端预览。
 - **Linux 打包（GTK）**: `--linux` 时 `build.py` 自动传 `--additional-hooks-dir scripts/hooks`（收集 WebKit2/Soup typelib）并 `--collect-all gi`，把 PyGObject/GTK 打进产物，脱离系统 python3-gi 运行；构建机需装 `python3-gi gir1.2-webkit2-4.1 libgirepository1.0-dev libgirepository-2.0-dev gobject-introspection` 并 `pip install PyGObject`（对应 `build.yml`/`nightly.yml` build-linux job）；**PyGObject ≥3.52 硬依赖 girepository-2.0**（Ubuntu 24.04 对应 `libgirepository-2.0-dev`），只装 1.0-dev 会在 meson 元数据阶段报 `Dependency 'girepository-2.0' is required but not found`；deb `Depends: python3-gi, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0`
