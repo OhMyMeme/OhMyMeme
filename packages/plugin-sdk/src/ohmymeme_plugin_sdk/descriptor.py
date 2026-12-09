@@ -368,11 +368,15 @@ def normalize_descriptor(document, root=None):
         _interaction(action)
         permissions = result.get("permissions", {})
         _uses_permissions(action["uses"], permissions)
+        if "background" in action and action["execution"] != "task":
+            raise ValidationError("descriptor: background requires task execution")
         if action["execution"] == "task":
             if permissions.get("background", {}).get("tasks", 0) < 1:
                 raise ValidationError("permission_not_declared: background")
             if "task" not in action:
                 raise ValidationError("descriptor: task action requires task policy")
+            if action.get("background") and not action["task"]["cancellable"]:
+                raise ValidationError("descriptor: background task must be cancellable")
             _unique(action["task"]["resources"], "task resource")
         elif "task" in action:
             raise ValidationError("descriptor: request action cannot declare task")

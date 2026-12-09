@@ -54,6 +54,14 @@ request 和 task 都有受控上下文；宿主 UI 对长 task 先返回 task_id
 运行期关闭即时拒绝新调用。命令能力仍须以实际协商和宿主接线为准。
 贡献使用 `point` 与 iframe `entry/assets_root`；`locales` 是显示文案，不授予权限。
 
+### iframe 后台任务
+
+动作可声明 `{"id":"listen","execution":"task","background":true}`。`background` 是可选布尔值，省略时默认为 `false`，仅可用于 `execution: "task"`。启用时要求 `task.cancellable: true`，并沿用已有的任务权限和资源声明。插件在用户操作启动控件后发送既有 `call` 消息，期间可以异步保存配置。该调用由宿主在任务准入前进行一次原生确认，已有 `interaction: "dialog"` 或 `"native_confirm"` 使用同一次确认流程。确认绑定本次请求、插件、动作及代次。宿主接管已准入的后台任务，即使面板在启动回执到达前关闭。关闭面板时仍请求取消该会话持有的私有任务。
+
+SDK3 `init` 带有 `background_tasks` 和 `background_starting`。握手立即发送宿主已知快照，原生确认和启动回执可随后到达。`background_starting` 是启动未决的动作 ID 数组，例如 `["listen"]`。同一插件、动作及代次的未决启动期间，重复 `call` 返回 `background_start_pending`。`background_tasks` 示例为 `[{"task_id":"task-123","plugin_id":"example.listener","action_id":"listen","generation":4,"state":"running","cancellable":true,"cancel_requested":false}]`。两组数据仅限当前插件、代次和当前贡献声明可调用的后台动作，任务数组仅含宿主已知的非终态任务。快照省略动作参数、设置、进度、结果和错误内容。
+
+快照变化时，宿主向匹配且已经握手的当前 iframe 发送完整替换消息，例如 `{"type":"background.tasks","sdk":3,"background_starting":[],"background_tasks":[]}`。启动成功时移除相应未决动作并登记任务，拒绝、关闭原生确认或请求失败时也移除未决动作。iframe 关闭不会释放仍在处理的启动，重开的 iframe 可继续显示等待。UI SDK 的 `client.onBackgroundTasks(listener)` 在握手及后续变化时传递这两组数据，并返回解除订阅函数。插件可按 `action_id` 更新启动控件，使用既有 `task.get`、`task.cancel` 及 `task_id` 查询或停止。停止回执中的 `cancel_requested` 表示已请求停止。宿主的「更多 → 扩展任务」也可以查看并停止已接管任务。
+
 宿主以 `event.deliver` 通知 `{event_id,token,topic,...}`；handler 成功后 worker 发送
 请求 `event.ack({event_id,token})`。缺 token、未知主题或处理异常不确认；重投再次执行 handler，
 不提供恰好一次语义。

@@ -84,6 +84,7 @@ request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/i
 - 插件交互动作需经宿主原生确认；通知仅在支持通知的托盘就绪后开放，文本剪贴板仅在桌面窗口及可用后端就绪后开放，关闭时撤销这些能力。具体桌面平台行为尚未进行真实设备验收。
 - **插件**拥有专属算法、字段及校验、依赖/工具、复杂 iframe、来源协议和 LAN 网络/加密/审批/命令。通过 context 的窄 `settings`、临时 `workspace` 和声明的 `uses` 调公共服务；图片相对产物最终经宿主 sink 校验、去重、入库和维护 manifest。
 - **UI**来自描述符 `contributes[].point` 的稳定扩展点投影；显式打开后在 `sandbox="allow-scripts"` iframe 内运行。统一 `ready/init/call/task.get/task.cancel`，绑定当前 frame、request_id、任务和 generation；未知或 proposed 点不渲染，不直连 pywebview、不向宿主 DOM 注入脚本。
+- **后台任务**由可取消动作声明 `background: true`，经用户启动后可在关闭扩展面板时继续运行。重新打开原扩展面板或选择「更多 → 扩展任务」可查看和停止。关闭面板仍会请求取消该面板的私有任务。
 - **配置**在 `plugin-data/<id>` 按 schema 存储；`x-secret` 密钥用显式 set/clear/keep 操作，通用 UI 不回显。瞬时密码/Cookie 只作为本次动作参数。旧字段及服务选择分别由 `legacy-flat-config-v1`、`legacy-service-selection-v1` 描述；SDK 只解析数据，宿主通用迁移保留旧原始字节，未知/卸载别名不乱选，已有连接不覆盖，冲突明确失败。
 - **运行环境**按描述符选择离线 payload 或托管 venv。托管模式使用宿主库存中提供的 uv，候选环境在独立任务和源码副本中构建。首代环境与包修订一起提交，后续环境在旧 worker 排空后切换。重启后回收已确认排空的候选现场。
 - **资格与生命周期**由 `/api/extensions` 与 `extension-state.ts` 消费声明。`can_use` 不等于正在运行或远端已连通；有效启用与保存意图分别显示，状态查询不启动 worker/不联网。任务取消不是排空，回调、连接与进程退出后才释放 workspace/lease；关闭失败不能伪装完成。

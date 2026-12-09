@@ -11,12 +11,27 @@ export interface ThemeSnapshot {
   reducedMotion?: boolean
 }
 
-export interface FrameInit {
+export interface FrameBackgroundTask {
+  task_id: string
+  plugin_id: string
+  action_id: string
+  generation: number
+  state: 'pending' | 'running'
+  cancellable: boolean
+  cancel_requested: boolean
+}
+
+export interface FrameBackgroundSnapshot {
+  background_tasks: FrameBackgroundTask[]
+  background_starting: string[]
+}
+
+export interface FrameInit extends FrameBackgroundSnapshot {
   plugin: Record<string, unknown>
   contribution: Record<string, unknown>
   settings: JsonObject
   migration_required: string[]
-  actions: { id: string }[]
+  actions: { id: string; background?: boolean }[]
   theme: ThemeSnapshot
 }
 
@@ -24,6 +39,22 @@ export class FrameError extends Error {}
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === 'object' && !Array.isArray(value)
+}
+
+function backgroundTask(value: unknown): value is FrameBackgroundTask {
+  return record(value) && typeof value.task_id === 'string' && !!value.task_id
+    && typeof value.plugin_id === 'string' && typeof value.action_id === 'string'
+    && typeof value.generation === 'number' && Number.isSafeInteger(value.generation) && value.generation >= 0
+    && (value.state === 'pending' || value.state === 'running')
+    && typeof value.cancellable === 'boolean' && typeof value.cancel_requested === 'boolean'
+}
+
+function backgroundSnapshot(data: Record<string, unknown>, legacy = false): FrameBackgroundSnapshot | undefined {
+  const tasks = legacy && data.background_tasks === undefined ? [] : data.background_tasks
+  const starting = legacy && data.background_starting === undefined ? [] : data.background_starting
+  if (!Array.isArray(tasks) || !tasks.every(backgroundTask)
+    || !Array.isArray(starting) || !starting.every(id => typeof id === 'string' && !!id)) return
+  return { background_tasks: tasks, background_starting: starting }
 }
 
 function themeSnapshot(value: unknown, legacy = false): ThemeSnapshot | undefined {
@@ -46,6 +77,7 @@ export function createFrameClient({ frame = window, timeoutMs = 30_000 }: { fram
   const parent = frame.parent
   const pending = new Map<string, { resolve: (value: unknown) => void; reject: (error: Error) => void; timer: number }>()
   const themeListeners = new Set<(theme: ThemeSnapshot) => void>()
+  const backgroundListeners = new Set<(background: FrameBackgroundSnapshot) => void>()
   let snapshot: FrameInit | undefined
   let origin: string | undefined
   let closed = false
@@ -71,6 +103,7 @@ export function createFrameClient({ frame = window, timeoutMs = 30_000 }: { fram
     }
     pending.clear()
     themeListeners.clear()
+    backgroundListeners.clear()
   }
 
   function pagehide() { close() }
@@ -82,17 +115,27 @@ export function createFrameClient({ frame = window, timeoutMs = 30_000 }: { fram
       if (data.type === 'error' && data.request_id === undefined) return close(new FrameError(String(data.error ?? '初始化失败')))
       if (data.type !== 'init' || data.sdk !== FRAME_SDK) return
       const theme = themeSnapshot(data.theme, true)
-      if (!record(data.plugin) || !record(data.contribution) || !record(data.settings) || !theme
+      const background = backgroundSnapshot(data, true)
+      if (!record(data.plugin) || !record(data.contribution) || !record(data.settings) || !theme || !background
         || !Array.isArray(data.actions) || !data.actions.every(action => record(action) && typeof action.id === 'string')
         || !Array.isArray(data.migration_required) || !data.migration_required.every(field => typeof field === 'string')) {
         return close(new FrameError('宿主返回的初始化数据无效。'))
       }
       origin = event.origin
       snapshot = { plugin: data.plugin, contribution: data.contribution, settings: data.settings as JsonObject,
-        actions: data.actions, migration_required: data.migration_required, theme }
+        actions: data.actions, migration_required: data.migration_required, theme, ...background }
       frame.clearTimeout(timer)
       resolveInit(snapshot)
       themeListeners.forEach(listener => listener(theme))
+      backgroundListeners.forEach(listener => listener(background))
+      return
+    }
+    if (data.type === 'background.tasks' && data.sdk === FRAME_SDK) {
+      const background = backgroundSnapshot(data)
+      if (background) {
+        snapshot = { ...snapshot, ...background }
+        backgroundListeners.forEach(listener => listener(background))
+      }
       return
     }
     if (data.type === 'theme' && data.sdk === FRAME_SDK) {
@@ -154,6 +197,16 @@ export function createFrameClient({ frame = window, timeoutMs = 30_000 }: { fram
         if (snapshot) listener(snapshot.theme)
       }
       return () => { themeListeners.delete(listener) }
+    },
+    onBackgroundTasks(listener: (background: FrameBackgroundSnapshot) => void) {
+      if (!closed) {
+        backgroundListeners.add(listener)
+        if (snapshot) {
+          const { background_tasks, background_starting } = snapshot
+          listener({ background_tasks, background_starting })
+        }
+      }
+      return () => { backgroundListeners.delete(listener) }
     },
   }
 }

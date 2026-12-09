@@ -2,7 +2,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { decode, readiness, setReadiness } from './bridge/client'
 import { BridgeError } from './bridge/errors'
 
-export interface ExtensionAction { id: string; execution: 'request' | 'task'; [key: string]: unknown }
+export interface ExtensionAction { id: string; execution: 'request' | 'task'; background?: boolean; [key: string]: unknown }
 export interface ExtensionContribution {
   id: string; point: string; label: string
   view?: { kind: 'iframe'; entry: string; assets_root: string }; actions?: string[]; action?: string
@@ -56,7 +56,9 @@ function validPlugin(value: unknown): value is ExtensionPlugin {
   if (d['services'] !== undefined && (!Array.isArray(d['services']) || !d['services'].every((service: unknown) =>
     isObject(service) && typeof service['id'] === 'string' && !!service['id']
     && typeof service['protocol'] === 'string' && Number.isInteger(service['version'])))) return false
-  if (!d['actions'].every((a: unknown) => isObject(a) && typeof a['id'] === 'string' && (a['execution'] === 'request' || a['execution'] === 'task'))) return false
+  if (!d['actions'].every((a: unknown) => isObject(a) && typeof a['id'] === 'string'
+    && (a['execution'] === 'request' || a['execution'] === 'task')
+    && (a['background'] === undefined || (a['execution'] === 'task' && typeof a['background'] === 'boolean')))) return false
   const actions = new Set(d['actions'].map((a: Record<string, unknown>) => a['id']))
   return d['contributes'].every((c: unknown) => {
     if (!isObject(c) || typeof c['id'] !== 'string' || typeof c['label'] !== 'string' || typeof c['point'] !== 'string') return false

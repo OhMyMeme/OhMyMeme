@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch, watchEffect } from 'vue'
 import { NButton, NModal } from 'naive-ui'
 import { extensionPath, extensionRequest, extensionRows, isObject, useExtensionState } from '../../../shared/extension-state'
 import type { ContributionSlot, ExtensionContribution, ExtensionPlugin } from '../../../shared/extension-state'
-import { abortMenuTaskReads, canStopMenuTask, menuInvocations, menuTaskRunning, menuTasks, menuTaskStatus, readMenuTask, rememberMenuTask, stopMenuTask } from '../../../shared/extension-menu-tasks'
+import { abortMenuTaskReads, acceptTaskSnapshot, backgroundSnapshot, backgroundTask, canStopMenuTask, menuInvocations, menuTaskRunning, menuTasks, menuTaskStatus, readMenuTask, refreshBackgroundTasks, rememberBackgroundStart, rememberMenuTask, stopMenuTask } from '../../../shared/extension-menu-tasks'
 import { BridgeError } from '../../../shared/bridge/errors'
 import type { InvokeBody } from '../../../main/shared/generated/bridge'
 import { designTokenNames } from '../../../shared/tokens'
@@ -22,12 +22,17 @@ const migrationRequired = ref<string[]>([])
 const frameError = ref('')
 let session = 0
 let frameGeneration: number | undefined
+let initializingSession: number | undefined
+let lastBackground = ''
 const ready = ref(false)
 const handshakeTimeoutMs = 30_000
 let handshakeTimer: ReturnType<typeof setTimeout> | undefined
 const taskPanelOpen = ref(false)
 const tasks = new Map<string, Record<string, unknown>>()
+const adoptedTasks = new Set<string>()
 const requests = new Set<string>()
+const frameActions = computed(() => active.value?.plugin.descriptor?.actions.filter(a => active.value?.contribution.actions?.includes(a.id)) ?? [])
+const backgroundActions = computed(() => new Set(frameActions.value.filter(a => a.background === true).map(a => a.id)))
 const frameUrl = computed(() => active.value?.contribution.view ? '/api/extensions' + extensionPath(active.value.plugin.id) + '/ui/' + active.value.contribution.view.entry.split('/').map(encodeURIComponent).join('/') : '')
 
 // 仅非终态任务需要取消；cancel_requested 不等于完成。
@@ -36,7 +41,7 @@ function cancelTask(task: Record<string, unknown>) {
   if (running(task) && task['cancellable'] !== false && !task['cancel_requested'] && typeof task['task_id'] === 'string') void extensionRequest('/tasks/' + encodeURIComponent(task['task_id']) + '/cancel', {}).catch(() => {})
 }
 
-// 重开、加载失败或撤销时结束旧 iframe 会话，并尽力取消它持有的任务。
+// 重开、加载失败或撤销时结束旧 iframe 会话，并尽力取消私有任务。
 function resetFrame() {
   session++
   frameGeneration = undefined
@@ -45,6 +50,8 @@ function resetFrame() {
   handshakeTimer = undefined
   tasks.forEach(cancelTask)
   tasks.clear()
+  adoptedTasks.clear()
+  lastBackground = ''
   requests.clear()
   settings.value = null
   migrationRequired.value = []
@@ -97,9 +104,13 @@ async function activate(key: string) {
   try {
     const body: InvokeBody = { action: row.action.id, arguments: {} }
     if (typeof generation === 'number') body.expected_generation = generation
-    const response = await extensionRequest(extensionPath(row.plugin.id) + '/invoke', body)
+    const invoke = () => extensionRequest(extensionPath(row.plugin.id) + '/invoke', body).then(response => response['result'])
+    const background = row.action.background === true && typeof generation === 'number'
+    const result = await (background
+      ? rememberBackgroundStart(invoke, row.plugin.id, row.action.id, row.contribution.label, generation)
+      : invoke())
     if (row.action.execution === 'task') {
-      rememberMenuTask(response['result'], row.plugin.id, row.action.id, row.contribution.label, generation)
+      if (!background) rememberMenuTask(result, row.plugin.id, row.action.id, row.contribution.label, generation)
       report('扩展任务已启动，可在「更多 → 扩展任务」查看')
     } else report('扩展动作已完成')
   } catch (e) {
@@ -160,6 +171,19 @@ watch(ready, (initialized, _previous, onCleanup) => {
   onCleanup(() => { observer.disconnect(); motion?.removeEventListener?.('change', update) })
 }, { flush: 'sync' })
 
+// 仅向已握手且仍有效的当前 iframe 投递变更后的完整快照。
+watchEffect(() => {
+  const row = active.value
+  const target = frame.value?.contentWindow
+  if (!ready.value || frameGeneration === undefined || !row || !target || !state.canUse(row.plugin)) return
+  const snapshot = backgroundSnapshot(row.plugin.id, frameGeneration, backgroundActions.value)
+  const serialized = JSON.stringify(snapshot)
+  if (serialized === lastBackground) return
+  lastBackground = serialized
+  for (const task of snapshot.background_tasks) adoptedTasks.add(task.task_id)
+  target.postMessage({ type: 'background.tasks', sdk: 3, ...snapshot }, '*')
+})
+
 // sandbox 的 null origin 不作认证；始终绑定当前 contentWindow 与会话。
 async function receive(event: MessageEvent) {
   const row = active.value
@@ -169,7 +193,10 @@ async function receive(event: MessageEvent) {
   const current = session
   const initializing = data['type'] === 'ready' && data['sdk'] === 3
   const ownsFrame = () => current === session && active.value === row && target === frame.value?.contentWindow
-  if (!initializing) {
+  if (initializing) {
+    if (ready.value || initializingSession === current) return
+    initializingSession = current
+  } else {
     if ((!ready.value && !state.loading.value) || typeof data['request_id'] !== 'string' || requests.has(data['request_id'])) return
     if (data['type'] !== 'call' && data['type'] !== 'task.get' && data['type'] !== 'task.cancel') return
     requests.add(data['request_id'])
@@ -180,21 +207,24 @@ async function receive(event: MessageEvent) {
     if (!ownsFrame()) return
     if (!state.canUse(row.plugin)) throw new Error(state.loading.value ? 'state_refreshing' : 'state_unavailable')
     if (initializing) {
-      // 同一个 iframe 会话只认宿主第一次握手时的代次。
-      const generation = frameGeneration ?? row.plugin.generation
+      const generation = row.plugin.generation
       if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 0) {
         failFrame('无法确认扩展运行代次，请刷新后重试。')
         return
       }
+      const background = backgroundSnapshot(row.plugin.id, generation, backgroundActions.value)
+      lastBackground = JSON.stringify(background)
+      for (const task of background.background_tasks) adoptedTasks.add(task.task_id)
       // JSON 协议快照去掉深层 Vue Proxy，不能只对顶层对象 toRaw。
       const payload = JSON.parse(JSON.stringify({ type: 'init', sdk: 3, plugin: row.plugin, contribution: row.contribution, settings: settings.value, migration_required: migrationRequired.value,
-        actions: row.plugin.descriptor?.actions.filter(a => row.contribution.actions?.includes(a.id)) ?? [],
+        actions: frameActions.value, ...background,
         theme: themeSnapshot(motionPreference()) }))
       target.postMessage(payload, '*')
       frameGeneration = generation
       ready.value = true
       clearTimeout(handshakeTimer)
       handshakeTimer = undefined
+      refreshBackgroundTasks(row.plugin.id, generation, backgroundActions.value)
       return
     }
     const generation = frameGeneration
@@ -204,24 +234,43 @@ async function receive(event: MessageEvent) {
       if (typeof data['name'] !== 'string' || !row.contribution.actions?.includes(data['name'])) throw new Error('action_not_allowed')
       const action = row.plugin.descriptor?.actions.find(a => a.id === data['name'])
       if (!action || (data['arguments'] !== undefined && !isObject(data['arguments']))) throw new Error('invalid_arguments')
-      const response = await extensionRequest(extensionPath(row.plugin.id) + '/invoke', {
-        action: data['name'], arguments: data['arguments'] || {}, expected_generation: generation,
-      })
-      result = response['result']
+      const invoke = () => extensionRequest(extensionPath(row.plugin.id) + '/invoke', {
+        action: action.id, arguments: data['arguments'] || {}, expected_generation: generation,
+      }).then(response => response['result'])
+      result = await (action.background === true
+        ? rememberBackgroundStart(invoke, row.plugin.id, action.id, row.contribution.label, generation)
+        : invoke())
       if (action.execution === 'task') {
         if (!isObject(result) || typeof result['task_id'] !== 'string' || result['plugin_id'] !== row.plugin.id || result['action_id'] !== action.id || result['generation'] !== generation) throw new Error('invalid_task')
-        if (!ownsFrame()) { cancelTask(result); return }
-        tasks.set(result['task_id'], result)
+        if (action.background === true) {
+          if (ownsFrame()) adoptedTasks.add(result['task_id'])
+        } else {
+          if (!ownsFrame()) { cancelTask(result); return }
+          tasks.set(result['task_id'], result)
+        }
       }
     } else {
       const id = data['task_id'] ?? (isObject(data['arguments']) ? data['arguments']['task_id'] : undefined)
-      if (typeof id !== 'string' || !tasks.has(id)) throw new Error('task_not_owned')
-      const owned = tasks.get(id)!
-      const response = await extensionRequest('/tasks/' + encodeURIComponent(id) + (data['type'] === 'task.cancel' ? '/cancel' : ''), data['type'] === 'task.cancel' ? {} : undefined)
-      const task = response['task']
-      if (!isObject(task) || task['task_id'] !== id || task['plugin_id'] !== row.plugin.id || task['action_id'] !== owned['action_id'] || task['generation'] !== owned['generation']) throw new Error('invalid_task')
-      result = task
-      if (current === session) tasks.set(id, task)
+      if (typeof id !== 'string') throw new Error('task_not_owned')
+      const owned = tasks.get(id)
+      const adopted = adoptedTasks.has(id) ? backgroundTask(id, row.plugin.id, generation, backgroundActions.value) : undefined
+      if (!owned && !adopted) throw new Error('task_not_owned')
+      const cancel = data['type'] === 'task.cancel'
+      if (adopted && cancel) {
+        result = await stopMenuTask(adopted)
+        if (!result) throw new Error('task_cancel_failed')
+      } else {
+        const response = await extensionRequest('/tasks/' + encodeURIComponent(id) + (cancel ? '/cancel' : ''), cancel ? {} : undefined)
+        const task = response['task']
+        if (adopted) {
+          acceptTaskSnapshot(adopted, task)
+          result = adopted.snapshot
+        } else {
+          if (!isObject(task) || task['task_id'] !== id || task['plugin_id'] !== row.plugin.id || task['action_id'] !== owned?.['action_id'] || task['generation'] !== generation) throw new Error('invalid_task')
+          result = task
+          if (ownsFrame()) tasks.set(id, task)
+        }
+      }
     }
     if (state.loading.value) await state.waitForRefresh()
     if (!ownsFrame()) return
@@ -238,7 +287,10 @@ async function receive(event: MessageEvent) {
         void state.refresh()
       } else target.postMessage({ type: 'error', request_id: data['request_id'], error: e instanceof Error ? e.message : String(e) }, '*')
     }
-  } finally { if (current === session && typeof data['request_id'] === 'string') requests.delete(data['request_id']) }
+  } finally {
+    if (initializing && initializingSession === current) initializingSession = undefined
+    if (current === session && typeof data['request_id'] === 'string') requests.delete(data['request_id'])
+  }
 }
 
 watch(state.revision, close, { flush: 'sync' })

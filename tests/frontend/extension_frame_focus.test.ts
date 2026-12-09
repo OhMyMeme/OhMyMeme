@@ -68,13 +68,13 @@ function api() {
   vi.stubGlobal('fetch', fetcher)
   return { values, fetcher }
 }
-function mounted() {
+function mounted(attachTo?: HTMLElement) {
   let state!: ReturnType<typeof createExtensionState>
   const Harness = defineComponent({ setup() {
     state = useExtensionState()
     return () => h(ExtensionSlot, { slot: 'settings' })
   } })
-  const wrapper = mount(Harness, { global: { stubs } })
+  const wrapper = mount(Harness, { ...(attachTo ? { attachTo } : {}), global: { stubs } })
   wrappers.push(wrapper)
   return { wrapper, state }
 }
@@ -234,6 +234,142 @@ describe('只读快照与显式撤销的区别', () => {
 })
 
 describe('握手等待与菜单任务', () => {
+  it('adopts a late background start across actual iframe removal and lets the new window retry stop', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const f = api()
+    const descriptor = f.values.snapshot.descriptor!
+    descriptor.actions[1]!.background = true
+    descriptor.actions.push({ id: 'private', execution: 'task' }, { id: 'other', execution: 'task', background: true })
+    descriptor.contributes[0]!.actions!.push('private')
+    const launching = deferred<Reply>()
+    const saving = deferred<Reply>()
+    const privateTask = { ...task(), task_id: 'private-task', action_id: 'private' }
+    const privateCancelPath = '/api/extensions/tasks/private-task/cancel'
+    f.values.invoke = body => {
+      if (body['action'] === 'private') return Promise.resolve(response({ result: privateTask }))
+      if (body['action'] === 'pick') return saving.promise
+      expect(body['expected_generation']).toBe(7)
+      return launching.promise
+    }
+    const baseFetch = f.fetcher.getMockImplementation()!
+    const richTask = { ...task(), progress: { details: 'private progress' }, result: { credentials: 'private result' } }
+    let cancelled = false
+    let stopFails = true
+    f.fetcher.mockImplementation((url, options) => {
+      if (url === taskPath) return Promise.resolve(response({ task: cancelled ? { ...task(), state: 'cancelled', cancel_requested: true } : richTask }))
+      if (url === privateCancelPath) return Promise.resolve(response({ task: { ...privateTask, cancel_requested: true } }))
+      if (url === taskPath + '/cancel') {
+        if (stopFails) return Promise.reject(new Error('temporary failure'))
+        cancelled = true
+        return Promise.resolve(response({ task: { ...task(), cancel_requested: true } }))
+      }
+      return baseFetch(url, options)
+    })
+    rememberMenuTask({ ...task(), task_id: 'other-plugin', plugin_id: 'example.other' }, 'example.other', 'listen', '另一个插件', 7, true)
+    rememberMenuTask({ ...task(), task_id: 'old-generation', generation: 6 }, id, 'listen', '旧代次', 6, true)
+    rememberMenuTask({ ...task(), task_id: 'other-contribution', action_id: 'other' }, id, 'other', '其他贡献', 7, true)
+    const { wrapper } = mounted(document.body)
+    await flushPromises()
+    async function connect() {
+      await wrapper.get('button.import-row').trigger('click')
+      await flushPromises()
+      const iframe = wrapper.get('iframe').element as HTMLIFrameElement
+      const source = iframe.contentWindow!
+      const post = vi.spyOn(source, 'postMessage')
+      send(source, { type: 'ready', sdk: 3 })
+      await flushPromises()
+      return { iframe, source, post }
+    }
+    const close = () => wrapper.findAll('button').find(button => button.text() === '关闭')!.trigger('click')
+    const old = await connect()
+    send(old.source, { type: 'call', request_id: 'save', name: 'pick' })
+    await vi.advanceTimersByTimeAsync(6_000)
+    saving.resolve(response({ result: {} }))
+    await flushPromises()
+    expect(replies(old.post, 'save')).toHaveLength(1)
+    send(old.source, { type: 'call', request_id: 'private', name: 'private' })
+    send(old.source, { type: 'call', request_id: 'pending', name: 'listen', arguments: { secret: 'never in init' } })
+    await flushPromises()
+    const invokes = () => f.fetcher.mock.calls.filter(([url]) => url === base + '/invoke')
+    expect(invokes()).toHaveLength(3)
+    await close()
+    expect(old.iframe.isConnected).toBe(false)
+    expect(f.fetcher.mock.calls.filter(([url]) => url === privateCancelPath)).toHaveLength(1)
+    const fresh = await connect()
+    expect(fresh.iframe.isConnected).toBe(true)
+    expect(fresh.source === old.source).toBe(false)
+    expect(fresh.post).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'init', background_tasks: [], background_starting: ['listen'] }), '*')
+    send(fresh.source, { type: 'call', name: 'listen', request_id: 'duplicate' })
+    await flushPromises()
+    expect(invokes()).toHaveLength(3)
+    expect(fresh.post).toHaveBeenLastCalledWith({ type: 'error', request_id: 'duplicate', error: 'background_start_pending' }, '*')
+    await vi.advanceTimersByTimeAsync(31_000)
+    expect(fresh.iframe.isConnected).toBe(true)
+    launching.resolve(response({ result: richTask }))
+    await flushPromises()
+    expect(replies(old.post, 'pending')).toHaveLength(0)
+    expect(fresh.post).toHaveBeenLastCalledWith({ type: 'background.tasks', sdk: 3, background_starting: [], background_tasks: [task()] }, '*')
+    expect(JSON.stringify(fresh.post.mock.calls)).not.toMatch(/never in init|private progress|private result/)
+    expect(f.fetcher.mock.calls.some(([url]) => url === taskPath + '/cancel')).toBe(false)
+    send(old.source, { type: 'task.cancel', request_id: 'stale', task_id: taskId })
+    for (const forbidden of [privateTask.task_id, 'other-plugin', 'old-generation', 'other-contribution']) {
+      send(fresh.source, { type: 'task.cancel', request_id: forbidden, task_id: forbidden })
+      expect(fresh.post).toHaveBeenLastCalledWith({ type: 'error', request_id: forbidden, error: 'task_not_owned' }, '*')
+    }
+    expect(f.fetcher.mock.calls.filter(([url]) => url.endsWith('/cancel'))).toHaveLength(1)
+    send(fresh.source, { type: 'task.cancel', request_id: 'try-stop', task_id: taskId })
+    await flushPromises()
+    expect(menuTasks.get(taskId)?.cancelRequested).toBe(false)
+    expect(fresh.post).toHaveBeenLastCalledWith({ type: 'error', request_id: 'try-stop', error: 'task_cancel_failed' }, '*')
+    stopFails = false
+    send(fresh.source, { type: 'task.cancel', request_id: 'retry-stop', task_id: taskId })
+    await flushPromises()
+    expect(fresh.post).toHaveBeenLastCalledWith({ type: 'result', request_id: 'retry-stop', result: { ...task(), cancel_requested: true } }, '*')
+    await close()
+    const previousFetch = f.fetcher.getMockImplementation()!
+    rememberMenuTask({ ...task(), task_id: 'pruned' }, id, 'listen', '已淘汰任务', 7, true)
+    f.fetcher.mockImplementation((url, options) => url.endsWith('/tasks/pruned')
+      ? Promise.resolve({ ok: false, status: 404, json: async () => ({ ok: false, status: 'error', error: {
+        code: 'not_found', message: 'Missing', retryable: false, details: {},
+      } }) })
+      : previousFetch(url, options))
+    const finalFrame = await connect()
+    expect(finalFrame.post).toHaveBeenLastCalledWith({ type: 'background.tasks', sdk: 3, background_starting: [], background_tasks: [] }, '*')
+    expect(menuTasks.get(taskId)?.snapshot['state']).toBe('cancelled')
+    expect(menuTasks.has('pruned')).toBe(false)
+  })
+
+  it('clears rejected starts after reopening and keeps superseded starts out of the new generation', async () => {
+    const f = api()
+    const declaration = plugin().descriptor!
+    declaration.actions[1]!.background = true
+    f.values.snapshot = plugin({ descriptor: declaration })
+    const { wrapper, state } = mounted()
+    const initial = await opened(wrapper)
+    const denied = deferred<Reply>()
+    f.values.invoke = () => denied.promise
+    await start(initial.source)
+    const reopened = await opened(wrapper)
+    expect(reopened.post).toHaveBeenLastCalledWith(expect.objectContaining({ type: 'init', background_starting: ['listen'] }), '*')
+    denied.resolve({ ok: false, status: 400, json: async () => ({ ok: false, status: 'error', error: {
+      code: 'invalid_request', message: 'Cancelled', retryable: false, details: {},
+    } }) })
+    await flushPromises()
+    expect(reopened.post).toHaveBeenLastCalledWith({ type: 'background.tasks', sdk: 3, background_starting: [], background_tasks: [] }, '*')
+    const obsolete = deferred<Reply>()
+    f.values.invoke = () => obsolete.promise
+    await start(reopened.source)
+    f.values.snapshot = plugin({ descriptor: declaration, generation: 8 })
+    await state.refresh()
+    const fresh = await opened(wrapper)
+    expect(fresh.post).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ type: 'init', background_starting: [], background_tasks: [] }), '*')
+    obsolete.resolve(response({ result: task() }))
+    await flushPromises()
+    expect(fresh.post).toHaveBeenCalledTimes(1)
+    send(fresh.source, { type: 'task.cancel', request_id: 'obsolete', task_id: taskId })
+    expect(fresh.post).toHaveBeenLastCalledWith({ type: 'error', request_id: 'obsolete', error: 'task_not_owned' }, '*')
+  })
+
   it('pins iframe calls to the handshake generation after the host replaces an action with the same ID', async () => {
     const f = api()
     const { wrapper } = mounted()

@@ -337,6 +337,50 @@ def test_trigger_pin_remains_until_scheduler_releases(host, monkeypatch):
     assert task["task_id"] in value.coordinator.prune_plugin_records(retain=0)
 
 
+@pytest.mark.parametrize("interaction", ["none", "dialog", "native_confirm"])
+def test_background_http_start_requires_one_native_confirmation(host, monkeypatch, interaction):
+    value, _, _ = host
+    plugin_id = "future.unlisted"
+    original = value.descriptor
+
+    def declaration(plugin_id):
+        spec, root, descriptor = original(plugin_id)
+        descriptor["actions"][0].update(background=True, interaction=interaction)
+        return spec, root, descriptor
+
+    monkeypatch.setattr(value, "descriptor", declaration)
+    generation = value.catalog_state(plugin_id)["generation"]
+    confirmations = []
+    admitted = []
+
+    def confirm(*identity):
+        confirmations.append(identity)
+        return len(confirmations) > 1
+
+    def admit(*args, **kwargs):
+        admitted.append(args)
+        return {"task_id": "accepted"}
+
+    value.bind_user_gesture_check(confirm)
+    monkeypatch.setattr(value, "_start_admitted", admit)
+    with pytest.raises(ValueError, match="user_gesture_required"):
+        value.invoke_action(plugin_id, "submit", {}, expected_generation=generation)
+    assert admitted == []
+    assert value.invoke_action(plugin_id, "submit", {}, expected_generation=generation) == {"task_id": "accepted"}
+    assert confirmations == [(plugin_id, "submit")] * 2
+    assert len(admitted) == 1
+
+    def confirm_during_upgrade(*_):
+        with value.change(plugin_id, "activate"):
+            pass
+        return True
+
+    value.bind_user_gesture_check(confirm_during_upgrade)
+    with pytest.raises(ValueError, match="stale_generation"):
+        value.invoke_action(plugin_id, "submit", {}, expected_generation=generation)
+    assert len(admitted) == 1
+
+
 def test_host_cleans_operation_path_grants(host, monkeypatch, tmp_path):
     value, _, _ = host
     original = value.descriptor

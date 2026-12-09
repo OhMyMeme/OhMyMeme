@@ -72,6 +72,7 @@
         "properties": {
           "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z][a-z0-9_.-]*$"},
           "execution": {"type": "string", "enum": ["request", "task"]},
+          "background": {"type": "boolean"},
           "input_schema": {"type": ["object", "string"]},
           "result_schema": {"type": ["object", "string"]},
           "uses": {"type": "array", "items": {"type": "string", "minLength": 1}},

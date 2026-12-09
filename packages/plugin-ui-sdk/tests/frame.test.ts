@@ -12,9 +12,9 @@ function frameHarness() {
     Object.defineProperty(event, 'source', { value: source })
     frame.dispatchEvent(event)
   }
-  function init() {
+  function init(extra = {}) {
     reply({ type: 'init', sdk: 3, plugin: {}, contribution: {}, settings: {}, migration_required: [],
-      actions: [{ id: 'start' }], theme: { colorScheme: 'dark' } })
+      actions: [{ id: 'start' }], theme: { colorScheme: 'dark' }, ...extra })
   }
   return { client, frame, send, reply, init, dispose() { client.close() } }
 }
@@ -25,7 +25,7 @@ describe('SDK3 iframe', () => {
     try {
       expect(h.send).toHaveBeenCalledWith({ type: 'ready', sdk: 3 }, '*')
       h.init()
-      await expect(h.client.ready).resolves.toMatchObject({ theme: { version: 1, colorScheme: 'dark' } })
+      await expect(h.client.ready).resolves.toMatchObject({ theme: { version: 1, colorScheme: 'dark' }, background_tasks: [] })
       await expect(h.client.call('other')).rejects.toThrow('未授权')
       const started = h.client.call('start', { root: 'example' })
       const request = h.send.mock.lastCall![0]
@@ -43,6 +43,33 @@ describe('SDK3 iframe', () => {
       expect(h.send.mock.lastCall![0]).toMatchObject({ type: 'task.cancel', task_id: 'task' })
       h.frame.dispatchEvent(new Event('pagehide'))
       await expect(cancelled).rejects.toThrow('已关闭')
+    } finally { h.dispose() }
+  })
+
+  it('replaces pending state from trusted snapshots and exposes the task that a new frame can stop', async () => {
+    const h = frameHarness()
+    try {
+      const task = { task_id: 'task', plugin_id: 'example', action_id: 'start', generation: 2,
+        state: 'running', cancellable: true, cancel_requested: false }
+      const changed = vi.fn()
+      const unsubscribe = h.client.onBackgroundTasks(changed)
+      h.init({ background_starting: ['start'], background_tasks: [] })
+      const init = await h.client.ready
+      expect(init.background_starting).toEqual(['start'])
+      expect(changed).toHaveBeenCalledExactlyOnceWith({ background_starting: ['start'], background_tasks: [] })
+      const update = { type: 'background.tasks', sdk: 3, background_starting: [], background_tasks: [task] }
+      h.reply(update, h.frame)
+      h.reply(update, undefined, 'https://example.com')
+      expect(changed).toHaveBeenCalledTimes(1)
+      h.reply(update)
+      expect(changed).toHaveBeenLastCalledWith({ background_starting: [], background_tasks: [task] })
+      const stopped = h.client.cancelTask(task.task_id)
+      expect(h.send.mock.lastCall![0]).toMatchObject({ type: 'task.cancel', task_id: task.task_id })
+      h.reply({ type: 'result', request_id: h.send.mock.lastCall![0].request_id, result: { ...task, cancel_requested: true } })
+      await expect(stopped).resolves.toMatchObject({ cancel_requested: true })
+      unsubscribe()
+      h.reply({ ...update, background_tasks: [] })
+      expect(changed).toHaveBeenCalledTimes(2)
     } finally { h.dispose() }
   })
 

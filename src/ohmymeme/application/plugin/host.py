@@ -724,6 +724,16 @@ class ExtensionHost:
             if action is None:
                 raise ValueError("action_not_declared")
             run = self.start_task if action["execution"] == "task" else self.invoke
+            confirm_background = action.get("background") is True
+        if confirm_background:
+            return self._start(
+                plugin_id,
+                action_id,
+                arguments,
+                "task",
+                expected_generation=generation,
+                confirm_background=True,
+            )
         return run(plugin_id, action_id, arguments, expected_generation=generation)
 
     # 调用者持准入锁，旧调用可以省略代次。
@@ -745,6 +755,7 @@ class ExtensionHost:
         pin=False,
         command_chain=None,
         expected_generation=None,
+        confirm_background=False,
     ):
         # 原生确认等待期间不持准入锁，也不登记任务或占用资源。
         with self._lock:
@@ -757,7 +768,7 @@ class ExtensionHost:
             if self._plugin_busy(plugin_id):
                 raise ValueError("plugin_busy")
             arguments = validate_value(copy.deepcopy(arguments), action["input_schema"])
-            if action.get("interaction", "none") == "none":
+            if action.get("interaction", "none") == "none" and not confirm_background:
                 return self._start_admitted(
                     plugin_id,
                     action_id,
