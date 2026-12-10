@@ -11,6 +11,7 @@ import threading
 
 logger = logging.getLogger(__name__)
 _MACOS_CLIPBOARD_LOCK = threading.Lock()
+_MAX_CLIPBOARD_RESTORE_BYTES = 16 * 1024 * 1024
 
 try:
     from PIL import Image as PILImage
@@ -387,24 +388,56 @@ def convert_image_mode_3(image_path: str, resize_max: int) -> str:
 
 
 def convert_image_mode_4(image_path: str, resize_max: int = 0) -> str:
-    """仅修改后缀为 gif：不改动字节，生成同内容 .gif 临时副本"""
+    """仅修改后缀为 gif：不改动字节，生成稳定的 .gif 复制副本"""
     if not os.path.isfile(image_path):
         logger.warning(f"convert_image_mode_4: file not found {image_path}")
         return ""
     if os.path.splitext(image_path)[1].lower() == ".gif":
         return image_path
     try:
-        with open(image_path, "rb") as f:
-            digest = hashlib.md5(f.read()).hexdigest()
-        tmp_path = os.path.join(
-            tempfile.gettempdir(), f"ohmm_suffix_gif_{digest}_v1.gif"
+        digest = _file_md5(image_path)
+        from .config import get_config
+
+        stable_dir = get_config().data_dir / "clipboard"
+        stable_dir.mkdir(parents=True, exist_ok=True)
+        stable_path = stable_dir / f"ohmm_suffix_gif_{digest}_v1.gif"
+        temp_path = stable_dir / (
+            f".{stable_path.name}.{os.getpid()}" f".{threading.get_ident()}.tmp"
         )
-        if not os.path.isfile(tmp_path):
-            shutil.copyfile(image_path, tmp_path)
-        return tmp_path
+        try:
+            shutil.copyfile(image_path, temp_path)
+            os.replace(temp_path, stable_path)
+        finally:
+            try:
+                os.unlink(temp_path)
+            except FileNotFoundError:
+                pass
+        return str(stable_path)
     except Exception as e:
         logger.warning(f"convert_image_mode_4 failed: {e}")
         return ""
+
+
+def _stable_gif_copy(image_path: str) -> str:
+    """为 macOS 文件 URL 创建应用数据目录内的稳定 GIF 副本"""
+    digest = _file_md5(image_path)
+    from .config import get_config
+
+    stable_dir = get_config().data_dir / "clipboard"
+    stable_dir.mkdir(parents=True, exist_ok=True)
+    stable_path = stable_dir / f"ohmm_gif_url_{digest}_v1.gif"
+    temp_path = stable_dir / (
+        f".{stable_path.name}.{os.getpid()}" f".{threading.get_ident()}.tmp"
+    )
+    try:
+        shutil.copyfile(image_path, temp_path)
+        os.replace(temp_path, stable_path)
+    finally:
+        try:
+            os.unlink(temp_path)
+        except FileNotFoundError:
+            pass
+    return str(stable_path)
 
 
 def copy_image_to_clipboard(image_path: str) -> bool:
@@ -1015,6 +1048,13 @@ def _copy_image_macos_locked(image_path, ext):
     try:
         import subprocess
 
+        if ext == ".gif":
+            try:
+                image_path = _stable_gif_copy(image_path)
+            except Exception as e:
+                logger.warning("macOS GIF 稳定复制副本创建失败: %s", e)
+                return False
+
         actual_format = None
         try:
             with PILImage.open(image_path) as image:
@@ -1025,8 +1065,12 @@ def _copy_image_macos_locked(image_path, ext):
         if ext != ".gif" and actual_format != "GIF":
             script = """
 on run argv
-    set theImage to (load image POSIX file (item 1 of argv))
+    tell application "Image Events"
+        launch
+        set theImage to open POSIX file (item 1 of argv)
+    end tell
     set the clipboard to theImage
+    tell application "Image Events" to close theImage
 end run
 """
             try:
@@ -1055,37 +1099,46 @@ end run
         from PIL import ImageCms, ImageOps
 
         representations = []
-        if ext != ".gif":
+        if HAS_PIL:
             with PILImage.open(image_path) as image:
-                # 非模式 4 路径按实际内容生成静态图片表示。
-                if image.format == "GIF":
+                if ext == ".gif" and image.format == "GIF":
                     with open(image_path, "rb") as source:
                         representations.append(("com.compuserve.gif", source.read()))
                 oriented = ImageOps.exif_transpose(image)
                 try:
                     rgba = oriented.convert("RGBA")
                     alpha = rgba.getchannel("A")
-                    frame = oriented.convert("RGB")
-                    srgb_profile = ImageCms.ImageCmsProfile(
-                        ImageCms.createProfile("sRGB")
-                    )
                     source_profile = image.info.get("icc_profile")
-                    output_icc_profile = source_profile
+                    frame = None
+                    output_icc_profile = None
                     if source_profile:
+                        source_frame = None
                         try:
+                            source_frame = oriented.copy()
+                            if source_frame.mode not in ("RGB", "CMYK", "L"):
+                                converted_source = source_frame.convert("RGB")
+                                source_frame.close()
+                                source_frame = converted_source
+                            srgb_profile = ImageCms.ImageCmsProfile(
+                                ImageCms.createProfile("sRGB")
+                            )
                             transformed = ImageCms.profileToProfile(
-                                frame,
+                                source_frame,
                                 ImageCms.ImageCmsProfile(io.BytesIO(source_profile)),
                                 srgb_profile,
                                 outputMode="RGB",
                             )
-                            frame.close()
                             frame = transformed
                             output_icc_profile = srgb_profile.tobytes()
                         except Exception as e:
                             logger.warning(
                                 "macOS 剪贴板 ICC 转换失败，使用原始像素: %s", e
                             )
+                        finally:
+                            if source_frame is not None:
+                                source_frame.close()
+                    if frame is None:
+                        frame = oriented.convert("RGB")
                     frame = frame.convert("RGBA")
                     frame.putalpha(alpha)
                     for fmt, pasteboard_type in (
@@ -1112,7 +1165,17 @@ end run
                 pasteboard_objects = [
                     NSURL.fileURLWithPath_(os.path.abspath(image_path))
                 ]
-                write_count = 1
+                if representations:
+                    item = NSPasteboardItem.alloc().init()
+                    for pasteboard_type, content in representations:
+                        data = NSData.dataWithBytes_length_(content, len(content))
+                        if not item.setData_forType_(data, pasteboard_type):
+                            logger.warning(
+                                "macOS 剪贴板图片表示创建失败: %s", pasteboard_type
+                            )
+                            return False
+                    pasteboard_objects.append(item)
+                write_count = len(pasteboard_objects)
             else:
                 item = NSPasteboardItem.alloc().init()
                 for pasteboard_type, content in representations:
@@ -1126,14 +1189,43 @@ end run
                 write_count = len(representations)
             pasteboard = NSPasteboard.generalPasteboard()
             previous_items = []
+            previous_bytes = 0
+            restore_supported = True
+            restore_types = {
+                NSPasteboardTypePNG,
+                NSPasteboardTypeTIFF,
+                "public.jpeg",
+                "public.png",
+                "public.tiff",
+                "public.gif",
+                "com.compuserve.gif",
+            }
             for previous_item in pasteboard.pasteboardItems() or []:
                 previous_representations = []
                 for pasteboard_type in previous_item.types() or []:
+                    if pasteboard_type not in restore_types:
+                        continue
                     content = previous_item.dataForType_(pasteboard_type)
                     if content is not None:
+                        try:
+                            length = getattr(content, "length", None)
+                            content_length = int(length()) if length else len(content)
+                        except Exception:
+                            restore_supported = False
+                            break
+                        if (
+                            content_length > _MAX_CLIPBOARD_RESTORE_BYTES
+                            or previous_bytes + content_length
+                            > _MAX_CLIPBOARD_RESTORE_BYTES
+                        ):
+                            restore_supported = False
+                            break
                         previous_representations.append(
                             (pasteboard_type, bytes(content))
                         )
+                        previous_bytes += content_length
+                if not restore_supported:
+                    break
                 if previous_representations:
                     previous_items.append(previous_representations)
             try:
@@ -1159,6 +1251,9 @@ end run
                     "macOS 剪贴板图片写入失败，阶段=writeObjects，对象数=%d",
                     write_count,
                 )
+                if not restore_supported:
+                    logger.warning("macOS 剪贴板旧内容过大或不可读，跳过旧内容恢复")
+                    return False
                 restored_items = []
                 for previous_representations in previous_items:
                     restored_item = NSPasteboardItem.alloc().init()
