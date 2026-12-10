@@ -12,7 +12,6 @@ import threading
 
 logger = logging.getLogger(__name__)
 _MACOS_CLIPBOARD_LOCK = threading.Lock()
-_MAX_CLIPBOARD_RESTORE_BYTES = 16 * 1024 * 1024
 _GIF_COPY_PREFIX = "ohmm_gif_clipboard_"
 _GIF_COPY_MAX = 100
 _GIF_COPY_NAME_RE = re.compile(r"^ohmm_gif_clipboard_(\d+)_([0-9a-f]+)_v1\.gif$")
@@ -1205,51 +1204,10 @@ end run
                 pasteboard_objects = [item]
                 write_count = len(representations)
             pasteboard = NSPasteboard.generalPasteboard()
-            previous_items = []
-            previous_bytes = 0
-            restore_supported = True
-            restore_types = {
-                NSPasteboardTypePNG,
-                NSPasteboardTypeTIFF,
-                "public.jpeg",
-                "public.png",
-                "public.tiff",
-                "public.gif",
-                "com.compuserve.gif",
-            }
-            for previous_item in pasteboard.pasteboardItems() or []:
-                previous_representations = []
-                for pasteboard_type in previous_item.types() or []:
-                    if pasteboard_type not in restore_types:
-                        continue
-                    content = previous_item.dataForType_(pasteboard_type)
-                    if content is not None:
-                        try:
-                            length = getattr(content, "length", None)
-                            content_length = int(length()) if length else len(content)
-                        except Exception:
-                            restore_supported = False
-                            break
-                        if (
-                            content_length > _MAX_CLIPBOARD_RESTORE_BYTES
-                            or previous_bytes + content_length
-                            > _MAX_CLIPBOARD_RESTORE_BYTES
-                        ):
-                            restore_supported = False
-                            break
-                        previous_representations.append(
-                            (pasteboard_type, bytes(content))
-                        )
-                        previous_bytes += content_length
-                if not restore_supported:
-                    break
-                if previous_representations:
-                    previous_items.append(previous_representations)
             try:
-                change_count = pasteboard.clearContents()
+                pasteboard.clearContents()
                 logger.debug(
-                    "macOS 剪贴板已清空，阶段=clearContents，变更计数=%s",
-                    change_count,
+                    "macOS 剪贴板已清空，阶段=clearContents",
                 )
             except Exception as e:
                 logger.warning("macOS 剪贴板清空失败，阶段=clearContents: %s", e)
@@ -1268,41 +1226,6 @@ end run
                     "macOS 剪贴板图片写入失败，阶段=writeObjects，对象数=%d",
                     write_count,
                 )
-                if not restore_supported:
-                    logger.warning("macOS 剪贴板旧内容过大或不可读，跳过旧内容恢复")
-                    return False
-                restored_items = []
-                for previous_representations in previous_items:
-                    restored_item = NSPasteboardItem.alloc().init()
-                    for pasteboard_type, content in previous_representations:
-                        data = NSData.dataWithBytes_length_(content, len(content))
-                        if not restored_item.setData_forType_(data, pasteboard_type):
-                            logger.warning("macOS 剪贴板旧内容恢复失败")
-                            return False
-                    restored_items.append(restored_item)
-                if pasteboard.changeCount() != change_count:
-                    logger.warning(
-                        "macOS 剪贴板写入失败后检测到外部内容变更，跳过旧内容恢复"
-                    )
-                    return False
-                restore_change_count = pasteboard.clearContents()
-                if restore_change_count != change_count + 1:
-                    logger.warning(
-                        "macOS 剪贴板恢复期间检测到外部内容变更，跳过旧内容写回"
-                    )
-                    return False
-                if pasteboard.changeCount() != restore_change_count:
-                    logger.warning(
-                        "macOS 剪贴板旧内容写回前检测到外部内容变更，跳过恢复"
-                    )
-                    return False
-                try:
-                    restored = bool(pasteboard.writeObjects_(restored_items))
-                except Exception as e:
-                    logger.warning("macOS 剪贴板旧内容恢复异常: %s", e)
-                    restored = False
-                if not restored and restored_items:
-                    logger.warning("macOS 剪贴板旧内容恢复失败")
                 return False
             return True
     except Exception as e:
