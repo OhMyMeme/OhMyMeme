@@ -1674,13 +1674,55 @@ class TestGifSuffixCopy(unittest.TestCase):
             self.assertTrue(out.endswith(".gif"))
             self.assertEqual(Path(out).read_bytes(), payload)
 
-    def test_gif_input_is_not_copied(self):
+    def test_gif_input_uses_stable_copy(self):
         from src.clipboard_util import convert_image_mode_4
 
         with tempfile.TemporaryDirectory() as d:
             src = Path(d) / "a.gif"
-            src.write_bytes(b"GIF89a")
-            self.assertEqual(convert_image_mode_4(str(src)), str(src))
+            payload = b"GIF89a"
+            src.write_bytes(payload)
+            out = convert_image_mode_4(str(src))
+            self.assertNotEqual(out, str(src))
+            self.assertTrue(out.endswith(".gif"))
+            self.assertEqual(Path(out).read_bytes(), payload)
+
+    def test_gif_copy_sequence_evicts_oldest(self):
+        from unittest import mock
+
+        import src.config as config_module
+        from src.clipboard_util import convert_image_mode_4
+
+        with tempfile.TemporaryDirectory() as d:
+            root = Path(d)
+            data_dir = root / "data"
+            clipboard_dir = data_dir / "clipboard"
+            clipboard_dir.mkdir(parents=True)
+            for sequence in range(1, 101):
+                (
+                    clipboard_dir
+                    / f"ohmm_gif_clipboard_{sequence:010d}_"
+                    f"{'0' * 32}_v1.gif"
+                ).write_bytes(b"old")
+            src = root / "input.gif"
+            src.write_bytes(b"GIF89a-payload")
+            cfg = mock.Mock(data_dir=data_dir)
+            with mock.patch.object(config_module, "get_config", return_value=cfg):
+                out = Path(convert_image_mode_4(str(src)))
+
+            self.assertIn("ohmm_gif_clipboard_0000000101_", out.name)
+            self.assertEqual(out.read_bytes(), b"GIF89a-payload")
+            self.assertFalse(
+                (
+                    clipboard_dir
+                    / f"ohmm_gif_clipboard_0000000001_{'0' * 32}_v1.gif"
+                ).exists()
+            )
+            self.assertTrue(
+                (
+                    clipboard_dir
+                    / f"ohmm_gif_clipboard_0000000100_{'0' * 32}_v1.gif"
+                ).exists()
+            )
 
 
 if __name__ == "__main__":
