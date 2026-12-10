@@ -406,16 +406,16 @@ def test_toggle_hotkey_safe_activates_visible_background_window(monkeypatch):
     assert ui.schedule_hide() is True
 
 
-def test_toggle_hotkey_safe_rechecks_foreground_before_showing(monkeypatch):
+def test_toggle_hotkey_safe_uses_initial_foreground_result(monkeypatch):
     from unittest.mock import Mock
 
     ui = _fake_webui(True, visible=True)
-    foreground = Mock(side_effect=[False, True])
+    foreground = Mock(return_value=True)
     monkeypatch.setattr(ui, "_is_main_window_foreground", foreground)
 
     ui.toggle_hotkey_safe()
 
-    assert foreground.call_count == 2
+    foreground.assert_called_once_with()
     assert ui._window.calls == [("hide",)]
     assert not ui._visible
 

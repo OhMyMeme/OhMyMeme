@@ -32,7 +32,7 @@
 - **WebDAV 301 重定向** — Apache mod_dav 对缺尾斜杠的已存在集合返回 301，而 urllib 只对 GET/HEAD 自动跟随，MKCOL/PROPFIND 因此报 HTTPError；`_WebDAVBackend._request` 对无请求体方法（GET/HEAD/DELETE/OPTIONS/PROPFIND/MKCOL/COPY/MOVE）按 `Location` 用 `urljoin` 解析后原样重发，上限 5 跳并拒绝自环，`test_connection`/`list_files` 的目录 URL 直接带尾斜杠省一跳；新增 `tests/test_webdav_backend.py`
 - **检查更新误下载 ffmpeg.exe** — Release 的 assets 按上传顺序返回，`ffmpeg.exe` 可能排在安装包之前，旧逻辑命中首个 `.exe` 导致下载到 ffmpeg、弹一个看不到内容的控制台后软件自行退出；`_pick_asset_url` 改为优先 `-setup.exe` 再回退任意 `.exe`，启动前校验 PE `MZ` 头，改用 `ShellExecuteW` 保留 UAC 提权；`_schedule_quit` 先用 `tasklist` 确认安装进程出现再退出（8s 内未出现则保留运行），失败时「重新运行安装程序」复用已下载文件
 - **局域网服务异常后无法重启** — UDP 发现线程连续出错退出后清理运行态并关闭 socket；模块级 `start()` 先停掉「对象还在、线程已死」的旧实例避免端口占用；停止时状态无条件收敛为 stopped；旧实例残留连接不再覆盖新实例的设备列表；远端清单应用失败返回 `ok:False`，不再对手机端假报成功
-- **窗口显示与热键聚焦** — 热键呼出后重新聚焦搜索框；允许副屏负坐标，屏内判定改为最小可见面积（200×120 或 30%），1px 交集不再算可见；新增 `window_pos_set` 标志区分旧配置的 -1 哨兵与副屏合法 -1，坐标无效时仍保存窗口尺寸
+- **窗口显示与热键聚焦** — 全局快捷键按首次查询到的前台状态切换主窗口：前台时隐藏，后台或不可确定时显示并激活，显示后重新聚焦搜索框；允许副屏负坐标，屏内判定改为最小可见面积（200×120 或 30%），1px 交集不再算可见；新增 `window_pos_set` 标志区分旧配置的 -1 哨兵与副屏合法 -1，坐标无效时仍保存窗口尺寸
 - **同步结果回报与定位代次** — `pull()` 回报 `renamed`/`collections`，「仅改名/仅分组」不再显示成功 0 个；改名计数先判字符串类型并排除远端独有条目；定位跳页后复检请求代次，旧请求不再覆盖新定位
 
 # v0.7.0
