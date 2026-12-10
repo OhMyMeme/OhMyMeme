@@ -4,6 +4,7 @@ import hashlib
 import io
 import logging
 import os
+import re
 import shutil
 import struct
 import tempfile
@@ -14,6 +15,7 @@ _MACOS_CLIPBOARD_LOCK = threading.Lock()
 _MAX_CLIPBOARD_RESTORE_BYTES = 16 * 1024 * 1024
 _GIF_COPY_PREFIX = "ohmm_gif_clipboard_"
 _GIF_COPY_MAX = 100
+_GIF_COPY_NAME_RE = re.compile(r"^ohmm_gif_clipboard_(\d+)_([0-9a-f]+)_v1\.gif$")
 
 try:
     from PIL import Image as PILImage
@@ -394,8 +396,6 @@ def convert_image_mode_4(image_path: str, resize_max: int = 0) -> str:
     if not os.path.isfile(image_path):
         logger.warning(f"convert_image_mode_4: file not found {image_path}")
         return ""
-    if os.path.splitext(image_path)[1].lower() == ".gif":
-        return image_path
     try:
         return _stable_gif_copy(image_path)
     except Exception as e:
@@ -410,7 +410,29 @@ def _stable_gif_copy(image_path: str) -> str:
 
     stable_dir = get_config().data_dir / "clipboard"
     stable_dir.mkdir(parents=True, exist_ok=True)
-    stable_path = stable_dir / f"{_GIF_COPY_PREFIX}{digest}_v1.gif"
+    try:
+        candidates = []
+        max_sequence = 0
+        for path in stable_dir.glob(f"{_GIF_COPY_PREFIX}*.gif"):
+            if not path.is_file():
+                continue
+            match = _GIF_COPY_NAME_RE.match(path.name)
+            if not match:
+                continue
+            sequence = int(match.group(1))
+            max_sequence = max(max_sequence, sequence)
+            candidates.append((sequence, path))
+    except (OSError, ValueError) as e:
+        logger.warning("扫描 macOS GIF 副本序号失败: %s", e)
+        candidates = []
+        max_sequence = 0
+    sequence = max_sequence + 1
+    stable_path = stable_dir / f"{_GIF_COPY_PREFIX}{sequence:010d}_{digest}_v1.gif"
+    while stable_path.exists():
+        sequence += 1
+        stable_path = stable_dir / (
+            f"{_GIF_COPY_PREFIX}{sequence:010d}_{digest}_v1.gif"
+        )
     temp_path = stable_dir / (
         f".{stable_path.name}.{os.getpid()}" f".{threading.get_ident()}.tmp"
     )
@@ -423,15 +445,9 @@ def _stable_gif_copy(image_path: str) -> str:
         except FileNotFoundError:
             pass
     try:
-        candidates = sorted(
-            (
-                path
-                for path in stable_dir.glob(f"{_GIF_COPY_PREFIX}*.gif")
-                if path.is_file()
-            ),
-            key=lambda path: (path.stat().st_mtime_ns, path.name),
-        )
-        for stale_path in candidates[:-_GIF_COPY_MAX]:
+        candidates.append((sequence, stable_path))
+        candidates.sort(key=lambda item: item[0])
+        for _, stale_path in candidates[:-_GIF_COPY_MAX]:
             try:
                 stale_path.unlink()
             except OSError as e:
