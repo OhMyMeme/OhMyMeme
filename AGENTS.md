@@ -336,7 +336,7 @@ tests/
 - **危险操作（清空全部数据）**: 设置页「危险操作」区块两个入口，均走 showConfirm 双重确认（输入 confirm）：`SettingsApi.delete_all_local`（`db.delete_all()` 清空库 + 删除 cache/与 thumbnails/ 全部文件 + 重建空 manifest）与 `SettingsApi.delete_all_cloud`（`sync.delete_all_remote()` 遍历远端清单删除 `memes/` 全部文件并删除远端 `meme-index.json`）
 
 ### 剪贴板 (GIF/WebP 直接传送)
-- macOS `_copy_image_macos` 对静态图片优先使用带参数传递、显式 `Image Events` 和失败检查的 AppleScript；真实 GIF 或 AppleScript 失败时使用稳定的 `data_dir/clipboard/` 复制副本，通过 PyObjC 同时写入单个文件 URL、`com.compuserve.gif` 原始数据及 PNG/TIFF 静态表示，应用 EXIF 方向并仅在源模式与 ICC 转换成功时声明 sRGB profile。准备表示成功后才写入剪贴板，失败恢复限制旧表示总大小并检查 `changeCount`，外部内容变更或表示不可安全读取时跳过恢复，失败记录日志并返回 False，不将路径文本作为图片复制成功。
+- macOS `_copy_image_macos` 对静态图片优先使用带参数传递、显式 `Image Events` 和失败检查的 AppleScript；真实 GIF 或 AppleScript 失败时使用稳定的 `data_dir/clipboard/` 复制副本（统一前缀筛选，最多保留 100 个，清理失败不阻断复制），通过 PyObjC 同时写入单个文件 URL、`com.compuserve.gif` 原始数据及 PNG/TIFF 静态表示，应用 EXIF 方向并仅在源模式与 ICC 转换成功时声明 sRGB profile。准备表示成功后才写入剪贴板，失败恢复限制旧表示总大小并检查 `changeCount`，外部内容变更或表示不可安全读取时跳过恢复，失败记录日志并返回 False，不将路径文本作为图片复制成功。
 - `_copy_gif_windows` 同时写入三个剪贴板格式:
   - **CF_DIB** — BMP 首帧（去掉 14 字节 BMP 头），旧应用兼容
   - **CF_HDROP** — `DROPFILES` 结构体 + 文件 UTF-16 路径，QQ/微信需要此格式才能粘贴动图

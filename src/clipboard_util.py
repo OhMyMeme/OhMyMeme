@@ -12,6 +12,8 @@ import threading
 logger = logging.getLogger(__name__)
 _MACOS_CLIPBOARD_LOCK = threading.Lock()
 _MAX_CLIPBOARD_RESTORE_BYTES = 16 * 1024 * 1024
+_GIF_COPY_PREFIX = "ohmm_gif_clipboard_"
+_GIF_COPY_MAX = 100
 
 try:
     from PIL import Image as PILImage
@@ -395,24 +397,7 @@ def convert_image_mode_4(image_path: str, resize_max: int = 0) -> str:
     if os.path.splitext(image_path)[1].lower() == ".gif":
         return image_path
     try:
-        digest = _file_md5(image_path)
-        from .config import get_config
-
-        stable_dir = get_config().data_dir / "clipboard"
-        stable_dir.mkdir(parents=True, exist_ok=True)
-        stable_path = stable_dir / f"ohmm_suffix_gif_{digest}_v1.gif"
-        temp_path = stable_dir / (
-            f".{stable_path.name}.{os.getpid()}" f".{threading.get_ident()}.tmp"
-        )
-        try:
-            shutil.copyfile(image_path, temp_path)
-            os.replace(temp_path, stable_path)
-        finally:
-            try:
-                os.unlink(temp_path)
-            except FileNotFoundError:
-                pass
-        return str(stable_path)
+        return _stable_gif_copy(image_path)
     except Exception as e:
         logger.warning(f"convert_image_mode_4 failed: {e}")
         return ""
@@ -425,7 +410,7 @@ def _stable_gif_copy(image_path: str) -> str:
 
     stable_dir = get_config().data_dir / "clipboard"
     stable_dir.mkdir(parents=True, exist_ok=True)
-    stable_path = stable_dir / f"ohmm_gif_url_{digest}_v1.gif"
+    stable_path = stable_dir / f"{_GIF_COPY_PREFIX}{digest}_v1.gif"
     temp_path = stable_dir / (
         f".{stable_path.name}.{os.getpid()}" f".{threading.get_ident()}.tmp"
     )
@@ -437,6 +422,22 @@ def _stable_gif_copy(image_path: str) -> str:
             os.unlink(temp_path)
         except FileNotFoundError:
             pass
+    try:
+        candidates = sorted(
+            (
+                path
+                for path in stable_dir.glob(f"{_GIF_COPY_PREFIX}*.gif")
+                if path.is_file()
+            ),
+            key=lambda path: (path.stat().st_mtime_ns, path.name),
+        )
+        for stale_path in candidates[:-_GIF_COPY_MAX]:
+            try:
+                stale_path.unlink()
+            except OSError as e:
+                logger.warning("清理 macOS GIF 副本失败: %s", e)
+    except OSError as e:
+        logger.warning("扫描 macOS GIF 副本失败: %s", e)
     return str(stable_path)
 
 
