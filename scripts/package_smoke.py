@@ -210,7 +210,8 @@ def _validate_source_contracts():
         ("License: GPL-3.0", linux),
         ("OhMyMeme-v${APP_VERSION}-x86_64.AppImage", linux),
         ("OhMyMeme-v${APP_VERSION}-amd64.deb", linux),
-        ("OhMyMeme-v${APP_VERSION}-x86_64.rpm", linux),
+        ('RPM_ARCH="x86_64"', linux),
+        ('mv "${packages[0]}" "$DIST_DIR/OhMyMeme-v${APP_VERSION}-${RPM_ARCH}.rpm"', linux),
     )
     for value, source in required:
         if value not in source:

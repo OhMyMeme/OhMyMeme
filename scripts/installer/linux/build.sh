@@ -33,11 +33,6 @@ case "$ARCH" in
         ;;
 esac
 
-clean() {
-    rm -rf "$DIST_DIR/OhMyMeme.AppDir" "$DIST_DIR"/OhMyMeme-*.AppImage \
-           "$DIST_DIR"/OhMyMeme-*.deb "$DIST_DIR"/OhMyMeme-*.rpm
-}
-
 # 1. 用 PyInstaller 打包
 build_pyinstaller() {
     if [ -n "${SKIP_PYINSTALLER:-}" ]; then
@@ -49,6 +44,8 @@ build_pyinstaller() {
 
 # 2. 构建 AppImage
 build_appimage() {
+    rm -rf "$DIST_DIR/OhMyMeme.AppDir"
+    rm -f "$DIST_DIR/OhMyMeme-v${APP_VERSION}-${ARCH}.AppImage"
     local appdir="$DIST_DIR/OhMyMeme.AppDir"
     mkdir -p "$appdir/usr/bin"
     mkdir -p "$appdir/usr/share/applications"
@@ -221,7 +218,6 @@ SPEC
 
 main() {
     local target="${1:-all}"
-    clean
 
     case "$target" in
         appimage)
