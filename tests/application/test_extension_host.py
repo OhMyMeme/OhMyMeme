@@ -824,15 +824,20 @@ def test_task_action_keeps_unbounded_worker_call(host, monkeypatch):
 
 def test_github_authorization_precedes_network_and_uses_sidecar_tags(host, monkeypatch):
     # 保持第三方仅本地 ZIP；官方新 ID 不需要宿主白名单，ABI 来源为 sidecar。
+    from contextlib import nullcontext
     from unittest.mock import Mock
 
-    from ohmymeme import __repository__, __version__
+    from ohmymeme import __repository__
 
     value, _, _ = host
+    plugin_repo = "OhMyMeme/OhMyMeme-Plugins"
     factory = Mock()
     monkeypatch.setattr(value.installer, "github_source_factory", factory)
-    with pytest.raises(ValueError, match="github_source_not_authorized"):
-        value.inspect_github("other/repository", "v1", "unknown.remote")
+    for repo in (__repository__, "other/repository"):
+        with pytest.raises(ValueError, match="github_source_not_authorized"):
+            value.inspect_github(repo, "v1", "unknown.remote")
+        with pytest.raises(ValueError, match="github_source_not_authorized"):
+            value.install_github(repo, "v1", "unknown.remote", "platform.zip")
     factory.assert_not_called()
     monkeypatch.setattr(
         value.runtime,
@@ -841,22 +846,38 @@ def test_github_authorization_precedes_network_and_uses_sidecar_tags(host, monke
         raising=False,
     )
     factory.return_value.inspect.return_value = {"assets": []}
-    assert value.inspect_github(__repository__.lower(), "", "unknown.remote") == {
+    assert value.inspect_github(plugin_repo.lower(), "", "unknown.remote") == {
         "assets": []
     }
     factory.assert_called_once_with(
         value.config.data_dir, ("cp314-cp314-win_amd64", "py3-none-any")
     )
     factory.return_value.inspect.assert_called_once_with(
-        __repository__, "v" + __version__, "unknown.remote"
+        plugin_repo, None, "unknown.remote"
     )
     factory.reset_mock()
-    published = {"ref": "v" + __version__, "candidates": []}
+    published = {"ref": "plugin-release-17", "candidates": []}
     factory.return_value.discover.return_value = published
     assert value.discover_github() == published
     factory.assert_called_once_with(
         value.config.data_dir, ("cp314-cp314-win_amd64", "py3-none-any")
     )
-    factory.return_value.discover.assert_called_once_with(
-        __repository__, published["ref"]
+    factory.return_value.discover.assert_called_once_with(plugin_repo)
+
+    fetched = Mock(package_file="package.zip", metadata={"ref": published["ref"]})
+    factory.return_value.fetch.return_value = nullcontext(fetched)
+    install_zip = Mock()
+    monkeypatch.setattr(value.installer, "install_zip", install_zip)
+    preview = "a" * 64
+    assert (
+        value.install_github(
+            None, published["ref"], "unknown.remote", "platform.zip", preview=preview
+        )
+        == install_zip.return_value
+    )
+    factory.return_value.fetch.assert_called_once_with(
+        plugin_repo, published["ref"], "unknown.remote", "platform.zip", preview=preview
+    )
+    install_zip.assert_called_once_with(
+        fetched.package_file, source=fetched.metadata, cancelled=None
     )

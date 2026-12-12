@@ -17,6 +17,7 @@ VERSION = "1.2.3-alpha"
 TAG = "py3-none-any"
 NAME = f"OhMyMeme-extension-{IDENTITY}-v{VERSION}-{TAG}.zip"
 API = f"https://api.github.com/repos/{REPO}/releases/tags/v2"
+LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
 URL = f"https://github.com/{REPO}/releases/download/v2/{NAME}"
 
 
@@ -89,11 +90,17 @@ def source(tmp_path, data=None, digest=None, asset_patch=None, release_patch=Non
     if digest is not None:
         asset["digest"] = digest
     asset.update(asset_patch or {})
-    release = {"id": 17, "tag_name": "v2", "assets": [asset]}
+    release = {
+        "id": 17,
+        "tag_name": "v2",
+        "draft": False,
+        "prerelease": False,
+        "assets": [asset],
+    }
     release.update(release_patch or {})
 
     def open_url(url):
-        if url == API:
+        if url in (API, LATEST_API):
             return Response(json.dumps(release).encode(), url)
         assert url == URL
         return Response(data, "https://release-assets.githubusercontent.com/download")
@@ -156,7 +163,7 @@ def test_discovery_groups_by_dynamic_identity_and_keeps_matching_versions(tmp_pa
             {"name": NAME.replace(VERSION, "2.0.0-v3.0.0")},
         ]
     )
-    discovered = importer.discover(REPO, "v2")
+    discovered = importer.discover(REPO)
     assert discovered["ref"] == "v2"
     candidates = discovered["candidates"]
     assert [(row["plugin_id"], row["label"], row["version"]) for row in candidates] == [
@@ -165,7 +172,7 @@ def test_discovery_groups_by_dynamic_identity_and_keeps_matching_versions(tmp_pa
         ("new.extension", None, VERSION),
     ]
     assert all("url" not in row and len(row["preview"]) == 64 for row in candidates)
-    opener.assert_called_once_with(API)
+    opener.assert_called_once_with(LATEST_API)
 
 
 @pytest.mark.parametrize(
@@ -173,22 +180,31 @@ def test_discovery_groups_by_dynamic_identity_and_keeps_matching_versions(tmp_pa
 )
 def test_preview_change_is_rejected_before_download(tmp_path, field, value):
     importer, opener, release = source(tmp_path)
-    candidate = importer.discover(REPO, "v2")["candidates"][0]
+    candidate = importer.discover(REPO)["candidates"][0]
     release["assets"][0][field] = value
     with pytest.raises(github.GitHubSourceError, match="release_preview_changed"):
         with importer.fetch(REPO, "v2", IDENTITY, NAME, preview=candidate["preview"]):
             pytest.fail("changed release asset yielded")
-    assert [call.args[0] for call in opener.call_args_list] == [API, API]
+    assert [call.args[0] for call in opener.call_args_list] == [LATEST_API, API]
 
 
 @pytest.mark.parametrize("with_digest", [False, True])
 def test_fetch_rechecks_release_prepares_only_and_cleans(tmp_path, with_digest):
     data = package()
     digest = "sha256:" + hashlib.sha256(data).hexdigest() if with_digest else None
-    importer, opener, _ = source(tmp_path, data, digest)
-    candidate = importer.discover(REPO, "v2")["candidates"][0]
+    importer, opener, release = source(tmp_path, data, digest)
+    discovered = importer.discover(REPO)
+    candidate = discovered["candidates"][0]
+    open_url = opener.side_effect
+
+    def open_after_new_release(url):
+        if url == LATEST_API:
+            return Response(json.dumps({**release, "tag_name": "v3"}).encode(), url)
+        return open_url(url)
+
+    opener.side_effect = open_after_new_release
     with importer.fetch(
-        REPO, "v2", IDENTITY, NAME, preview=candidate["preview"]
+        REPO, discovered["ref"], IDENTITY, NAME, preview=candidate["preview"]
     ) as fetched:
         path = fetched.package_file
         assert path.read_bytes() == data
@@ -198,8 +214,9 @@ def test_fetch_rechecks_release_prepares_only_and_cleans(tmp_path, with_digest):
         assert fetched.metadata["github_digest"] == digest
         assert fetched.metadata["release_verified"] is False
         assert fetched.metadata["repo"] == REPO
+        assert fetched.metadata["ref"] == "v2"
     assert not path.exists()
-    assert [call.args[0] for call in opener.call_args_list] == [API, API, URL]
+    assert [call.args[0] for call in opener.call_args_list] == [LATEST_API, API, URL]
     assert not importer.data_dir.exists()
 
 
@@ -224,7 +241,44 @@ def test_head_or_404_reports_build_required_without_source_archive(tmp_path, ref
     assert result["error"] == "payload_build_required"
     assert result["assets"] == []
     assert opener.call_count == (0 if ref == "HEAD" else 1)
-    assert importer.discover(REPO, ref) == {"ref": ref, "candidates": []}
+
+
+@pytest.mark.parametrize(
+    "patch, reason",
+    [
+        ({"draft": True}, "invalid_github_metadata"),
+        ({"prerelease": True}, "invalid_github_metadata"),
+        ({"prerelease": None}, "invalid_github_metadata"),
+        ({"tag_name": None}, "invalid_ref"),
+        ({"tag_name": "HEAD"}, "release_ref_mismatch"),
+        ({"tag_name": "refs/tags/v2"}, "release_ref_mismatch"),
+        ({"tag_name": "new-tag"}, "asset_source_mismatch"),
+    ],
+)
+def test_latest_rejects_unstable_release_invalid_tag_or_wrong_asset_tag(
+    tmp_path, patch, reason
+):
+    importer, opener, _ = source(tmp_path, release_patch=patch)
+    with pytest.raises(github.GitHubSourceError, match=reason):
+        importer.discover(REPO)
+    opener.assert_called_once_with(LATEST_API)
+
+
+def test_missing_latest_does_not_fall_back_to_another_release(tmp_path):
+    importer, opener, _ = source(tmp_path)
+    opener.side_effect = urllib.error.HTTPError(LATEST_API, 404, "missing", {}, None)
+    with pytest.raises(github.GitHubSourceError, match="github_request_failed"):
+        importer.discover(REPO)
+    opener.assert_called_once_with(LATEST_API)
+
+
+@pytest.mark.parametrize("ref", [None, ""])
+def test_fetch_requires_an_explicit_tag_without_resolving_latest(tmp_path, ref):
+    importer, opener, _ = source(tmp_path)
+    with pytest.raises(github.GitHubSourceError, match="invalid_ref"):
+        with importer.fetch(REPO, ref, IDENTITY, NAME):
+            pytest.fail("package yielded without explicit tag")
+    opener.assert_not_called()
 
 
 @pytest.mark.parametrize(

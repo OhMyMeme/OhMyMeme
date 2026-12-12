@@ -1,8 +1,9 @@
 import copy
 from pathlib import Path
 
-from ohmymeme import __repository__, __version__
 from ohmymeme.domain.errors import GitHubSourceError
+
+OFFICIAL_PLUGIN_REPOSITORY = "OhMyMeme/OhMyMeme-Plugins"
 
 
 def contained(root, value):
@@ -72,36 +73,34 @@ class PluginInstaller:
             with self.change(prepared.plugin_id, "install"):
                 return self.packages.commit(prepared, source=metadata)
 
-    def github(self, repo, ref):
-        # 保持现有发行仓库入口限制，不按插件 ID 判断来源。
-        if repo is None or repo == "":
-            repo = __repository__
-        if (
+    def github(self, repo=None):
+        # 官方插件入口仅接受插件发行仓库。
+        if repo not in (None, "") and (
             not isinstance(repo, str)
-            or repo.strip().casefold() != __repository__.casefold()
+            or repo.strip().casefold() != OFFICIAL_PLUGIN_REPOSITORY.casefold()
         ):
             raise GitHubSourceError("github_source_not_authorized")
-        if ref is None or ref == "":
-            ref = __version__ if __version__ == "nightly" else "v" + __version__
-        source = self.github_source_factory(self.config.data_dir, self.runtime_tags())
-        return source, __repository__, ref
+        return self.github_source_factory(self.config.data_dir, self.runtime_tags())
 
     def inspect_github(self, repo, ref, plugin_id):
         # 仅显式请求访问发行源。
-        source, repo, ref = self.github(repo, ref)
-        return source.inspect(repo, ref, plugin_id)
+        source = self.github(repo)
+        return source.inspect(
+            OFFICIAL_PLUGIN_REPOSITORY, None if ref == "" else ref, plugin_id
+        )
 
     def discover_github(self):
-        # 发现由宿主发行身份和当前 sidecar 标签决定。
-        source, repo, ref = self.github(None, None)
-        return source.discover(repo, ref)
+        # 按当前 sidecar 标签筛选独立插件仓库的最新稳定版。
+        return self.github().discover(OFFICIAL_PLUGIN_REPOSITORY)
 
     def install_github(
         self, repo, ref, plugin_id, asset_name, *, preview=None, cancelled=None
     ):
-        # 下载后通过同一完整载荷校验。
-        source, repo, ref = self.github(repo, ref)
-        with source.fetch(repo, ref, plugin_id, asset_name, preview=preview) as fetched:
+        # 以预览时的具体 tag 重新核验，下载后再校验完整载荷。
+        source = self.github(repo)
+        with source.fetch(
+            OFFICIAL_PLUGIN_REPOSITORY, ref, plugin_id, asset_name, preview=preview
+        ) as fetched:
             return self.install_zip(
                 fetched.package_file, source=fetched.metadata, cancelled=cancelled
             )

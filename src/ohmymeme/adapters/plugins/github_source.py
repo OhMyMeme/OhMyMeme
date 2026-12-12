@@ -164,17 +164,17 @@ class GithubSource:
                 raise GitHubSourceError("github_response_too_large")
             yield chunk
 
-    # 只读取 Release API，不下载仓库源码；不存在的 tag 以 HEAD 需构建返回。
+    # 按显式 tag 或最新稳定版检查单个插件。
     def inspect(self, repo, ref, plugin_id):
         if not isinstance(plugin_id, str) or not PLUGIN_ID.fullmatch(plugin_id):
             raise GitHubSourceError("invalid_plugin_id")
         return self._inspect(repo, ref, plugin_id)
 
     # 从同一份 Release 元数据投影候选项，隐藏下载地址。
-    def discover(self, repo, ref):
-        inspected = self._inspect(repo, ref, None)
+    def discover(self, repo):
+        inspected = self._inspect(repo, None, None)
         return {
-            "ref": inspected["source"]["requested_ref"],
+            "ref": inspected["ref"],
             "candidates": [
                 {
                     key: asset[key]
@@ -192,69 +192,75 @@ class GithubSource:
             ],
         }
 
+    # 显式 tag 查不到时仍可提示需要构建，latest 查不到时报告发现失败。
+    def _release(self, repo, ref):
+        endpoint = (
+            "latest" if ref is None else "tags/" + urllib.parse.quote(ref, safe="")
+        )
+        url = f"https://api.github.com/repos/{repo}/releases/{endpoint}"
+        try:
+            with self._open(url, metadata=True) as response:
+                release = _json(
+                    b"".join(
+                        self._chunks(response, url, MAX_METADATA_BYTES, metadata=True)
+                    )
+                )
+        except urllib.error.HTTPError as error:
+            if error.code == 404 and ref is not None:
+                return None
+            raise GitHubSourceError("github_request_failed", str(error.code)) from error
+        except OSError as error:
+            raise GitHubSourceError("github_request_failed") from error
+        if not isinstance(release, dict) or not isinstance(release.get("assets"), list):
+            raise GitHubSourceError("invalid_github_metadata")
+        return release
+
     # 单插件检查与发现共用 Release 读取及资产校验。
     def _inspect(self, repo, ref, plugin_id):
-        repo, ref = _repo(repo), _ref(ref)
+        repo = _repo(repo)
+        if ref is not None:
+            ref = _ref(ref)
+        release = None if ref == "HEAD" else self._release(repo, ref)
+        if ref is None:
+            if (
+                release is None
+                or release.get("draft") is not False
+                or release.get("prerelease") is not False
+            ):
+                raise GitHubSourceError("invalid_github_metadata")
+            tag = release.get("tag_name")
+            ref = _ref(tag)
+            if ref == "HEAD" or ref != tag:
+                raise GitHubSourceError("release_ref_mismatch")
+        elif release is not None and release.get("tag_name") != ref:
+            raise GitHubSourceError("release_ref_mismatch")
+        resolved_ref = "HEAD" if release is None else ref
         result = {
             "repo": repo,
-            "ref": ref,
+            "ref": resolved_ref,
             "plugin_id": plugin_id,
             "assets": [],
             "source": {
                 "kind": "github-release",
                 "repo": repo,
-                "ref": ref,
+                "ref": resolved_ref,
                 "requested_ref": ref,
                 "release_verified": False,
             },
         }
-        release = None
-        if ref != "HEAD":
-            url = (
-                "https://api.github.com/repos/"
-                + repo
-                + "/releases/tags/"
-                + urllib.parse.quote(ref, safe="")
-            )
-            try:
-                with self._open(url, metadata=True) as response:
-                    release = _json(
-                        b"".join(
-                            self._chunks(
-                                response, url, MAX_METADATA_BYTES, metadata=True
-                            )
-                        )
-                    )
-            except urllib.error.HTTPError as error:
-                if error.code != 404:
-                    raise GitHubSourceError(
-                        "github_request_failed", str(error.code)
-                    ) from error
-                result["ref"] = result["source"]["ref"] = "HEAD"
-            except OSError as error:
-                raise GitHubSourceError("github_request_failed") from error
-        if release is not None:
-            if not isinstance(release, dict) or release.get("tag_name") != ref:
-                raise GitHubSourceError("release_ref_mismatch")
-            if not isinstance(release.get("assets"), list):
-                raise GitHubSourceError("invalid_github_metadata")
-            if release.get("draft") is not True:
-                result["source"]["release_id"] = release.get("id")
-                names = set()
-                for asset in release["assets"]:
-                    parsed = self._asset(repo, ref, plugin_id, asset)
-                    if parsed is not None:
-                        if parsed["name"] in names:
-                            raise GitHubSourceError("ambiguous_release_asset")
-                        names.add(parsed["name"])
-                        # 比对的是 Release/附件元数据快照，字节摘要仍在下载时另行确认。
-                        evidence = json.dumps(
-                            [release.get("id"), parsed], sort_keys=True
-                        )
-                        parsed["preview"] = hashlib.sha256(
-                            evidence.encode()
-                        ).hexdigest()
-                        result["assets"].append(parsed)
+        if release is not None and release.get("draft") is not True:
+            result["source"]["release_id"] = release.get("id")
+            names = set()
+            for asset in release["assets"]:
+                parsed = self._asset(repo, ref, plugin_id, asset)
+                if parsed is not None:
+                    if parsed["name"] in names:
+                        raise GitHubSourceError("ambiguous_release_asset")
+                    names.add(parsed["name"])
+                    # 比对的是 Release/附件元数据快照，字节摘要仍在下载时另行确认。
+                    evidence = json.dumps([release.get("id"), parsed], sort_keys=True)
+                    parsed["preview"] = hashlib.sha256(evidence.encode()).hexdigest()
+                    result["assets"].append(parsed)
         if not result["assets"]:
             result.update(
                 error="payload_build_required",
@@ -372,6 +378,8 @@ class GithubSource:
     @contextmanager
     def fetch(self, repo, ref, plugin_id, asset_name, *, preview=None):
         # 安装前重新读取 Release，不信任 inspect 旧列表或前端传来的地址。
+        if ref is None:
+            raise GitHubSourceError("invalid_ref")
         inspected = self.inspect(repo, ref, plugin_id)
         matches = [
             asset for asset in inspected["assets"] if asset["name"] == asset_name
