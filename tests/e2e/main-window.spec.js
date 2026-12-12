@@ -22,12 +22,29 @@ const staticAssets = new Map([
   ],
 ])
 
-test('collapses the real Vue main-window sidebar after its toggle is clicked', async ({ page }, testInfo) => {
+const extensionResponses = new Map([
+  ['GET /api/extensions', { api_version: 3, plugins: [] }],
+  ['GET /api/extensions/connections', { ok: true, connections: [], selected: null }],
+  ['POST /api/extensions/connections/migrate', { ok: true, selected: {} }],
+])
+
+async function startMainServer() {
   const server = createServer((request, response) => {
     const pathname = new URL(
       request.url ?? '/',
       'http://127.0.0.1',
     ).pathname
+    const extensions = extensionResponses.get(`${request.method} ${pathname}`)
+    if (extensions !== undefined) {
+      response.writeHead(200, { 'Content-Type': 'application/json' })
+      response.end(JSON.stringify({ ok: true, status: 'success', data: extensions, failures: [] }))
+      return
+    }
+    if (pathname.startsWith('/api/thumb/') || pathname.startsWith('/api/original/')) {
+      response.writeHead(200, { 'Content-Type': 'image/png' })
+      response.end(tinyPng)
+      return
+    }
     const asset = staticAssets.get(pathname)
     if (asset === undefined) {
       response.writeHead(404)
@@ -46,30 +63,63 @@ test('collapses the real Vue main-window sidebar after its toggle is clicked', a
   if (address === null || typeof address === 'string') {
     throw new Error('The static browser test server has no TCP address')
   }
+  return { server, url: `http://127.0.0.1:${address.port}/vue.html` }
+}
 
+async function closeMainServer(page, server) {
   try {
-    await page.addInitScript(() => {
-      window.pywebview = {
-        api: {
-          get_init_data: async () => ({
-            memes: [],
-            tags: [],
-            collections: [],
-            show_startup_animation: false,
-            startup_bg_color: '#000000',
-          }),
-          count_memes: async () => 0,
-          search_memes: async () => [],
-          get_tags: async () => [],
-          get_collections: async () => [],
-          rescan_cache: async () => true,
-          run_auto_sync: async () => true,
-          check_update: async () => ({ pending: false, has_update: false }),
-        },
-      }
+    await page.close()
+  } finally {
+    await new Promise((resolve, reject) => {
+      server.close(error => (error ? reject(error) : resolve()))
+      server.closeAllConnections()
     })
+  }
+}
 
-    await page.goto(`http://127.0.0.1:${address.port}/vue.html`)
+function installMainBridge(page, memes) {
+  return page.addInitScript(items => {
+    const success = data => ({ ok: true, status: 'success', data, failures: [] })
+    const calls = []
+    window.__ohmymemeCalls = calls
+    window.pywebview = {
+      api: {
+        get_init_data: async () => success({
+          memes: items,
+          tags: [],
+          collections: [],
+          show_startup_animation: false,
+          startup_bg_color: '#000000',
+        }),
+        count_memes: async () => success(items.length),
+        search_memes: async (_keyword, _tags, _collectionId, offset, limit) => {
+          calls.push('search_memes')
+          return success(items.slice(offset, offset + limit))
+        },
+        get_tags: async () => success([]),
+        get_collections: async () => {
+          calls.push('get_collections')
+          return success([])
+        },
+        rescan_cache: async () => {
+          calls.push('rescan_cache')
+          return success(true)
+        },
+        run_auto_sync: async () => {
+          calls.push('run_auto_sync')
+          return success({ fetched: false, synced: false, error: '' })
+        },
+        check_update: async () => success({ pending: false, has_update: false }),
+      },
+    }
+  }, memes)
+}
+
+test('collapses the real Vue main-window sidebar after its toggle is clicked', async ({ page }, testInfo) => {
+  const { server, url } = await startMainServer()
+  try {
+    await installMainBridge(page, [])
+    await page.goto(url)
     const sidebar = page.locator('#sidebar')
     await expect(page.locator('.sidebar-toggle')).toBeVisible()
     await expect(sidebar).not.toHaveClass(/collapsed/)
@@ -79,9 +129,7 @@ test('collapses the real Vue main-window sidebar after its toggle is clicked', a
     await expect(sidebar).toHaveClass(/collapsed/)
     await page.screenshot({ path: testInfo.outputPath('main-window.png') })
   } finally {
-    await new Promise((resolve, reject) => {
-      server.close(error => (error ? reject(error) : resolve()))
-    })
+    await closeMainServer(page, server)
   }
 })
 
@@ -123,60 +171,10 @@ const tinyPng = Buffer.from(
 )
 
 test('renders a small meme result through virtual rows', async ({ page }) => {
-  const server = createServer((request, response) => {
-    const pathname = new URL(
-      request.url ?? '/',
-      'http://127.0.0.1',
-    ).pathname
-    if (pathname.startsWith('/api/thumb/') || pathname.startsWith('/api/original/')) {
-      response.writeHead(200, { 'Content-Type': 'image/png' })
-      response.end(tinyPng)
-      return
-    }
-    const asset = staticAssets.get(pathname)
-    if (asset === undefined) {
-      response.writeHead(404)
-      response.end()
-      return
-    }
-    response.writeHead(200, { 'Content-Type': asset[1] })
-    response.end(readFileSync(asset[0]))
-  })
-
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolve)
-  })
-  const address = server.address()
-  if (address === null || typeof address === 'string') {
-    throw new Error('The static browser test server has no TCP address')
-  }
-
+  const { server, url } = await startMainServer()
   try {
-    await page.addInitScript(memes => {
-      window.pywebview = {
-        api: {
-          get_init_data: async () => ({
-            memes,
-            tags: [],
-            collections: [],
-            show_startup_animation: false,
-            startup_bg_color: '#000000',
-          }),
-          count_memes: async () => memes.length,
-          search_memes: async (_keyword, _tags, _collectionId, offset) =>
-            offset === 0 ? memes : [],
-          get_tags: async () => [],
-          get_collections: async () => [],
-          rescan_cache: async () => true,
-          run_auto_sync: async () => true,
-          check_update: async () => ({ pending: false, has_update: false }),
-        },
-      }
-    }, memeFixtures)
-
-    await page.goto(`http://127.0.0.1:${address.port}/vue.html`)
-    // 等 300ms 后台流程（rescan → auto_sync → search）完成后的 footer 文案
+    await installMainBridge(page, memeFixtures)
+    await page.goto(url)
     await expect(page.locator('.grid-foot')).toHaveText(/共 3 项/)
 
     const cards = page.locator('#meme-grid .meme-card[data-meme-id]')
@@ -197,83 +195,23 @@ test('renders a small meme result through virtual rows', async ({ page }) => {
     expect(gridWrapStyles.overflowY).toBe('auto')
     expect(gridWrapStyles.overflowAnchor).toBe('none')
   } finally {
-    await new Promise((resolve, reject) => {
-      server.close(error => (error ? reject(error) : resolve()))
-    })
+    await closeMainServer(page, server)
   }
 })
 
 // 自研框选：从实测留白起手拖过两张卡，空白点击不清空，Escape 取消手势不退出整理
 test('marquee selects rendered memes from blank space', async ({ page }) => {
-  const server = createServer((request, response) => {
-    const pathname = new URL(
-      request.url ?? '/',
-      'http://127.0.0.1',
-    ).pathname
-    if (pathname.startsWith('/api/thumb/') || pathname.startsWith('/api/original/')) {
-      response.writeHead(200, { 'Content-Type': 'image/png' })
-      response.end(tinyPng)
-      return
-    }
-    const asset = staticAssets.get(pathname)
-    if (asset === undefined) {
-      response.writeHead(404)
-      response.end()
-      return
-    }
-    response.writeHead(200, { 'Content-Type': asset[1] })
-    response.end(readFileSync(asset[0]))
-  })
-
-  await new Promise((resolve, reject) => {
-    server.once('error', reject)
-    server.listen(0, '127.0.0.1', resolve)
-  })
-  const address = server.address()
-  if (address === null || typeof address === 'string') {
-    throw new Error('The static browser test server has no TCP address')
-  }
-
+  const { server, url } = await startMainServer()
   try {
-    await page.addInitScript(memes => {
-      // 可观察的后台完成标记：rescan → auto_sync → search 调用计数（不依赖相同 footer 文案）
-      const calls = { rescan: false, autoSync: false, search: 0 }
-      window.__ohmymemeCalls = calls
-      window.pywebview = {
-        api: {
-          get_init_data: async () => ({
-            memes,
-            tags: [],
-            collections: [],
-            show_startup_animation: false,
-            startup_bg_color: '#000000',
-          }),
-          count_memes: async () => memes.length,
-          search_memes: async (_keyword, _tags, _collectionId, offset) => {
-            calls.search += 1
-            return offset === 0 ? memes : []
-          },
-          get_tags: async () => [],
-          get_collections: async () => [],
-          rescan_cache: async () => {
-            calls.rescan = true
-            return true
-          },
-          run_auto_sync: async () => {
-            calls.autoSync = true
-            return true
-          },
-          check_update: async () => ({ pending: false, has_update: false }),
-        },
-      }
-    }, memeFixtures)
-
-    await page.goto(`http://127.0.0.1:${address.port}/vue.html`)
-    // 等后台流程可观察完成（rescan → auto_sync → 至少一次 search）后再开启整理模式
-    await page.waitForFunction(() => {
-      const calls = window.__ohmymemeCalls
-      return !!calls && calls.rescan && calls.autoSync && calls.search >= 1
-    })
+    await installMainBridge(page, memeFixtures)
+    await page.goto(url)
+    // 无可用连接时，启动流程完成本地重扫、查询和分组刷新，跳过自动同步。
+    const readCalls = () => page.evaluate(() => window.__ohmymemeCalls)
+    await expect.poll(readCalls).toContain('get_collections')
+    const calls = await readCalls()
+    expect(calls).toContain('rescan_cache')
+    expect(calls.indexOf('search_memes')).toBeGreaterThan(calls.indexOf('rescan_cache'))
+    expect(calls).not.toContain('run_auto_sync')
     await expect(page.locator('.grid-foot')).toHaveText(/共 3 项/)
     await page.locator('button[title="整理模式"]').click()
     const cards = page.locator('#meme-grid .meme-card[data-meme-id]')
@@ -293,6 +231,9 @@ test('marquee selects rendered memes from blank space', async ({ page }) => {
     await page.mouse.move(endX, endY, { steps: 4 })
     await page.mouse.up()
     await expect(page.locator('#organize-bar .count')).toHaveText(/已选 2 项/)
+    await expect(cards.nth(0)).toHaveClass(/\bselected\b/)
+    await expect(cards.nth(1)).toHaveClass(/\bselected\b/)
+    await expect(cards.nth(2)).not.toHaveClass(/\bselected\b/)
 
     // 空白点击不清空既有选择（未过 8px 门槛）
     await page.mouse.click(startX, startY)
@@ -302,13 +243,14 @@ test('marquee selects rendered memes from blank space', async ({ page }) => {
     await page.mouse.move(startX, startY)
     await page.mouse.down()
     await page.mouse.move(endX, endY, { steps: 3 })
+    await expect(page.locator('.marquee-overlay')).toBeVisible()
+    await expect(page.locator('#organize-bar .count')).toHaveText(/已选 0 项/)
     await page.keyboard.press('Escape')
     await page.mouse.up()
+    await expect(page.locator('.marquee-overlay')).toBeHidden()
     await expect(page.locator('#organize-bar')).toBeVisible()
     await expect(page.locator('#organize-bar .count')).toHaveText(/已选 2 项/)
   } finally {
-    await new Promise((resolve, reject) => {
-      server.close(error => (error ? reject(error) : resolve()))
-    })
+    await closeMainServer(page, server)
   }
 })

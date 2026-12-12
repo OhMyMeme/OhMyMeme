@@ -35,20 +35,22 @@ test('main bridge rejects malformed init payload without breaking the shell', as
   if (address === null || typeof address === 'string') throw new Error('server address unavailable')
   try {
     await page.addInitScript(() => {
+      const success = data => ({ ok: true, status: 'success', data, failures: [] })
       window.pywebview = { api: {
         get_init_data: async () => [],
-        count_memes: async () => 0,
-        search_memes: async () => [],
-        get_tags: async () => [],
-        get_collections: async () => [],
-        rescan_cache: async () => true,
-        run_auto_sync: async () => ({ fetched: false, synced: false, error: '' }),
-        check_update: async () => ({ pending: false, has_update: false }),
+        count_memes: async () => success(0),
+        search_memes: async () => success([]),
+        get_tags: async () => success([]),
+        get_collections: async () => success([]),
+        rescan_cache: async () => success(true),
+        log: async () => success(null),
+        check_update: async () => success({ pending: false, has_update: false }),
       } }
     })
     await page.goto(`http://127.0.0.1:${address.port}/vue.html`)
     await expect(page.locator('#app-mount')).toBeVisible()
     await expect(page.locator('.sidebar-toggle')).toBeVisible()
+    await expect(page.getByRole('button', { name: '重新加载表情包' })).toBeEnabled()
   } finally {
     await page.close()
     server.closeAllConnections()
@@ -62,19 +64,31 @@ test('settings decoder turns a malformed bridge result into a fail-closed UI sta
   if (address === null || typeof address === 'string') throw new Error('server address unavailable')
   try {
     await page.addInitScript(() => {
+      const success = data => ({ ok: true, status: 'success', data, failures: [] })
+      window.__connectivityChecks = 0
       window.pywebview = { api: {
-        get_settings: async () => ({ hotkey: 'Ctrl+Alt+N' }),
-        check_connectivity: async () => 'malformed',
+        get_settings: async () => success({ hotkey: 'Ctrl+Alt+N' }),
+        get_storage_info: async () => success({ file_count: 0, total_size: 0, custom: false }),
+        backup_get_info: async () => success({ ok: true, directory: '', custom: false, backups: [] }),
+        get_current_version: async () => success('0.0.0'),
+        check_connectivity: async () => {
+          window.__connectivityChecks += 1
+          return { ok: true, latency: '1 ms' }
+        },
       } }
     })
     await page.goto(`http://127.0.0.1:${address.port}/settings/`)
 
-    // 外壳挂载后，BaseGroup 挂载即探测；坏 bridge 结果只呈现可读 fail-closed 文案
     await expect(page.locator('#settings-nav [data-group="base"]')).toBeVisible()
-    await expect(page.getByText('● 无网络连接')).toBeVisible()
-    // 用户再次触发同一探测，仍返回同一 fail-closed 结果（不暴露全局 api）
-    await page.getByText('浏览器来源尝试获取原图').click()
-    await expect(page.getByText('● 无网络连接')).toBeVisible()
+    await expect(page.locator('#s-hotkey')).toHaveValue('Ctrl+Alt+N')
+    const status = page.locator('.s-net-status.status-error')
+    await expect(status).toHaveText('● 检查失败')
+    const readChecks = () => page.evaluate(() => window.__connectivityChecks)
+    expect(await readChecks()).toBe(1)
+
+    await page.getByRole('checkbox', { name: '浏览器来源尝试获取原图' }).click()
+    await expect.poll(readChecks).toBe(2)
+    await expect(status).toHaveText('● 检查失败')
     await expect(page.locator('#settings-nav [data-group="base"]')).toBeVisible()
   } finally {
     await page.close()
