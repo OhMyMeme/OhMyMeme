@@ -150,7 +150,7 @@ def test_main_and_settings_window_size_persistence(tmp_path, monkeypatch):
     ui._save_window_position()
     config = Config(path)
     assert (config.window_width, config.window_height) == (890, 585)
-    ui._main_window_minimized = True
+    ui._on_main_window_minimized()
     main.x, main.y, main.width, main.height = -32000, -32000, 650, 480
     ui._save_window_position()
     assert (Config(path).window_x, Config(path).window_width) == (-1200, 890)
@@ -160,14 +160,18 @@ def test_main_and_settings_window_size_persistence(tmp_path, monkeypatch):
     ui._settings_window = None
     ui._fitted_settings_window = None
     ui._on_main_window_restored()
-    assert ui._visible and ui._window_state_gen == 1
+    assert ui._visible and ui._window_state_gen == 2
     main.x, main.y, main.width, main.height = -900, 40, 890, 585
     ui._save_window_position()
     assert Config(path).window_x == -900
     ui._on_main_window_minimized()
     main.restore.side_effect = ui._on_main_window_restored
     ui._restore_main_window()
-    assert not ui._main_window_minimized and ui._window_state_gen == 2
+    assert not ui._main_window_minimized and ui._window_state_gen == 3
+    ui._on_main_window_minimized()
+    ui.hide()
+    ui._on_main_window_restored()
+    assert not ui._visible and not ui._main_window_minimized
     main.x, main.y, main.width, main.height = -1200, 30, 890, 585
     settings = Mock(width=734, height=531, events=SimpleNamespace(shown=_Shown()))
     create_window = Mock(return_value=settings)

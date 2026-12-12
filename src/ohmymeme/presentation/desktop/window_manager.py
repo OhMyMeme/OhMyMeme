@@ -138,6 +138,7 @@ class WebUI:
         self._pending_hide = False
         self._hotkey_session = False
         self._window_state_gen = 0
+        self._minimized_generation = None
         self._fitted_main_window = None
         self._fitted_settings_window = None
         self._fit_main_size = None
@@ -553,6 +554,7 @@ class WebUI:
     def _on_main_window_minimized(self):
         # 使下一次热键按隐藏窗口处理，并废弃尚在计算的定位。
         self._window_state_gen += 1
+        self._minimized_generation = self._window_state_gen
         self._main_window_minimized = True
         self._visible = False
         self._hotkey_session = False
@@ -561,6 +563,8 @@ class WebUI:
         # 通过任务栏恢复也要恢复位置和尺寸保存，并废弃旧热键请求。
         if self._main_window_minimized:
             self._main_window_minimized = False
+            if self._minimized_generation != self._window_state_gen:
+                return
             self._window_state_gen += 1
             self._visible = True
 
