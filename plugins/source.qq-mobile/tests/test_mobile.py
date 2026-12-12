@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 import zipfile
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -295,7 +296,7 @@ def test_fake_pull_magic_zip_and_private_server_cleanup(tmp_path, monkeypatch):
     assert ctx.calls[0][2]["save_filename"] == "QQ收藏.zip"
 
 
-@pytest.mark.parametrize("failure", ["mkstemp", "close", "replace"])
+@pytest.mark.parametrize("failure", ["create", "write", "close", "replace"])
 def test_export_zip_temporary_file_failure_reports_and_raises(
     tmp_path, monkeypatch, failure
 ):
@@ -309,21 +310,28 @@ def test_export_zip_temporary_file_failure_reports_and_raises(
     monkeypatch.setattr(provider, "_find_qq_favorite_dir", Mock(return_value="fixture"))
     commands = Mock(return_value=result())
     monkeypatch.setattr(provider, "_run_adb", commands)
-    if failure == "mkstemp":
-        owner = mobile.tempfile
-    else:
+    error = PermissionError("ZIP 临时文件不可写")
+    fail = Mock(side_effect=error)
+    if failure == "replace":
         owner = Mock(wraps=mobile.os)
         monkeypatch.setattr(mobile, "os", owner)
-    close = mobile.os.close
+        monkeypatch.setattr(owner, "replace", fail)
+    elif failure == "create":
+        monkeypatch.setattr(mobile.tempfile, "NamedTemporaryFile", fail)
+    else:
+        create = mobile.tempfile.NamedTemporaryFile
 
-    error = PermissionError("ZIP 临时文件不可写")
+        # 写入时仍持有真实文件；退出上下文后确认句柄已释放。
+        @contextmanager
+        def temporary(**kwargs):
+            with create(**kwargs) as stream:
+                if failure == "write":
+                    stream.write = fail
+                yield stream
+            if failure == "close":
+                fail()
 
-    def fail_after_close(handle):
-        close(handle)
-        raise error
-
-    fail = Mock(side_effect=fail_after_close if failure == "close" else error)
-    monkeypatch.setattr(owner, failure, fail)
+        monkeypatch.setattr(mobile.tempfile, "NamedTemporaryFile", temporary)
 
     descriptor = load_descriptor(ROOT)
     registrar = Registrar(descriptor["actions"], descriptor["services"])

@@ -467,16 +467,12 @@ class MobileQQProvider:
                 raise RuntimeError("adb_server_not_drained")
             started = False
             context.check_cancelled()
-            handle, temporary_name = tempfile.mkstemp(
-                prefix=".qq-mobile-", suffix=".tmp", dir=output.parent
-            )
-            temporary = Path(temporary_name)
+            temporary = None
             try:
-                os.close(handle)
-                with (
-                    temporary.open("wb") as destination,
-                    archive.open("rb") as original,
-                ):
+                with archive.open("rb") as original, tempfile.NamedTemporaryFile(
+                    prefix=".qq-mobile-", suffix=".tmp", dir=output.parent, delete=False
+                ) as destination:
+                    temporary = Path(destination.name)
                     while True:
                         context.check_cancelled()
                         chunk = original.read(65536)
@@ -486,8 +482,9 @@ class MobileQQProvider:
                 context.check_cancelled()
                 os.replace(temporary, output)
             finally:
-                with suppress(OSError):
-                    temporary.unlink(missing_ok=True)
+                if temporary is not None:
+                    with suppress(OSError):
+                        temporary.unlink(missing_ok=True)
             result = {
                 "status": "done",
                 "progress": 100,
