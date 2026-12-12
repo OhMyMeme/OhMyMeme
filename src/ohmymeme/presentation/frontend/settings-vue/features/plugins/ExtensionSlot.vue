@@ -21,7 +21,9 @@ const settings = ref<Record<string, unknown> | null>(null)
 const migrationRequired = ref<string[]>([])
 const frameError = ref('')
 let session = 0
-let ready = false
+const ready = ref(false)
+const slow = ref(false)
+let loadingTimer: number | undefined
 const tasks = new Map<string, Record<string, unknown>>()
 const requests = new Set<string>()
 const frameUrl = computed(() => active.value?.contribution.view ? '/api/extensions' + extensionPath(active.value.plugin.id) + '/ui/' + active.value.contribution.view.entry.split('/').map(encodeURIComponent).join('/') : '')
@@ -35,7 +37,9 @@ function cancelTask(task: Record<string, unknown>) {
 // 显式撤销/authority 变化时移除旧 frame，并尽力取消其活动任务。
 function close() {
   session++
-  ready = false
+  window.clearTimeout(loadingTimer)
+  ready.value = false
+  slow.value = false
   tasks.forEach(cancelTask)
   tasks.clear()
   requests.clear()
@@ -51,6 +55,9 @@ async function open(row: { plugin: ExtensionPlugin; contribution: ExtensionContr
   if (!state.canUse(row.plugin)) return
   const current = session
   active.value = row
+  loadingTimer = window.setTimeout(() => {
+    if (current === session && !ready.value) slow.value = true
+  }, 10000)
   try {
     const data = await extensionRequest(extensionPath(row.plugin.id) + '/settings')
     if (!isObject(data['values']) || !Array.isArray(data['migration_required']) || !data['migration_required'].every((field: unknown) => typeof field === 'string')) throw new Error('配置格式错误')
@@ -68,7 +75,7 @@ async function receive(event: MessageEvent) {
   const initializing = data['type'] === 'ready' && data['sdk'] === 3
   const ownsFrame = () => current === session && active.value === row && target === frame.value?.contentWindow
   if (!initializing) {
-    if ((!ready && !state.loading.value) || typeof data['request_id'] !== 'string' || requests.has(data['request_id'])) return
+    if ((!ready.value && !state.loading.value) || typeof data['request_id'] !== 'string' || requests.has(data['request_id'])) return
     if (data['type'] !== 'call' && data['type'] !== 'task.get' && data['type'] !== 'task.cancel') return
     requests.add(data['request_id'])
   }
@@ -83,10 +90,11 @@ async function receive(event: MessageEvent) {
         actions: row.plugin.descriptor?.actions.filter(a => row.contribution.actions?.includes(a.id)),
         theme: { colorScheme: getComputedStyle(document.documentElement).colorScheme || 'dark' } }))
       target.postMessage(payload, '*')
-      ready = true
+      window.clearTimeout(loadingTimer)
+      ready.value = true
       return
     }
-    if (!ready) throw new Error('frame_not_ready')
+    if (!ready.value) throw new Error('frame_not_ready')
     let result: unknown
     if (data['type'] === 'call') {
       if (typeof data['name'] !== 'string' || !row.contribution.actions?.includes(data['name'])) throw new Error('action_not_allowed')
@@ -143,10 +151,12 @@ onUnmounted(() => { close(); window.removeEventListener('message', receive) })
       <template v-if="active">
         <p v-if="migrationRequired.length" role="status">以下路径需要在扩展界面中重新选择并授权：{{ migrationRequired.join('、') }}</p>
         <p v-if="frameError" role="alert">{{ frameError }} <NButton @click="open(active)">重试</NButton></p>
-        <p v-else-if="!settings" role="status">正在读取扩展配置</p>
-        <iframe v-else :key="session" ref="frame" :src="frameUrl" :title="active.contribution.label" sandbox="allow-scripts" referrerpolicy="no-referrer" @error="frameError = '扩展界面加载失败'" />
+        <div v-else class="frame-body" :aria-busy="!ready">
+          <p v-if="!ready" role="status">{{ slow ? '加载时间较长，可继续等待或重新加载。' : settings ? '正在加载插件界面…' : '正在读取插件配置…' }}</p>
+          <iframe v-if="settings" :key="session" ref="frame" :class="{ pending: !ready }" :src="frameUrl" :title="active.contribution.label" sandbox="allow-scripts" referrerpolicy="no-referrer" @error="frameError = '扩展界面加载失败'" />
+        </div>
         <div class="frame-actions">
-          <NButton v-if="settings && !frameError" size="small" quaternary title="重新加载扩展界面" @click="open(active)">
+          <NButton v-if="(ready || slow) && !frameError" size="small" quaternary title="重新加载扩展界面" @click="open(active)">
             <template #icon><RefreshCw :size="15" aria-hidden="true" /></template>
             重新加载
           </NButton>
@@ -164,7 +174,10 @@ onUnmounted(() => { close(); window.removeEventListener('message', receive) })
 .import-row:hover .entry-icon, .import-row:focus-visible .entry-icon { color: var(--blue-11); }
 .import-row:focus-visible { outline: 2px solid var(--blue-11); outline-offset: 2px; }
 .empty { color: var(--gray-11); font-size: 13px; }
-iframe { display: block; width: 100%; height: min(540px, calc(100vh - 156px)); min-height: 120px; border: 0; color-scheme: dark; }
+.frame-body { position: relative; height: min(540px, calc(100vh - 156px)); min-height: 120px; }
+.frame-body p { position: absolute; inset: 0; display: grid; place-items: center; color: var(--gray-11); }
+iframe { display: block; width: 100%; height: 100%; border: 0; color-scheme: dark; }
+iframe.pending { visibility: hidden; }
 .frame-actions { display: flex; align-items: center; gap: 8px; flex: none; padding-top: 12px; border-top: 1px solid var(--gray-6); }
 .frame-actions > :last-child { margin-left: auto; }
 </style>
