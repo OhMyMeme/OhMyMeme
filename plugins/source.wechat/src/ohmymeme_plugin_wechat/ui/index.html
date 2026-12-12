@@ -1,18 +1,61 @@
 <!doctype html>
-<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>微信表情导入</title><link rel="stylesheet" href="style.css"></head><body>
-<h2><svg viewBox="0 0 32 32" aria-hidden="true"><path fill="#07c160" d="M13 3C6 3 1 7 1 12c0 3 2 6 5 8l-1 4 5-3h3c7 0 12-4 12-9S20 3 13 3Z"/><path fill="#10a852" d="M22 14c-6 0-10 3-10 7s4 7 10 7h2l4 2-1-4c3-1 4-3 4-5 0-4-4-7-9-7Z"/><circle cx="9" cy="10" r="1.5" fill="white"/><circle cx="17" cy="10" r="1.5" fill="white"/></svg>从微信导入</h2>
-<p>从微信电脑版本地表情索引导入，仅 Windows。</p>
-<fieldset id="config" disabled>
-<label>微信文件根目录<input id="root" readonly placeholder="请先选择微信文件目录"></label>
-<div class="row"><button id="pick">选择目录</button><button id="inspect">检测环境</button></div>
-<label>账号<select id="account"><option value="">请先检测环境</option></select></label>
-<details id="tool-settings" hidden><summary>此账号需要辅助工具</summary>
-<label>辅助工具文件<input id="helper" readonly placeholder="明确选择自己的受信任 EXE"></label><button id="tool">选择辅助工具</button>
-<label>真实 SHA-256<input id="hash" autocomplete="off" spellcheck="false" placeholder="64 位小写十六进制；不接受占位值"></label>
-<label>可选工具下载 URL<input id="url" type="url" placeholder="可信 HTTPS 地址；不自动下载未经确认的工具"></label>
-<p>工具缺失或哈希未配置会明确失败，不提供跳过校验。下载副本仅在本插件缓存和任务目录中使用。</p></details>
-<div class="row"><button id="scan">仅扫描</button><button id="start">开始导入</button></div>
-</fieldset>
-<progress id="progress" max="100" value="0"></progress><p id="status" role="status" aria-live="polite">等待宿主初始化</p>
-<p id="error" role="alert"></p><div class="row"><button id="cancel" disabled>取消并等待工具退出</button><button id="reconnect" hidden>重新连接任务</button></div>
-<script src="index.js"></script></body></html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>微信表情导入</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <p>从微信电脑版本地表情索引导入，仅支持 Windows。</p>
+  <fieldset id="config" disabled>
+    <div class="field">
+      <label for="root">微信文件根目录</label>
+      <div class="row">
+        <input id="root" type="text" readonly placeholder="尚未授权">
+        <button id="pick" type="button">选择目录</button>
+        <button id="inspect" type="button">检测环境</button>
+      </div>
+    </div>
+    <div class="field">
+      <label for="account">账号</label>
+      <select id="account"><option value="">请先检测环境</option></select>
+    </div>
+    <details id="tool-settings" hidden>
+      <summary>此账号需要辅助工具</summary>
+      <div class="field">
+        <label for="helper">辅助工具文件</label>
+        <div class="row">
+          <input id="helper" type="text" readonly placeholder="尚未选择">
+          <button id="tool" type="button">选择 EXE</button>
+        </div>
+      </div>
+      <div class="field">
+        <label for="hash">工具的 SHA-256</label>
+        <input id="hash" autocomplete="off" spellcheck="false" placeholder="64 位小写十六进制字符">
+      </div>
+      <div class="field">
+        <label for="url">工具下载地址（可选）</label>
+        <input id="url" type="url" placeholder="可信的 HTTPS 地址">
+      </div>
+      <p>请选择受信任的 EXE。下载需要确认，工具必须通过 SHA-256 校验。下载副本仅在插件缓存和任务目录中使用。</p>
+    </details>
+    <div class="row">
+      <button id="start" class="primary" type="button">开始导入</button>
+      <button id="scan" type="button">仅扫描</button>
+    </div>
+  </fieldset>
+  <div class="task">
+    <div class="feedback">
+      <p id="status" role="status">等待宿主初始化</p>
+      <progress id="progress" max="100" value="0" aria-label="处理进度"></progress>
+      <p id="error" role="alert"></p>
+    </div>
+    <div class="row">
+      <button id="cancel" type="button" disabled>取消任务</button>
+      <button id="reconnect" type="button" hidden>重新连接任务</button>
+    </div>
+  </div>
+  <script src="index.js"></script>
+</body>
+</html>
