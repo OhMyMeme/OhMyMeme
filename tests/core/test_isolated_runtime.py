@@ -246,11 +246,20 @@ def test_isolated_supervisor_mock_transport(tmp_path, monkeypatch):
     process = fake_process()
     channel = Mock()
     channel.is_closed.return_value = False
-    channel.call.return_value = {
-        "protocol_version": 3,
-        "plugin_id": "unknown.demo",
-        "generation": "4",
-    }
+    shutdown_ack = []
+
+    # 保留关闭应答时的输入状态，避免把直接断管误判为协作退出。
+    def reply(method, params, timeout):
+        if method == "runtime.shutdown":
+            shutdown_ack.append(not process.stdin.closed)
+            return {"ok": True}
+        return {
+            "protocol_version": 3,
+            "plugin_id": "unknown.demo",
+            "generation": "4",
+        }
+
+    channel.call.side_effect = reply
     factory = Mock(return_value=channel)
     spawn = Mock(return_value=process)
     kill = Mock(side_effect=finish_fake_process)
@@ -286,6 +295,7 @@ def test_isolated_supervisor_mock_transport(tmp_path, monkeypatch):
 
     process.wait.side_effect = wait_for_eof
     supervisor.stop("unknown.demo")
+    assert shutdown_ack == [True]
     assert process.returncode == 0
     kill.assert_called_once_with(process)
     channel.close.assert_called_once()

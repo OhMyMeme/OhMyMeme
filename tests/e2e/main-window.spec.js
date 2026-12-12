@@ -213,6 +213,13 @@ test('marquee selects rendered memes from blank space', async ({ page }) => {
     expect(calls.indexOf('search_memes')).toBeGreaterThan(calls.indexOf('rescan_cache'))
     expect(calls).not.toContain('run_auto_sync')
     await expect(page.locator('.grid-foot')).toHaveText(/共 3 项/)
+    // 成功加载空连接与请求失败都会跳过同步，后者还会出现重试菜单。
+    await page.getByRole('button', { name: '更多操作' }).click()
+    const settings = page.getByText('设置', { exact: true })
+    await expect(settings).toBeVisible()
+    await expect(page.getByText('连接状态加载失败，重试')).toHaveCount(0)
+    await page.keyboard.press('Escape')
+    await expect(settings).toBeHidden()
     await page.locator('button[title="整理模式"]').click()
     const cards = page.locator('#meme-grid .meme-card[data-meme-id]')
     await expect(cards).toHaveCount(3)
