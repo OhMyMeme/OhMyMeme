@@ -74,6 +74,8 @@ request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/i
 
 在「设置 → 插件」点「查找官方插件」，从[独立插件仓库](https://github.com/OhMyMeme/OhMyMeme-Plugins/releases)的最新稳定版选择适合当前平台的安装包。只有预发布时，客户端会提示无法读取官方 Release。测试版请手动下载 ZIP，对照同一版本的 `SHA256SUMS.txt` 后用「安装本地 ZIP」打开。
 
+安装后，在「设置 → 导入」选择表情来源，在「设置 → 插件」打开连接设置或局域网互联。插件界面加载较慢时可以继续等待，或点「重新加载」重新读取配置。重新加载前请先保存修改，以免丢失未提交的输入。
+
 - **宿主**拥有图库 SQLite、图片持久提交、缩略图、manifest、同步 diff/hash/排序/pull commit、备份/恢复，以及原生窗口、剪贴板、拖拽和通用原生对话框。`ExtensionHost` 管安装身份/状态/动作，`HostServices` 只开放受控公共 callback；不把 DB、完整 Config、WebUI 或持久缓存目录交给插件。
 - worker 回调的身份及授权复核、排空计数、进度与有界日志由 `application/plugin/callbacks.py` 管理；原始插件日志不保证脱敏。
 - 插件任务的 worker 启动、工作区和资源排空由 `application/plugin/tasks.py` 协调。
