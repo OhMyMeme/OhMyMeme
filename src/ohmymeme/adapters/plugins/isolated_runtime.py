@@ -656,6 +656,9 @@ class Supervisor:
                 if not force:
                     try:
                         handle.channel.call("runtime.shutdown", {}, timeout=1.0)
+                        # 应答后发送 EOF，解除 SDK 读线程阻塞，再等待进程退出。
+                        if handle.process.stdin is not None:
+                            handle.process.stdin.close()
                         handle.process.wait(timeout=1.0)
                     except Exception:
                         pass

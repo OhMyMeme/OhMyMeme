@@ -277,7 +277,16 @@ def test_isolated_supervisor_mock_transport(tmp_path, monkeypatch):
     request.assert_called_once_with(
         "unknown.demo", "4", "callback.call", {"task_id": "t"}
     )
+    # 模拟已应答但仍在等输入 EOF 的 sidecar，超时后整树回收会留下非零码。
+    def wait_for_eof(timeout):
+        if not process.stdin.closed:
+            raise subprocess.TimeoutExpired("sidecar", timeout)
+        process.returncode = 0
+        return 0
+
+    process.wait.side_effect = wait_for_eof
     supervisor.stop("unknown.demo")
+    assert process.returncode == 0
     kill.assert_called_once_with(process)
     channel.close.assert_called_once()
     supervisor.shutdown()
