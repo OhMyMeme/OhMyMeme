@@ -417,6 +417,8 @@ class PluginSettingsStore:
             record = self._load(path)
             current = self._transform(record["values"], schema, "decode")
             pending = []
+            path_rule = False
+            ledger_changed = False
             for rule in rules:
                 if (
                     not isinstance(rule, dict)
@@ -431,7 +433,16 @@ class PluginSettingsStore:
                     raise ValueError("Migration secret classification mismatch")
                 identity = json.dumps(rule, sort_keys=True)
                 if "x-path-grant" in target_schema:
-                    record["migrations"][identity] = "reselect"
+                    path_rule = True
+                    previous_path = legacy.get(rule["source"])
+                    state = record["migrations"].get(identity)
+                    if isinstance(previous_path, str) and previous_path.strip():
+                        if state != "reselect":
+                            record["migrations"][identity] = "reselect"
+                            ledger_changed = True
+                    elif state == "reselect":
+                        del record["migrations"][identity]
+                        ledger_changed = True
                     continue
                 state = record["migrations"].get(identity)
                 if state == "done" or rule["source"] not in legacy:
@@ -458,11 +469,12 @@ class PluginSettingsStore:
                 current = _merge(current, patch)
                 record["migrations"][identity] = "pending"
                 pending.append((identity, parts, value))
-            needs_reselect = any(
+            # 未选择路径时仍允许读取草稿，只有旧路径实际存在才提示重选。
+            draft = path_rule or any(
                 value == "reselect" for value in record["migrations"].values()
             )
             self._validated(
-                schema, self._path_grant_values(current, schema), draft=needs_reselect
+                schema, self._path_grant_values(current, schema), draft=draft
             )
             if pending:
                 record["values"] = self._transform(current, schema, "encode")
@@ -472,7 +484,7 @@ class PluginSettingsStore:
                 self._validated(
                     schema,
                     self._path_grant_values(actual, schema),
-                    draft=needs_reselect,
+                    draft=draft,
                 )
                 for identity, parts, value in pending:
                     found, stored = self._lookup(actual, parts)
@@ -480,8 +492,8 @@ class PluginSettingsStore:
                         raise ValueError("Plugin migration verification failed")
                     record["migrations"][identity] = "done"
                 _atomic_write(path, _json_bytes(record))
-            elif needs_reselect:
+            elif ledger_changed:
                 _atomic_write(path, _json_bytes(record))
             return self._transform(
-                self._values(record, schema, draft=needs_reselect), schema, "mask"
+                self._values(record, schema, draft=draft), schema, "mask"
             )

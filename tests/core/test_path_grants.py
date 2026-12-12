@@ -1,3 +1,4 @@
+import copy
 import json
 
 import pytest
@@ -93,6 +94,31 @@ def test_operation_scope_and_save_path(tmp_path):
             "sample", "r1", "scope", 2, grant, "write", active=True, authorized=True
         )
     assert not store.path.exists()
+
+
+@pytest.mark.parametrize("legacy", [{}, {"old": ""}, {"old": None}, {"old": "  "}])
+def test_empty_legacy_path_clears_spurious_reselection(tmp_path, legacy):
+    # 空归档不产生授权提示，再次迁移时也修复旧版误记的待重选状态。
+    source = tmp_path / "legacy.json"
+    source.write_text(json.dumps(legacy), encoding="utf-8")
+    store = PluginSettingsStore(tmp_path)
+    store.capture_legacy(source, [])
+    rule = {"source": "old", "target": "source", "secret": False}
+    schema = copy.deepcopy(SCHEMA)
+    schema["required"] = ["account"]
+    schema["properties"]["account"] = {"type": "string"}
+    assert store.migrate("sample", schema, [rule]) == {"source": ""}
+    assert store.path_grant_migration_required("sample", schema) == []
+    path = tmp_path / "plugin-data/sample/settings.json"
+    record = {
+        "version": 1,
+        "values": {},
+        "migrations": {json.dumps(rule, sort_keys=True): "reselect"},
+    }
+    path.write_text(json.dumps(record), encoding="utf-8")
+    assert store.path_grant_migration_required("sample", schema) == ["source"]
+    assert store.migrate("sample", schema, [rule]) == {"source": ""}
+    assert store.path_grant_migration_required("sample", schema) == []
 
 
 def test_old_path_migration_is_not_a_grant(tmp_path):
