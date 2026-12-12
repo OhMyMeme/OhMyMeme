@@ -35,7 +35,7 @@ def installer_script(iscc, content, output):
     with tempfile.TemporaryDirectory(dir=output, prefix="inno-") as directory:
         script = Path(directory).resolve() / "windows.iss"
         if reference in content and not installed.is_file():
-            cache = Path(output) / ".inno-cache" / (_LANG_SHA256 + ".isl")
+            cache = Path(output).resolve().parent / "cache" / "inno" / (_LANG_SHA256 + ".isl")
             if cache.is_file():
                 data = cache.read_bytes()
             else:
@@ -46,7 +46,7 @@ def installer_script(iscc, content, output):
             language = script.with_name(installed.name)
             language.write_bytes(data)
             if not cache.exists():
-                cache.parent.mkdir(exist_ok=True)
+                cache.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(language, script.with_suffix(".tmp"))
                 script.with_suffix(".tmp").replace(cache)
             content = content.replace(reference, str(language))
