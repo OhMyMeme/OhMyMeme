@@ -128,9 +128,8 @@ def fake_install(argv, check):
     (site / "demo_plugin-1.0.dist-info" / "RECORD").write_text("fixture", "utf-8")
 
 
-# 真正的合成 wheel 经临时离线安装器展开，不依赖当前环境有 pip。
-@pytest.mark.parametrize("target", ["cp312-cp312-win_amd64", "py3-none-any"])
-def test_payload_real_offline_wheel(builder, wheel_builder, tmp_path, target):
+# 构造含真实 RECORD 的离线安装输入。
+def offline_wheel(tmp_path, target):
     house = tmp_path / "wheelhouse"
     house.mkdir()
     wheel_path = house / "demo_plugin-1.0-py3-none-any.whl"
@@ -163,7 +162,7 @@ def test_payload_real_offline_wheel(builder, wheel_builder, tmp_path, target):
         "schema_version": 1,
         "target_tag": target,
         "python_version": "3.12.14",
-        "sdk_version": "2.0.0",
+        "sdk_version": "3.0.0",
         "plugin": {"distribution": "demo-plugin", "version": "1.0", **evidence},
         "wheels": [
             {
@@ -177,8 +176,14 @@ def test_payload_real_offline_wheel(builder, wheel_builder, tmp_path, target):
     }
     lock_path = tmp_path / "payload.lock.json"
     save(lock_path, lock)
+    return lock_path, wheel_path, files
+
+
+# 真正的合成 wheel 经临时离线安装器展开，不依赖当前环境有 pip。
+def test_payload_real_offline_wheel(builder, wheel_builder, tmp_path):
+    lock_path, wheel_path, files = offline_wheel(tmp_path, "cp312-cp312-win_amd64")
     out = tmp_path / "output"
-    wheel_builder.build_payload(lock_path, house, out)
+    wheel_builder.build_payload(lock_path, wheel_path.parent, out)
     assert (out / "site-packages/demo_plugin/__init__.py").read_bytes() == files[
         "demo_plugin/__init__.py"
     ]
@@ -188,6 +193,77 @@ def test_payload_real_offline_wheel(builder, wheel_builder, tmp_path, target):
         ]
         is False
     )
+
+
+# 贯通 CI 归档、真实离线安装、ZIP 命名和宿主静态准入，不导入入口。
+def test_offline_archive_to_installable_zip(builder, tmp_path):
+    from build import main
+
+    from ohmymeme.adapters.plugins.package_store import PackageStore
+
+    tag = "py3-none-any"
+    path, wheel_file, files = offline_wheel(tmp_path, tag)
+    plugin = tmp_path / "plugins/demo"
+    plugin.mkdir(parents=True)
+    sdk = tmp_path / "packages/plugin-sdk"
+    sdk.mkdir(parents=True)
+    (sdk / "pyproject.toml").write_text('[project]\nversion = "3.0.0"\n')
+    (plugin / "pyproject.toml").write_text(
+        '[project]\nname = "demo-plugin"\nversion = "1.0"\n'
+        '[project.entry-points."ohmymeme.plugins.v3"]\n'
+        '"vendor.demo" = "demo_plugin:create_plugin"\n'
+    )
+    save(
+        plugin / "plugin.json",
+        {
+            "schema_version": 3,
+            "id": "vendor.demo",
+            "version": "1.0",
+            "display_name": "Demo",
+            "engines": {"host_api": ">=3,<4"},
+            "runtime": {
+                "entry_point": {
+                    "group": "ohmymeme.plugins.v3",
+                    "name": "vendor.demo",
+                    "value": "demo_plugin:create_plugin",
+                },
+                "payloads": [{"tag": tag, "root": "payloads/portable"}],
+            },
+            "actions": [],
+        },
+    )
+    archive = tmp_path / "inputs.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("revision", "a" * 40)
+        for item in (path, wheel_file, tmp_path / "COPYING"):
+            bundle.write(
+                item, f"vendor.demo/{tag}/{item.relative_to(tmp_path).as_posix()}"
+            )
+    output = tmp_path / "out"
+    main(
+        [
+            "checks",
+            "--repository",
+            str(tmp_path),
+            "pack",
+            "--inputs-archive",
+            str(archive),
+            "--inputs-sha256",
+            builder.digest(archive),
+            "--revision",
+            "a" * 40,
+            "--staging-root",
+            str(tmp_path / "staging"),
+            "--out",
+            str(output),
+        ]
+    )
+    package = output / f"OhMyMeme-extension-vendor.demo-v1.0-{tag}.zip"
+    with PackageStore(tmp_path / "data").prepare_zip(package) as prepared:
+        payload = prepared.package_dir / "payloads/portable"
+        module = "demo_plugin/__init__.py"
+        assert (payload / "site-packages" / module).read_bytes() == files[module]
+        assert (payload / "dependencies.lock").read_bytes() == path.read_bytes()
 
 
 # 通用插件不能借构建机环境决策，解释器锁也不能接受通用标签。
