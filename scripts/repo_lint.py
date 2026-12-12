@@ -61,6 +61,7 @@ FORBIDDEN_ROOT = {
 IGNORED_DIRS = {
     ".git",
     ".venv",
+    ".plugin-qa",
     "node_modules",
     "dist",
     "build",
