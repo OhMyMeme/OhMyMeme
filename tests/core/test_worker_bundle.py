@@ -1,7 +1,10 @@
 import hashlib
 import importlib.util
+import io
 import json
 import shutil
+import stat
+import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -11,6 +14,7 @@ from ohmymeme_plugin_sdk.runtime_bundle import (
     copy_runtime_bundle,
     validate_runtime_bundle,
 )
+from scripts import worker_runtime_input
 
 
 # 使用精确 UTF-8 字节，供原样复制断言。
@@ -234,6 +238,10 @@ def build_script(request, tmp_path, monkeypatch):
     if request.param == "pyinstaller":
         monkeypatch.setattr(module, "check_pyinstaller", Mock())
         monkeypatch.setattr(module, "ensure_vue_frontend", Mock())
+        monkeypatch.setattr(module.platform, "system", lambda: "Windows")
+        monkeypatch.setattr(
+            worker_runtime_input.sysconfig, "get_platform", lambda: "win-amd64"
+        )
     else:
         monkeypatch.setattr(module, "check_nuitka", Mock())
 
@@ -241,6 +249,8 @@ def build_script(request, tmp_path, monkeypatch):
     def run(_command, **_kwargs):
         if request.param == "nuitka":
             (module.BUILD_DIR / "__main__.dist").mkdir(parents=True, exist_ok=True)
+        else:
+            (module.BUILD_DIR / "OhMyMeme/_internal").mkdir(parents=True, exist_ok=True)
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(module, "_run_bounded", Mock(side_effect=run))
@@ -264,25 +274,18 @@ def test_existing_build_without_runtime(build_script):
     assert not (module.BUILD_DIR / "__main__.dist/ohmymeme/worker-runtime").exists()
 
 
-# PyInstaller 使用整个原布局 data 输入，Nuitka 编译后完整复制而不使用 include-data。
+# 两种冻结工具运行结束后才按原布局复制并复核库存。
 def test_build_includes_native_files_without_collect(build_script, tmp_path):
     kind, module = build_script
     root = runtime_fixture(tmp_path)
     before = tree_bytes(root)
     assert call_build(kind, module, worker_runtime=root) == "0.0.0"
     command = module._run_bounded.call_args.args[0]
-    if kind == "pyinstaller":
-        sep = ";" if module.IS_WINDOWS else ":"
-        assert str(root) + sep + "ohmymeme/worker-runtime" in command
-        assert (
-            command[command.index(str(root) + sep + "ohmymeme/worker-runtime") - 1]
-            == "--add-data"
-        )
-    else:
-        assert not any(str(root) in argument for argument in command)
-        destination = module.BUILD_DIR / "__main__.dist/ohmymeme/worker-runtime"
-        assert tree_bytes(destination) == before
-        validate_runtime_bundle(destination, "Windows")
+    host_root = "OhMyMeme/_internal" if kind == "pyinstaller" else "__main__.dist"
+    destination = module.BUILD_DIR / host_root / "ohmymeme/worker-runtime"
+    assert not any(str(root) in argument for argument in command)
+    assert tree_bytes(destination) == before
+    validate_runtime_bundle(destination, "Windows")
     for package in ("boto3", "botocore", "curl_cffi"):
         assert package not in command
         assert not any(argument.endswith("=" + package) for argument in command)
@@ -325,3 +328,156 @@ def test_nuitka_runtime_unsupported_modes(build_script, tmp_path, onefile, targe
         module.build_nuitka(onefile=onefile, target=target, worker_runtime=root)
     module.clean.assert_not_called()
     module._run_bounded.assert_not_called()
+
+
+@pytest.mark.parametrize("build_script", ["pyinstaller"], indirect=True)
+def test_pyinstaller_refuses_other_architecture_before_tool_use(
+    build_script, tmp_path, monkeypatch
+):
+    _, module = build_script
+    root = runtime_fixture(tmp_path)
+    with pytest.raises(ValueError, match="target architecture mismatch"):
+        module.build_pyinstaller(target="Windows", worker_runtime=root, arch="arm64")
+    monkeypatch.setattr(
+        worker_runtime_input.sysconfig, "get_platform", lambda: "win-arm64"
+    )
+    with pytest.raises(ValueError, match="target architecture mismatch"):
+        module.build_pyinstaller(target="Windows", worker_runtime=root, arch="arm64")
+    module.check_pyinstaller.assert_not_called()
+    module.clean.assert_not_called()
+
+
+@pytest.mark.parametrize("build_script", ["pyinstaller"], indirect=True)
+def test_pyinstaller_macos_uses_resources_and_signs_only_outer_app(
+    build_script, tmp_path
+):
+    _, module = build_script
+    root = runtime_fixture(tmp_path, "Darwin")
+    app = module.BUILD_DIR / "OhMyMeme.app"
+    resources = app / "Contents/Resources"
+    resources.mkdir(parents=True)
+    (module.BUILD_DIR / "OhMyMeme/_internal").mkdir(parents=True)
+
+    module._embed_worker_runtime(root, "Darwin")
+
+    assert tree_bytes(resources / "worker-runtime") == tree_bytes(root)
+    module._run_bounded.assert_called_once_with(
+        ["codesign", "--force", "--sign", "-", str(app)]
+    )
+
+
+@pytest.mark.parametrize("build_script", ["pyinstaller"], indirect=True)
+def test_linux_packages_skip_second_freeze(build_script):
+    _, module = build_script
+    module.build_linux_packages("0.0.0", arch="aarch64")
+    args, kwargs = module._run_bounded.call_args
+    assert args[0][0] == "bash"
+    assert args[0][-1] == "all"
+    assert kwargs["env"]["SKIP_PYINSTALLER"] == "1"
+    assert kwargs["env"]["OHMYMEME_ARCH"] == "aarch64"
+
+
+# 模拟 HTTPS 响应，覆盖下载、摘要、解包和临时目录生命周期。
+@pytest.mark.parametrize("matches", [True, False])
+def test_configured_runtime_extracts_only_verified_zip(tmp_path, monkeypatch, matches):
+    root = runtime_fixture(tmp_path)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        for name, data in tree_bytes(root).items():
+            archive.writestr(name, data)
+    data = buffer.getvalue()
+    digest = hashlib.sha256(data if matches else b"other archive").hexdigest()
+    url = "https://example.invalid/runtime.zip"
+    opener = Mock()
+    opener.open.return_value = io.BytesIO(data)
+    monkeypatch.setattr(worker_runtime_input, "build_opener", lambda *_: opener)
+    monkeypatch.setenv("OHMYMEME_WORKER_RUNTIME_URL", url)
+    monkeypatch.setenv("OHMYMEME_WORKER_RUNTIME_SHA256", digest)
+    if matches:
+        with worker_runtime_input.configured_runtime(None) as directory:
+            assert validate_runtime_bundle(directory, "Windows") == directory
+            assert tree_bytes(directory) == tree_bytes(root)
+        assert not directory.exists()
+    else:
+        extract = Mock()
+        monkeypatch.setattr(worker_runtime_input, "_extract", extract)
+        with pytest.raises(ValueError, match="archive SHA-256 mismatch"):
+            with worker_runtime_input.configured_runtime(None):
+                pytest.fail("unverified archive was accepted")
+        extract.assert_not_called()
+    opener.open.assert_called_once_with(url, timeout=30)
+
+
+@pytest.mark.parametrize(
+    "url,digest",
+    [
+        ("https://example.invalid/runtime.zip", ""),
+        ("", "a" * 64),
+        ("http://example.invalid/runtime.zip", "a" * 64),
+    ],
+)
+def test_configured_runtime_rejects_incomplete_or_insecure_input(
+    monkeypatch, url, digest
+):
+    opener = Mock()
+    monkeypatch.setattr(worker_runtime_input, "build_opener", opener)
+    monkeypatch.setenv("OHMYMEME_WORKER_RUNTIME_URL", url)
+    monkeypatch.setenv("OHMYMEME_WORKER_RUNTIME_SHA256", digest)
+    with pytest.raises(ValueError):
+        with worker_runtime_input.configured_runtime(None):
+            pytest.fail("incomplete or insecure configuration was accepted")
+    opener.assert_not_called()
+
+
+def test_configured_runtime_without_archive_keeps_existing_build_input(
+    monkeypatch, tmp_path
+):
+    monkeypatch.delenv("OHMYMEME_WORKER_RUNTIME_URL", raising=False)
+    monkeypatch.delenv("OHMYMEME_WORKER_RUNTIME_SHA256", raising=False)
+    opener = Mock()
+    monkeypatch.setattr(worker_runtime_input, "build_opener", opener)
+    with worker_runtime_input.configured_runtime(None) as directory:
+        assert directory is None
+    with worker_runtime_input.configured_runtime(tmp_path) as directory:
+        assert directory == tmp_path
+    opener.assert_not_called()
+
+
+def test_runtime_https_redirect_rejects_downgrade():
+    handler = worker_runtime_input._HTTPSRedirect()
+    with pytest.raises(ValueError, match="must be HTTPS"):
+        handler.redirect_request(
+            None, None, 302, "", {}, "http://example.invalid/runtime.zip"
+        )
+
+
+@pytest.mark.parametrize(
+    "name", ["../outside", "a/../outside", "C:/absolute", "a\\nested", "aux.txt"]
+)
+def test_worker_runtime_zip_rejects_unsafe_paths(tmp_path, name):
+    archive_path = tmp_path / "runtime.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr(name.replace("\\", "/"), b"unsafe")
+    if "\\" in name:
+        archive_path.write_bytes(
+            archive_path.read_bytes().replace(b"a/nested", b"a\\nested")
+        )
+    with pytest.raises(ValueError, match="unsafe worker runtime archive path"):
+        worker_runtime_input._extract(archive_path, tmp_path / "destination")
+
+
+def test_worker_runtime_zip_rejects_links_and_case_collisions(tmp_path):
+    archive_path = tmp_path / "runtime.zip"
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        link = zipfile.ZipInfo("alias")
+        link.create_system = 3
+        link.external_attr = (stat.S_IFLNK | 0o777) << 16
+        archive.writestr(link, "outside")
+    with pytest.raises(ValueError, match="special worker runtime archive member"):
+        worker_runtime_input._extract(archive_path, tmp_path / "links")
+
+    with zipfile.ZipFile(archive_path, "w") as archive:
+        archive.writestr("Python/one", b"first")
+        archive.writestr("python/two", b"second")
+    with pytest.raises(ValueError, match="conflicting worker runtime archive paths"):
+        worker_runtime_input._extract(archive_path, tmp_path / "case")

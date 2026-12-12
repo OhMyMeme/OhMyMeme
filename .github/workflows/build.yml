@@ -31,7 +31,10 @@ jobs:
           npm ci
           npm run build
       - name: Build with PyInstaller
-        run: uv run --no-sync --locked --group build python scripts/build.py --build-only
+        env:
+          OHMYMEME_WORKER_RUNTIME_URL: ${{ vars.WORKER_RUNTIME_WINDOWS_X64_URL }}
+          OHMYMEME_WORKER_RUNTIME_SHA256: ${{ vars.WORKER_RUNTIME_WINDOWS_X64_SHA256 }}
+        run: uv run --no-sync --locked --group build python scripts/build.py --windows --arch x86_64 --build-only
       - name: Install InnoSetup
         run: |
           choco install innosetup --no-progress
@@ -52,8 +55,12 @@ jobs:
       matrix:
         include:
           - arch: x86_64
+            deb_arch: amd64
+            runtime_key: LINUX_X86_64
             runner: ubuntu-24.04
           - arch: aarch64
+            deb_arch: arm64
+            runtime_key: LINUX_AARCH64
             runner: ubuntu-24.04-arm
     runs-on: ${{ matrix.runner }}
     steps:
@@ -74,6 +81,9 @@ jobs:
           npm ci
           npm run build
       - name: Build Linux packages
+        env:
+          OHMYMEME_WORKER_RUNTIME_URL: ${{ vars[format('WORKER_RUNTIME_{0}_URL', matrix.runtime_key)] }}
+          OHMYMEME_WORKER_RUNTIME_SHA256: ${{ vars[format('WORKER_RUNTIME_{0}_SHA256', matrix.runtime_key)] }}
         run: uv run --no-sync --locked --group build python scripts/build.py --linux --arch ${{ matrix.arch }}
       - name: Package contract smoke
         run: python -m scripts.package_smoke --contract-only
@@ -83,7 +93,7 @@ jobs:
           name: OhMyMeme-Linux-${{ matrix.arch }}
           path: |
             dist/OhMyMeme-v*-${{ matrix.arch }}.AppImage
-            dist/OhMyMeme-v*-${{ matrix.arch }}.deb
+            dist/OhMyMeme-v*-${{ matrix.deb_arch }}.deb
             dist/OhMyMeme-v*-${{ matrix.arch }}.rpm
 
   build-macos:
@@ -92,8 +102,10 @@ jobs:
       matrix:
         include:
           - arch: arm64
+            runtime_key: MACOS_ARM64
             runner: macos-14
           - arch: x86_64
+            runtime_key: MACOS_X86_64
             runner: macos-15-intel
     runs-on: ${{ matrix.runner }}
     steps:
@@ -110,6 +122,9 @@ jobs:
           npm ci
           npm run build
       - name: Build macOS packages (.app + .dmg)
+        env:
+          OHMYMEME_WORKER_RUNTIME_URL: ${{ vars[format('WORKER_RUNTIME_{0}_URL', matrix.runtime_key)] }}
+          OHMYMEME_WORKER_RUNTIME_SHA256: ${{ vars[format('WORKER_RUNTIME_{0}_SHA256', matrix.runtime_key)] }}
         run: uv run --no-sync --locked --group build python scripts/build.py --macos --arch ${{ matrix.arch }}
       - name: Package contract smoke
         run: python -m scripts.package_smoke --contract-only --target macos-${{ matrix.arch }}

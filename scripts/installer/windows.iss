@@ -45,6 +45,8 @@ Source: "{#SourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs 
 Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "{#MyAppName}"; ValueData: """{app}\{#MyAppExeName}"" --silent"; Tasks: autostart; Flags: uninsdeletevalue
 
 [InstallDelete]
+; 清除上一版本的宿主随附运行时，避免可选工件残留或混用。
+Type: filesandordirs; Name: "{app}\_internal\ohmymeme\worker-runtime"
 ; 升级时清理旧版启动文件夹快捷方式（v0.2.1 及之前使用文件夹方式）
 Name: "{userstartup}\{#MyAppName}.lnk"; Type: files
 

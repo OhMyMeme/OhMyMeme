@@ -70,6 +70,14 @@ class ResourceLocator:
 
     @property
     def worker_runtime_dir(self):
+        bundle_root = self.package_root.parent
+        if (
+            self.frozen_layout
+            and bundle_root.name == "Frameworks"
+            and bundle_root.parent.name == "Contents"
+            and bundle_root.parent.parent.suffix == ".app"
+        ):
+            return bundle_root.parent / "Resources" / "worker-runtime"
         return self._static_root / "worker-runtime"
 
     @property

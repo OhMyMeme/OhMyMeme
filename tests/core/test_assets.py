@@ -54,6 +54,14 @@ def test_source_runtime_locator_keeps_checkout_sidecar_root(tmp_path):
     )
 
 
+def test_macos_app_locator_uses_resources_for_unmodified_sidecar(tmp_path, monkeypatch):
+    contents = tmp_path / "OhMyMeme.app" / "Contents"
+    monkeypatch.setattr(sys, "_MEIPASS", str(contents / "Frameworks"), raising=False)
+    locator = ResourceLocator.for_runtime(tmp_path / "data")
+    assert locator.worker_runtime_dir == contents / "Resources/worker-runtime"
+    assert locator.webui_dir == contents / "Frameworks/ohmymeme/webui"
+
+
 def test_compiled_runtime_uses_bundle_root_after_module_move(tmp_path, monkeypatch):
     from ohmymeme.adapters.filesystem import assets
 

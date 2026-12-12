@@ -40,6 +40,10 @@ from scripts.buildlib import (  # noqa: E402
     find_iscc,
     get_version,
 )
+from scripts.worker_runtime_input import (  # noqa: E402
+    configured_runtime,
+    validate_build_runtime,
+)
 
 IS_WINDOWS = platform.system() == "Windows"
 
@@ -165,13 +169,12 @@ def clean():
         spec_file.unlink()
 
 
-def build_pyinstaller(target=None, worker_runtime=None):
+def build_pyinstaller(target=None, worker_runtime=None, arch=None):
     # 显式工件必须在清理输出、前端构建或调用冻结工具之前静态校验。
     runtime = None
     if worker_runtime is not None:
-        from ohmymeme_plugin_sdk.runtime_bundle import validate_runtime_bundle
-
-        runtime = validate_runtime_bundle(worker_runtime, target or platform.system())
+        target = target or platform.system()
+        runtime = validate_build_runtime(worker_runtime, target, arch)
         if any(runtime.is_relative_to(path.resolve()) for path in _compiler_cleanup_paths()):
             raise ValueError("worker runtime overlaps build cleanup paths")
     check_pyinstaller()
@@ -197,9 +200,6 @@ def build_pyinstaller(target=None, worker_runtime=None):
             "--collect-submodules", "watchdog",
             str(PROJECT_ROOT / "scripts" / "launcher.py"),
         ]
-
-        if runtime is not None:
-            cmd += ["--add-data", str(runtime) + sep + "ohmymeme/worker-runtime"]
 
         exclude = [
             "numpy", "PyQt5", "PyQt5.QtCore", "PyQt5.QtGui",
@@ -229,9 +229,28 @@ def build_pyinstaller(target=None, worker_runtime=None):
         if result.returncode != 0:
             print(L("build_failed", result.returncode))
             sys.exit(result.returncode)
+        if runtime is not None:
+            _embed_worker_runtime(runtime, target)
 
         print(L("build_done"), BUILD_DIR / APP_NAME)
         return version
+
+
+# 冻结完成后原样复制 sidecar，避开 PyInstaller 原生二进制分析、重写与重签。
+def _embed_worker_runtime(runtime, target):
+    from ohmymeme_plugin_sdk.runtime_bundle import copy_runtime_bundle
+
+    onedir = BUILD_DIR / APP_NAME / "_internal"
+    if not onedir.is_dir():
+        raise ValueError("PyInstaller does not contain the expected onedir layout")
+    copy_runtime_bundle(runtime, onedir / "ohmymeme" / "worker-runtime", target)
+    if target == "Darwin":
+        app_dir = BUILD_DIR / (APP_NAME + ".app")
+        resources = app_dir / "Contents" / "Resources"
+        if not resources.is_dir():
+            raise ValueError("PyInstaller does not contain the expected macOS app layout")
+        copy_runtime_bundle(runtime, resources / "worker-runtime", target)
+        _sign_macos_app(app_dir)
 
 
 _LANG_URL = "https://raw.githubusercontent.com/jrsoftware/issrc/refs/heads/main/Files/Languages/ChineseSimplified.isl"
@@ -434,6 +453,13 @@ def get_macos_arch(arch=None):
     return "x86_64"
 
 
+# 重签外层应用，保留已锁定的 sidecar 文件原始签名与摘要。
+def _sign_macos_app(app_dir):
+    result = _run_bounded(["codesign", "--force", "--sign", "-", str(app_dir)])
+    if result.returncode != 0:
+        sys.exit(result.returncode)
+
+
 def build_macos_packages(version, filename_version=None, arch=None):
     """制作 macOS .dmg（内含 .app）；version 用于 dmg 文件名版本段，arch 追加架构后缀"""
     filename_version = filename_version or version
@@ -450,7 +476,13 @@ def build_macos_packages(version, filename_version=None, arch=None):
         output = info_plist if not info_plist.is_file() else contents_dir
         print(L("outdir_not_found"), output)
         return
-    shutil.copy2(info_plist, contents_dir / "Info.plist")
+    bundled_plist = contents_dir / "Info.plist"
+    if (
+        not bundled_plist.is_file()
+        or bundled_plist.read_bytes() != info_plist.read_bytes()
+    ):
+        shutil.copy2(info_plist, contents_dir / "Info.plist")
+        _sign_macos_app(app_dir)
 
     print(L("building_macos"))
     dmg_name = "%s-v%s-%s.dmg" % (APP_NAME, filename_version, arch)
@@ -463,7 +495,7 @@ def build_macos_packages(version, filename_version=None, arch=None):
         shutil.rmtree(staging, ignore_errors=True)
     staging.mkdir(parents=True, exist_ok=True)
     # 复制 .app 到暂存目录，并添加 /Applications 软链
-    shutil.copytree(app_dir, staging / (APP_NAME + ".app"))
+    shutil.copytree(app_dir, staging / (APP_NAME + ".app"), symlinks=True)
     try:
         os.symlink("/Applications", staging / "Applications")
     except OSError:
@@ -583,7 +615,10 @@ if __name__ == "__main__":
                 print(L("installer_only_unsupported", target))
                 sys.exit(1)
         else:
-            version = build_pyinstaller(target=target, worker_runtime=args.worker_runtime)
+            with configured_runtime(args.worker_runtime) as runtime:
+                version = build_pyinstaller(
+                    target=target, worker_runtime=runtime, arch=args.arch
+                )
             if args.build_only:
                 pass
             elif target == "Windows":
