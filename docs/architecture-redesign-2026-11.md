@@ -1540,20 +1540,25 @@ uv workspace 共享锁但不保证依赖隔离，保持插件独立环境与静�
 
 ## 26. 合并前收尾计划（2026-12-12）
 
-基线 `0661549`，对照 `origin/dev` 的 `5abe8bb`。逐项以可复查的提交、测试或制品记录为准；未验证保持未勾选。只执行合成单元、隔离 QA 和测试 worker；真实环境另行授权。`release_verified: false`。
+基线 `0661549`，对照 `origin/dev` 的 `5abe8bb`。逐项以可复查的提交、测试或制品记录为准；未验证保持未勾选。第一轮仅合成单元、隔离 QA 和测试 worker，后续 Windows 本机构建与隔离验证见 §26.3。`release_verified: false`。
 
 - [x] S1 核对 dev 修复。逐项比对 macOS 图片剪贴板、缓存路径与热键竞态、窗口尺寸、DPI/文件框、2000 张图库操作、ZIP 错误和 RPM；按现有分层移植有效修复并跑定向回归。其余差异分清修复、协议变化和独立功能。
 - [ ] S2 准备独立运行环境。按目标平台核验 CPython、SDK、原生 launcher、离线锁与 wheelhouse，生成完整 runtime 和各插件 payload；验证缺失、错平台、摘要不符拒绝及隔离 worker 启动。
+  - [x] Windows x64 本机构建：嵌入解释器、SDK、原生 launcher、8 个 Windows ZIP 和 2 个通用 ZIP，十包无授权能力握手与关闭。
+  - [ ] 将开发库存转换为含来源与许可证据的正式构建输入；补齐 Linux / macOS 的 21 个原生目标。
 - [ ] S3 接通交付。宿主正式及 nightly 构建显式消费匹配 runtime；插件工作流获取并校验 staging、生成平台 ZIP，核对 Release 附件命名、预览、下载和安装。分别记录工作流定义、实际 CI 与发布证据。
 - [ ] S4 最新代码回归。记录 lint、类型、架构、Python 非 e2e、SDK、前端单元、契约、十包隔离 QA 结果；另列前端构建、浏览器 e2e 和安装包验收，失败须定位后复测。
   - [x] 十包隔离 QA 均已分别通过；Telegram 补装工具链后的复测见 §26.1。
-  - [ ] 前端生产构建、浏览器 e2e 和真实安装包验收。
+  - [x] 两窗口生产构建、Chromium e2e、Windows x64 冻结与安装器编译。
+  - [ ] 真实安装包生命周期验收。
 - [ ] S5 真实验收（待授权）。逐包验证五个来源（重点 QQNT、Telegram 目录授权）、四种同步保存与远端往返、LAN 手机审批传输；验证桌面交互、旧库及配置备份迁移恢复、Windows/Linux/macOS 冻结安装、升级、回滚与卸载。记录平台、版本、日志和失败现场。
 - [ ] S6 更新 README、AGENTS 与交付记录，核对六层状态、SDK3 完整包、表单修复与验证范围；合并前复查未决差异与门禁，不推送或发布。
 
 回退：按阶段撤销对应提交；制品回到上一套匹配的宿主、runtime、SDK 与插件，隔离失败库存。涉及旧数据时停写并恢复迁移前备份，不以代码降级替代数据回滚。
 
 ### 26.1 源码与验证记录
+
+下表记录第一轮回归和工具链补装时的状态。后续 Windows 本地制品、浏览器和桌面验证以 §26.3 为准。
 
 | 项目 | 本轮证据 | 后续条件 |
 |---|---|---|
@@ -1572,4 +1577,16 @@ uv workspace 共享锁但不保证依赖隔离，保持插件独立环境与静�
 
 基线与 `origin/dev` 各有 379 / 77 个独有提交，S1 对照的是上表列明的修复，未整体合并 dev。上传删除远端开关与热键恢复已有当前实现。旧版混合提交（如 `10c8740`、`55bed3b`、`dd4933b`、`56c9cc8`）仍须按用户路径核对重复定位、检索、排序、远端和窗口体验。标签/收藏的远端表示及 USB 互联涉及协议决策，不能直接套用旧宿主实现；云端直接使用、浅色主题、首次向导及 MSI/MSIX 属独立功能，需另定范围。合并前再次获取最新 dev 并复核新增差异。
 
-继续顺序：先补真实构建输入，再验证两套 CI 的每个平台输出和 Release 附件身份；获得真实环境授权后完成 S4 剩余检查并逐项执行 S5，记录结果并完成 S6 复审。缺输入或未授权时保留未勾选项。
+继续顺序：补齐正式构建输入，再验证两套 CI 的每个平台输出和 Release 附件身份；按授权逐项执行 S5，记录结果并完成 S6 复审。缺输入或未授权时保留未勾选项。
+
+### 26.3 Windows x64 本机构建与隔离验证
+
+- 基于 `5db75de`，独立宿主构建环境指定 Python 3.12.14、`uv sync --locked --group build --no-dev`、PyInstaller 6.22.3。插件构建器另建带 pip 的 3.12.14 环境。MSVC 14.44、Windows SDK 10.0.26100、CMake 4.5.1 编译 x64 Release launcher，SHA-256 `694cb313944e3f4f98b21c504cefa87ffebe0e1bad9ab39fb07b67b9aff94f83`。
+- Python 官网 `python-3.12.10-embed-amd64.zip`（SHA-256 `4acbed6dd1c744b0376e3b1cf57ce906f9dc9e95e68824584c8099a63025a3c3`）经 `plugins/tools/build.py stage runtime` 与 SDK 3.0.0、launcher 组装。`stage all --index https://pypi.org/simple` 生成十套开发锁、wheelhouse 与平台包，逐 ZIP 核对 SHA-256、CRC 与描述符身份。`dist/OhMyMeme-worker-runtime-win_amd64.zip` 解包后通过宿主目标和库存校验，`dist/plugins/` 放置十包。开发锁不是 `checks pack` 所需的 `payload.lock.json`。
+- `5fa9395`、`d72887c`、`34a2653`：Inno Setup 6.7.4 缺中文语言包时不再写入 Program Files；固定上游版本并校验下载和离线缓存，缓存独立于 dist。安装器与打包契约 42 项通过，缓存位置调整后 8 项复测通过。编译器提示管理员模式涉及当前用户的快捷方式和自启项，需在隔离 Windows 账户验证实际安装行为。
+- `mise run build-frontend` 两入口通过，Vite 提示两个产物超过 500 kB。Chromium 首次 2/5，`ee32432` 修正 Bridge 信封、无连接启动和测试连接回收，`mise exec -- npm run test:e2e` 5/5 通过，并发重复 15/15 通过。
+- `e2d4b13`：`PackageStore.prepare_zip` 临时解包后，由源码 `Supervisor` 指向冻结目录的运行时，以空 grants 逐包 `start` / `stop`，不调用业务动作。修复前十包都能握手但退出码 1；单包对照收到关闭应答后不发 EOF 等待 5 秒仍超时。修复后十包均通过原生 launcher 完成协议 3 初始化并退出 0；定向 61 项、lint 和 Python 类型检查通过。整树兜底仍保留。
+- 冻结版使用新建的 APPDATA、LOCALAPPDATA、TEMP、WebView2 目录，启动前确认无既有自启项或同名进程。WebView2 158.0.4370.61 显示空图库，从更多菜单进入设置及插件页；先关闭设置再关闭主窗口退出 0。无确认回调的 `probe device` 十包均拒绝 `permission_required`，一次设置页本地 ZIP 安装尝试等待超时并清理测试进程；没有批准权限或验证真实安装成功。待人工核对原生确认、重启启用与插件动作。
+- 本地工作目录 `%TEMP%\opencode\omm-5db75de`，含 `stage/report.json`、`probe/probe-report.json`、`workers-bbq_gn24/report.json` 与构建日志；产物和临时数据不提交。未执行系统安装、真实账号/远端/手机操作、推送或发布。回退时保留必要日志，移走本轮隔离输出，使用上一套匹配的宿主和运行时。
+- `e2d4b13` 后重建并在 `desktop-UQdeNJ` 复验冻结版，主窗口、设置插件页和退出通过。核对 stage、冻结目录、运行时 ZIP 的 55 个文件逐字节相同。`dist/SHA256SUMS.txt` 记录本地 13 个文件的哈希；`dist/OhMyMeme-0.6.3-setup.exe` SHA-256 为 `bed19dbde01bf8b5535fdc525699f687081eb3b331e80c3738d15880298bc8eb`，仅对应本次本机输出。
+- `07fc76d` 增加关闭应答前输入仍打开、空连接加载成功不出现重试菜单的断言，隔离运行时单元 31 项与 Chromium 5 项复测通过。

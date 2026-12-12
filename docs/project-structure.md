@@ -31,7 +31,7 @@ OhMyMeme/
 │   │   ├── runtime_bundle.py                  显式 sidecar 库存/锁验证与复制
 │   │   ├── ui_policy.py                       构建与宿主共享的 HTML/CSP 静态原语
 │   │   └── py.typed                           wheel 内的 PEP 561 类型标记
-│   ├── launcher/launcher.c                    原生 launcher 源码；本轮未编译
+│   ├── launcher/launcher.c                    Windows 原生 launcher 源码；x64 本机已编译
 │   └── tests/                                 [test] SDK 描述符/字段/注册/迁移纯单元
 ├── plugins/                                   [source] 每包独占专属实现和交付输入
 │   ├── source.qqnt/                           QQNT 算法、昵称/导出、配置、iframe、tests
@@ -195,7 +195,7 @@ OhMyMeme/
 离线 builder 消费显式锁、wheelhouse、runtime artifact 和 SDK 输入，不从宿主 venv
 补库存；安装期和运行期均不 pip。runtime_bundle 只验证现有文件/锁/平台，平台 ZIP 包含完整
 payload 及 descriptor/schema/UI。`--worker-runtime` 为宿主构建可选输入，缺省仅基础
-图库可用；Nuitka 携 runtime 的 onefile/macOS app 明确拒绝。原生 launcher 未编译，
+图库可用；Nuitka 携 runtime 的 onefile/macOS app 明确拒绝。Windows x64 已本机编译原生 launcher，
 当前报告 `release_verified: false`，声明平台槽位不证明任何平台真实 native 可用。
 
 官方 `plugins/index.json` 为发行索引，不构成 SDK3 runtime 白名单。旧 canonical

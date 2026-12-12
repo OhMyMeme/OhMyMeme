@@ -207,7 +207,7 @@ tests/
 - 算法、字段/校验、工具/资源、iframe 和专属回归均在各插件。详细实现与依赖见各包 README： [QQNT](plugins/source.qqnt/README.md)、[手机版 QQ](plugins/source.qq-mobile/README.md)、[Telegram](plugins/source.telegram/README.md)、[抖音](plugins/source.douyin/README.md)、[微信](plugins/source.wechat/README.md)、[FTP](plugins/sync.ftp/README.md)、[S3](plugins/sync.s3/README.md)、[R2](plugins/sync.r2/README.md)、[WebDAV](plugins/sync.webdav/README.md)、[LAN](plugins/transport.lan/README.md)。不得在根指南维护第二份专属算法或来源参数矩阵。
 - 基础图库不依赖安装任何业务插件。独立 sidecar CPython 保持 stdlib/动态扩展布局，`-I -S -u -B` 启动；只加载 sidecar stdlib/SDK 与当前包已物化 payload。缺 runtime、匹配 payload，或目标环境要求但缺原生 launcher 时必须 fail-closed，不能借宿主冻结 EXE、venv/site-packages、PATH 工具或其他插件依赖补齐。
 - `plugins/tools/build.py` 消费显式锁、离线 wheelhouse、runtime artifact 和 SDK 输入，在构建期生成完整库存及平台 ZIP；SDK 的 `runtime_bundle.py` 在宿主构建前校验库存。旧宿主安装期依赖物化、镜像测速和编译链已删除，不能恢复。源码目录、工厂 import、editable 或旧 canonical ZIP 都不是交付证明；缺少 payload 必须 fail-closed，报告保持 `release_verified: false`。
-- `--worker-runtime` 是宿主构建的可选显式输入；缺省不包含可执行扩展环境，但基础图库可用。Nuitka 携 runtime 的 onefile/macOS app 未实现，必须明确拒绝。原生 launcher 当前只有源码及假数据证据、未编译；不保证任意平台 native payload 已实际运行，库存/ZIP 报告不是发布批准。
+- `--worker-runtime` 是宿主构建的可选显式输入；缺省不包含可执行扩展环境，但基础图库可用。Nuitka 携 runtime 的 onefile/macOS app 未实现，必须明确拒绝。Windows x64 原生 launcher 已在本机编译；库存/ZIP 报告不是发布批准。
 - 设置页按应用发行仓库的 Release 和 sidecar 平台标签查找官方插件。用户选择后，安装前复核附件身份与预览指纹。SDK3 管理只消费完整平台 ZIP，第三方仍用本地 ZIP。缺制品报 `payload_build_required`；应用启动时不自动安装。卸载不删图库，启用意图与本进程有效状态分离，安装来源不代表发布批准。
 - SDK3 描述符拒绝旧 `runtime.dependencies`；宿主不提供安装期镜像、`allow_build`、pip 或编译脚本入口。wheel 校验、闭包物化与离线打包归插件构建工作区，不回到宿主。
 - 第三方许可矩阵与 NOTICE 打包工具链已移除，仅保留项目根 `LICENSE`（GPL-3.0）。缺失 payload/runtime 仍须 fail-closed，不得以历史证据冒充新发布批准。微信插件内 C++/CMake/offsets 源码不证明外部 helper EXE 可复现。
@@ -480,7 +480,8 @@ mise exec -- python scripts/build.py --worker-runtime "PATH_TO_LOCKED_RUNTIME"
 ```
 - `mise run package-smoke -- --contract-only` 只校验 Windows x64、AppImage、deb、rpm、macOS arm64/x86_64 的构建/安装/启动/升级/回滚/卸载定义，不执行产物生命周期。
 - 离线入口：`plugins/tools/build.py runtime --lock --artifact --sdk-root [--launcher-input] --out` 与 `payload --lock --wheelhouse --out [--payload-root]`；均需显式真实输入，不自动补系统库存。`package --plugin-root --payload-root --target --out` 校验并组装平台 ZIP。参数值及有效锁由构建输入提供，不伪造可复制的发布摘要；这些是开发接口说明，不授权本任务运行构建。
-- `runtime_bundle.validate_runtime_bundle` 只做静态库存/锁/目标核对。独立解释器、stdlib、SDK 和原生扩展保留原布局；原生 launcher 仅有源码未编译，所有本轮库存/ZIP 报告保持 `release_verified: false`。Nuitka 携 runtime 只考虑已实现的 standalone 输入，onefile/macOS app 明确 fail-closed。
+- `runtime_bundle.validate_runtime_bundle` 只做静态库存/锁/目标核对。独立解释器、stdlib、SDK 和原生扩展保留原布局；所有本轮库存/ZIP 报告保持 `release_verified: false`。Nuitka 携 runtime 只考虑已实现的 standalone 输入，onefile/macOS app 明确 fail-closed。
+- Windows 安装器通过 `scripts/buildlib.py::installer_script` 生成临时脚本。优先使用编译器自带的中文语言文件；缺失时校验上游固定版本和 `cache/inno/`，不写系统安装目录。
 - **构建自动编译 Vue 前端**: `build.py` 的 `ensure_vue_frontend()` 在打包前检查 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`（被 gitignore，CI 全新检出缺失），缺失时自动 `npm ci`（有 lockfile，否则 `npm install`）→ 分别 `npx vite build` 与 `npx vite build --config vite.settings.config.ts`，失败则中止构建；构建机需 node/npm（GitHub Actions runner 预装），dist 已存在时直接跳过
 - **Linux 打包（GTK）**: `--linux` 时 `build.py` 自动传 `--additional-hooks-dir scripts/hooks`（收集 WebKit2/Soup typelib）并 `--collect-all gi`，把 PyGObject/GTK 打进产物，脱离系统 python3-gi 运行；构建机需装 `python3-gi gir1.2-webkit2-4.1 libgirepository1.0-dev libgirepository-2.0-dev gobject-introspection` 并 `pip install PyGObject`（对应 `build.yml`/`nightly.yml` build-linux job）；**PyGObject ≥3.52 硬依赖 girepository-2.0**（Ubuntu 24.04 对应 `libgirepository-2.0-dev`），只装 1.0-dev 会在 meson 元数据阶段报 `Dependency 'girepository-2.0' is required but not found`；deb `Depends: python3-gi, gir1.2-webkit2-4.1 | gir1.2-webkit2-4.0`
 
@@ -499,7 +500,7 @@ mise exec -- python scripts/build.py --worker-runtime "PATH_TO_LOCKED_RUNTIME"
   - `build-macos`: `.app` + `.dmg`（`--macos`，PyInstaller `--windowed` + iconutil 生成 icns）；矩阵双架构 `arm64`（macos-15）+ `x86_64`（macos-15-intel），产物 `OhMyMeme-v*-{arch}.dmg`
 - **nightly.yml**: Windows + Linux + macOS 三平台每日定时（UTC 20:00）+ `workflow_dispatch`，从 `dev` 分支构建非正式版（`--nightly`，版本号为 `nightly`）并发布为 `nightly` prerelease；`ohmymeme.domain.update` 的发布解析规则跳过 prerelease 与含 `nightly` 的 tag，**软件更新绝不会指向 nightly**
 - 上传 `dist/OhMyMeme-*-setup.exe` / `dist/OhMyMeme-v*-x86_64.AppImage` 等作为 artifact
-- SDK3 ZIP 枚举/离线输入接线已实现，但本轮未触发 CI。正式 build artifact 与 nightly prerelease 不是同一发布渠道，artifact 上传不是正式 Release 附件；真实冻结/安装/浏览器/设备验收未授权，不由 CI 定义、旧 smoke 或历史报告代替。
+- SDK3 ZIP 枚举/离线输入接线已实现，但本轮未触发 CI。正式 build artifact 与 nightly prerelease 不是同一发布渠道，artifact 上传不是正式 Release 附件；本机 Windows 验证记录见 §26，不替代跨平台与设备验收。
 
 ## 版本管理
 - 版本号唯一来源: `src/ohmymeme/__init__.py` → `__version__ = "*.*.*"`

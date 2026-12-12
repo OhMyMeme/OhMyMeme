@@ -4,11 +4,11 @@
 
 当前实施以已批准的 [宿主零专属内容记录](docs/plugin-neutral-host-implementation.md) 为准；此前有限解耦记录已删除，追溯用 git 历史。专属算法、界面、配置、动作、依赖、工具与测试归各插件，宿主保留图库与通用扩展能力。
 
-**当前重构状态**：六层架构、SDK3 和十个独立插件已完成源码迁移。真实制品、升级安装及设备验收仍待完成。见 [W1–W8 验证记录与合并前收尾计划](docs/architecture-redesign-2026-11.md#253-阶段提交与验收边界)。
+**当前重构状态**：六层架构、SDK3 和十个独立插件已完成源码迁移。Windows x64 已完成本机构建，跨平台交付、安装升级及设备验收仍待完成。见 [合并前收尾计划](docs/architecture-redesign-2026-11.md#26-合并前收尾计划2026-12-12)。
 
 [纯标准库 SDK3](packages/plugin-sdk/README.md) 配合独立 sidecar CPython 和每插件完整平台 payload，不回退宿主 Python/依赖。缺 runtime 或匹配 payload 时插件不可用，基础图库仍可独立使用；运行期和安装期均不 pip。`plugins/tools/build.py` 是构建期 runtime、wheel payload、平台 ZIP、库存及隔离 QA 的唯一 CLI，详见[构建](#构建)。
 
-本轮未发布。R8 真实冻结、安装、浏览器与设备验收一直未授权、未执行；本机 `Temp/opencode` 隔离假数据原型、最小单元、历史 staging、许可证矩阵或 CI 定义都不替代发布批准，报告保持 `release_verified: false`。原生 launcher 源码尚未编译，不承诺各平台 native 制品已验收。
+本轮 Windows 本地验证使用隔离数据、原生 launcher 和独立 CPython。安装包编译成功不代表安装、升级和卸载已验收。未发布，报告保持 `release_verified: false`。
 
 ### **QQ交流群：891636253**
 
@@ -401,7 +401,8 @@ mise exec -- python scripts/build.py --linux --installer-only --package appimage
 
 SDK 的 `runtime_bundle.validate_runtime_bundle` 静态验证锁、目标和完整库存。
 宿主构建可额外传 `--worker-runtime "PATH_TO_LOCKED_RUNTIME"`；没有该输入时基础图库
-仍可用，但插件不可运行。原生 launcher 源码未编译，不能据 mock 或库存声明 frozen launcher 已可用。
+仍可用，但插件不可运行。Windows 冻结版需随 runtime 提供匹配的原生 launcher。
+使用 `uv sync --locked --group build --python 3.12` 安装宿主打包依赖。Inno Setup 缺少简体中文语言包时，构建脚本从上游固定提交下载并校验 SHA-256，后续可离线复用 `cache/inno/`；校验失败时移走损坏的缓存再重试，无需向编译器安装目录写入文件。
 
 `plugins/tools/build.py package --plugin-root --payload-root --target --out`
 按描述符、schema/UI 资源及完整 payload 组装 SDK3 平台 ZIP；不得用旧 SDK1 canonical

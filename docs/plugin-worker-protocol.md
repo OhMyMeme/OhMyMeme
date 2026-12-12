@@ -153,11 +153,12 @@ HostServices 从当前 worker 通道/owner/generation 绑定身份，复核 scop
    返回 cancelled 不代表 worker.drained；每个连接不能与关闭同时使用。
 3. 工厂或实例执行失败取消该 owner 其他会话；协议/schema/路径准入失败未调用插件方法，
    不冒充业务成功。close 失败保留实例/handle，明确错误后可重试。
-4. runtime.shutdown 先回 RPC，主循环再清理会话，等待动作、工厂、callback 和资源退出；
+4. runtime.shutdown 先回 RPC，宿主收到应答后关闭子进程 stdin 发送 EOF，解除读线程阻塞。
+   主循环清理会话，等待动作、工厂、callback 和资源退出；
    EOF/通道异常同样触发收尾。阻塞或永久 close 失败不能谎报退出，宿主 deadline 整树回收。
 5. DB/文件持久提交仍在宿主。取消保留已提交批次，不伪装成整体回滚；manifest/journal
    错误按实际恢复规则报告，不用 worker 退出代替存储一致性证明。
 
 worker 提供崩溃/资源隔离，不是恶意 Python 沙箱；插件仍有用户 OS 权限。不得恢复
 nickname/helper/ADB/LAN 专用 callback，亦不开放任意 execute、动态 Bridge 或 SQL。
-完整公开接口及错误码以 SDK 当前实现/单元为准，本次仅静态核对、未运行脚本或验收。
+完整公开接口及错误码以 SDK 当前实现/单元为准。Windows x64 本地握手与退出验证见[收尾计划 §26](architecture-redesign-2026-11.md#26-合并前收尾计划2026-12-12)。
