@@ -10,9 +10,9 @@
 
 用户允许必要的公共平台、DB、协议、存储及十包自身实现变更，每项须有实际消费方、恢复说明和测试。当前 SDK3、数据库 schema v4、manifest 运行期 v5-only；远端扁平布局及 LAN v1 保持。旧数据通过写前备份的独立离线工具单向迁移，不恢复兼容代理；SDK2 包须升级。
 
-本轮只运行合成单元、隔离 QA 和测试 worker 子进程，不启动真实应用、GUI、浏览器、设备或业务服务。历史 G1–G4 GUI 授权与旧验证只作追溯，不沿用为本轮运行授权。源码原型、native 原语、静态库存和 CI 定义都不是发布批准，保持 `release_verified: false`。
+默认只运行合成单元、隔离 QA 和测试 worker 子进程，不启动真实应用、GUI、浏览器、设备或业务服务。2026-12-13 用户单独授权的隔离 Windows WebView2 验收和弹窗处理见 §26.8。历史 GUI 授权与旧验证只作追溯，不沿用为后续运行授权。源码原型、native 原语、静态库存和 CI 定义都不是发布批准，保持 `release_verified: false`。
 
-宿主只做基本隔离与准入，不增加签名市场或 OS 沙箱。iframe 保持 `allow-scripts`，不增加 `allow-forms` 或 `allow-same-origin`；四同步插件保存已改显式 click/Enter，只有内存 DOM 证据，未进行本轮 WebView 验收。目录隔离不等于系统副作用隔离。
+宿主只做基本隔离与准入，不增加签名市场或 OS 沙箱。iframe 保持 `allow-scripts`，不增加 `allow-forms` 或 `allow-same-origin`。四同步插件的显式 click/Enter 保存与回读已用隔离 WebView2 和测试路径验证，真实远端仍待验收。目录隔离不等于系统副作用隔离。
 
 ## 项目概述
 轻量化跨平台表情包管理系统，突破表情包数量限制，支持全局快捷键呼出、搜索复制、FTP/S3/R2 同步、局域网互联。

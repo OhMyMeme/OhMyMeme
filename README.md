@@ -117,7 +117,7 @@ mise run run
 
 Windows 隔离 GUI 验收入口为 `mise exec -- python plugins/tools/build.py probe device --gui --stage <已组装目录> --work <新的临时目录>`。它使用完整宿主、独立数据目录和显式 sidecar，不预装插件；从界面安装 ZIP 才算界面安装验收。默认生成回环 CDP 端口，实际窗口、WebView2 数据目录与版本记录在 `gui-session.json`。目录已存在时拒绝覆盖；重开本工具创建的目录须加 `--resume`，无调试复核加 `--no-cdp`。GUI 模式保留现场，不自动清理；这不是 OS 沙箱或发布批准。
 
-2026-10-19 的 [历史 GUI 验收](docs/plugin-neutral-host-implementation.md) 覆盖大包 ZIP 连续上传、iframe 初始化和原生文件框导入合成图片。此后 FTP、S3、R2、WebDAV 已改用按钮点击和输入框 Enter 保存，不依赖原生表单提交。内存 DOM 测试已通过，仍需在实际 WebView 中复验。
+2026-10-19 的 [历史 GUI 验收](docs/plugin-neutral-host-implementation.md) 覆盖大包 ZIP 连续上传、iframe 初始化和原生文件框导入合成图片。2026-12-13 的 [Windows WebView2 复验](docs/architecture-redesign-2026-11.md#268-windows-webview2-插件界面复验2026-12-13) 覆盖十个插件的安装和窗口布局，并在 FTP 页面验证了加载失败后的重试。FTP、S3、R2、WebDAV 均已用测试路径验证按钮点击、输入框 Enter 保存与重载回读，真实远端连接仍待验证。
 
 前端类型门禁采用 `tsconfig.json` 的严格配置：主窗口 `app/`、`features/` 的 TS/Vue、`main/shared` TS、设置窗口与 `tests/frontend` TS 纳入根文件；`main/app/main.ts` 与 `main/shared/bridge.ts` 暂不作为根文件，被 import 的 bridge 仍进入依赖检查，`main_window_virtual` 接线测试不再临时排除。类型检查不等于运行时 Bridge 数据验证。
 
