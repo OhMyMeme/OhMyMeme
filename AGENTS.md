@@ -2,6 +2,8 @@
 
 ## 当前改造授权
 
+合并前工作按 [架构方案 §26](docs/architecture-redesign-2026-11.md#26-合并前收尾计划2026-12-12) 记录。源码、合成测试、真实制品和实际安装分别验收；按提交更新未决项。
+
 当前用户已批准实施严格插件化，执行记录见 [宿主零专属插件内容](docs/plugin-neutral-host-implementation.md)。插件专属 UI、配置、动作、任务、协议、依赖、工具与专属测试归插件；宿主只保留通用能力。不得恢复固定品牌白名单、专属 Wizard/Bridge、兼容算法代理或宿主供应插件专属依赖。按批准阶段复核和提交，未满足完成条件不得勾选。
 
 2026-11-10 当前授权：连续完成 W1–W8，按 [架构重构方案 §25](docs/architecture-redesign-2026-11.md#25-w1w8-全量实施2026-11-10) 规划、实施、验证与阶段提交；不推送或发布。目标为 domain/ports/application/adapters/composition/presentation 六层，不能仅搬目录、增加过渡基线或完成局部切片就勾选整阶段。
@@ -152,6 +154,7 @@ plugins/          # 各包自有 plugin.json、schema、UI、依赖/工具与 te
     probe.py      # run/device 子命令：无界面探针与 --gui 完整隔离桌面入口，产物不入库、不是发布证据
 scripts/
   build.py        # PyInstaller + InnoSetup 构建脚本 (i18n zh/en)
+  worker_runtime_input.py # 构建期锁定 ZIP、摘要、目标架构及解包边界
   launcher.py     # PyInstaller 入口
   hooks/          # 自定义 PyInstaller hooks（Linux GTK: WebKit2/Soup typelib 收集，内置无对应 hook）
     hook-gi.repository.WebKit2.py
@@ -160,6 +163,7 @@ tests/
   test_core.py    # unittest 风格: Version/Config/Crypto/Database
   test_updater.py   # unittest 风格: 非阻塞版本检查缓存机制 (mock check_latest)
   test_startup.py # pytest 风格: 全生命周期集成测试
+  core/test_macos_clipboard.py # 假 AppKit 图片表示与失败回传
   sdk/           # 合成插件的公共 action/service/stdio 契约与生命周期单元
   architecture/  # 分层导入方向、包边界、插件中立与质量门禁契约（越界基线只减不增）
   # 各来源/后端/LAN 的专属测试与 fixture 归 plugins/<id>/tests
@@ -231,7 +235,7 @@ tests/
 - WebUI 维护非持久的快捷键显示会话状态。隐藏主窗口由全局快捷键显示后，成功复制或成功原生向外拖拽默认会自动隐藏。用户可在设置中关闭这一行为。普通显示、托盘显示、内部排序和失败交互均不触发自动隐藏。
 
 ### 窗口
-- 主窗口 ~960×640 frameless, 设置窗口 720×560 frameless（每次 `_create_settings_window` 以主窗口当前位置居中创建——`x = 主窗口x + (宽-720)//2`，主窗口坐标不可用时交由系统摆放）
+- 主窗口默认 960×640，设置窗口默认 720×560，分别持久化 `window_width/height` 和 `settings_window_width/height`。Windows 首次可见后校正无边框尺寸，未校正或最小化时不覆盖可信尺寸。设置窗口按恢复后的大小相对主窗口居中，坐标不可用时交由系统摆放。
 - 设置窗口是独立 webview：`open_settings` 每次销毁重建，`focus_settings_window` 仅做 z-order 提升
 - Windows 全局热键显示位置仅在隐藏到显示的转换时计算，使用鼠标所在显示器工作区；不改变托盘激活或其他窗口显示路径
 - 自定义 JS 拖拽: 鼠标事件 → `pywebview.api.move_window(dx, dy)`
@@ -355,6 +359,7 @@ tests/
 - **测试**: TestBackup 覆盖创建/列表/删除（thumbnails 排除、路径穿越拒绝）、恢复元数据保真（tags/收藏/分组）、孤儿保留与同名覆盖、非空库拒绝（零落盘 + staging 清理）、非法包/非 ZIP（BadZipFile 由 worker 转 `invalid_package`）/文件数不符、子目录相对路径往返（落盘结构 + DB `rel_path`）、旧扁平包（`files/x.png`）按根兼容恢复；`tests/application/test_backup_service.py` 覆盖 Container 接线后的往返、备份目录持久化与错误码
 
 ### 剪贴板 (GIF/WebP 直接传送)
+- macOS 使用 PyObjC `NSPasteboardItem` 写入首帧 PNG/TIFF，按文件内容识别 GIF 并附原始动画。表示准备或原生写入失败返回 False，不能用路径文本冒充图片。
 - `_copy_gif_windows` 同时写入三个剪贴板格式:
   - **CF_DIB** — BMP 首帧（去掉 14 字节 BMP 头），旧应用兼容
   - **CF_HDROP** — `DROPFILES` 结构体 + 文件 UTF-16 路径，QQ/微信需要此格式才能粘贴动图
@@ -486,11 +491,12 @@ mise exec -- python scripts/build.py --worker-runtime "PATH_TO_LOCKED_RUNTIME"
 ## CI (GitHub Actions)
 - 宿主门禁不安装官方插件 editable；专属单元/fixture/QA extra 归包内，CI 动态枚举并为每包创建独立派生环境。ZIP 输入来自完整物化 payload，缺 staging 明确失败，不复用旧固定清单或工厂探针充当交付。`plugins-test` 默认只计划，显式 `--execute` 才安装并运行。
 - **check.yml**: Ubuntu，统一运行 lint、类型、单元/契约/浏览器测试、前端构建和发布契约 smoke，push 和 PR 到任意分支均触发；不含插件任务
-- **plugins.yml**: 插件侧独立工作流（inventory 矩阵 → 逐插件隔离 QA、`package-plugins` 与 `nightly-plugins` 打包），自行 checkout、装 Python/SDK 与插件依赖，走 `plugins/tools/build.py`
+- **plugins.yml**: `inventory` 动态枚举，`checks qa` 按插件创建独立 venv；`checks pack` 校验归档摘要、检出提交、项目/SDK/平台锁后从离线 wheelhouse 生成新 staging 和独立 ZIP。`py3-none-any` 只用于纯 Python 闭包，不能作为解释器目标。CI 输入与回退见 [README](README.md#ci-输入与交付)。
+- 宿主 `build.yml`、`nightly.yml` 的 runtime URL 和 SHA-256 需同时配置；均缺省时仅基础图库。PyInstaller 冻结后原样复制并复核库存，macOS 应用内为 `Contents/Resources/worker-runtime`；携运行时的 RPM 打包后须比对包内实际字节。
 - **build.yml**: Windows + Linux + macOS 三平台，仅在 `check` 通过 main 分支后自动触发，也支持 `workflow_dispatch` 手动触发
   - `build-windows`: InnoSetup 安装包 `dist/OhMyMeme-*-setup.exe`
   - `build-linux`: AppImage/deb/rpm（`--linux`）
-  - `build-macos`: `.app` + `.dmg`（`--macos`，PyInstaller `--windowed` + iconutil 生成 icns）；矩阵双架构 `arm64`（macos-latest）+ `x86_64`（macos-15-intel），产物 `OhMyMeme-v*-{arch}.dmg`
+  - `build-macos`: `.app` + `.dmg`（`--macos`，PyInstaller `--windowed` + iconutil 生成 icns）；矩阵双架构 `arm64`（macos-15）+ `x86_64`（macos-15-intel），产物 `OhMyMeme-v*-{arch}.dmg`
 - **nightly.yml**: Windows + Linux + macOS 三平台每日定时（UTC 20:00）+ `workflow_dispatch`，从 `dev` 分支构建非正式版（`--nightly`，版本号为 `nightly`）并发布为 `nightly` prerelease；`ohmymeme.domain.update` 的发布解析规则跳过 prerelease 与含 `nightly` 的 tag，**软件更新绝不会指向 nightly**
 - 上传 `dist/OhMyMeme-*-setup.exe` / `dist/OhMyMeme-v*-x86_64.AppImage` 等作为 artifact
 - SDK3 ZIP 枚举/离线输入接线已实现，但本轮未触发 CI。正式 build artifact 与 nightly prerelease 不是同一发布渠道，artifact 上传不是正式 Release 附件；真实冻结/安装/浏览器/设备验收未授权，不由 CI 定义、旧 smoke 或历史报告代替。

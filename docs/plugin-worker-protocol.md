@@ -132,6 +132,7 @@ HostServices 从当前 worker 通道/owner/generation 绑定身份，复核 scop
 
 持久路径通过 `dialog@1.pick_path({kind,mode,setting})` 选择并绑定声明了
 `x-path-grant` 的设置字段；单次导出使用 `{kind,mode,lifetime:"operation"}`。
+仅 `kind: "save"`、`mode: "write"` 可附 `save_filename` 作为原生对话框建议文件名，须为不超过 255 字符的安全单段名称。最终授权路径以用户在对话框中的选择为准。
 返回 `{"grants":[{"grant_id":"…","display_path":"…"}]}`，取消时数组为空；不接受旧 `paths`。
 设置只保存 grant 引用，显示路径仅供展示。使用前以 `ctx.resolve_path(grant_id, mode)` 调用
 `resource@1.path.resolve({grant_id,mode})`，宿主返回 `{path}` 并校验身份、作用域及授权。

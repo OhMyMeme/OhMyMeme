@@ -117,11 +117,13 @@ OhMyMeme/
 │   └── resources/                             启动视频、宿主品牌图标
 ├── scripts/
 │   ├── build.py / buildlib.py / launcher.py   宿主 PyInstaller/安装器输入、共用 helper 与启动
+│   ├── worker_runtime_input.py                锁定 runtime 下载、解包、平台及架构核对
 │   ├── nuitka/build.py                        standalone 输入；携 runtime 的 onefile/macOS 拒绝
 │   ├── hooks/ / installer/                    GTK hook 与各平台安装器定义
 ├── tests/                                     [test] 宿主通用应用/恢复/前端/契约与 SDK 桩
 │   ├── sdk/                                   通用 action/service/stdio/取消/排空单元
 │   ├── core/                                  安装/设置/隔离库存等通用边界
+│   │   ├── test_macos_clipboard.py             原生图片表示和失败回传的合成单元
 │   │   └── test_dependency_install.py          安装期依赖声明的否定回归
 │   ├── app/test_extension_dependencies.py     拒绝安装期物化与构建参数
 │   ├── application/ / recovery/                图库、目录、存储、备份、pull 恢复

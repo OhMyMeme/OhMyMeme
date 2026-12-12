@@ -4,7 +4,7 @@
 
 当前实施以已批准的 [宿主零专属内容记录](docs/plugin-neutral-host-implementation.md) 为准；此前有限解耦记录已删除，追溯用 git 历史。专属算法、界面、配置、动作、依赖、工具与测试归各插件，宿主保留图库与通用扩展能力。
 
-**当前重构状态**：宿主专属链已移除；SDK3、十个插件、离线迁移、持久化及协议正在同批联调，最终六层迁址和整体验证尚未完成。最新实现与验证边界见 [执行记录 §25](docs/architecture-redesign-2026-11.md#25-w1w8-全量实施2026-11-10)。
+**当前重构状态**：六层架构、SDK3 和十个独立插件已完成源码迁移。真实制品、升级安装及设备验收仍待完成。见 [W1–W8 验证记录与合并前收尾计划](docs/architecture-redesign-2026-11.md#253-阶段提交与验收边界)。
 
 [纯标准库 SDK3](packages/plugin-sdk/README.md) 配合独立 sidecar CPython 和每插件完整平台 payload，不回退宿主 Python/依赖。缺 runtime 或匹配 payload 时插件不可用，基础图库仍可独立使用；运行期和安装期均不 pip。`plugins/tools/build.py` 是构建期 runtime、wheel payload、平台 ZIP、库存及隔离 QA 的唯一 CLI，详见[构建](#构建)。
 
@@ -89,14 +89,9 @@ request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/i
 
 完整公共 API 见 [SDK 文档](packages/plugin-sdk/README.md) 与 [worker 协议](docs/plugin-worker-protocol.md)；各插件条件及未经验证的限制以包内说明为准。
 
-### 依赖安装
+### 安装插件
 
-插件 ZIP 可以只带代码与依赖锁（记录每个 wheel 的文件名与 SHA-256）。安装时宿主在插件私有目录
-物化依赖：优先用插件自带 wheel，其次从镜像下载并按锁校验哈希与平台标签，失败自动换源，官方
-PyPI 始终最后回退；运行期仍不 pip、不联网。设置窗口「通用扩展 → 依赖镜像」可自定义镜像地址并
-手动测速，也可开启安装时自动测速择优。缺当前平台预编译依赖时，可勾选「允许在本机运行插件的
-构建脚本」后重试，宿主会弹出原生确认（脚本以当前用户权限运行，无沙箱）。缺 wheel 且无可用来源
-时安装明确失败，不影响已安装版本；本能力尚未做真实联网与真实编译验收。
+在设置窗口选择与当前运行环境匹配的官方 Release 附件，或选择可信的本地 SDK3 平台 ZIP。插件作者须在构建时打包全部依赖。出现 `payload_build_required` 时，请获取完整平台包；出现 `runtime_missing` 时，请使用包含独立插件运行环境的宿主版本。
 
 ### 下载
 
@@ -114,11 +109,11 @@ mise run setup
 mise run run
 ```
 
-可用任务通过 `mise tasks ls` 查看；既有 `check` 目标包含 lint、类型、测试、前端构建、浏览器与契约 smoke。R7 正在将 SDK/插件自身单元及构建输入独立接线，不能靠根环境的 editable 官方插件证明兼容。按任务授权选择最小检查，不因文档列出命令就自动启动全量、浏览器或产物生命周期；本次文档仅静态复核。
+可用任务通过 `mise tasks ls` 查看。`check` 包含 lint、类型、测试、前端构建、浏览器与契约 smoke。SDK 单元使用 `mise run test-sdk`，各插件通过 `plugins/tools/build.py checks qa --plugin <id> --execute` 在独立环境中测试。
 
 Windows 隔离 GUI 验收入口为 `mise exec -- python plugins/tools/build.py probe device --gui --stage <已组装目录> --work <新的临时目录>`。它使用完整宿主、独立数据目录和显式 sidecar，不预装插件；从界面安装 ZIP 才算界面安装验收。默认生成回环 CDP 端口，实际窗口、WebView2 数据目录与版本记录在 `gui-session.json`。目录已存在时拒绝覆盖；重开本工具创建的目录须加 `--resume`，无调试复核加 `--no-cdp`。GUI 模式保留现场，不自动清理；这不是 OS 沙箱或发布批准。
 
-2026-10-19 定向修复已通过真实 GUI 复验：大包 ZIP 连续上传、插件 iframe 的纯 JSON 初始化、原生文件框选择并导入合成图片。无效 ZIP 返回 HTTP 400 / `invalid_package` 和中文错误，不回传 HTML。FTP 保存设置另受 iframe 原生表单提交限制，仍未解决；完整 W4 未通过，详见 [验收记录](docs/plugin-neutral-host-implementation.md)。
+2026-10-19 的 [历史 GUI 验收](docs/plugin-neutral-host-implementation.md) 覆盖大包 ZIP 连续上传、iframe 初始化和原生文件框导入合成图片。此后 FTP、S3、R2、WebDAV 已改用按钮点击和输入框 Enter 保存，不依赖原生表单提交。内存 DOM 测试已通过，仍需在实际 WebView 中复验。
 
 前端类型门禁采用 `tsconfig.json` 的严格配置：主窗口 `app/`、`features/` 的 TS/Vue、`main/shared` TS、设置窗口与 `tests/frontend` TS 纳入根文件；`main/app/main.ts` 与 `main/shared/bridge.ts` 暂不作为根文件，被 import 的 bridge 仍进入依赖检查，`main_window_virtual` 接线测试不再临时排除。类型检查不等于运行时 Bridge 数据验证。
 
@@ -419,8 +414,17 @@ payload 构建可经构建机 mise 管理的 `pip --no-index` 正确展开离线
 声称支持；standalone 的库存接线也不等于真实产物验收。输出仍位于 `dist/`，宿主静态
 资源为 `ohmymeme/webui` 与 `ohmymeme/resources`，插件工具/偏移/向导不再是宿主固定资产。
 
-R7 的插件独立 CI、离线构建输入与 ZIP 枚举由共享工作修改，按实际 workflow 记录结果。
-Actions artifact、nightly prerelease 附件与正式 Release 是不同渠道；不自动视为发布批准。
+### CI 输入与交付
+
+宿主 `build.yml` 与 `nightly.yml` 按平台读取 `WORKER_RUNTIME_<平台>_URL` 和 `WORKER_RUNTIME_<平台>_SHA256`。平台键为 `WINDOWS_X64`、`LINUX_X86_64`、`LINUX_AARCH64`、`MACOS_ARM64`、`MACOS_X86_64`。两个变量都留空时仅构建基础图库；启用时提供 HTTPS ZIP 和独立 SHA-256。ZIP 根目录直接包含 `runtime.json` 及其完整库存，Unix 解释器需保留可执行位。宿主可构建的平台不代表每个插件都有对应原生包。
+
+插件 `plugins.yml` 使用 `PLUGIN_INPUT_URL` 和 `PLUGIN_INPUT_SHA256`，nightly 使用 `NIGHTLY_PLUGIN_INPUT_URL` 和 `NIGHTLY_PLUGIN_INPUT_SHA256`。提供 HTTPS 离线归档与小写 SHA-256。归档根的 `revision` 文本须为工作流检出提交的完整 SHA。按每个 `plugin.json` 声明的目标准备 `<插件 ID>/<tag>/payload.lock.json`、同级 `wheelhouse/`（含插件本身的 wheel 与依赖闭包）及锁引用的许可证文件。锁中项目、版本、SDK 版本和目标必须匹配检出内容。`py3-none-any` 仅供不依赖平台和解释器版本分支的纯 Python 闭包。
+
+```bash
+mise exec -- python plugins/tools/build.py checks pack --inputs-archive "$ARCHIVE" --inputs-sha256 "$SHA256" --revision "$(git rev-parse HEAD)" --staging-root "$NEW_STAGING" --out dist/plugins
+```
+
+首次生成库存需全新 staging 路径。已有完整库存可只传 `--staging-root` 和 `--out`。工作流上传的 `OhMyMeme-extension-<id>-v<版本>-<tag>.zip` 是未验收的 Actions artifact。官方在线安装读取对应 GitHub Release 的独立 ZIP 附件，不能直接读取 Actions artifact。切换版本时需同步更换锁定输入，回退时恢复整套匹配的宿主、运行环境和插件。
 
 ## 外部兼容契约
 
