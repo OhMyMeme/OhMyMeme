@@ -3,6 +3,7 @@ import json
 import os
 import platform
 import re
+import stat
 import subprocess
 import sys
 import threading
@@ -69,27 +70,62 @@ def _json(path, reason):
     return value
 
 
+# 只从磁盘枚举路径，不拼接清单提供的名字；拒绝链接和 Windows 重解析点。
+def _payload_files(root):
+    pending = [(root, "")]
+    while pending:
+        directory, prefix = pending.pop()
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if (
+                    entry.is_symlink()
+                    or "\\" in entry.name
+                    or ":" in entry.name
+                    or (
+                        os.name == "nt"
+                        and entry.stat(follow_symlinks=False).st_file_attributes
+                        & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    )
+                ):
+                    raise IsolatedRuntimeError("unsafe_path", entry.path)
+                name = prefix + entry.name
+                if entry.is_dir(follow_symlinks=False):
+                    pending.append((entry.path, name + "/"))
+                elif entry.is_file(follow_symlinks=False):
+                    if name != "inventory.json":
+                        yield name, entry.path
+                else:
+                    raise IsolatedRuntimeError("unsafe_path", entry.path)
+
+
 # 校验实际库存的每个文件，拒绝未声明内容与链接。
 def payload_digest(root):
-    inventory = _json(root / "inventory.json", "payload_inventory_missing")
+    path = root / "inventory.json"
+    if path.is_symlink() or path.is_junction():
+        raise IsolatedRuntimeError("unsafe_path", str(path))
+    try:
+        raw = path.read_bytes()
+        inventory = json.loads(raw.decode("utf-8"))
+    except (OSError, ValueError) as error:
+        raise IsolatedRuntimeError("payload_inventory_missing", str(path)) from error
+    if not isinstance(inventory, dict):
+        raise IsolatedRuntimeError("payload_inventory_invalid")
     files = inventory.get("files")
     if inventory.get("schema_version") != 1 or not isinstance(files, dict):
         raise IsolatedRuntimeError("payload_inventory_invalid")
-    actual = set()
-    for path in root.rglob("*"):
-        if path.is_symlink():
-            raise IsolatedRuntimeError("unsafe_path", str(path))
-        if path.is_file() and path != root / "inventory.json":
-            actual.add(path.relative_to(root).as_posix())
-    if actual != set(files):
-        raise IsolatedRuntimeError("payload_inventory_mismatch")
-    for name, digest in files.items():
-        path = _inside(root, name)
+    for name, filename in _payload_files(root):
+        if name not in files:
+            raise IsolatedRuntimeError("payload_inventory_mismatch")
+        digest = files.pop(name)
         if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
             raise IsolatedRuntimeError("payload_inventory_invalid", name)
-        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+        with open(filename, "rb") as stream:
+            actual = hashlib.file_digest(stream, "sha256").hexdigest()
+        if actual != digest:
             raise IsolatedRuntimeError("payload_hash_mismatch", name)
-    return hashlib.sha256((root / "inventory.json").read_bytes()).hexdigest()
+    if files:
+        raise IsolatedRuntimeError("payload_inventory_mismatch")
+    return hashlib.sha256(raw).hexdigest()
 
 
 @dataclass(frozen=True)

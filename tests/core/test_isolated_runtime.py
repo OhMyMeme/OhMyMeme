@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -211,6 +212,33 @@ def test_isolated_runtime_detects_mutated_payload(tmp_path):
         "changed", "utf-8"
     )
     with pytest.raises(IsolatedRuntimeError, match="payload_hash_mismatch"):
+        runtime.resolve_descriptor(descriptor, package)
+
+
+@pytest.mark.parametrize("extra", [True, False])
+def test_payload_requires_exact_file_set(tmp_path, extra):
+    # 新增和丢失嵌套文件都应在重新查询资格时被识别。
+    runtime, package, descriptor = fixture_runtime(tmp_path)
+    site = package / "payload" / "site-packages"
+    runtime.resolve_descriptor(descriptor, package)
+    if extra:
+        (site / "extra.py").write_text("pass")
+    else:
+        (site / "unknown_demo.py").unlink()
+    with pytest.raises(IsolatedRuntimeError, match="payload_inventory_mismatch"):
+        runtime.resolve_descriptor(descriptor, package)
+
+
+def test_payload_rejects_redirected_directory(tmp_path):
+    # 目录被替换为指向相同内容的链接时，摘要匹配也不能放行。
+    runtime, package, descriptor = fixture_runtime(tmp_path)
+    site = package / "payload" / "site-packages"
+    outside = site.rename(tmp_path / "outside")
+    if os.name == "nt":
+        subprocess.run(["cmd", "/d", "/c", "mklink", "/J", site, outside], check=True)
+    else:
+        site.symlink_to(outside, target_is_directory=True)
+    with pytest.raises(IsolatedRuntimeError, match="unsafe_path"):
         runtime.resolve_descriptor(descriptor, package)
 
 
