@@ -62,3 +62,11 @@ def test_webp_fallback_reuses_existing_path_and_prefers_direct_files(
     assets.rebind_cache(new_root)
     assert animated(row) is False
     assert scan.call_count == 4
+
+    # 旧目录失效时仍按合法文件名回退，但不能跟随越界路径。
+    row.rel_path = "../cache/moved"
+    assert animated(row) is False
+    write_webp(new_root / "moved" / name, True)
+    assert animated(row) is True
+    row.filename = "../cache/moved/" + name
+    assert animated(row) is False

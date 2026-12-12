@@ -132,6 +132,7 @@ def test_main_and_settings_window_size_persistence(tmp_path, monkeypatch):
     )
     ui = window_manager.WebUI.__new__(window_manager.WebUI)
     ui._cfg = Config(path)
+    ui._window_state_gen = 0
     ui._main_window_minimized = False
     main = Mock(x=-1200, y=30, width=784, height=461)
     ui._window = main
@@ -158,7 +159,15 @@ def test_main_and_settings_window_size_persistence(tmp_path, monkeypatch):
     ui._settings_api = object()
     ui._settings_window = None
     ui._fitted_settings_window = None
-    ui._main_window_minimized = False
+    ui._on_main_window_restored()
+    assert ui._visible and ui._window_state_gen == 1
+    main.x, main.y, main.width, main.height = -900, 40, 890, 585
+    ui._save_window_position()
+    assert Config(path).window_x == -900
+    ui._on_main_window_minimized()
+    main.restore.side_effect = ui._on_main_window_restored
+    ui._restore_main_window()
+    assert not ui._main_window_minimized and ui._window_state_gen == 2
     main.x, main.y, main.width, main.height = -1200, 30, 890, 585
     settings = Mock(width=734, height=531, events=SimpleNamespace(shown=_Shown()))
     create_window = Mock(return_value=settings)

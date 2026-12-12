@@ -271,6 +271,17 @@ class WebUI:
         except (AttributeError, OSError):
             return 1.0
 
+    # 主动恢复时提前消费标记，避免同步 restored 事件打断热键定位。
+    def _restore_main_window(self):
+        if not self._main_window_minimized:
+            return
+        self._main_window_minimized = False
+        try:
+            self._window.restore()
+        except Exception:
+            self._main_window_minimized = True
+            raise
+
     # 显示主窗口并清理非热键会话状态
     def show(self):
         self._window_state_gen += 1
@@ -278,9 +289,7 @@ class WebUI:
         self._hotkey_session = False
         if self._window:
             try:
-                if self._main_window_minimized:
-                    self._window.restore()
-                    self._main_window_minimized = False
+                self._restore_main_window()
                 self._window.on_top = True  # 置顶一下提升 z-order，随即复位不长期置顶
                 self._window.on_top = False
                 if callable(self._window.show):
@@ -334,9 +343,7 @@ class WebUI:
             return
         if position is not None:
             try:
-                if self._main_window_minimized:
-                    self._window.restore()
-                    self._main_window_minimized = False
+                self._restore_main_window()
                 if self._window_state_gen != generation:
                     return
                 self._window.move(*position)
@@ -550,6 +557,13 @@ class WebUI:
         self._visible = False
         self._hotkey_session = False
 
+    def _on_main_window_restored(self):
+        # 通过任务栏恢复也要恢复位置和尺寸保存，并废弃旧热键请求。
+        if self._main_window_minimized:
+            self._main_window_minimized = False
+            self._window_state_gen += 1
+            self._visible = True
+
     def start(self) -> bool:
         if not HAS_WEBVIEW:
             logger.error("pywebview not installed")
@@ -591,8 +605,9 @@ class WebUI:
             )
             try:
                 self._window.events.minimized += self._on_main_window_minimized
+                self._window.events.restored += self._on_main_window_restored
             except Exception as e:
-                logger.debug("bind window minimized event: %s", e)
+                logger.debug("bind window state events: %s", e)
 
         self._started = True
         # 启动目录实时监控（失败仅降级为低频兜底，不影响启动）

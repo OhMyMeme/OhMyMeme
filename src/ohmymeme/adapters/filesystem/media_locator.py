@@ -48,13 +48,14 @@ class WebPAnimation:
     def __call__(self, row):
         # 先用查询已取得的目录直连，避免对每个 WebP 额外查询数据库。
         root = self._assets.cache_dir
-        path = resolve_in(root, row.filename, row.rel_path)
-        if path is None:
+        if not is_safe_filename(row.filename):
             return False
+        rel_path = row.rel_path if is_safe_dir(row.rel_path) else ""
+        path = root / rel_path / row.filename
         try:
             stat = self._file_stat(path)
             if stat is None:
-                path, stat = self._find_fallback(root, row.filename, row.rel_path)
+                path, stat = self._find_fallback(root, row.filename, rel_path)
             if stat is None:
                 return False
             return self._read(
