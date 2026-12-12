@@ -164,11 +164,23 @@ verify_rpm_runtime() (
     cd "$unpack"
     rpm2cpio "$1" | cpio --quiet -id --no-absolute-filenames "./$relative/*"
     diff -qr "$original" "$relative"
+    python3 - "$relative" <<'PY'
+import json
+import pathlib
+import stat
+import sys
+
+root = pathlib.Path(sys.argv[1])
+executable = root / json.loads((root / "runtime.json").read_text("utf-8"))["executable"]
+if not executable.stat().st_mode & stat.S_IXUSR:
+    sys.exit("RPM worker interpreter lost its executable bit")
+PY
 )
 
 # 4. 构建 .rpm
 build_rpm() {
     local rpm_root="$DIST_DIR/rpmbuild"
+    rm -f "$DIST_DIR/OhMyMeme-v${APP_VERSION}-${RPM_ARCH}.rpm"
     rm -rf "$rpm_root/RPMS"
     mkdir -p "$rpm_root/BUILD" "$rpm_root/RPMS" "$rpm_root/SOURCES" \
              "$rpm_root/SPECS" "$rpm_root/SRPMS"
