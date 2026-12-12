@@ -24,6 +24,8 @@ let session = 0
 const ready = ref(false)
 const slow = ref(false)
 let loadingTimer: number | undefined
+let deadline: number | undefined
+let refreshTimedOut = false
 const tasks = new Map<string, Record<string, unknown>>()
 const requests = new Set<string>()
 const frameUrl = computed(() => active.value?.contribution.view ? '/api/extensions' + extensionPath(active.value.plugin.id) + '/ui/' + active.value.contribution.view.entry.split('/').map(encodeURIComponent).join('/') : '')
@@ -38,6 +40,8 @@ function cancelTask(task: Record<string, unknown>) {
 function close() {
   session++
   window.clearTimeout(loadingTimer)
+  window.clearTimeout(deadline)
+  refreshTimedOut = false
   ready.value = false
   slow.value = false
   tasks.forEach(cancelTask)
@@ -51,18 +55,30 @@ function close() {
 
 // 用户显式点击后才读取配置并挂载插件代码。
 async function open(row: { plugin: ExtensionPlugin; contribution: ExtensionContribution }) {
+  const retryRefresh = state.loading.value && refreshTimedOut
   close()
-  if (!state.canUse(row.plugin)) return
   const current = session
   active.value = row
   loadingTimer = window.setTimeout(() => {
     if (current === session && !ready.value) slow.value = true
   }, 10000)
+  deadline = window.setTimeout(() => {
+    if (current === session && !ready.value && !frameError.value) {
+      refreshTimedOut = state.loading.value
+      frameError.value = '插件界面加载超时，请重试。'
+    }
+  }, 120000)
   try {
+    if (retryRefresh) void state.refresh()
+    if (state.loading.value) await state.waitForRefresh()
+    if (current !== session || frameError.value) return
+    const latest = rows.value.find(item => item.plugin === row.plugin && item.contribution.id === row.contribution.id)
+    if (!latest || !state.canUse(latest.plugin)) { close(); return }
+    active.value = latest
     const data = await extensionRequest(extensionPath(row.plugin.id) + '/settings')
     if (!isObject(data['values']) || !Array.isArray(data['migration_required']) || !data['migration_required'].every((field: unknown) => typeof field === 'string')) throw new Error('配置格式错误')
-    if (current === session) { settings.value = data['values']; migrationRequired.value = data['migration_required'] }
-  } catch (e) { if (current === session) frameError.value = e instanceof Error ? e.message : String(e) }
+    if (current === session && !frameError.value) { settings.value = data['values']; migrationRequired.value = data['migration_required'] }
+  } catch (e) { if (current === session && !frameError.value) frameError.value = e instanceof Error ? e.message : String(e) }
 }
 
 // sandbox 的 null origin 不作认证；始终绑定当前 contentWindow 与会话。
@@ -73,7 +89,7 @@ async function receive(event: MessageEvent) {
   const data = event.data
   const current = session
   const initializing = data['type'] === 'ready' && data['sdk'] === 3
-  const ownsFrame = () => current === session && active.value === row && target === frame.value?.contentWindow
+  const ownsFrame = () => current === session && !frameError.value && active.value === row && target === frame.value?.contentWindow
   if (!initializing) {
     if ((!ready.value && !state.loading.value) || typeof data['request_id'] !== 'string' || requests.has(data['request_id'])) return
     if (data['type'] !== 'call' && data['type'] !== 'task.get' && data['type'] !== 'task.cancel') return
@@ -91,6 +107,7 @@ async function receive(event: MessageEvent) {
         theme: { colorScheme: getComputedStyle(document.documentElement).colorScheme || 'dark' } }))
       target.postMessage(payload, '*')
       window.clearTimeout(loadingTimer)
+      window.clearTimeout(deadline)
       ready.value = true
       return
     }
@@ -152,7 +169,7 @@ onUnmounted(() => { close(); window.removeEventListener('message', receive) })
         <p v-if="migrationRequired.length" role="status">以下路径需要在扩展界面中重新选择并授权：{{ migrationRequired.join('、') }}</p>
         <p v-if="frameError" role="alert">{{ frameError }} <NButton @click="open(active)">重试</NButton></p>
         <div v-else class="frame-body" :aria-busy="!ready">
-          <p v-if="!ready" role="status">{{ slow ? '加载时间较长，可继续等待或重新加载。' : settings ? '正在加载插件界面…' : '正在读取插件配置…' }}</p>
+          <p v-if="!ready" role="status">{{ slow ? '加载时间较长，可继续等待或重新加载。' : loading ? '正在检查插件状态…' : settings ? '正在加载插件界面…' : '正在读取插件配置…' }}</p>
           <iframe v-if="settings" :key="session" ref="frame" :class="{ pending: !ready }" :src="frameUrl" :title="active.contribution.label" sandbox="allow-scripts" referrerpolicy="no-referrer" @error="frameError = '扩展界面加载失败'" />
         </div>
         <div class="frame-actions">

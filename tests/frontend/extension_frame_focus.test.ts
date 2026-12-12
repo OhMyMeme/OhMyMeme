@@ -96,6 +96,7 @@ function replies(post: ReturnType<typeof vi.mocked<Window['postMessage']>>, requ
 
 afterEach(() => {
   wrappers.splice(0).forEach(wrapper => wrapper.unmount())
+  vi.useRealTimers()
   vi.restoreAllMocks()
   vi.unstubAllGlobals()
 })
@@ -164,6 +165,69 @@ describe('只读快照与显式撤销的区别', () => {
 })
 
 describe('原生对话框返回与 Frame focus', () => {
+  it('revokes queued calls on reload and honours close during refresh', async () => {
+    const f = api()
+    const { wrapper } = mounted()
+    const { source } = await opened(wrapper)
+    const refresh = deferred<Reply>()
+    f.values.read = () => refresh.promise
+    window.dispatchEvent(new Event('focus'))
+    send(source, { type: 'call', request_id: 'queued', name: 'pick' })
+    await wrapper.get('[title="重新加载扩展界面"]').trigger('click')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    expect(wrapper.text()).toContain('正在检查插件状态')
+    await wrapper.get('.frame-actions button').trigger('click')
+    refresh.resolve(response({ api_version: 3, plugins: [plugin()] }))
+    await flushPromises()
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+    expect(f.fetcher.mock.calls.filter(([path]) => path === base + '/settings')).toHaveLength(1)
+    expect(f.fetcher.mock.calls.some(([path]) => path === base + '/invoke')).toBe(false)
+  })
+
+  it('times out a stalled refresh and retries with a fresh catalog', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const f = api()
+    const { wrapper } = mounted()
+    await opened(wrapper)
+    const stalled = deferred<Reply>()
+    f.values.read = () => stalled.promise
+    window.dispatchEvent(new Event('focus'))
+    await wrapper.get('[title="重新加载扩展界面"]').trigger('click')
+    await vi.advanceTimersByTimeAsync(120000)
+    expect(wrapper.get('[role="alert"]').text()).toContain('加载超时')
+    delete f.values.read
+    await wrapper.get('[role="alert"] button').trigger('click')
+    await flushPromises()
+    const frame = wrapper.get('iframe').element
+    stalled.resolve(response({ api_version: 3, plugins: [] }))
+    await flushPromises()
+    expect(wrapper.get('iframe').element).toBe(frame)
+  })
+
+  it('expires a silent frame and waits for focus refresh before retrying', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const f = api()
+    const { wrapper } = mounted()
+    const { source, post } = await opened(wrapper, false)
+    await vi.advanceTimersByTimeAsync(10000)
+    expect(wrapper.text()).toContain('加载时间较长')
+    await vi.advanceTimersByTimeAsync(110000)
+    expect(wrapper.get('[role="alert"]').text()).toContain('加载超时')
+    expect(wrapper.find('iframe').exists()).toBe(false)
+    const refresh = deferred<Reply>()
+    f.values.read = () => refresh.promise
+    window.dispatchEvent(new Event('focus'))
+    await wrapper.get('[role="alert"] button').trigger('click')
+    expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
+    refresh.resolve(response({ api_version: 3, plugins: [plugin()] }))
+    await flushPromises()
+    expect(wrapper.get('iframe').attributes('sandbox')).toBe('allow-scripts')
+    send(source, { type: 'ready', sdk: 3 })
+    await flushPromises()
+    expect(post).not.toHaveBeenCalled()
+    expect(wrapper.get('.frame-body').attributes('aria-busy')).toBe('true')
+  })
+
   it('delivers the pending pick result after an unchanged focus refresh without closing the iframe', async () => {
     const f = api()
     const { wrapper, state } = mounted()
