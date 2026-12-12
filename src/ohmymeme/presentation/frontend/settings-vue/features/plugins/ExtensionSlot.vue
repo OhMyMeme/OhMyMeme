@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { NButton, NModal } from 'naive-ui'
+import { ChevronRight, ImagePlus, RefreshCw, Settings2, PanelsTopLeft } from '@lucide/vue'
 import { extensionPath, extensionRequest, isObject, useExtensionState } from '../../../shared/extension-state'
 import type { ExtensionContribution, ExtensionPlugin } from '../../../shared/extension-state'
 
@@ -125,22 +126,45 @@ onUnmounted(() => { close(); window.removeEventListener('message', receive) })
 
 <template>
   <div class="extension-slot" :data-extension-slot="slot">
-    <p v-if="loading" role="status">正在加载扩展</p>
-    <p v-if="error" role="alert">{{ error }} <NButton size="small" @click="state.refresh">重试</NButton></p>
-    <NButton v-for="row in rows" :key="row.plugin.id + ':' + row.contribution.id" class="import-row" @click="open(row)">{{ row.contribution.label }}</NButton>
-    <NModal :show="!!active" preset="card" :title="active?.contribution.label || ''" style="width: min(720px, 95vw)" @update:show="(show: boolean) => { if (!show) close() }">
+    <template v-if="slot === 'imports'">
+      <p v-if="loading" role="status">正在加载导入来源…</p>
+      <p v-else-if="error" role="alert">{{ error }} <NButton size="small" @click="state.refresh">重试</NButton></p>
+      <p v-else-if="!rows.length" class="empty" role="status">暂无可用来源。请在「插件」中安装并启用导入插件。</p>
+    </template>
+    <NButton v-for="row in rows" :key="row.plugin.id + ':' + row.contribution.id" class="import-row" :bordered="false" aria-haspopup="dialog" @click="open(row)">
+      <component :is="slot === 'imports' ? ImagePlus : slot === 'settings' ? Settings2 : PanelsTopLeft" class="entry-icon" :size="17" aria-hidden="true" />
+      <span class="entry-label">{{ row.contribution.label }}</span>
+      <ChevronRight class="entry-arrow" :size="16" aria-hidden="true" />
+    </NButton>
+    <NModal :show="!!active" preset="card" size="small" :title="active?.contribution.label || ''"
+      style="width: min(720px, calc(100vw - 32px)); max-height: calc(100vh - 32px)"
+      :content-style="{ display: 'flex', flexDirection: 'column', minHeight: 0, overflow: 'auto' }"
+      :mask-closable="false" @update:show="(show: boolean) => { if (!show) close() }">
       <template v-if="active">
         <p v-if="migrationRequired.length" role="status">以下路径需要在扩展界面中重新选择并授权：{{ migrationRequired.join('、') }}</p>
         <p v-if="frameError" role="alert">{{ frameError }} <NButton @click="open(active)">重试</NButton></p>
         <p v-else-if="!settings" role="status">正在读取扩展配置</p>
         <iframe v-else :key="session" ref="frame" :src="frameUrl" :title="active.contribution.label" sandbox="allow-scripts" referrerpolicy="no-referrer" @error="frameError = '扩展界面加载失败'" />
-        <NButton @click="close">关闭</NButton>
-        <NButton v-if="settings && !frameError" @click="open(active)">重新加载扩展界面</NButton>
+        <div class="frame-actions">
+          <NButton v-if="settings && !frameError" size="small" quaternary title="重新加载扩展界面" @click="open(active)">
+            <template #icon><RefreshCw :size="15" aria-hidden="true" /></template>
+            重新加载
+          </NButton>
+          <NButton size="small" @click="close">关闭</NButton>
+        </div>
       </template>
     </NModal>
   </div>
 </template>
 
 <style scoped>
-iframe { width: 100%; height: 420px; border: 0; }
+.entry-label { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
+.entry-icon, .entry-arrow { flex: none; color: var(--gray-11); }
+.entry-arrow { margin-left: auto; }
+.import-row:hover .entry-icon, .import-row:focus-visible .entry-icon { color: var(--blue-11); }
+.import-row:focus-visible { outline: 2px solid var(--blue-11); outline-offset: 2px; }
+.empty { color: var(--gray-11); font-size: 13px; }
+iframe { display: block; width: 100%; height: min(540px, calc(100vh - 156px)); min-height: 120px; border: 0; color-scheme: dark; }
+.frame-actions { display: flex; align-items: center; gap: 8px; flex: none; padding-top: 12px; border-top: 1px solid var(--gray-6); }
+.frame-actions > :last-child { margin-left: auto; }
 </style>
