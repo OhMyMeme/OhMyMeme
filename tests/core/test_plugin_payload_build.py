@@ -45,6 +45,8 @@ def test_strip_build_paths(tmp_path, wheel_builder):
     (tmp_path / "bin/demo.exe").write_bytes(
         b"MZ#!" + str(tmp_path / "pythonw.exe").encode()
     )
+    with zipfile.ZipFile(tmp_path / "bin/demo.exe", "a") as wrapper:
+        wrapper.writestr("__main__.py", "pass")
     (tmp_path / "bin/sub").mkdir()
     script = tmp_path / "bin/sub/demo.py"
     script.write_bytes(b"#!" + str(python).encode() + b"\nprint(42)")

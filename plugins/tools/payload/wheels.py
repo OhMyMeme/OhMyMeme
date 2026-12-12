@@ -608,7 +608,16 @@ def strip_build_paths(site, python):
                 if data.startswith(b"#!"):
                     data = b"#!python\n" + data.partition(b"\n")[2]
                     path.write_bytes(data)
-                elif data.startswith(b"MZ") and path.suffix.lower() == ".exe":
+                elif (
+                    data.startswith(b"MZ")
+                    and path.suffix.lower() == ".exe"
+                    and zipfile.is_zipfile(path)
+                ):
+                    with zipfile.ZipFile(path) as wrapper:
+                        require(
+                            wrapper.namelist() == ["__main__.py"],
+                            "unexpected executable with build interpreter",
+                        )
                     path.unlink()
                     removed.add(name)
                     continue
