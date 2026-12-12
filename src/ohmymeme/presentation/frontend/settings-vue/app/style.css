@@ -206,11 +206,6 @@ body {
 }
 .import-ico svg { width: 18px; height: 18px; }
 .import-name { font-size: 13px; font-weight: 500; color: var(--gray-12); }
-.plugin-row {
-  display: flex; align-items: center; justify-content: space-between; gap: 10px;
-  padding: 8px 10px; border: 1px solid var(--gray-6); border-radius: 8px;
-  background: var(--gray-3);
-}
 .plugin-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .plugin-name { font-size: 13px; font-weight: 500; color: var(--gray-12); }
 .plugin-meta { font-size: 11px; color: var(--gray-11); word-break: break-all; }

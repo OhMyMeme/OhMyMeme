@@ -239,16 +239,8 @@ async function save() {
 
 <template>
   <section aria-label="插件管理" class="extension-manager">
-    <div v-show="plugins.length" class="plugin-entries">
-      <section aria-labelledby="plugin-settings-heading">
-        <h3 id="plugin-settings-heading">插件设置</h3>
-        <ExtensionSlot slot="settings" />
-      </section>
-      <section aria-labelledby="plugin-menus-heading">
-        <h3 id="plugin-menus-heading">插件功能</h3>
-        <ExtensionSlot slot="menus" />
-      </section>
-    </div>
+    <ExtensionSlot slot="settings" heading="插件设置" />
+    <ExtensionSlot slot="menus" heading="插件功能" />
 
     <div class="toolbar" role="group" aria-label="管理插件">
       <NButton size="small" secondary type="primary" :disabled="busy" @click="discoverGithub">
@@ -364,8 +356,7 @@ async function save() {
 <style scoped>
 .extension-manager { display: grid; gap: 12px; padding-top: 4px; }
 .extension-manager h3, .extension-manager h4 { margin: 0; font-size: 13px; font-weight: 600; }
-.plugin-entries { display: grid; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--gray-6); }
-.plugin-entries h3 { margin-bottom: 4px; }
+.extension-slot[role="region"] { padding-bottom: 4px; border-bottom: 1px solid var(--gray-6); }
 .toolbar, .confirmation-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .confirmation-actions { justify-content: flex-end; }
 .github-import, .editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
@@ -389,7 +380,7 @@ async function save() {
 .empty { padding: 10px 0; border-top: 1px solid var(--gray-6); }
 .plugin { border-top: 1px solid var(--gray-6); }
 .plugin:last-child { border-bottom: 1px solid var(--gray-6); }
-.plugin-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 8px 0; }
+.plugin-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 8px 4px; }
 .plugin-summary { flex: 1 1 12rem; min-width: 0; }
 .plugin-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; overflow-wrap: anywhere; }
 .plugin-status.available { color: var(--green-11); }

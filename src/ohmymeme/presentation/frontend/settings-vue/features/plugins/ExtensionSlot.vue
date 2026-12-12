@@ -5,7 +5,7 @@ import { ChevronRight, ImagePlus, RefreshCw, Settings2, PanelsTopLeft } from '@l
 import { extensionPath, extensionRequest, isObject, useExtensionState } from '../../../shared/extension-state'
 import type { ExtensionContribution, ExtensionPlugin } from '../../../shared/extension-state'
 
-const props = defineProps<{ slot: 'imports' | 'settings' | 'menus' }>()
+const props = defineProps<{ slot: 'imports' | 'settings' | 'menus'; heading?: string }>()
 const state = useExtensionState()
 const { loading, error } = state
 const rows = computed(() => state.plugins.value.filter(state.canUse).flatMap(plugin =>
@@ -150,7 +150,9 @@ onUnmounted(() => { close(); window.removeEventListener('message', receive) })
 </script>
 
 <template>
-  <div class="extension-slot" :data-extension-slot="slot">
+  <div v-show="!heading || rows.length || active" class="extension-slot" :data-extension-slot="slot"
+    :role="heading && rows.length ? 'region' : undefined" :aria-label="rows.length ? heading : undefined">
+    <h3 v-if="heading && rows.length">{{ heading }}</h3>
     <template v-if="slot === 'imports'">
       <p v-if="loading" role="status">正在加载导入来源…</p>
       <p v-else-if="error" role="alert">{{ error }} <NButton size="small" @click="state.refresh">重试</NButton></p>
@@ -185,6 +187,7 @@ onUnmounted(() => { close(); window.removeEventListener('message', receive) })
 </template>
 
 <style scoped>
+.extension-slot h3 { margin: 0 0 8px; font-size: 13px; font-weight: 600; }
 .entry-label { min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .entry-icon, .entry-arrow { flex: none; color: var(--gray-11); }
 .entry-arrow { margin-left: auto; }
