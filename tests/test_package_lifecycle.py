@@ -17,7 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
         ("linux-appimage-x64", "ubuntu-24.04"),
         ("linux-deb-amd64", "ubuntu-24.04"),
         ("linux-rpm-x64", "ubuntu-24.04"),
-        ("macos-arm64", "macos-14"),
+        ("macos-arm64", "macos-15"),
         ("macos-x86_64", "macos-15-intel"),
     ],
 )

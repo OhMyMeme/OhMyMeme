@@ -172,8 +172,9 @@ import sys
 
 root = pathlib.Path(sys.argv[1])
 executable = root / json.loads((root / "runtime.json").read_text("utf-8"))["executable"]
-if not executable.stat().st_mode & stat.S_IXUSR:
-    sys.exit("RPM worker interpreter lost its executable bit")
+required = stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
+if executable.stat().st_mode & required != required:
+    sys.exit("RPM worker interpreter must be executable by ordinary users")
 PY
 )
 
