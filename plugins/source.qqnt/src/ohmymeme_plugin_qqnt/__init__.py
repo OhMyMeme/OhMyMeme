@@ -499,18 +499,16 @@ class QQNTProvider:
     # 用户手动选择 INI 或数据根，不将用户路径当宿主路径。
     def pick_path(self, context, arguments):
         key = arguments["field"]
-        result = context.call(
-            "dialog@1",
-            "pick_path",
-            {
-                "kind": "file" if key == "ini_path" else "directory",
-                "mode": "read",
-                "setting": key,
-                "title": (
-                    "选择 QQNT INI" if key == "ini_path" else "选择 QQNT 用户数据目录"
-                ),
-            },
-        )
+        options = {"kind": "directory", "mode": "read", "setting": key}
+        if key == "ini_path":
+            options.update(
+                kind="file",
+                title="选择 QQNT INI",
+                filters=["INI 文件 (*.ini)", "所有文件 (*.*)"],
+            )
+        else:
+            options["title"] = "选择 QQNT 用户数据目录"
+        result = context.call("dialog@1", "pick_path", options)
         grants = result.get("grants", [])
         if not grants:
             return {"cancelled": True}

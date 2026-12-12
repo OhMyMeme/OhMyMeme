@@ -36,6 +36,7 @@ try:
 except ImportError:
     HAS_BOTTLE = False
 
+from ohmymeme.domain.config_defaults import DEFAULTS
 from ohmymeme.presentation.desktop.imports import import_paths
 
 from .api.facades import JsApi, SettingsApi
@@ -56,8 +57,7 @@ logger = logging.getLogger(__name__)
 MEME_PAGE = 200
 HTML_DIR = Path(__file__).resolve().parents[3] / "webui"
 RESOURCES_DIR = Path(__file__).resolve().parents[3] / "resources"
-_MAIN_SIZE = (960, 640)
-_SETTINGS_SIZE = (720, 560)
+_WINDOW_SIZE_LIMITS = {"window": (480, 360), "settings_window": (600, 480)}
 
 # 静态资源扩展名 → 强制 Content-Type：本机 mimetypes/注册表 .js 映射可能为
 # text/plain，叠加 nosniff 会被 Chromium 拒执行脚本
@@ -139,6 +139,7 @@ class WebUI:
         self._hotkey_session = False
         self._window_state_gen = 0
         self._fitted_main_window = None
+        self._fitted_settings_window = None
         self._fit_main_size = None
         self._main_window_minimized = False
         self._on_hotkey_change_cb = None
@@ -175,6 +176,7 @@ class WebUI:
             kind,
             allow_multiple=arguments.get("multiple") is True,
             file_types=tuple(filters),
+            save_filename=arguments.get("save_filename"),
         )
         if isinstance(selected, str):
             selected = [selected]
@@ -230,9 +232,8 @@ class WebUI:
             hwnd = window.native.Handle.ToInt64()
             move_scale = self._window_dpi_scale(user32, hwnd)
             target_scale = _monitor_dpi_scale(monitor, move_scale)
-            width, height = _MAIN_SIZE
+            width, height = self._configured_window_size("window")
             if self._fitted_main_window is window and not user32.IsIconic(hwnd):
-                width, height = window.width, window.height
                 rect = wintypes.RECT()
                 if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
                     rect_w = (rect.right - rect.left) / move_scale
@@ -491,6 +492,21 @@ class WebUI:
 
     # --- 启动 ---
 
+    def _configured_window_size(self, prefix):
+        # 旧配置中无效或缺失的尺寸采用该窗口的默认值。
+        size = []
+        for dimension, minimum, maximum in zip(
+            ("width", "height"), _WINDOW_SIZE_LIMITS[prefix], (8000, 6000)
+        ):
+            key = f"{prefix}_{dimension}"
+            default = DEFAULTS[key]
+            try:
+                value = int(self._cfg.get(key, default))
+            except (TypeError, ValueError, OverflowError):
+                value = default
+            size.append(value if minimum <= value <= maximum else default)
+        return tuple(size)
+
     def _bind_windows_size_fit(self, window, size, *, main):
         # 每个窗口实例在首次可见时补回 WinForms 去掉的边框尺寸。
         fit_lock = threading.Lock()
@@ -510,8 +526,10 @@ class WebUI:
                     return
                 window.resize(*size)
                 fitted = True
-                if main:
+                if main and self._window is window:
                     self._fitted_main_window = window
+                elif not main and self._settings_window is window:
+                    self._fitted_settings_window = window
             except Exception as e:
                 logger.debug("window size correct: %s", e)
             finally:
@@ -546,16 +564,18 @@ class WebUI:
         time.sleep(0.3)
 
         url = f"http://127.0.0.1:{self._port}/"
-        wx = self._cfg.get("window_x", -1)
-        wy = self._cfg.get("window_y", -1)
+        wx, wy = self._window_coordinates(
+            self._cfg.get("window_x"), self._cfg.get("window_y")
+        )
+        width, height = size = self._configured_window_size("window")
         self._window = webview.create_window(
             "OhMyMeme",
             url,
             js_api=self._api,
-            width=_MAIN_SIZE[0],
-            height=_MAIN_SIZE[1],
-            x=wx if (wx is not None and wx >= 0) else None,
-            y=wy if (wy is not None and wy >= 0) else None,
+            width=width,
+            height=height,
+            x=wx,
+            y=wy,
             resizable=True,
             frameless=True,
             easy_drag=False,
@@ -567,7 +587,7 @@ class WebUI:
         self._visible = not self._silent_start
         if platform.system() == "Windows":
             self._fit_main_size = self._bind_windows_size_fit(
-                self._window, _MAIN_SIZE, main=True
+                self._window, size, main=True
             )
             try:
                 self._window.events.minimized += self._on_main_window_minimized
@@ -588,23 +608,20 @@ class WebUI:
     def _create_settings_window(self):
         try:
             if self._settings_window is not None:
-                try:
-                    self._settings_window.destroy()
-                except Exception:
-                    pass
-                self._settings_window = None
+                self.close_settings()
 
             settings_url = f"http://127.0.0.1:{self._port}/settings/"
-            sx = None
-            sy = None
+            sw, sh = size = self._configured_window_size("settings_window")
+            sx = sy = None
             try:
-                if self._window is not None:
-                    wx = self._window.x
-                    wy = self._window.y
-                    if wx is not None and wx >= 0:
-                        sx = wx + (_MAIN_SIZE[0] - _SETTINGS_SIZE[0]) // 2
-                    if wy is not None and wy >= 0:
-                        sy = wy + (_MAIN_SIZE[1] - _SETTINGS_SIZE[1]) // 2
+                window = self._window
+                if window is not None:
+                    wx, wy = self._window_coordinates(window.x, window.y, saved=False)
+                    if wx is not None and wy is not None:
+                        width, height = window.width, window.height
+                        if width and height:
+                            sx = wx + (width - sw) // 2
+                            sy = wy + (height - sh) // 2
             except Exception:
                 sx = None
                 sy = None
@@ -612,38 +629,105 @@ class WebUI:
                 "设置 - OhMyMeme",
                 settings_url,
                 js_api=self._settings_api,
-                width=_SETTINGS_SIZE[0],
-                height=_SETTINGS_SIZE[1],
+                width=sw,
+                height=sh,
                 x=sx,
                 y=sy,
-                resizable=False,
+                resizable=True,
                 frameless=True,
                 easy_drag=False,
             )
             if platform.system() == "Windows":
-                self._bind_windows_size_fit(
-                    self._settings_window, _SETTINGS_SIZE, main=False
-                )
+                self._bind_windows_size_fit(self._settings_window, size, main=False)
             return True
         except Exception as e:
             logger.warning(f"create settings window error: {e}")
             return False
 
     def close_settings(self):
-        if self._settings_window:
+        # 销毁前记录设置窗口尺寸，并废弃迟到的 shown 回调。
+        window = self._settings_window
+        if window:
+            self._settings_window = None
             try:
-                self._settings_window.destroy()
+                if self._save_window_size(
+                    window, self._fitted_settings_window, "settings_window"
+                ):
+                    self._cfg.save()
+            except Exception as e:
+                logger.debug("save settings window size: %s", e)
+            self._fitted_settings_window = None
+            try:
+                window.destroy()
             except Exception as e:
                 logger.warning(f"destroy settings error: {e}")
-            self._settings_window = None
+
+    @staticmethod
+    def _window_coordinates(x, y, *, saved=True):
+        # 负坐标可来自左侧或上方副屏，-1/-1 是默认值，极小值来自最小化。
+        try:
+            x, y = int(x), int(y)
+        except (TypeError, ValueError, OverflowError):
+            return None, None
+        if saved and (x, y) == (-1, -1):
+            return None, None
+        if -10000 < x <= 20000 and -10000 < y <= 20000:
+            return x, y
+        return None, None
+
+    def _save_window_size(self, window, fitted_window, prefix):
+        # WinForms 的未校正无边框尺寸会导致下一次建窗继续缩小。
+        windows = platform.system() == "Windows"
+        shown = getattr(getattr(window, "events", None), "shown", None)
+        if windows and fitted_window is not window:
+            return False
+        if not windows and shown is not None and not shown.is_set():
+            return False
+        width, height = window.width, window.height
+        if windows:
+            try:
+                native = window.native
+                hwnd = int(native.Handle.ToInt64())
+                user32 = ctypes.WinDLL("user32", use_last_error=True)
+                scale = self._window_dpi_scale(user32, hwnd)
+                # WinForms 在 resize 和 get_size 中各向下取整一次。
+                width, height = (
+                    math.ceil(native.Width / scale),
+                    math.ceil(native.Height / scale),
+                )
+            except (AttributeError, OSError, TypeError, ValueError) as e:
+                logger.debug("get native window size: %s", e)
+        min_width, min_height = _WINDOW_SIZE_LIMITS[prefix]
+        if not (min_width <= width <= 8000 and min_height <= height <= 6000):
+            return False
+        self._cfg.set(f"{prefix}_width", int(width))
+        self._cfg.set(f"{prefix}_height", int(height))
+        return True
 
     def _save_window_position(self):
-        if not self._window:
+        # 最小化时系统报告的矩形并非窗口恢复后的尺寸。
+        if not self._window or self._main_window_minimized:
             return
+        changed = False
         try:
-            self._cfg.set("window_x", self._window.x)
-            self._cfg.set("window_y", self._window.y)
-            self._cfg.save()
+            changed = self._save_window_size(
+                self._window, self._fitted_main_window, "window"
+            )
+        except Exception as e:
+            logger.debug("save main window size: %s", e)
+        try:
+            wx, wy = self._window_coordinates(
+                self._window.x, self._window.y, saved=False
+            )
+            if wx is not None:
+                self._cfg.set("window_x", wx)
+                self._cfg.set("window_y", wy)
+                changed = True
+        except Exception as e:
+            logger.debug("get main window coordinates: %s", e)
+        try:
+            if changed:
+                self._cfg.save()
         except Exception:
             pass
 
@@ -668,12 +752,7 @@ class WebUI:
             except Exception:
                 pass
             self._window = None
-        if self._settings_window:
-            try:
-                self._settings_window.destroy()
-            except Exception:
-                pass
-            self._settings_window = None
+        self.close_settings()
 
     @staticmethod
     def _find_free_port() -> int:

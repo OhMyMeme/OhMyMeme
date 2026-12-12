@@ -292,6 +292,7 @@ def test_fake_pull_magic_zip_and_private_server_cleanup(tmp_path, monkeypatch):
     assert all(port for _, _, port in calls)
     assert provider._context is None and provider._port is None
     assert all(service in ("dialog@1", "resource@1") for service, _, _ in ctx.calls)
+    assert ctx.calls[0][2]["save_filename"] == "QQ收藏.zip"
 
 
 @pytest.mark.parametrize("failure", ["mkstemp", "close", "replace"])

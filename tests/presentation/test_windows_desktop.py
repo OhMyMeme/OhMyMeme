@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from ohmymeme.adapters.config_store import Config
 from ohmymeme.presentation.desktop import window_manager
 from ohmymeme.presentation.desktop.api import pywebview_adapter
 from ohmymeme.presentation.desktop.api import windows_file_dialog as native_dialog
@@ -14,8 +15,8 @@ from ohmymeme.presentation.desktop.api import windows_file_dialog as native_dial
     "fitted,minimized,position",
     [
         (True, False, (-1512, 90)),
-        (False, False, (-1440, 80)),
-        (True, True, (-1440, 80)),
+        (False, False, (-1200, 90)),
+        (True, True, (-1200, 90)),
     ],
 )
 def test_hotkey_uses_target_dpi_for_fit_and_current_dpi_for_move(
@@ -59,6 +60,7 @@ def test_hotkey_uses_target_dpi_for_fit_and_current_dpi_for_move(
     )
     monkeypatch.setattr(window_manager.platform, "system", lambda: "Windows")
     ui = window_manager.WebUI.__new__(window_manager.WebUI)
+    ui._cfg = {"window_width": 800, "window_height": 500}
     ui._window = SimpleNamespace(
         native=SimpleNamespace(Handle=SimpleNamespace(ToInt64=lambda: hwnd)),
         width=50,
@@ -113,9 +115,91 @@ def test_settings_size_fit_handles_late_subscription_and_recreated_window():
     ui._settings_window = second
     ui._bind_windows_size_fit(second, (720, 560), main=False)
     second.events.shown.callback()
+    first.events.shown.callback()
 
     first.resize.assert_called_once_with(720, 560)
     second.resize.assert_called_once_with(720, 560)
+    assert ui._fitted_settings_window is second
+
+
+def test_main_and_settings_window_size_persistence(tmp_path, monkeypatch):
+    monkeypatch.setattr(window_manager.platform, "system", lambda: "Windows")
+    path = tmp_path / "config.json"
+    path.write_text(
+        '{"version":"0.5.0","window_width":800,"window_height":500,'
+        '"settings_window_width":750,"settings_window_height":570}',
+        encoding="utf-8",
+    )
+    ui = window_manager.WebUI.__new__(window_manager.WebUI)
+    ui._cfg = Config(path)
+    ui._main_window_minimized = False
+    main = Mock(x=-1200, y=30, width=784, height=461)
+    ui._window = main
+    ui._fitted_main_window = None
+    assert ui._configured_window_size("window") == (800, 500)
+
+    ui._save_window_position()
+    config = Config(path)
+    assert (config.window_width, config.window_height) == (800, 500)
+    assert (config.window_x, config.window_y) == (-1200, 30)
+    main.resize.assert_not_called()
+
+    main.width, main.height = 890, 585
+    ui._fitted_main_window = main
+    ui._save_window_position()
+    config = Config(path)
+    assert (config.window_width, config.window_height) == (890, 585)
+    ui._main_window_minimized = True
+    main.x, main.y, main.width, main.height = -32000, -32000, 650, 480
+    ui._save_window_position()
+    assert (Config(path).window_x, Config(path).window_width) == (-1200, 890)
+
+    ui._port = 5000
+    ui._settings_api = object()
+    ui._settings_window = None
+    ui._fitted_settings_window = None
+    ui._main_window_minimized = False
+    main.x, main.y, main.width, main.height = -1200, 30, 890, 585
+    settings = Mock(width=734, height=531, events=SimpleNamespace(shown=_Shown()))
+    create_window = Mock(return_value=settings)
+    monkeypatch.setattr(
+        window_manager, "webview", SimpleNamespace(create_window=create_window)
+    )
+    assert ui.open_settings()
+    kwargs = create_window.call_args.kwargs
+    assert (kwargs["width"], kwargs["height"]) == (750, 570)
+    assert (kwargs["x"], kwargs["y"]) == (-1130, 37)
+
+    settings.resize.side_effect = [RuntimeError("not ready"), None]
+    settings.events.shown.callback()
+    assert ui._fitted_settings_window is None
+    settings.events.shown.callback()
+    settings.width, settings.height = 800, 600
+    ui.close_settings()
+    config = Config(path)
+    assert (config.settings_window_width, config.settings_window_height) == (800, 600)
+    assert settings.resize.call_count == 2
+    settings.destroy.assert_called_once_with()
+
+
+def test_saved_windows_size_round_trips_fractional_dpi(tmp_path, monkeypatch):
+    monkeypatch.setattr(window_manager.platform, "system", lambda: "Windows")
+    user32 = SimpleNamespace(GetDpiForWindow=Mock(return_value=120))
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kw: user32, raising=False)
+    native = SimpleNamespace(
+        Handle=SimpleNamespace(ToInt64=lambda: 1), Width=1001, Height=626
+    )
+    window = SimpleNamespace(x=10, y=20, width=800, height=500, native=native)
+    ui = window_manager.WebUI.__new__(window_manager.WebUI)
+    path = tmp_path / "config.json"
+    ui._cfg = Config(path)
+    ui._window = ui._fitted_main_window = window
+    ui._main_window_minimized = False
+
+    ui._save_window_position()
+
+    config = Config(path)
+    assert (config.window_width, config.window_height) == (801, 501)
 
 
 def test_hotkey_placement_is_discarded_after_another_visibility_change(monkeypatch):
@@ -192,6 +276,24 @@ def test_adapter_uses_native_owner_and_suppresses_duplicate_windows_dialog(monke
     main.create_file_dialog.assert_not_called()
 
 
+def test_extension_save_dialog_passes_default_filename():
+    ui = window_manager.WebUI.__new__(window_manager.WebUI)
+    ui._pywebview = Mock()
+    ui._pywebview.file_dialog.return_value = ("C:\\backup.zip",)
+
+    assert ui._extension_dialog(
+        "pick_path",
+        {"kind": "save", "save_filename": "backup.zip", "filters": ["ZIP (*.zip)"]},
+    ) == {"selected_paths": ["C:\\backup.zip"]}
+    ui._pywebview.file_dialog.assert_called_once_with(
+        "settings",
+        "save",
+        allow_multiple=False,
+        file_types=("ZIP (*.zip)",),
+        save_filename="backup.zip",
+    )
+
+
 @pytest.mark.parametrize("kind", ["open", "save"])
 def test_sta_file_dialog_passes_filters_and_decodes_files(monkeypatch, kind):
     caller = threading.get_ident()
@@ -219,6 +321,9 @@ def test_sta_file_dialog_passes_filters_and_decodes_files(monkeypatch, kind):
             selected = "D:\\备份.zip\0"
         else:
             assert info.Flags & 0x200
+            if info.nMaxFile == 32768:
+                return False
+            assert info.nMaxFile == 131072
             selected = "D:\\\0第一.zip\0第二.zip\0\0"
         buffer = ctypes.create_unicode_buffer(selected)
         ctypes.memmove(info.lpstrFile, buffer, ctypes.sizeof(buffer))
@@ -233,7 +338,7 @@ def test_sta_file_dialog_passes_filters_and_decodes_files(monkeypatch, kind):
     comdlg32 = SimpleNamespace(
         GetOpenFileNameW=Mock(side_effect=choose),
         GetSaveFileNameW=Mock(side_effect=choose),
-        CommDlgExtendedError=Mock(),
+        CommDlgExtendedError=Mock(return_value=0x3003),
     )
     libraries = {"ole32": ole32, "comdlg32": comdlg32}
     monkeypatch.setattr(
@@ -252,7 +357,11 @@ def test_sta_file_dialog_passes_filters_and_decodes_files(monkeypatch, kind):
     expected = ("D:\\备份.zip",) if kind == "save" else ("D:\\第一.zip", "D:\\第二.zip")
     assert result == expected
     worker = calls[0][1]
-    assert calls == [("initialize", worker), (kind, worker), ("release", worker)]
+    assert calls == [
+        ("initialize", worker),
+        *([(kind, worker)] * (2 if kind == "open" else 1)),
+        ("release", worker),
+    ]
 
 
 def test_folder_dialog_frees_pidl_on_selection(monkeypatch):

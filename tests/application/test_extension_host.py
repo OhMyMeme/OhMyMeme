@@ -336,12 +336,26 @@ def test_trigger_pin_remains_until_scheduler_releases(host, monkeypatch):
     assert task["task_id"] in value.coordinator.prune_plugin_records(retain=0)
 
 
-def test_host_cleans_operation_path_grants(host, monkeypatch, tmp_path):
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"kind": "directory", "mode": "read"},
+        {"kind": "save", "mode": "write", "save_filename": "test.zip"},
+    ],
+)
+def test_host_cleans_operation_path_grants(host, monkeypatch, tmp_path, options):
     value, _, _ = host
     original = value.descriptor
     path_store = PathGrantStore(tmp_path)
     value.bind_path_grants(path_store)
-    value.services.bind_dialog(lambda *_: {"selected_paths": [str(tmp_path)]})
+    selected_path = tmp_path / "test.zip" if options["kind"] == "save" else tmp_path
+
+    def select(method, arguments):
+        assert method == "pick_path"
+        assert arguments == {**options, "lifetime": "operation"}
+        return {"selected_paths": [str(selected_path)]}
+
+    value.services.bind_dialog(select)
 
     def declaration(plugin_id):
         spec, root, descriptor = original(plugin_id)
@@ -368,11 +382,7 @@ def test_host_cleans_operation_path_grants(host, monkeypatch, tmp_path):
                         "task_id": params["task_id"],
                         "service": "dialog@1",
                         "method": "pick_path",
-                        "arguments": {
-                            "kind": "directory",
-                            "mode": "read",
-                            "lifetime": "operation",
-                        },
+                        "arguments": {**options, "lifetime": "operation"},
                     },
                     generation,
                 )
@@ -392,7 +402,7 @@ def test_host_cleans_operation_path_grants(host, monkeypatch, tmp_path):
             task["task_id"],
             result["generation"],
             grant,
-            "read",
+            options["mode"],
             active=True,
             authorized=True,
         )

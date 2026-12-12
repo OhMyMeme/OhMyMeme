@@ -157,11 +157,11 @@ class TestConfig(unittest.TestCase):
         cfg = Config(self.config_path)
         custom = self.tmp_dir / "my_memes"
         cfg.set("cache_dir", str(custom))
-        self.assertEqual(cfg.cache_dir, custom)
+        self.assertEqual(cfg.cache_dir, custom.resolve())
         self.assertTrue(custom.exists())
         cfg.save()
         cfg2 = Config(self.config_path)
-        self.assertEqual(cfg2.cache_dir, custom)
+        self.assertEqual(cfg2.cache_dir, custom.resolve())
 
     def test_cache_dir_resolve(self):
         cfg = Config(self.config_path)
@@ -1464,6 +1464,7 @@ class TestHotkeyWatchdog(unittest.TestCase):
         from ohmymeme.adapters.platform.hotkey import GlobalHotkey
 
         hk = GlobalHotkey()
+        self.addCleanup(self._unregister_fake_hotkey, hk)
         hk._hotkey = "Ctrl+Alt+N"
         hk._safe_callback = lambda: None
         hk._backend = "keyboard"
@@ -1471,6 +1472,12 @@ class TestHotkeyWatchdog(unittest.TestCase):
         hk._hook_last_seen = 0.0
         hk._hook_observer = lambda event: None  # 模拟观察者已注册
         return hk
+
+    def _unregister_fake_hotkey(self, hotkey):
+        # 隔离测试对象的清理，避免真实键盘后端和迟到的析构注销。
+        with mock.patch.dict("sys.modules", {"keyboard": self._fake_keyboard_module()}):
+            hotkey.unregister()
+            hotkey._backend = None
 
     def test_hook_health_check_uses_passive_system_input(self):
         from ohmymeme.adapters.platform import hotkey
@@ -1932,12 +1939,13 @@ class TestHotkeyWatchdog(unittest.TestCase):
         from ohmymeme.adapters.platform.hotkey import GlobalHotkey
 
         fake_mod = self._fake_keyboard_module()
-        fake_mod.add_calls = 0
+        fake_mod.remove_hotkey = mock.Mock()
 
         hk = GlobalHotkey()
         hk._backend = "keyboard"
-        hk._hotkey = "Ctrl+Alt+N"
+        hk._hotkey = "Ctrl+Shift+F12"
         hk._safe_callback = lambda: None
+        self.addCleanup(self._unregister_fake_hotkey, hk)
 
         with mock.patch.dict("sys.modules", {"keyboard": fake_mod}):
             stop = mock.MagicMock()
@@ -1948,4 +1956,6 @@ class TestHotkeyWatchdog(unittest.TestCase):
         stop.set.assert_called_once()
         self.assertIsNone(hk._watchdog_stop)
         self.assertIsNone(hk._safe_callback)
-        self.assertEqual(fake_mod.remove_calls, 1)
+        self.assertEqual(
+            fake_mod.remove_hotkey.call_args_list.count(mock.call(hk._hotkey)), 1
+        )

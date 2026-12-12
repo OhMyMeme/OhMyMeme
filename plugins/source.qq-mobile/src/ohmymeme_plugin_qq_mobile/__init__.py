@@ -376,6 +376,7 @@ class MobileQQProvider:
                     "lifetime": "operation",
                     "title": "保存 QQ 收藏表情 ZIP",
                     "filters": ["ZIP (*.zip)"],
+                    "save_filename": "QQ收藏.zip",
                 },
             ).get("grants", [])
             if not selected:

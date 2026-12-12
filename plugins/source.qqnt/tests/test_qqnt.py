@@ -115,6 +115,7 @@ def test_config_migrations_and_selection(tmp_path):
     ctx = Context(tmp_path)
     provider = qq.create_plugin()
     assert provider.pick_path(ctx, {"field": "ini_path"}) == {"cancelled": True}
+    assert ctx.calls[-1][2]["filters"] == ["INI 文件 (*.ini)", "所有文件 (*.*)"]
     root, _ = source(tmp_path)
     ctx.paths = [str(root)]
     selected = provider.pick_path(ctx, {"field": "userdata_path"})

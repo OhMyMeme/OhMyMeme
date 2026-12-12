@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 # 当前配置文件版本（与软件版本同步，用于数据迁移）
 _CONFIG_VERSION = __version__
 
-_REMOVED_KEYS = {"auto_paste_meme", "window_width", "window_height"}
+_REMOVED_KEYS = {"auto_paste_meme"}
 _CONFIG_LOCKS = {}
 _CONFIG_LOCKS_GUARD = threading.Lock()
 _DIRECTORY_RECHECK_SECONDS = 5
@@ -167,9 +167,6 @@ class Config:
         saved_ver = raw.get("version", "")
         if saved_ver == _CONFIG_VERSION:
             return
-        # 0.2.0 及之前：删除 window_width/window_height
-        for k in ("window_width", "window_height"):
-            self._data.pop(k, None)
         # 旧布尔开关迁移到 copy_resize_mode（旧配置里没有 copy_resize_mode 键）
         if "copy_resize_mode" not in raw and (
             "copy_resize_enabled" in raw or "experimental_stego" in raw

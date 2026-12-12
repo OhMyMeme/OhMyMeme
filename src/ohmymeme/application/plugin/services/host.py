@@ -222,7 +222,14 @@ class HostServices:
         _arguments(
             arguments,
             required=("kind", "mode"),
-            optional=("setting", "lifetime", "title", "multiple", "filters"),
+            optional=(
+                "setting",
+                "lifetime",
+                "title",
+                "multiple",
+                "filters",
+                "save_filename",
+            ),
         )
         if (
             self._dialog is None
@@ -240,6 +247,14 @@ class HostServices:
             or arguments["mode"] not in ("read", "write", "execute")
             or (arguments["kind"] == "save" and arguments["mode"] != "write")
             or ("multiple" in arguments and type(arguments["multiple"]) is not bool)
+            or (
+                "save_filename" in arguments
+                and (
+                    arguments["kind"] != "save"
+                    or not is_safe_filename(arguments["save_filename"])
+                    or len(arguments["save_filename"]) > 255
+                )
+            )
         ):
             raise ValueError("path_grant_request_invalid")
         if setting is not None:
