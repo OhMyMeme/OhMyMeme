@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """构建脚本共用辅助：超时、输出快照/清理、工具定位与版本读取。"""
 
+import hashlib
 import os
 import re
 import shutil
 import subprocess
 import sys
+import tempfile
+import urllib.request
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -17,6 +20,30 @@ APP_NAME = "OhMyMeme"
 
 PYTHON = sys.executable
 BUILD_TIMEOUT = 1800.0
+_LANG_URL = (
+    "https://raw.githubusercontent.com/jrsoftware/issrc/"
+    "6ef32198ef1f7b7b375cd4b6b90896c2a58eb4c2/Files/Languages/ChineseSimplified.isl"
+)
+_LANG_SHA256 = "e0b0b350e2245f3c5e65586dfe43d574f6e7f06f2261149aba284954b3fc9a8d"
+
+
+@contextmanager
+def installer_script(iscc, content, output):
+    # 缺少中文语言包时仅在本次构建目录内使用校验过的副本。
+    reference = r"compiler:Languages\ChineseSimplified.isl"
+    installed = Path(iscc).resolve().parent / "Languages" / "ChineseSimplified.isl"
+    with tempfile.TemporaryDirectory(dir=output, prefix="inno-") as directory:
+        script = Path(directory).resolve() / "windows.iss"
+        if reference in content and not installed.is_file():
+            with urllib.request.urlopen(_LANG_URL, timeout=30) as response:
+                data = response.read(1024 * 1024)
+            if hashlib.sha256(data).hexdigest() != _LANG_SHA256:
+                raise ValueError("ChineseSimplified.isl SHA-256 mismatch")
+            language = script.with_name(installed.name)
+            language.write_bytes(data)
+            content = content.replace(reference, str(language))
+        script.write_text(content, encoding="utf-8-sig")
+        yield script
 
 
 def _configured_build_timeout():

@@ -39,6 +39,7 @@ from scripts.buildlib import (  # noqa: E402
     _run_bounded,
     find_iscc,
     get_version,
+    installer_script,
 )
 from scripts.worker_runtime_input import (  # noqa: E402
     configured_runtime,
@@ -122,7 +123,7 @@ def set_version(v: str):
 
 def check_pyinstaller():
     try:
-        import PyInstaller
+        __import__("PyInstaller")
     except ImportError:
         print(L("pyinstaller_not_found"))
         sys.exit(1)
@@ -253,9 +254,6 @@ def _embed_worker_runtime(runtime, target):
         _sign_macos_app(app_dir)
 
 
-_LANG_URL = "https://raw.githubusercontent.com/jrsoftware/issrc/refs/heads/main/Files/Languages/ChineseSimplified.isl"
-
-
 def _add_linux_gi_flags(cmd, sep):
     """Linux 目标追加 PyGObject/GTK 收集参数（issue #58：打包 gi + WebKit2/Soup typelib）"""
     hooks_dir = PROJECT_ROOT / "scripts" / "hooks"
@@ -277,22 +275,6 @@ def _add_linux_gi_flags(cmd, sep):
             cmd += ["--add-data", typelib_dir + sep + "gi_typelibs"]
 
 
-def _ensure_lang_file(iscc_exe):
-    """Download ChineseSimplified.isl if missing (common on CI runners)."""
-    iscc_dir = Path(iscc_exe).resolve().parent
-    lang_dir = iscc_dir / "Languages"
-    lang_file = lang_dir / "ChineseSimplified.isl"
-    if lang_file.exists():
-        return
-    lang_dir.mkdir(parents=True, exist_ok=True)
-    try:
-        import urllib.request
-        print("Downloading ChineseSimplified.isl...")
-        urllib.request.urlretrieve(_LANG_URL, lang_file)
-    except Exception as e:
-        print("WARNING: failed to download language file:", e)
-
-
 def build_installer(version, target=None, filename_version=None):
     """生成 InnoSetup 安装包；filename_version 仅用于输出文件名（nightly 版本）"""
     if target is None:
@@ -305,8 +287,6 @@ def build_installer(version, target=None, filename_version=None):
     if not iscc:
         print(L("iscc_not_found"))
         return
-
-    _ensure_lang_file(iscc)
 
     dist_dir = BUILD_DIR / APP_NAME
     if not dist_dir.is_dir():
@@ -342,18 +322,12 @@ def build_installer(version, target=None, filename_version=None):
         'OutputDir=%s' % str(BUILD_DIR.resolve()),
     )
 
-    iss_temp = BUILD_DIR / "ohmy meme.iss"
-    iss_temp.write_text(iss_content, encoding="utf-8")
-
     print(L("building_installer"))
-    try:
+    with installer_script(iscc, iss_content, BUILD_DIR) as iss_temp:
         result = _run_bounded(
             [iscc, str(iss_temp)],
             cwd=str(PROJECT_ROOT),
         )
-    finally:
-        if iss_temp.exists():
-            iss_temp.unlink()
     if result.returncode != 0:
         sys.exit(result.returncode)
 

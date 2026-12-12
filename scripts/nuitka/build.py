@@ -34,6 +34,7 @@ from scripts.buildlib import (  # noqa: E402
     _run_bounded,
     find_iscc,
     get_version,
+    installer_script,
 )
 
 
@@ -48,7 +49,7 @@ def _compiler_cleanup_paths():
 
 def check_nuitka():
     try:
-        import nuitka
+        __import__("nuitka")
     except ImportError:
         print("错误: 未找到 Nuitka，请执行 pip install nuitka")
         sys.exit(1)
@@ -241,18 +242,12 @@ def build_installer(version):
         'OutputDir=..\\..\\dist',
         'OutputDir=%s' % str(BUILD_DIR.resolve()),
     )
-    iss_temp = BUILD_DIR / "ohmy meme.iss"
-    iss_temp.write_text(iss_content, encoding="utf-8")
-
     print("制作安装包...")
-    try:
+    with installer_script(iscc, iss_content, BUILD_DIR) as iss_temp:
         result = _run_bounded(
             [iscc, str(iss_temp)],
             cwd=str(PROJECT_ROOT),
         )
-    finally:
-        if iss_temp.exists():
-            iss_temp.unlink()
     if result.returncode != 0:
         sys.exit(result.returncode)
 

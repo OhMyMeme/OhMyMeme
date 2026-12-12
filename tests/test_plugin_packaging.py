@@ -1,5 +1,7 @@
 """宿主元数据与构建资源生命周期；扩展 ZIP 覆盖归 SDK2 包测试。"""
 
+import hashlib
+import io
 import os
 import shutil
 import subprocess
@@ -120,14 +122,22 @@ def test_installer_iss_is_reclaimed_on_timeout(monkeypatch, tmp_path, module_nam
         monkeypatch.setattr(module.platform, "system", lambda: "Windows")
     installer_script = tmp_path / "scripts/installer/windows.iss"
     installer_script.parent.mkdir(parents=True)
-    installer_script.write_text('#define MyAppVersion "0.1.0"\n#define SourceDir "..\\\\..\\\\dist\\\\OhMyMeme"\nOutputDir=..\\\\..\\\\dist\n', encoding="utf-8")
     monkeypatch.setattr(module, "PROJECT_ROOT", tmp_path)
     monkeypatch.setattr(module, "BUILD_DIR", dist_root)
-    monkeypatch.setattr(module, "find_iscc", lambda: "fake-iscc")
-    if hasattr(module, "_ensure_lang_file"):
-        monkeypatch.setattr(module, "_ensure_lang_file", lambda _iscc: None)
+    from scripts import buildlib
+
+    reference = r"compiler:Languages\ChineseSimplified.isl"
+    installer_script.write_text(reference, encoding="utf-8")
+    compiler = tmp_path / "Program Files" / "ISCC.exe"
+    monkeypatch.setattr(module, "find_iscc", lambda: compiler)
+    data = b"language"
+    monkeypatch.setattr(buildlib, "_LANG_SHA256", hashlib.sha256(data).hexdigest())
+    monkeypatch.setattr(buildlib.urllib.request, "urlopen", lambda *a, **kw: io.BytesIO(data))
 
     def timeout_stub(_command, **_kwargs):
+        script = Path(_command[1])
+        language = Path(script.read_text("utf-8-sig"))
+        assert language.is_relative_to(dist_root) and language.read_bytes() == data
         raise SystemExit(124)
 
     monkeypatch.setattr(module, "_run_bounded", timeout_stub)
@@ -137,4 +147,18 @@ def test_installer_iss_is_reclaimed_on_timeout(monkeypatch, tmp_path, module_nam
         else:
             module.build_installer("0.1.0")
     assert error.value.code == 124
-    assert not (dist_root / "ohmy meme.iss").exists()
+    assert not compiler.parent.exists()
+    assert not list(dist_root.glob("inno-*"))
+
+
+def test_installer_rejects_unverified_translation(monkeypatch, tmp_path):
+    # 下载异常内容不能交给编译器，也不残留临时文件。
+    from scripts import buildlib
+
+    monkeypatch.setattr(buildlib.urllib.request, "urlopen", lambda *a, **kw: io.BytesIO(b"bad"))
+    with pytest.raises(ValueError, match="SHA-256"):
+        with buildlib.installer_script(
+            tmp_path / "ISCC.exe", r"compiler:Languages\ChineseSimplified.isl", tmp_path
+        ):
+            pytest.fail("unverified translation accepted")
+    assert not list(tmp_path.iterdir())
