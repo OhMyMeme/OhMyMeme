@@ -177,7 +177,11 @@ def test_lock_writes_dependency_lock(stager, tmp_path):
 
 
 # 只有 No matching distribution 的顶层依赖走 sdist 构建，其余仍用 wheel。
-def test_lock_sdist_fallback_only_for_failed_package(stager, tmp_path):
+def test_lock_sdist_fallback_only_for_failed_package(stager, tmp_path, monkeypatch):
+    compiler = tmp_path / "Mock Build Tools" / "vcvars64.bat"
+    compiler.parent.mkdir()
+    compiler.touch()
+    monkeypatch.setenv("OHMYMEME_VCVARS64", str(compiler))
     plugin = write_plugin(
         tmp_path / "plugin", dependencies=["demo-dep>=1", "native-dep==1.0"]
     )
@@ -236,6 +240,7 @@ def test_lock_sdist_fallback_only_for_failed_package(stager, tmp_path):
     }
     sdist_builds = [command for command in calls if isinstance(command, stager.CmdLine)]
     assert len(sdist_builds) == 1
+    assert str(compiler) in sdist_builds[0]
     assert "native_dep-1.0.tar.gz" in sdist_builds[0]
     assert "--no-binary=:all:" in sdist_builds[0]
     bulk = [
