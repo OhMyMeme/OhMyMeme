@@ -141,7 +141,7 @@ describe('通用对象存储连接选择', () => {
 // 使用原生元素替代 Naive 展示外壳，不启动浏览器或 HTTP。
 const stubs = {
   Button: defineComponent({ props: ['disabled'], setup: (props, { slots }) => () => h('button', { disabled: props['disabled'] }, slots['default']?.()) }),
-  Modal: defineComponent({ props: ['show'], emits: ['update:show'], setup: (props, { slots }) => () => props['show'] ? h('section', { role: 'dialog' }, slots['default']?.()) : null }),
+  Modal: defineComponent({ props: ['show'], emits: ['update:show'], setup: (props, { slots }) => () => props['show'] ? h('section', { role: 'dialog' }, [slots['default']?.(), slots['footer']?.()]) : null }),
   Input: defineComponent({ props: ['value'], emits: ['update:value'], setup: (props, { emit }) => () => h('textarea', { value: props['value'], onInput: (e: Event) => emit('update:value', (e.target as HTMLTextAreaElement).value) }) }),
 }
 
@@ -461,6 +461,23 @@ describe('通用贡献 iframe 协议', () => {
 })
 
 describe('通用扩展管理实际入口', () => {
+  it('closes a pending uninstall confirmation when the catalog changes', async () => {
+    const fetcher = mockApi()
+    const manager = mount(ExtensionManager, { global: { stubs } })
+    wrappers.push(manager)
+    await flushPromises()
+    await manager.get('article button[aria-expanded]').trigger('click')
+    await manager.findAll('button').find(button => button.text() === '卸载')!.trigger('click')
+    expect(manager.text()).toContain('确认卸载')
+
+    fetcher.mockResolvedValueOnce(response({ api_version: 3, plugins: [] }))
+    await manager.findAll('button').find(button => button.text() === '刷新')!.trigger('click')
+    await flushPromises()
+    expect(manager.text()).not.toContain('确认卸载')
+    expect(manager.text()).toContain('暂无已安装的插件')
+    expect(fetcher.mock.calls.some(call => call[0] === path + '/uninstall')).toBe(false)
+  })
+
   it('revokes iframe sessions as soon as uninstall starts, before the HTTP transaction finishes', async () => {
     const fetcher = mockApi()
     const wrapper = slot()
@@ -472,8 +489,11 @@ describe('通用扩展管理实际入口', () => {
     let finish: (value: ReturnType<typeof response>) => void = () => {}
     const base = fetcher.getMockImplementation()!
     fetcher.mockImplementation((url, options) => url === path + '/uninstall' ? new Promise(resolve => { finish = resolve }) : base(url, options))
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    await manager.get('article button[aria-expanded]').trigger('click')
     await manager.findAll('button').find(button => button.text() === '卸载')!.trigger('click')
+    expect(wrapper.find('iframe').exists()).toBe(true)
+    expect(fetcher.mock.calls.some(call => call[0] === path + '/uninstall')).toBe(false)
+    await manager.findAll('button').find(button => button.text() === '确认卸载')!.trigger('click')
     expect(wrapper.find('iframe').exists()).toBe(false)
     expect(manager.text()).not.toContain('已卸载')
     expect(fetcher.mock.calls.some(call => call[0] === taskPath + '/cancel')).toBe(true)
@@ -485,17 +505,24 @@ describe('通用扩展管理实际入口', () => {
     const old = plugin({ id: 'legacy.' + id, schema_version: 1, can_use: false })
     delete old.label
     delete old.descriptor
-    const missing = plugin({ can_use: false, reason: 'runtime_missing' })
+    const missing = plugin({ can_use: false, reason: 'runtime_missing', runtime_health: { state: 'untested' } })
     delete missing.descriptor
     mockApi([old, missing])
     const wrapper = mount(ExtensionManager, { global: { stubs } })
     wrappers.push(wrapper)
     await flushPromises()
-    expect(wrapper.text()).toContain('upgrade_required')
-    expect(wrapper.text()).toContain('runtime_missing')
+    expect(wrapper.text()).toContain('需要升级为 SDK 3')
+    expect(wrapper.text()).toContain('运行时未安装')
+    expect(wrapper.text()).not.toContain('runtime_missing')
+    expect(wrapper.text()).not.toContain('untested')
     expect((wrapper.get('input[type=file]').element as HTMLInputElement).disabled).toBe(false)
     expect(wrapper.findAll('article')).toHaveLength(2)
-    expect((wrapper.findAll('article')[0]!.findAll('button')[0]!.element as HTMLButtonElement).disabled).toBe(true)
+    const [legacy, unavailable] = wrapper.findAll('article')
+    await legacy!.get('button[aria-expanded]').trigger('click')
+    expect(legacy!.findAll('button').find(button => button.text() === '查看 / 编辑配置')!.attributes('disabled')).toBeDefined()
+    await unavailable!.get('button[aria-expanded]').trigger('click')
+    expect(unavailable!.text()).toContain('runtime_missing')
+    expect(unavailable!.get('pre').text()).toContain('"state": "untested"')
   })
 
   it('installs ZIP bytes, edits schema JSON with secret operations, refreshes and uninstalls', async () => {
@@ -503,7 +530,7 @@ describe('通用扩展管理实际入口', () => {
     const wrapper = mount(ExtensionManager, { global: { stubs } })
     wrappers.push(wrapper)
     await flushPromises()
-    expect(wrapper.text()).toContain('runtime_missing')
+    expect(wrapper.text()).toContain('运行时未安装')
     const bytes = new Uint8Array([80, 75, 3, 4]).buffer
     const file = new File(['zip'], 'unknown.zip', { type: 'application/zip' })
     Object.defineProperty(file, 'arrayBuffer', { value: vi.fn(async () => bytes) })
@@ -512,6 +539,7 @@ describe('通用扩展管理实际入口', () => {
     await input.trigger('change')
     await flushPromises()
     expect(fetcher.mock.calls.find(call => call[0] === '/api/extensions/install')?.[1]?.body).toBe(bytes)
+    await wrapper.get('article button[aria-expanded]').trigger('click')
     await wrapper.findAll('button').find(button => button.text() === '查看 / 编辑配置')!.trigger('click')
     await flushPromises()
     const editor = wrapper.get('textarea[aria-label="扩展配置 JSON"]')
@@ -523,8 +551,8 @@ describe('通用扩展管理实际入口', () => {
     const save = fetcher.mock.calls.find(call => call[0] === path + '/settings' && call[1]?.method === 'POST')
     expect(JSON.parse(String(save?.[1]?.body))).toEqual({ [inputField]: 'changed', [secretField]: { operation: 'set', value: 'new-secret' } })
     expect(wrapper.find('textarea[aria-label="扩展配置 JSON"]').exists()).toBe(false)
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     await wrapper.findAll('button').find(button => button.text() === '卸载')!.trigger('click')
+    await wrapper.findAll('button').find(button => button.text() === '确认卸载')!.trigger('click')
     await flushPromises()
     expect(fetcher.mock.calls.some(call => call[0] === path + '/uninstall')).toBe(true)
     expect(fetcher.mock.calls.every(call => call[0].startsWith('/api/extensions'))).toBe(true)

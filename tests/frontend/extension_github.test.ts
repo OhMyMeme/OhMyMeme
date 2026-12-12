@@ -14,6 +14,7 @@ const existing = { id: 'already.installed', label: 'Existing extension', schema_
 // 仅挂载内存展示桩，fetch 全为假响应，不启动浏览器。
 const stubs = {
   ExtensionSlot: true,
+  Modal: defineComponent({ props: ['show'], setup: (props, { slots }) => () => props['show'] ? h('section', { role: 'dialog' }, [slots['default']?.(), slots['footer']?.()]) : null }),
   Button: defineComponent({ props: ['disabled'], setup: (props, { slots }) => () => h('button', { disabled: props['disabled'] }, slots['default']?.()) }),
   Input: defineComponent({ props: ['value', 'type', 'disabled', 'autosize'], emits: ['update:value'], setup: (props, { emit }) => () => h(props['type'] === 'textarea' ? 'textarea' : 'input', { value: props['value'], disabled: props['disabled'], onInput: (event: Event) => emit('update:value', (event.target as HTMLInputElement).value) }) }),
 }
@@ -117,7 +118,13 @@ it('preserves local ZIP upload and existing enable/config actions', async () => 
   Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
   await input.trigger('change'); await flushPromises()
   expect(fetcher.mock.calls.some(([url]) => url === '/api/extensions/install')).toBe(true)
+  await wrapper.get('button[aria-expanded]').trigger('click')
   await button(wrapper, '禁用（重启生效）').trigger('click'); await flushPromises()
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/enabled'))).toBe(false)
+  await button(wrapper, '取消').trigger('click')
+  expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
+  await button(wrapper, '禁用（重启生效）').trigger('click')
+  await button(wrapper, '确认禁用').trigger('click'); await flushPromises()
   expect(fetcher.mock.calls.some(([url]) => url.endsWith('/enabled'))).toBe(true)
   await button(wrapper, '查看 / 编辑配置').trigger('click'); await flushPromises()
   expect(wrapper.find('textarea[aria-label="扩展配置 JSON"]').exists()).toBe(true)

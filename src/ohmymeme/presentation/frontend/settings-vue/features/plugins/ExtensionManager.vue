@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue'
-import { NButton, NInput } from 'naive-ui'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { NButton, NInput, NModal } from 'naive-ui'
+import { ChevronDown, FileArchive, RefreshCw, Search } from '@lucide/vue'
 import ExtensionSlot from './ExtensionSlot.vue'
 import { installFailureText } from './installFailure'
 import { decodeExtensionResponse, extensionPath, extensionRequest, extensionStatus, isObject, notifyExtensionsChanged, useExtensionState } from '../../../shared/extension-state'
@@ -12,6 +13,10 @@ const state = useExtensionState()
 const { plugins, loading, error } = state
 const busy = ref(false)
 const message = ref('')
+const zipInput = ref<HTMLInputElement | null>(null)
+const advanced = ref('')
+const confirmation = shallowRef<{ plugin: ExtensionPlugin; action: 'disable' | 'uninstall' } | null>(null)
+const actionsDisabled = computed(() => busy.value || loading.value || !!error.value)
 const selected = ref('')
 const schemaText = ref('')
 const settingsText = ref('')
@@ -35,8 +40,33 @@ const selectedGithubAsset = computed(() => githubAssets.value.length === 1
   : githubAssets.value.find(asset => asset.name === githubAsset.value))
 let editorGeneration = 0
 
-// 刷新时丢弃旧配置编辑会话，避免向已替换或卸载的插件写入。
-watch(state.revision, () => { editorGeneration++; selected.value = ''; settingsText.value = ''; schemaText.value = ''; migrationRequired.value = [] }, { flush: 'sync' })
+// 资格变更时丢弃旧的确认和配置编辑会话。
+watch(state.revision, () => {
+  confirmation.value = null
+  editorGeneration++
+  selected.value = ''
+  settingsText.value = ''
+  schemaText.value = ''
+  migrationRequired.value = []
+}, { flush: 'sync' })
+
+// 列表显示可读状态，原始诊断在高级设置中展开。
+function statusLabel(plugin: ExtensionPlugin) {
+  if (loading.value) return '正在检查'
+  if (plugin.schema_version !== 3) return '需要升级为 SDK 3'
+  if (plugin.pending_restart) return extensionStatus(plugin)
+  if (plugin.reason === 'runtime_missing' || plugin.runtime_health === 'runtime_missing') return '运行时未安装'
+  if (plugin.can_use) return '可用'
+  if (plugin.reason === 'provider_disabled') return '已禁用'
+  if (plugin.reason === 'dependency_unavailable') return '插件依赖不可用'
+  if (plugin.reason === 'activation_failed') return '插件启动失败'
+  return '不可用'
+}
+
+// 选择文件必须由用户激活按钮，文件字节仍交由原安装入口处理。
+function pickZip() {
+  if (!busy.value) zipInput.value?.click()
+}
 
 // 展示错误，不把失败操作伪装为已生效。
 function failure(e: unknown) { message.value = e instanceof Error ? e.message : String(e) }
@@ -126,15 +156,24 @@ async function install(event: Event) {
   } catch (e) { failure(e instanceof BridgeError ? new Error(installFailureText(e.code)) : e) } finally { busy.value = false; input.value = ''; notifyExtensionsChanged() }
 }
 
-// 卸载前明确确认，并同步撤销已打开的扩展会话。
+// 确认期间可能发生刷新，提交前复核目录身份和操作资格。
+function confirmChange() {
+  const request = confirmation.value
+  if (!request || actionsDisabled.value || !plugins.value.includes(request.plugin)) return
+  confirmation.value = null
+  if (request.action === 'uninstall') void uninstall(request.plugin)
+  else if (request.plugin.schema_version === 3 && request.plugin.configured_enabled !== false) void toggleEnabled(request.plugin)
+}
+
+// 卸载开始即撤销已打开的扩展会话。
 async function uninstall(plugin: ExtensionPlugin) {
-  if (!window.confirm('确定卸载 ' + (plugin.label || plugin.id) + '？')) return
   busy.value = true
   state.revoke()
   try {
     await extensionRequest(extensionPath(plugin.id) + '/uninstall', {})
     editorGeneration++
     selected.value = ''
+    advanced.value = ''
     message.value = '已卸载'
   } catch (e) { failure(e) } finally { busy.value = false; notifyExtensionsChanged() }
 }
@@ -199,11 +238,35 @@ async function save() {
 </script>
 
 <template>
-  <section aria-label="SDK 3 扩展管理" class="extension-manager">
-    <h3>通用扩展（SDK 3）</h3>
-    <section class="github-import" aria-labelledby="official-plugins-heading">
-      <h4 id="official-plugins-heading">官方插件</h4>
-      <NButton size="small" :disabled="busy" @click="discoverGithub">查找官方插件</NButton>
+  <section aria-label="插件管理" class="extension-manager">
+    <div v-show="plugins.length" class="plugin-entries">
+      <section aria-labelledby="plugin-settings-heading">
+        <h3 id="plugin-settings-heading">插件设置</h3>
+        <ExtensionSlot slot="settings" />
+      </section>
+      <section aria-labelledby="plugin-menus-heading">
+        <h3 id="plugin-menus-heading">插件功能</h3>
+        <ExtensionSlot slot="menus" />
+      </section>
+    </div>
+
+    <div class="toolbar" role="group" aria-label="管理插件">
+      <NButton size="small" secondary type="primary" :disabled="busy" @click="discoverGithub">
+        <template #icon><Search :size="15" aria-hidden="true" /></template>
+        查找官方插件
+      </NButton>
+      <NButton size="small" :disabled="busy" @click="pickZip">
+        <template #icon><FileArchive :size="15" aria-hidden="true" /></template>
+        安装本地 ZIP
+      </NButton>
+      <input ref="zipInput" type="file" accept=".zip" hidden :disabled="busy" @change="install" />
+      <NButton size="small" quaternary :disabled="busy || loading" @click="state.refresh">
+        <template #icon><RefreshCw :size="15" aria-hidden="true" /></template>
+        刷新
+      </NButton>
+    </div>
+
+    <section v-if="githubMessage" class="github-import" aria-label="官方插件查找结果">
       <label v-if="githubPlugins.length" class="github-field">
         官方插件名称
         <select v-model="githubPlugin" :disabled="busy">
@@ -220,41 +283,97 @@ async function save() {
       </label>
       <p v-if="selectedGithubAsset" class="github-asset">{{ selectedGithubAsset.version }} · {{ selectedGithubAsset.target_tag }} · {{ selectedGithubAsset.size.toLocaleString() }} 字节</p>
       <NButton v-if="githubPlugin" size="small" :disabled="busy || !selectedGithubAsset" @click="installGithub">安装所选插件</NButton>
-      <div role="status"><p v-if="githubMessage">{{ githubMessage }}</p></div>
+      <p class="feedback" role="status">{{ githubMessage }}</p>
     </section>
-    <label>安装本地 ZIP <input type="file" accept=".zip" :disabled="busy" @change="install" /></label>
-    <NButton size="small" :disabled="busy || loading" @click="state.refresh">刷新</NButton>
-    <p v-if="loading" role="status">加载中，扩展操作暂不可用</p>
-    <p v-if="error" role="alert">{{ error }} <NButton size="small" @click="state.refresh">重试</NButton></p>
-    <p v-if="message" role="status">{{ message }}</p>
-    <article v-for="plugin in plugins" :key="plugin.id">
-      <strong>{{ plugin.label || plugin.id }}</strong> · {{ plugin.id }} · {{ plugin.version }}
-      <p role="status">{{ extensionStatus(plugin) }}</p>
-      <pre v-if="plugin.runtime_health">{{ JSON.stringify(plugin.runtime_health) }}</pre>
-      <NButton size="small" :disabled="busy || loading || !!error || plugin.schema_version !== 3" @click="edit(plugin)">查看 / 编辑配置</NButton>
-      <NButton size="small" :disabled="busy || loading || !!error || plugin.schema_version !== 3" @click="toggleEnabled(plugin)">{{ plugin.configured_enabled === false ? '启用' : '禁用' }}（重启生效）</NButton>
-      <NButton size="small" :disabled="busy || loading || !!error" @click="uninstall(plugin)">卸载</NButton>
-    </article>
-    <div v-if="selected">
-      <h4>{{ selected }} 配置 schema 与当前状态</h4>
-      <p v-if="migrationRequired.length" role="status">以下路径需要在扩展界面中重新选择并授权：{{ migrationRequired.join('、') }}</p>
-      <pre>{{ schemaText }}</pre>
-      <p>提交 JSON 对象。秘密字段：{"operation":"keep"} 保持；{"operation":"clear"} 清除；{"operation":"set","value":"新值"} 设置。</p>
-      <NInput v-model:value="settingsText" type="textarea" aria-label="扩展配置 JSON" :input-props="{ 'aria-label': '扩展配置 JSON' }" :autosize="{ minRows: 6, maxRows: 18 }" />
-      <NButton :disabled="busy || loading || !!error" @click="save">保存配置</NButton>
-    </div>
-    <ExtensionSlot slot="settings" />
-    <ExtensionSlot slot="menus" />
+    <p v-if="message" class="feedback" role="status">{{ message }}</p>
+
+    <section class="installed-plugins" aria-labelledby="installed-plugins-heading" :aria-busy="loading">
+      <h3 id="installed-plugins-heading">已安装插件</h3>
+      <p v-if="loading" class="feedback" role="status">正在读取插件状态…</p>
+      <div v-else-if="error" class="toolbar" role="alert">
+        <span class="feedback">{{ error }}</span>
+        <NButton size="small" :disabled="busy" @click="state.refresh">重试</NButton>
+      </div>
+      <p v-else-if="!plugins.length" class="empty">暂无已安装的插件。可查找官方插件或安装本地 ZIP。</p>
+      <article v-for="plugin in plugins" :key="plugin.id" class="plugin">
+        <div class="plugin-row">
+          <div class="plugin-summary">
+            <div class="plugin-identity">
+              <strong>{{ plugin.label || plugin.id }}</strong>
+              <span v-if="plugin.version" class="version">{{ plugin.version }}</span>
+            </div>
+            <p class="plugin-status" :class="{ available: statusLabel(plugin) === '可用' }">{{ statusLabel(plugin) }}</p>
+          </div>
+          <NButton size="small" quaternary :aria-expanded="advanced === plugin.id"
+            :aria-label="`高级设置：${plugin.label || plugin.id}`" @click="advanced = advanced === plugin.id ? '' : plugin.id">
+            <template #icon><ChevronDown class="disclosure" :size="15" aria-hidden="true" /></template>
+            高级设置
+          </NButton>
+        </div>
+        <div v-if="advanced === plugin.id" class="advanced">
+          <dl class="diagnostics">
+            <dt>插件 ID</dt><dd><code>{{ plugin.id }}</code></dd>
+            <dt>描述符版本</dt><dd>SDK {{ plugin.schema_version }}</dd>
+            <template v-if="plugin.reason">
+              <dt>状态代码</dt><dd><code>{{ plugin.reason }}</code></dd>
+            </template>
+            <template v-if="plugin.runtime_health !== undefined">
+              <dt>运行时健康</dt><dd><pre>{{ JSON.stringify(plugin.runtime_health, null, 2) }}</pre></dd>
+            </template>
+          </dl>
+          <div class="toolbar">
+            <NButton v-if="selected !== plugin.id" size="small" :disabled="actionsDisabled || plugin.schema_version !== 3" @click="edit(plugin)">查看 / 编辑配置</NButton>
+            <NButton v-if="plugin.configured_enabled === false" size="small" :disabled="actionsDisabled || plugin.schema_version !== 3" @click="toggleEnabled(plugin)">启用（重启生效）</NButton>
+            <NButton v-else size="small" :disabled="actionsDisabled || plugin.schema_version !== 3" aria-haspopup="dialog"
+              @click="confirmation = { plugin, action: 'disable' }">禁用（重启生效）</NButton>
+            <NButton size="small" quaternary type="error" :disabled="actionsDisabled" aria-haspopup="dialog"
+              @click="confirmation = { plugin, action: 'uninstall' }">卸载</NButton>
+          </div>
+          <div v-if="selected === plugin.id" class="editor">
+            <h4>配置结构与当前状态</h4>
+            <p v-if="migrationRequired.length" class="feedback" role="status">以下路径需要在扩展界面中重新选择并授权：{{ migrationRequired.join('、') }}</p>
+            <pre tabindex="0" aria-label="配置结构与当前状态">{{ schemaText }}</pre>
+            <p class="feedback">提交 JSON 对象。秘密字段可用 <code>{"operation":"keep"}</code> 保持、<code>{"operation":"clear"}</code> 清除或 <code>{"operation":"set","value":"新值"}</code> 设置。</p>
+            <NInput v-model:value="settingsText" type="textarea" aria-label="扩展配置 JSON" :input-props="{ 'aria-label': '扩展配置 JSON' }" :autosize="{ minRows: 6, maxRows: 12 }" />
+            <NButton size="small" type="primary" :disabled="actionsDisabled" @click="save">保存配置</NButton>
+          </div>
+        </div>
+      </article>
+    </section>
+
+    <NModal :show="!!confirmation" preset="card" size="small" :mask-closable="false"
+      :title="confirmation?.action === 'uninstall' ? '卸载插件' : '禁用插件'"
+      style="width: min(400px, calc(100vw - 32px)); overflow-wrap: anywhere"
+      @update:show="(show: boolean) => { if (!show) confirmation = null }">
+      <template v-if="confirmation">
+        <p>确定{{ confirmation.action === 'uninstall' ? '卸载' : '禁用' }} <strong>{{ confirmation.plugin.label || confirmation.plugin.id }}</strong>？</p>
+        <p v-if="confirmation.action === 'disable'" class="feedback">重启后生效。</p>
+      </template>
+      <template #footer>
+        <div class="confirmation-actions">
+          <NButton size="small" @click="confirmation = null">取消</NButton>
+          <NButton size="small" type="error" :disabled="actionsDisabled" @click="confirmChange">
+            {{ confirmation?.action === 'uninstall' ? '确认卸载' : '确认禁用' }}
+          </NButton>
+        </div>
+      </template>
+    </NModal>
   </section>
 </template>
 
 <style scoped>
-.extension-manager { margin-top: 16px; }
-.github-import { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin-bottom: 16px; }
+.extension-manager { display: grid; gap: 12px; padding-top: 4px; }
+.extension-manager h3, .extension-manager h4 { margin: 0; font-size: 13px; font-weight: 600; }
+.plugin-entries { display: grid; gap: 10px; padding-bottom: 10px; border-bottom: 1px solid var(--gray-6); }
+.plugin-entries h3 { margin-bottom: 4px; }
+.toolbar, .confirmation-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.confirmation-actions { justify-content: flex-end; }
+.github-import, .editor { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; }
+.github-import { padding: 10px; border: 1px solid var(--gray-6); border-radius: var(--radius-sm); }
 .github-import .n-button { justify-self: start; }
-.github-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; }
+.github-field { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; color: var(--gray-11); font-size: 12px; }
 .github-field select {
-  min-height: 34px;
+  min-height: 28px;
   padding-inline: 8px;
   border: 1px solid var(--gray-9);
   border-radius: var(--radius-sm);
@@ -265,7 +384,22 @@ async function save() {
 }
 .github-field select:disabled { opacity: 0.6; }
 .github-field select:focus-visible { outline: 2px solid var(--blue-11); outline-offset: 2px; }
-.github-asset, .github-import [role="status"] { overflow-wrap: anywhere; }
-article { margin: 12px 0; padding: 12px; border: 1px solid var(--gray-6); border-radius: 8px; }
-pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 240px; overflow: auto; }
+.installed-plugins > h3 { margin-bottom: 6px; }
+.feedback, .empty, .version, .plugin-status, .github-asset { color: var(--gray-11); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.empty { padding: 10px 0; border-top: 1px solid var(--gray-6); }
+.plugin { border-top: 1px solid var(--gray-6); }
+.plugin:last-child { border-bottom: 1px solid var(--gray-6); }
+.plugin-row { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 8px 0; }
+.plugin-summary { flex: 1 1 12rem; min-width: 0; }
+.plugin-identity { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; overflow-wrap: anywhere; }
+.plugin-status.available { color: var(--green-11); }
+[aria-expanded="true"] .disclosure { transform: rotate(180deg); }
+.advanced { display: grid; gap: 8px; padding: 8px 10px; margin-bottom: 8px; border-radius: var(--radius-sm); background: var(--gray-3); }
+.diagnostics { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: baseline; gap: 4px 10px; margin: 0; }
+.diagnostics dt { color: var(--gray-11); }
+.diagnostics dd { margin: 0; overflow-wrap: anywhere; }
+.editor .n-button { justify-self: start; }
+pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; }
+.editor pre { padding: 6px 8px; border: 1px solid var(--gray-6); border-radius: var(--radius-sm); background: var(--gray-2); }
+pre:focus-visible { outline: 2px solid var(--blue-11); outline-offset: 2px; }
 </style>
