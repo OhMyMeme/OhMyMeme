@@ -818,30 +818,43 @@ def _copy_png_windows(png_path: str) -> bool:
 
 
 def _copy_image_macos(image_path: str, ext: str) -> bool:
-    """macOS: 使用 osascript"""
+    """macOS: 写入原生图片表示，GIF 同时保留动画数据"""
     try:
-        import subprocess
-
-        abs_path = os.path.abspath(image_path)
-        subprocess.run(
-            [
-                "osascript",
-                "-e",
-                f'set theImage to (load image POSIX file "{abs_path}")',
-                "-e",
-                "set the clipboard to theImage",
-            ],
-            capture_output=True,
-            timeout=10,
+        import objc
+        from AppKit import (
+            NSPasteboard,
+            NSPasteboardItem,
+            NSPasteboardTypePNG,
+            NSPasteboardTypeTIFF,
         )
-        return True
-    except Exception:
-        if HAS_PYPERCLIP:
-            try:
-                pyperclip.copy(str(image_path))
-                return True
-            except Exception:
-                pass
+        from Foundation import NSData
+
+        with objc.autorelease_pool(), PILImage.open(image_path) as image:
+            item = NSPasteboardItem.alloc().init()
+
+            # 所有表示均准备成功后再清空原剪贴板。
+            def add(content, kind):
+                data = NSData.dataWithBytes_length_(content, len(content))
+                return item.setData_forType_(data, kind)
+
+            if image.format == "GIF":
+                with open(image_path, "rb") as source:
+                    if not add(source.read(), "com.compuserve.gif"):
+                        return False
+            with image.convert("RGBA") as frame:
+                for fmt, kind in (
+                    ("PNG", NSPasteboardTypePNG),
+                    ("TIFF", NSPasteboardTypeTIFF),
+                ):
+                    with io.BytesIO() as buffer:
+                        frame.save(buffer, format=fmt)
+                        if not add(buffer.getvalue(), kind):
+                            return False
+            board = NSPasteboard.generalPasteboard()
+            board.clearContents()
+            return bool(board.writeObjects_([item]))
+    except Exception as exc:
+        logger.warning("macOS 剪贴板图片复制失败: %s", exc)
         return False
 
 

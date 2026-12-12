@@ -34,8 +34,8 @@ case "$ARCH" in
 esac
 
 clean() {
-    rm -rf "$DIST_DIR/OhMyMeme.AppDir" "$DIST_DIR/*.AppImage" \
-           "$DIST_DIR/*.deb" "$DIST_DIR/*.rpm"
+    rm -rf "$DIST_DIR/OhMyMeme.AppDir" "$DIST_DIR"/OhMyMeme-*.AppImage \
+           "$DIST_DIR"/OhMyMeme-*.deb "$DIST_DIR"/OhMyMeme-*.rpm
 }
 
 # 1. 用 PyInstaller 打包
@@ -158,6 +158,7 @@ CTRL
 # 4. 构建 .rpm
 build_rpm() {
     local rpm_root="$DIST_DIR/rpmbuild"
+    rm -rf "$rpm_root/RPMS"
     mkdir -p "$rpm_root/BUILD" "$rpm_root/RPMS" "$rpm_root/SOURCES" \
              "$rpm_root/SPECS" "$rpm_root/SRPMS"
 
@@ -166,6 +167,8 @@ build_rpm() {
     tar czf "$src_tar" OhMyMeme/
 
     cat > "$rpm_root/SPECS/ohmymeme.spec" << 'SPEC'
+%global debug_package %{nil}
+
 Name: ohmymeme
 Version: 0.1.0
 Release: 1%{?dist}
@@ -207,12 +210,12 @@ SPEC
     sed -i "s/Source0: ohmymeme-0.1.0.tar.gz/Source0: ohmymeme-${PKG_VERSION}.tar.gz/" "$rpm_root/SPECS/ohmymeme.spec"
 
     rpmbuild --define "_topdir $rpm_root" -bb "$rpm_root/SPECS/ohmymeme.spec"
-    cp "$rpm_root/RPMS/$RPM_ARCH/"*.rpm "$DIST_DIR/"
-    if [ "$RPM_ARCH" = "x86_64" ]; then
-        mv "$DIST_DIR"/*.rpm "$DIST_DIR/OhMyMeme-v${APP_VERSION}-x86_64.rpm"
-    else
-        mv "$DIST_DIR"/*.rpm "$DIST_DIR/OhMyMeme-v${APP_VERSION}-${RPM_ARCH}.rpm"
+    local packages=("$rpm_root/RPMS/$RPM_ARCH/ohmymeme-${PKG_VERSION}-"*.rpm)
+    if [ "${#packages[@]}" -ne 1 ] || [ ! -f "${packages[0]}" ]; then
+        echo "Expected one main RPM for ${PKG_VERSION} (${RPM_ARCH})" >&2
+        return 1
     fi
+    mv "${packages[0]}" "$DIST_DIR/OhMyMeme-v${APP_VERSION}-${RPM_ARCH}.rpm"
     echo "rpm:  $DIST_DIR/OhMyMeme-v${APP_VERSION}-${RPM_ARCH}.rpm"
 }
 
