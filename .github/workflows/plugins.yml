@@ -23,6 +23,11 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
+      - &plugin-tools
+        name: Install isolated build tooling
+        run: |
+          mise exec -- python -m ensurepip
+          mise exec -- python -m pip install packaging==26.3
       - id: inventory
         name: Read plugin metadata without factory imports
         shell: bash
@@ -45,28 +50,36 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
-      - name: Install the SDK and this plugin's declared dependencies
-        env:
-          PLUGIN_PATH: ${{ matrix.path }}
-        shell: bash
-        run: mise exec -- python -m pip install packages/plugin-sdk "${PLUGIN_PATH}[qa]"
+      - *plugin-tools
       - name: Install and test only this plugin in its own derived venv
         env:
           PLUGIN_ID: ${{ matrix.id }}
         run: mise exec -- python plugins/tools/build.py checks qa --plugin "$PLUGIN_ID" --execute
 
   package-plugins:
+    needs: plugin-unit
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/main') }}
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
-      - name: Install the plugin SDK
-        run: mise exec -- python -m pip install packages/plugin-sdk
-      - name: Package declared SDK3 payloads (offline staging prerequisite)
+      - *plugin-tools
+      - name: Build locked SDK3 payloads and package declared targets
         env:
-          PLUGIN_PAYLOAD_STAGING: ${{ vars.PLUGIN_PAYLOAD_STAGING }}
-        run: mise exec -- python plugins/tools/build.py checks pack --staging-root "$PLUGIN_PAYLOAD_STAGING" --out dist/plugins
+          INPUT_URL: ${{ vars.PLUGIN_INPUT_URL }}
+          INPUT_SHA256: ${{ vars.PLUGIN_INPUT_SHA256 }}
+        shell: bash
+        run: &build-payloads |
+          set -euo pipefail
+          [[ "$INPUT_SHA256" =~ ^[0-9a-f]{64}$ && "$INPUT_URL" == https://* ]]
+          PLUGIN_PAYLOAD_STAGING="$RUNNER_TEMP/plugin-staging"
+          archive="$RUNNER_TEMP/plugin-inputs.zip"
+          curl --fail --location --proto '=https' --max-filesize 2147483648 \
+            --retry 2 --output "$archive" -- "$INPUT_URL"
+          mise exec -- python plugins/tools/build.py checks pack \
+            --inputs-archive "$archive" --inputs-sha256 "$INPUT_SHA256" \
+            --revision "$(git rev-parse HEAD)" --staging-root "$PLUGIN_PAYLOAD_STAGING" \
+            --out dist/plugins
       - name: Upload unverified SDK3 payload packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -83,12 +96,13 @@ jobs:
           ref: dev
           fetch-depth: 0
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
-      - name: Install the plugin SDK
-        run: mise exec -- python -m pip install packages/plugin-sdk
-      - name: Package declared SDK3 payloads (offline staging prerequisite)
+      - *plugin-tools
+      - name: Build locked nightly payloads and package declared targets
         env:
-          PLUGIN_PAYLOAD_STAGING: ${{ vars.PLUGIN_PAYLOAD_STAGING }}
-        run: mise exec -- python plugins/tools/build.py checks pack --staging-root "$PLUGIN_PAYLOAD_STAGING" --out dist/plugins
+          INPUT_URL: ${{ vars.NIGHTLY_PLUGIN_INPUT_URL }}
+          INPUT_SHA256: ${{ vars.NIGHTLY_PLUGIN_INPUT_SHA256 }}
+        shell: bash
+        run: *build-payloads
       - name: Upload unverified SDK3 payload packages
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

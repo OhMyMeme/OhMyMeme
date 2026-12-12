@@ -1,8 +1,10 @@
 import builtins
+import hashlib
 import importlib.util
 import json
 import sys
 import tomllib
+import zipfile
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -272,6 +274,70 @@ def test_pack_plan_consumes_declared_payloads_not_source_factory(
     assert checks.pack(plan, "out") == [{"release_verified": False}]
     packer.assert_called_once_with(**plan[0], output_dir="out")
     assert not (tmp_path / "out").exists()
+
+
+# 使用临时归档模拟 CI 的离线输入，验证提交、平台和项目身份及原子发布。
+@pytest.mark.parametrize("failure", ["digest", "revision", "project", "install", None])
+def test_locked_staging(tmp_path, modules, monkeypatch, failure):
+    _, checks = modules
+    from payload import wheels
+
+    plugin(tmp_path)
+    sdk = tmp_path / "packages/plugin-sdk"
+    sdk.mkdir(parents=True)
+    (sdk / "pyproject.toml").write_text('[project]\nversion = "3.0.0"\n')
+    tag = "py3-none-any"
+    name = f"vendor.unforeseen/{tag}"
+    lock = {
+        "schema_version": 1,
+        "target_tag": tag,
+        "sdk_version": "3.0.0",
+        "python_version": "3.12.14",
+        "plugin": {
+            "distribution": "wrong" if failure == "project" else "arbitrary-project",
+            "version": "1.2.3",
+        },
+    }
+    archive = tmp_path / "inputs.zip"
+    with zipfile.ZipFile(archive, "w") as bundle:
+        bundle.writestr("revision", "1" * 40)
+        bundle.writestr(name + "/payload.lock.json", json.dumps(lock))
+        bundle.writestr(name + "/wheelhouse/demo.whl", b"fixture")
+    staging = tmp_path / "staging"
+    digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+    args = (
+        tmp_path,
+        staging,
+        None,
+        archive,
+        "0" * 64 if failure == "digest" else digest,
+        "2" * 40 if failure == "revision" else "1" * 40,
+    )
+
+    # 替身只产生测试库存，真实合成 wheel 的安装由 payload 单元覆盖。
+    def install(path, house, output, root):
+        assert json.loads(path.read_text()) == lock
+        assert (house / "demo.whl").read_bytes() == b"fixture"
+        assert root == "payloads/portable"
+        output.mkdir(parents=True)
+        save(output / "inventory.json", {})
+        if failure == "install":
+            raise ValueError("synthetic install failure")
+
+    build = Mock(side_effect=install)
+    monkeypatch.setattr(wheels, "build_payload", build)
+    if failure:
+        with pytest.raises(ValueError, match="mismatch|synthetic install failure"):
+            checks.prepare_staging(*args)
+        assert not staging.exists()
+        assert build.call_count == int(failure == "install")
+    else:
+        checks.prepare_staging(*args)
+        assert checks.package_plan(tmp_path, staging)[0]["payload_root"] == str(
+            staging / name
+        )
+        with pytest.raises(ValueError, match="staging must be new"):
+            checks.prepare_staging(*args)
 
 
 def test_workflows_separate_jobs_and_require_real_payload_staging():

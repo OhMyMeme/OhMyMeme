@@ -53,6 +53,9 @@ def main(argv=None):
     qa.add_argument("--execute", action="store_true")
     pack = actions.add_parser("pack")
     pack.add_argument("--staging-root", required=True)
+    pack.add_argument("--inputs-archive")
+    pack.add_argument("--inputs-sha256")
+    pack.add_argument("--revision")
     pack.add_argument("--target")
     pack.add_argument("--out", default="dist/plugins")
     probe = commands.add_parser("probe")
@@ -207,6 +210,25 @@ def main(argv=None):
                 if args.execute:
                     check.run_qa(result)
             else:
+                if any(
+                    value is not None
+                    for value in (
+                        args.inputs_archive,
+                        args.inputs_sha256,
+                        args.revision,
+                    )
+                ):
+                    require(
+                        "inputs_archive", "inputs_sha256", "revision", "staging_root"
+                    )
+                    check.prepare_staging(
+                        args.repository,
+                        args.staging_root,
+                        args.target,
+                        args.inputs_archive,
+                        args.inputs_sha256,
+                        args.revision,
+                    )
                 result = check.pack(
                     check.package_plan(args.repository, args.staging_root, args.target),
                     args.out,
