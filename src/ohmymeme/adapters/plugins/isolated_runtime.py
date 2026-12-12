@@ -46,13 +46,33 @@ def _target_tags(document):
     return (f"cp{abi}-cp{abi}-{target}", "py3-none-any")
 
 
+# 拒绝符号链接和 Windows 重解析点。
+def _reject_redirect(path, metadata):
+    if stat.S_ISLNK(metadata.st_mode) or (
+        os.name == "nt"
+        and metadata.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
+    ):
+        raise IsolatedRuntimeError("unsafe_path", str(path))
+
+
 # 解析封闭根目录内的相对文件路径。
-def _inside(root, value):
+def _inside(root, value, *, check_payload_path=False):
     if not isinstance(value, str) or not value or "\\" in value or ":" in value:
         raise IsolatedRuntimeError("unsafe_path", str(value))
     relative = Path(value)
     if relative.is_absolute() or ".." in relative.parts:
         raise IsolatedRuntimeError("unsafe_path", value)
+    if check_payload_path:
+        path = root
+        for part in relative.parts:
+            path = path / part
+            try:
+                metadata = path.lstat()
+            except (FileNotFoundError, NotADirectoryError):
+                break
+            except OSError as error:
+                raise IsolatedRuntimeError("unsafe_path", str(path)) from error
+            _reject_redirect(path, metadata)
     result = (root / relative).resolve()
     if not result.is_relative_to(root.resolve()):
         raise IsolatedRuntimeError("unsafe_path", value)
@@ -101,8 +121,14 @@ def _payload_files(root):
 # 校验实际库存的每个文件，拒绝未声明内容与链接。
 def payload_digest(root):
     path = root / "inventory.json"
-    if path.is_symlink() or path.is_junction():
-        raise IsolatedRuntimeError("unsafe_path", str(path))
+    try:
+        _reject_redirect(root, root.lstat())
+        metadata = path.lstat()
+    except OSError as error:
+        raise IsolatedRuntimeError("payload_inventory_missing", str(path)) from error
+    _reject_redirect(path, metadata)
+    if not stat.S_ISREG(metadata.st_mode):
+        raise IsolatedRuntimeError("payload_inventory_missing", str(path))
     try:
         raw = path.read_bytes()
         inventory = json.loads(raw.decode("utf-8"))
@@ -225,7 +251,7 @@ class IsolatedRuntime:
         )
         if selected is None:
             raise IsolatedRuntimeError("payload_incompatible", str(sorted(tags)))
-        payload = _inside(package, selected["root"])
+        payload = _inside(package, selected["root"], check_payload_path=True)
         if not (payload / "site-packages").is_dir():
             raise IsolatedRuntimeError("payload_missing")
         digest = payload_digest(payload)

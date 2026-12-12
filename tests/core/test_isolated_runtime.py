@@ -229,16 +229,75 @@ def test_payload_requires_exact_file_set(tmp_path, extra):
         runtime.resolve_descriptor(descriptor, package)
 
 
-def test_payload_rejects_redirected_directory(tmp_path):
+@pytest.mark.parametrize("location", ["site-packages", "root", "ancestor"])
+def test_payload_rejects_redirected_directory(tmp_path, location):
     # 目录被替换为指向相同内容的链接时，摘要匹配也不能放行。
     runtime, package, descriptor = fixture_runtime(tmp_path)
-    site = package / "payload" / "site-packages"
-    outside = site.rename(tmp_path / "outside")
-    if os.name == "nt":
-        subprocess.run(["cmd", "/d", "/c", "mklink", "/J", site, outside], check=True)
+    payload = package / "payload"
+    if location == "ancestor":
+        directory = package / "platform"
+        directory.mkdir()
+        payload.rename(directory / "payload")
+        descriptor["runtime"]["payloads"][0]["root"] = "platform/payload"
+    elif location == "root":
+        directory = payload
     else:
-        site.symlink_to(outside, target_is_directory=True)
-    with pytest.raises(IsolatedRuntimeError, match="unsafe_path"):
+        directory = payload / "site-packages"
+    runtime.resolve_descriptor(descriptor, package)
+    destination = tmp_path if location == "site-packages" else package
+    target = directory.rename(destination / "relocated")
+    if os.name == "nt":
+        subprocess.run(
+            ["cmd", "/d", "/c", "mklink", "/J", directory, target], check=True
+        )
+    else:
+        directory.symlink_to(target, target_is_directory=True)
+    with pytest.raises(IsolatedRuntimeError, match="unsafe_path") as error:
+        runtime.resolve_descriptor(descriptor, package)
+    assert str(directory) in str(error.value)
+
+
+def test_inaccessible_payload_path_is_reported(tmp_path, monkeypatch):
+    # 无法检查的路径不能中断插件状态查询。
+    runtime, package, descriptor = fixture_runtime(tmp_path)
+    lstat = Path.lstat
+
+    def inspect(path):
+        if path == package / "payload":
+            raise PermissionError
+        return lstat(path)
+
+    monkeypatch.setattr(Path, "lstat", inspect)
+    assert runtime.status(descriptor, package)["reason"] == "unsafe_path"
+
+
+@pytest.mark.parametrize("redirected", [False, True])
+def test_payload_rejects_nonregular_inventory_before_reading(
+    tmp_path, monkeypatch, redirected
+):
+    # 库存路径被目录或链接占用时，不尝试读取。
+    runtime, package, descriptor = fixture_runtime(tmp_path)
+    inventory = package / "payload" / "inventory.json"
+    inventory.unlink()
+    if redirected:
+        if os.name == "nt":
+            subprocess.run(
+                ["cmd", "/d", "/c", "mklink", "/J", inventory, package / "relocated"],
+                check=True,
+            )
+        else:
+            inventory.symlink_to(package / "relocated")
+    else:
+        inventory.mkdir()
+    read_bytes = Path.read_bytes
+
+    def read(path):
+        assert path != inventory, "must reject nonregular inventory before reading"
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    reason = "unsafe_path" if redirected else "payload_inventory_missing"
+    with pytest.raises(IsolatedRuntimeError, match=reason):
         runtime.resolve_descriptor(descriptor, package)
 
 
@@ -314,6 +373,7 @@ def test_isolated_supervisor_mock_transport(tmp_path, monkeypatch):
     request.assert_called_once_with(
         "unknown.demo", "4", "callback.call", {"task_id": "t"}
     )
+
     # 模拟已应答但仍在等输入 EOF 的 sidecar，超时后整树回收会留下非零码。
     def wait_for_eof(timeout):
         if not process.stdin.closed:
