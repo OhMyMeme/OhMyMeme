@@ -103,6 +103,7 @@ PYEOF
 # 3. 构建 .deb
 build_deb() {
     local deb_root="$DIST_DIR/ohmymeme_${APP_VERSION}_${DEB_ARCH}"
+    rm -rf "$deb_root/usr/bin/_internal"
     mkdir -p "$deb_root/DEBIAN"
     mkdir -p "$deb_root/usr/bin"
     mkdir -p "$deb_root/usr/share/applications"
@@ -152,6 +153,19 @@ CTRL
     echo "deb:  $DIST_DIR/OhMyMeme-v${APP_VERSION}-${DEB_ARCH}.deb"
 }
 
+# 比对包内实际字节，防止构建后处理改写锁定的解释器和扩展。
+verify_rpm_runtime() (
+    local relative="usr/bin/_internal/ohmymeme/worker-runtime"
+    local original="$DIST_DIR/OhMyMeme/${relative#usr/bin/}"
+    [ -d "$original" ] || return 0
+    local unpack
+    unpack="$(mktemp -d)"
+    trap 'rm -rf "$unpack"' EXIT
+    cd "$unpack"
+    rpm2cpio "$1" | cpio --quiet -id --no-absolute-filenames "./$relative/*"
+    diff -qr "$original" "$relative"
+)
+
 # 4. 构建 .rpm
 build_rpm() {
     local rpm_root="$DIST_DIR/rpmbuild"
@@ -165,6 +179,12 @@ build_rpm() {
 
     cat > "$rpm_root/SPECS/ohmymeme.spec" << 'SPEC'
 %global debug_package %{nil}
+%if 0%{?locked_runtime}
+%undefine __brp_strip
+%undefine __brp_strip_comment_note
+%undefine __brp_strip_static_archive
+%undefine __brp_python_bytecompile
+%endif
 
 Name: ohmymeme
 Version: 0.1.0
@@ -206,12 +226,18 @@ SPEC
     sed -i "s/Version: 0.1.0/Version: $PKG_VERSION/" "$rpm_root/SPECS/ohmymeme.spec"
     sed -i "s/Source0: ohmymeme-0.1.0.tar.gz/Source0: ohmymeme-${PKG_VERSION}.tar.gz/" "$rpm_root/SPECS/ohmymeme.spec"
 
-    rpmbuild --define "_topdir $rpm_root" -bb "$rpm_root/SPECS/ohmymeme.spec"
+    local locked=0
+    if [ -d "$DIST_DIR/OhMyMeme/_internal/ohmymeme/worker-runtime" ]; then
+        locked=1
+    fi
+    rpmbuild --define "_topdir $rpm_root" --define "locked_runtime $locked" \
+        -bb "$rpm_root/SPECS/ohmymeme.spec"
     local packages=("$rpm_root/RPMS/$RPM_ARCH/ohmymeme-${PKG_VERSION}-"*.rpm)
     if [ "${#packages[@]}" -ne 1 ] || [ ! -f "${packages[0]}" ]; then
         echo "Expected one main RPM for ${PKG_VERSION} (${RPM_ARCH})" >&2
         return 1
     fi
+    verify_rpm_runtime "${packages[0]}"
     mv "${packages[0]}" "$DIST_DIR/OhMyMeme-v${APP_VERSION}-${RPM_ARCH}.rpm"
     echo "rpm:  $DIST_DIR/OhMyMeme-v${APP_VERSION}-${RPM_ARCH}.rpm"
 }
