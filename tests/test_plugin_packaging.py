@@ -150,6 +150,15 @@ def test_installer_iss_is_reclaimed_on_timeout(monkeypatch, tmp_path, module_nam
     assert not compiler.parent.exists()
     assert not list(dist_root.glob("inno-*"))
 
+    # 断网时可复用上次已校验的语言文件，缓存损坏则拒绝编译。
+    monkeypatch.setattr(buildlib.urllib.request, "urlopen", lambda *a, **kw: pytest.fail())
+    with buildlib.installer_script(compiler, reference, dist_root) as script:
+        assert Path(script.read_text("utf-8-sig")).read_bytes() == data
+    next((dist_root / ".inno-cache").glob("*.isl")).write_bytes(b"bad")
+    with pytest.raises(ValueError, match="SHA-256"):
+        with buildlib.installer_script(compiler, reference, dist_root):
+            pytest.fail("corrupt cache accepted")
+
 
 def test_installer_rejects_unverified_translation(monkeypatch, tmp_path):
     # 下载异常内容不能交给编译器，也不残留临时文件。
