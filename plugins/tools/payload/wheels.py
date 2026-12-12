@@ -457,7 +457,7 @@ def claim_wheel_paths(ownership, groups, distribution):
 
 # 以目标环境和 extras 不动点验证入口插件之外的完整锁定闭包。
 def validate_wheels(lock_path, wheelhouse, lock):
-    env, tags = target_environment(lock)
+    env, tags = target_environment(lock, payload=True)
     rows = lock.get("wheels")
     require(isinstance(rows, list) and bool(rows), "wheel closure missing")
     wheelhouse = Path(wheelhouse).resolve(strict=True)
@@ -477,6 +477,11 @@ def validate_wheels(lock_path, wheelhouse, lock):
         )
         evidence(lock_path.parent, row)
         name, version, requirements = wheel_metadata(path, row, env, tags)
+        if lock["target_tag"] == "py3-none-any":
+            require(
+                parse_wheel_filename(path.name)[3] == tags,
+                "portable wheel tag required",
+            )
         require(
             name not in packages and name not in ("ohmymeme", "ohmymeme-plugin-sdk"),
             "duplicate or host/SDK wheel forbidden",
@@ -510,6 +515,14 @@ def validate_wheels(lock_path, wheelhouse, lock):
             contexts = {"", *extras[parent]}
             if requirement.marker:
                 marker_text = str(requirement.marker)
+                if lock["target_tag"] == "py3-none-any":
+                    require(
+                        not re.search(
+                            r"\b(os_name|sys_platform|platform_\w+|implementation_\w+)\b",
+                            marker_text,
+                        ),
+                        "portable payload has platform-dependent requirement",
+                    )
                 require(
                     not any(
                         field in marker_text
@@ -549,7 +562,7 @@ def validate_wheels(lock_path, wheelhouse, lock):
 
 # 使用构建解释器自带的 ensurepip 创建临时离线安装器，绝不调用目标 runtime。
 def build_payload(lock_path, wheelhouse, destination, payload_root="payload", run=None):
-    lock_path, lock, raw = read_build_lock(lock_path)
+    lock_path, lock, raw = read_build_lock(lock_path, payload=True)
     lock_digest = hashlib.sha256(raw).hexdigest()
     paths = validate_wheels(lock_path, wheelhouse, lock)
     destination = Path(destination).resolve()

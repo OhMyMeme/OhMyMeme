@@ -5,7 +5,7 @@ import shutil
 from pathlib import Path, PurePosixPath
 
 from packaging.licenses import canonicalize_license_expression
-from packaging.tags import compatible_tags, cpython_tags
+from packaging.tags import Tag, compatible_tags, cpython_tags
 
 
 # 所有发布输入缺失或不一致均明确要求重新构建，不回退本机库存。
@@ -56,7 +56,7 @@ def inside(root, name):
 
 
 # 显式支持有限的 CPython 目标，不从构建机推断 marker 环境。
-def target_environment(lock):
+def target_environment(lock, *, payload=False):
     version = lock.get("python_version", "")
     require(
         isinstance(version, str) and re.fullmatch(r"3\.(12|13|14)\.\d+", version),
@@ -65,6 +65,17 @@ def target_environment(lock):
     major, minor, _patch = map(int, version.split("."))
     interpreter = f"cp{major}{minor}"
     tag = lock.get("target_tag", "")
+    if payload and tag == "py3-none-any":
+        require(
+            lock.get("wheel_platforms", ["any"]) == ["any"]
+            and not lock.get("dll_dirs"),
+            "portable payload cannot select native platforms",
+        )
+        return {
+            "python_version": f"{major}.{minor}",
+            "python_full_version": version,
+            "extra": "",
+        }, {Tag("py3", "none", "any")}
     platforms = {
         "win_amd64": ("nt", "win32", "Windows", "AMD64"),
         "win_arm64": ("nt", "win32", "Windows", "ARM64"),
@@ -146,8 +157,8 @@ def evidence(root, row):
         require(digest(path) == item.get("sha256"), "license digest mismatch")
 
 
-# 读取构建锁且保留精确字节用于 SDK2 描述符摘要。
-def read_build_lock(path):
+# 读取构建锁且保留精确字节用于描述符摘要。
+def read_build_lock(path, *, payload=False):
     path = Path(path).resolve(strict=True)
     raw = path.read_bytes()
     lock = json.loads(raw.decode("utf-8"))
@@ -155,7 +166,7 @@ def read_build_lock(path):
         isinstance(lock, dict) and lock.get("schema_version") == 1,
         "invalid lock schema",
     )
-    target_environment(lock)
+    target_environment(lock, payload=payload)
     return path, lock, raw
 
 

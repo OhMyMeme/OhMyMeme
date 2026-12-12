@@ -168,7 +168,7 @@ def main(argv=None):
                     if args.index:
                         from payload.wheels import fetch_wheelhouse
 
-                        _, lock, _ = read_build_lock(args.lock)
+                        _, lock, _ = read_build_lock(args.lock, payload=True)
                         with tempfile.TemporaryDirectory(
                             prefix="plugin-wheels-"
                         ) as temporary:

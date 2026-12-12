@@ -129,7 +129,8 @@ def fake_install(argv, check):
 
 
 # 真正的合成 wheel 经临时离线安装器展开，不依赖当前环境有 pip。
-def test_payload_real_offline_wheel(builder, wheel_builder, tmp_path):
+@pytest.mark.parametrize("target", ["cp312-cp312-win_amd64", "py3-none-any"])
+def test_payload_real_offline_wheel(builder, wheel_builder, tmp_path, target):
     house = tmp_path / "wheelhouse"
     house.mkdir()
     wheel_path = house / "demo_plugin-1.0-py3-none-any.whl"
@@ -160,7 +161,7 @@ def test_payload_real_offline_wheel(builder, wheel_builder, tmp_path):
     evidence = provenance(tmp_path)
     lock = {
         "schema_version": 1,
-        "target_tag": "cp312-cp312-win_amd64",
+        "target_tag": target,
         "python_version": "3.12.14",
         "sdk_version": "2.0.0",
         "plugin": {"distribution": "demo-plugin", "version": "1.0", **evidence},
@@ -187,6 +188,20 @@ def test_payload_real_offline_wheel(builder, wheel_builder, tmp_path):
         ]
         is False
     )
+
+
+# 通用插件不能借构建机环境决策，解释器锁也不能接受通用标签。
+def test_portable_lock_rejects_platform_inputs(builder, wheel_builder, inputs):
+    path, house, lock = inputs
+    lock["target_tag"] = "py3-none-any"
+    save(path, lock)
+    with pytest.raises(ValueError, match="unsupported target tag"):
+        builder.read_build_lock(path)
+    with pytest.raises(ValueError, match="platform-dependent requirement"):
+        wheel_builder.validate_wheels(path, house, lock)
+    lock["wheel_platforms"] = ["win_amd64"]
+    with pytest.raises(ValueError, match="cannot select native"):
+        wheel_builder.validate_wheels(path, house, lock)
 
 
 # 镜像获取只在显式请求时使用，模拟响应并验证错误摘要不会落盘。
@@ -708,7 +723,7 @@ def test_cli_explicit_index_consumed(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(
         common,
         "read_build_lock",
-        lambda path: (path, {"wheels": [{"filename": "one.whl"}]}, b""),
+        lambda path, *, payload: (path, {"wheels": [{"filename": "one.whl"}]}, b""),
     )
 
     def fetch(rows, local, indexes, out):
