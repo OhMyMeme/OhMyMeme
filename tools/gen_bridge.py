@@ -4,6 +4,7 @@ import ast
 import inspect
 import json
 import re
+import shutil
 import subprocess
 import tempfile
 from argparse import ArgumentParser
@@ -238,9 +239,13 @@ def _schema_bytes() -> bytes:
 
 
 def _render_dto(schema_path: Path, main_path: Path) -> bytes:
+    # Windows 的 npm 是 .cmd 启动器，需要先按 PATHEXT 解析完整路径。
+    npm = shutil.which("npm")
+    if not npm:
+        raise FileNotFoundError("npm not found; install the locked mise toolchain")
     _ = subprocess.run(
         [
-            "npm",
+            npm,
             "exec",
             "json2ts",
             "--",
