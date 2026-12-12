@@ -1,4 +1,5 @@
 import configparser
+import csv
 import hashlib
 import html.parser
 import json
@@ -585,6 +586,29 @@ def validate_wheels(lock_path, wheelhouse, lock):
     return paths
 
 
+# 去掉 pip 写入的本机 wheel 地址和绑定临时解释器的命令包装器。
+def strip_build_paths(site, python):
+    removed = set()
+    for path in site.glob("*.dist-info/direct_url.json"):
+        path.unlink()
+        removed.add(path.relative_to(site).as_posix())
+    for directory in ("bin", "Scripts"):
+        for path in (site / directory).glob("*"):
+            if path.is_file() and os.fsencode(python) in path.read_bytes():
+                path.unlink()
+                removed.add(path.relative_to(site).as_posix())
+    for record in site.glob("*.dist-info/RECORD"):
+        with record.open(encoding="utf-8", newline="") as stream:
+            rows = list(csv.reader(stream))
+        kept = [
+            row for row in rows
+            if not row or re.sub(r"^(?:\.\./)+", "", row[0]) not in removed
+        ]
+        if len(kept) != len(rows):
+            with record.open("w", encoding="utf-8", newline="") as stream:
+                csv.writer(stream).writerows(kept)
+
+
 # 使用构建解释器自带的 ensurepip 创建临时离线安装器，绝不调用目标 runtime。
 def build_payload(lock_path, wheelhouse, destination, payload_root="payload", run=None):
     lock_path, lock, raw = read_build_lock(lock_path, payload=True)
@@ -646,6 +670,7 @@ def build_payload(lock_path, wheelhouse, destination, payload_root="payload", ru
             ],
             check=True,
         )
+        strip_build_paths(site, python)
         require(any(site.iterdir()), "pip produced no payload")
         if lock["target_tag"] == "py3-none-any":
             require(

@@ -35,6 +35,23 @@ def wheel_builder(builder):
     return wheels
 
 
+# 发布库存不保留临时路径，也不能误删独立工具。
+def test_strip_build_paths(tmp_path, wheel_builder):
+    info = tmp_path / "demo.dist-info"
+    info.mkdir()
+    (info / "direct_url.json").write_text("file:///private")
+    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin/demo.exe").write_bytes(b"MZ#!/private/python")
+    (tmp_path / "bin/helper").write_bytes(b"standalone")
+    record = info / "RECORD"
+    record.write_text("demo.dist-info/direct_url.json,,\n../../bin/demo.exe,,\nbin/helper,,\n")
+    wheel_builder.strip_build_paths(tmp_path, Path("/private/python").as_posix())
+    assert not (info / "direct_url.json").exists()
+    assert not (tmp_path / "bin/demo.exe").exists()
+    assert (tmp_path / "bin/helper").is_file()
+    assert record.read_text() == "bin/helper,,\n"
+
+
 def test_payload_builder_responsibilities(builder, wheel_builder):
     for name in (
         "wheel_metadata",

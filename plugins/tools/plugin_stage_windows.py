@@ -621,6 +621,7 @@ def materialize_payload(lock_path, wheelhouse, target, destination, python_versi
             ],
             reason="build_failed",
         )
+        wheels_builder.strip_build_paths(site, python)
         forbidden = (
             "ohmymeme",
             "ohmymeme.py",
