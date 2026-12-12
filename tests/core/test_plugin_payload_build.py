@@ -41,15 +41,28 @@ def test_strip_build_paths(tmp_path, wheel_builder):
     info.mkdir()
     (info / "direct_url.json").write_text("file:///private")
     (tmp_path / "bin").mkdir()
-    (tmp_path / "bin/demo.exe").write_bytes(b"MZ#!/private/python")
+    python = tmp_path / "python.exe"
+    (tmp_path / "bin/demo.exe").write_bytes(
+        b"MZ#!" + str(tmp_path / "pythonw.exe").encode()
+    )
+    (tmp_path / "bin/sub").mkdir()
+    script = tmp_path / "bin/sub/demo.py"
+    script.write_bytes(b"#!" + str(python).encode() + b"\nprint(42)")
     (tmp_path / "bin/helper").write_bytes(b"standalone")
     record = info / "RECORD"
-    record.write_text("demo.dist-info/direct_url.json,,\n../../bin/demo.exe,,\nbin/helper,,\n")
-    wheel_builder.strip_build_paths(tmp_path, Path("/private/python").as_posix())
+    record.write_text(
+        "demo.dist-info/direct_url.json,,\n../../bin/demo.exe,,\n"
+        "../../bin/helper,,\n../../bin/sub/demo.py,,\n"
+    )
+    wheel_builder.strip_build_paths(tmp_path, python)
     assert not (info / "direct_url.json").exists()
     assert not (tmp_path / "bin/demo.exe").exists()
     assert (tmp_path / "bin/helper").is_file()
-    assert record.read_text() == "bin/helper,,\n"
+    assert script.read_bytes() == b"#!python\nprint(42)"
+    assert [row[0] for row in csv.reader(record.read_text().splitlines())] == [
+        "bin/helper",
+        "bin/sub/demo.py",
+    ]
 
 
 def test_payload_builder_responsibilities(builder, wheel_builder):

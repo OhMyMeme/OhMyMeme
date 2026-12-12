@@ -1,3 +1,4 @@
+import base64
 import configparser
 import csv
 import hashlib
@@ -592,19 +593,40 @@ def strip_build_paths(site, python):
     for path in site.glob("*.dist-info/direct_url.json"):
         path.unlink()
         removed.add(path.relative_to(site).as_posix())
+    scripts = {}
+    python = Path(python)
+    interpreters = [python]
+    if python.name.lower() == "python.exe":
+        interpreters.append(python.with_name("pythonw.exe"))
     for directory in ("bin", "Scripts"):
-        for path in (site / directory).glob("*"):
-            if path.is_file() and os.fsencode(python) in path.read_bytes():
-                path.unlink()
-                removed.add(path.relative_to(site).as_posix())
+        for path in (site / directory).rglob("*"):
+            if not path.is_file():
+                continue
+            name = path.relative_to(site).as_posix()
+            data = path.read_bytes()
+            if any(os.fsencode(exe) in data for exe in interpreters):
+                if data.startswith(b"#!"):
+                    data = b"#!python\n" + data.partition(b"\n")[2]
+                    path.write_bytes(data)
+                elif data.startswith(b"MZ") and path.suffix.lower() == ".exe":
+                    path.unlink()
+                    removed.add(name)
+                    continue
+                require(
+                    all(os.fsencode(exe) not in data for exe in interpreters),
+                    "embedded build interpreter",
+                )
+            sha = base64.urlsafe_b64encode(hashlib.sha256(data).digest())
+            scripts[name] = [name, "sha256=" + sha.decode().rstrip("="), str(len(data))]
     for record in site.glob("*.dist-info/RECORD"):
         with record.open(encoding="utf-8", newline="") as stream:
             rows = list(csv.reader(stream))
-        kept = [
-            row for row in rows
-            if not row or re.sub(r"^(?:\.\./)+", "", row[0]) not in removed
-        ]
-        if len(kept) != len(rows):
+        kept = []
+        for row in rows:
+            name = re.sub(r"^(?:\.\./)+", "", row[0]) if row else ""
+            if name not in removed:
+                kept.append(scripts.get(name, row))
+        if kept != rows:
             with record.open("w", encoding="utf-8", newline="") as stream:
                 csv.writer(stream).writerows(kept)
 
