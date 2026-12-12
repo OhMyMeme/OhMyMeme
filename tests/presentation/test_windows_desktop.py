@@ -181,6 +181,7 @@ def test_main_and_settings_window_size_persistence(tmp_path, monkeypatch):
     assert ui.open_settings()
     kwargs = create_window.call_args.kwargs
     assert (kwargs["width"], kwargs["height"]) == (750, 570)
+    assert kwargs["min_size"] == (600, 480)
     assert (kwargs["x"], kwargs["y"]) == (-1130, 37)
 
     settings.resize.side_effect = [RuntimeError("not ready"), None]

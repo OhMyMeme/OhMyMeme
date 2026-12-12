@@ -137,7 +137,7 @@ onUnmounted(() => { close(); window.removeEventListener('message', receive) })
     <template v-if="slot === 'imports'">
       <p v-if="loading" role="status">正在加载导入来源…</p>
       <p v-else-if="error" role="alert">{{ error }} <NButton size="small" @click="state.refresh">重试</NButton></p>
-      <p v-else-if="!rows.length" class="empty" role="status">暂无可用来源。请在「插件」中安装并启用导入插件。</p>
+      <p v-else-if="!rows.length" class="empty" role="status">暂无可用来源。请在「插件」中查看导入插件的安装和启用状态。</p>
     </template>
     <NButton v-for="row in rows" :key="row.plugin.id + ':' + row.contribution.id" class="import-row" :bordered="false" aria-haspopup="dialog" @click="open(row)">
       <component :is="slot === 'imports' ? ImagePlus : slot === 'settings' ? Settings2 : PanelsTopLeft" class="entry-icon" :size="17" aria-hidden="true" />

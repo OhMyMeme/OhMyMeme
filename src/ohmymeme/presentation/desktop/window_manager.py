@@ -650,6 +650,7 @@ class WebUI:
                 js_api=self._settings_api,
                 width=sw,
                 height=sh,
+                min_size=_WINDOW_SIZE_LIMITS["settings_window"],
                 x=sx,
                 y=sy,
                 resizable=True,
