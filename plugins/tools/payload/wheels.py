@@ -20,7 +20,7 @@ from types import SimpleNamespace
 
 from packaging.requirements import Requirement
 from packaging.specifiers import SpecifierSet
-from packaging.tags import compatible_tags, cpython_tags
+from packaging.tags import Tag, compatible_tags, cpython_tags
 from packaging.utils import (
     InvalidWheelFilename,
     canonicalize_name,
@@ -307,6 +307,21 @@ def fetch_wheelhouse(rows, local, indexes, output, opener=None):
     return output
 
 
+# 与 worker 的通用包准入保持一致，包括 pip 安装时生成的启动器。
+def native_file(name):
+    return (
+        Path(name).suffix.lower()
+        in (
+            ".pyd",
+            ".so",
+            ".dll",
+            ".dylib",
+            ".exe",
+        )
+        or ".so." in name
+    )
+
+
 # 校验 wheel 身份、目标标签、Requires-Python 与依赖元数据，不解包安装。
 def wheel_metadata(path, row, env, tags):
     name, version, _build, wheel_tags = parse_wheel_filename(path.name)
@@ -324,13 +339,9 @@ def wheel_metadata(path, row, env, tags):
                 Path("wheel-validation-root").resolve(), info.orig_filename.rstrip("/")
             )
             require(not stat.S_ISLNK(info.external_attr >> 16), "wheel symlink")
-            native = (
-                Path(info.filename).suffix.lower()
-                in (".pyd", ".so", ".dll", ".dylib", ".exe")
-                or ".so." in info.filename
-            )
             require(
-                not native or any(tag.platform != "any" for tag in wheel_tags),
+                not native_file(info.filename)
+                or any(tag.platform != "any" for tag in wheel_tags),
                 "native contents in portable wheel",
             )
         metadata = [n for n in names if n.endswith(".dist-info/METADATA")]
@@ -341,11 +352,19 @@ def wheel_metadata(path, row, env, tags):
             and Version(message.get("Version", "0")) == version,
             "METADATA identity mismatch",
         )
+        python_spec = SpecifierSet(message.get("Requires-Python", ""))
         require(
-            Version(env["python_full_version"])
-            in SpecifierSet(message.get("Requires-Python", "")),
+            Version(env["python_full_version"]) in python_spec,
             "Requires-Python mismatch",
         )
+        if tags == {Tag("py3", "none", "any")}:
+            require(
+                all(
+                    spec.operator in (">=", ">") and "3.12.0" in spec
+                    for spec in python_spec
+                ),
+                "portable Requires-Python must cover all supported runtimes",
+            )
         requirements = [
             Requirement(value) for value in message.get_all("Requires-Dist", [])
         ]
@@ -516,9 +535,15 @@ def validate_wheels(lock_path, wheelhouse, lock):
             if requirement.marker:
                 marker_text = str(requirement.marker)
                 if lock["target_tag"] == "py3-none-any":
+                    # 只跳过整个表达式明确受未启用 extra 约束的依赖。
+                    guard = re.search(
+                        r'(?:^| and )extra == "([^"]+)"(?: and |$)', marker_text
+                    )
+                    if guard and " or " not in marker_text and guard[1] not in contexts:
+                        continue
                     require(
                         not re.search(
-                            r"\b(os_name|sys_platform|platform_\w+|implementation_\w+)\b",
+                            r"\b(os_name|sys_platform|platform_\w+|implementation_\w+|python_\w+)\b",
                             marker_text,
                         ),
                         "portable payload has platform-dependent requirement",
@@ -622,6 +647,11 @@ def build_payload(lock_path, wheelhouse, destination, payload_root="payload", ru
             check=True,
         )
         require(any(site.iterdir()), "pip produced no payload")
+        if lock["target_tag"] == "py3-none-any":
+            require(
+                not any(native_file(p.name) for p in site.rglob("*") if p.is_file()),
+                "native output in portable payload",
+            )
         forbidden = (
             "ohmymeme",
             "ohmymeme.py",

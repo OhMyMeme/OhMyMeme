@@ -204,6 +204,26 @@ def test_portable_lock_rejects_platform_inputs(builder, wheel_builder, inputs):
         wheel_builder.validate_wheels(path, house, lock)
 
 
+# 未启用的可选工具无需随包安装；实际输出仍须全部可移植。
+def test_portable_output_guard(builder, wheel_builder, inputs, tmp_path):
+    path, house, lock = inputs
+    lock["target_tag"] = "py3-none-any"
+    row = wheel(
+        house,
+        "demo_plugin",
+        requirements=['dep; extra == "cli" and sys_platform == "win32"'],
+    )
+    lock["wheels"] = [{**lock["wheels"][0], **row}]
+    save(path, lock)
+    with pytest.raises(ValueError, match="native output"):
+        wheel_builder.build_payload(path, house, tmp_path / "out", run=fake_install)
+    assert not (tmp_path / "out").exists()
+    row = wheel(house, "demo_plugin", requirements=['dep; python_version < "3.12"'])
+    lock["wheels"][0].update(row)
+    with pytest.raises(ValueError, match="platform-dependent"):
+        wheel_builder.validate_wheels(path, house, lock)
+
+
 # 镜像获取只在显式请求时使用，模拟响应并验证错误摘要不会落盘。
 def test_explicit_mirror_fetch_is_hash_checked(tmp_path, monkeypatch):
     monkeypatch.syspath_prepend(
