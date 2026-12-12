@@ -1600,3 +1600,8 @@ uv workspace 共享锁但不保证依赖隔离，保持插件独立环境与静�
 - `3722b9a`、`f63905a`、`12eb4e6`：离线构建在封存库存前清除本机 wheel 地址、修正脚本解释器和 RECORD，识别临时环境生成的 Windows 包装器。构建测试 137 项通过；进一步收窄包装器识别后，定向单元通过，原十包中涉及的 6 个 EXE 均核对为仅含 `__main__.py` 的启动器。
 - 预发布使用独立标签，按批次在草稿阶段核验全部附件。若发现问题，撤下问题预发布并以新标签重新验收，不覆盖已有附件。正式输入、跨平台目标、真实业务及安装生命周期仍按 S2–S5 跟踪，`release_verified: false`。
 - [v0.1.0-rc.1](https://github.com/OhMyMeme/OhMyMeme-Plugins/releases/tag/v0.1.0-rc.1)（Release ID `479619948`）已公开，标为预发布。离线重打包后逐包核对内容与本机路径，十包以空 grants 完成原生启动、握手和退出 0（`workers-ghy7ler3/report.json`）。草稿及公开后均核对 11 个附件名、大小和 SHA-256；匿名直链下载校验清单与本地一致。对应本地副本在 `dist/plugins-v0.1.0-rc.1/`，与 §26.3 的原始开发包分开。仅独立仓库有远端变更。
+
+### 26.5 宿主分支推送与 CI
+
+- 随后获准将 `architecture-optimization` 推送至 `03a0a3f`。首轮 [Check](https://github.com/OhMyMeme/OhMyMeme/actions/runs/48996900746) 和 [Plugins](https://github.com/OhMyMeme/OhMyMeme/actions/runs/48996900838) 均在 mise 安装工具时失败：锁定的 Node 尚未就绪，npm 已开始安装。未进入业务测试。
+- `3468204` 调整四个工作流的安装顺序，先安装锁定的 Node 和 Python，再安装 npm。37 项架构测试通过，远端冷缓存复验待完成。回退可单独撤销此提交。
