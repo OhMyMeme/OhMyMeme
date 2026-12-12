@@ -1,4 +1,5 @@
 from functools import lru_cache
+from glob import escape
 from pathlib import Path
 from stat import S_ISREG
 
@@ -24,26 +25,36 @@ def locate_in(cache_dir: str | Path, filename: str, rel_path: str = "") -> Path 
     fallback = root / filename
     if rel_path and fallback.is_file():
         return fallback
-    for candidate in root.rglob(filename):
+    return _locate_nested(root, filename)
+
+
+def _locate_nested(root, filename):
+    # 方括号是合法文件名字符，递归回退时按字面量匹配。
+    for candidate in root.rglob(escape(filename)):
         if candidate.is_file():
             return candidate
     return None
 
 
 class WebPAnimation:
+    _CACHE_SIZE = 20_000
+
     def __init__(self, assets):
         # 缓存绑定到单个资源库，只记录成功读取的文件版本。
         self._assets = assets
-        self._read = lru_cache(maxsize=20_000)(self._read_header)
+        self._fallback_paths = {}
+        self._read = lru_cache(maxsize=self._CACHE_SIZE)(self._read_header)
 
     def __call__(self, row):
         # 先用查询已取得的目录直连，避免对每个 WebP 额外查询数据库。
-        path = self._assets.resolve(row.filename, row.rel_path)
+        root = self._assets.cache_dir
+        path = resolve_in(root, row.filename, row.rel_path)
+        if path is None:
+            return False
         try:
             stat = self._file_stat(path)
             if stat is None:
-                path = self._assets.locate(row.filename, row.rel_path)
-                stat = self._file_stat(path)
+                path, stat = self._find_fallback(root, row.filename, row.rel_path)
             if stat is None:
                 return False
             return self._read(
@@ -57,6 +68,28 @@ class WebPAnimation:
             )
         except (OSError, ValueError):
             return False
+
+    def _find_fallback(self, root, filename, rel_path):
+        # 先核验根目录文件，再按当前存储根和目录身份复用递归命中。
+        if rel_path:
+            direct = root / filename
+            stat = self._file_stat(direct)
+            if stat is not None:
+                return direct, stat
+        key = (root, rel_path, filename)
+        cached = self._fallback_paths.get(key)
+        stat = self._file_stat(cached)
+        if stat is not None:
+            return cached, stat
+
+        self._fallback_paths.pop(key, None)
+        path = _locate_nested(root, filename)
+        stat = self._file_stat(path)
+        if stat is not None:
+            if len(self._fallback_paths) >= self._CACHE_SIZE:
+                self._fallback_paths.clear()
+            self._fallback_paths[key] = path
+        return path, stat
 
     @staticmethod
     def _file_stat(path):
