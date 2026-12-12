@@ -1546,6 +1546,8 @@ uv workspace 共享锁但不保证依赖隔离，保持插件独立环境与静�
 - [ ] S2 准备独立运行环境。按目标平台核验 CPython、SDK、原生 launcher、离线锁与 wheelhouse，生成完整 runtime 和各插件 payload；验证缺失、错平台、摘要不符拒绝及隔离 worker 启动。
 - [ ] S3 接通交付。宿主正式及 nightly 构建显式消费匹配 runtime；插件工作流获取并校验 staging、生成平台 ZIP，核对 Release 附件命名、预览、下载和安装。分别记录工作流定义、实际 CI 与发布证据。
 - [ ] S4 最新代码回归。记录 lint、类型、架构、Python 非 e2e、SDK、前端单元、契约、十包隔离 QA 结果；另列前端构建、浏览器 e2e 和安装包验收，失败须定位后复测。
+  - [x] 十包隔离 QA 均已分别通过；Telegram 补装工具链后的复测见 §26.1。
+  - [ ] 前端生产构建、浏览器 e2e 和真实安装包验收。
 - [ ] S5 真实验收（待授权）。逐包验证五个来源（重点 QQNT、Telegram 目录授权）、四种同步保存与远端往返、LAN 手机审批传输；验证桌面交互、旧库及配置备份迁移恢复、Windows/Linux/macOS 冻结安装、升级、回滚与卸载。记录平台、版本、日志和失败现场。
 - [ ] S6 更新 README、AGENTS 与交付记录，核对六层状态、SDK3 完整包、表单修复与验证范围；合并前复查未决差异与门禁，不推送或发布。
 
@@ -1561,7 +1563,7 @@ uv workspace 共享锁但不保证依赖隔离，保持插件独立环境与静�
 | S2/S3 插件 | `124b3b6`、`9f28940` 支持通用纯 Python 锁；`64b9c94`、`20a053a` 从锁定归档构造新库存。合成归档→离线 wheel 安装→平台 ZIP→宿主解包通过；Release 列表、预览变更、下载校验另有模拟 HTTP 测试 | 十包共 31 个声明目标：Windows x64 8、Linux x64 7、macOS 双架构各 7、通用 2。需按实际检出 SHA 提供归档和独立摘要；Linux ARM64 宿主不代表存在对应原生插件 |
 | S2/S3 宿主 | `d57b74d` 正式和 nightly 按平台接入可选 HTTPS ZIP 与 SHA-256；冻结后复制并复验库存，Windows 升级清理旧运行时，macOS 应用保留资源布局 | 待提供锁定解释器、SDK、已编译 launcher、真实离线锁和 wheelhouse。未运行真实 CI，未配置远端变量，未上传 Release 附件；[输入约定](../README.md#ci-输入与交付) |
 | S4 门禁 | `ecc7aad` 排除隔离环境空目录误报；`1c36f51` 修复 Windows npm 解析；`363bca5` 修复合成测试依赖本机 MSVC。宿主非 e2e 全量复跑 1862 通过、15 跳过、11 子测试通过，重复 ZIP 成员负例产生一条预期警告；SDK 237、前端 160 通过。lint、repo-lint、双方类型检查、三条导入契约通过 | 全量后 `07e8d8d` 桌面、图库与启动定向 70 项通过，Python 类型检查通过；安装器末批按合成脚本与静态契约复核。前端生产构建和浏览器未执行 |
-| S4 插件 | 九包隔离 QA 跑通，QQNT 首次并行构建 SDK 失败后独立复跑通过；手机版 QQ 最后单独复测 51 项通过。Telegram 内存 UI 6 项与 `test_telegram.py` 34 项、4 个子测试通过 | Telegram 完整安装缺 MSVC，`tgcrypto` 未能构建。需在具备工具链的全新隔离环境复跑 `checks qa --plugin source.telegram --execute`，包括依赖真实扩展的合成夹具 |
+| S4 插件 | 十包隔离 QA 分批通过。QQNT 首次并行构建 SDK 失败后独立复跑通过；手机版 QQ 最后单独复测 51 项通过。补装 MSVC 14.44 和 Windows SDK 10.0.26100 后，在 `8f6b42d` 的全新隔离环境执行 `mise exec -- python plugins/tools/build.py checks qa --plugin source.telegram --execute`，从源码编译 `tgcrypto` 1.2.5（CPython 3.12、Windows x64），41 项 Python、6 个子测试及 6 项 Node 内存 UI 测试通过 | 本机编译阻塞已解除。QA 生成的 wheel 不替代正式锁定输入，也不代表真实账号或设备验收 |
 | S5/S6 | 已更新 README、AGENTS、目录图、`save_filename` 公共协议与手机版 QQ 导出说明 | 实际验收、合并前复审和发布审批未完成 |
 
 末批复核：`815bddc` 处理系统恢复回调晚于隐藏操作的情况；`69f0ce4` 将两套工作流和生命周期契约的 ARM 构建机切换为 [GitHub 仍列出的 macOS 15](https://github.com/actions/runner-images#available-images)，RPM 要求解释器支持普通用户执行。窗口、启动、打包契约及生命周期定义定向 110 项通过，Bash 语法、模拟权限 0755/0700/0644、宿主 lint 和 Python 类型检查通过。
@@ -1570,4 +1572,4 @@ uv workspace 共享锁但不保证依赖隔离，保持插件独立环境与静�
 
 基线与 `origin/dev` 各有 379 / 77 个独有提交，S1 对照的是上表列明的修复，未整体合并 dev。上传删除远端开关与热键恢复已有当前实现。旧版混合提交（如 `10c8740`、`55bed3b`、`dd4933b`、`56c9cc8`）仍须按用户路径核对重复定位、检索、排序、远端和窗口体验。标签/收藏的远端表示及 USB 互联涉及协议决策，不能直接套用旧宿主实现；云端直接使用、浅色主题、首次向导及 MSI/MSIX 属独立功能，需另定范围。合并前再次获取最新 dev 并复核新增差异。
 
-继续顺序：先补 Telegram 全包 QA 与真实构建输入，再验证两套 CI 的每个平台输出和 Release 附件身份；获得真实环境授权后逐项执行 S5，记录结果并完成 S6 复审。缺输入或未授权时保留未勾选项。
+继续顺序：先补真实构建输入，再验证两套 CI 的每个平台输出和 Release 附件身份；获得真实环境授权后完成 S4 剩余检查并逐项执行 S5，记录结果并完成 S6 复审。缺输入或未授权时保留未勾选项。
