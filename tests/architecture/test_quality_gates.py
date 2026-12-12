@@ -153,7 +153,25 @@ def test_ci_uses_immutable_quality_gate_actions() -> None:
     for action in ("actions/checkout", "jdx/mise-action"):
         assert re.search(rf"uses: {re.escape(action)}@[0-9a-f]{{40}}", workflow)
     assert "mise run check" in workflow
-    assert "npm exec playwright install --with-deps chromium" in workflow
+    assert "mise exec -- npm exec playwright install --with-deps chromium" in workflow
+
+
+def test_ci_installs_locked_node_before_npm() -> None:
+    """每个使用 mise 的作业均在安装锁定的 npm 前装好锁定的 Node。"""
+    for path in (ROOT / ".github/workflows").glob("*.yml"):
+        workflow = path.read_text(encoding="utf-8")
+        setup = r"^      - uses: jdx/mise-action@[^\n]+\n"
+        setups = re.findall(setup, workflow, re.MULTILINE)
+        ordered_installs = re.findall(
+            setup
+            + r"        with:\n"
+            + r"          install_args: --locked node python\n"
+            + r"      - name: Install locked npm\n"
+            + r"        run: mise install --locked npm$",
+            workflow,
+            re.MULTILINE,
+        )
+        assert len(ordered_installs) == len(setups), path.name
 
 
 def test_all_workflow_actions_are_commit_pinned() -> None:

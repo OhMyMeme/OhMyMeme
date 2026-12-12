@@ -23,6 +23,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
+        with:
+          install_args: --locked node python
+      - name: Install locked npm
+        run: mise install --locked npm
       - &plugin-tools
         name: Install isolated build tooling
         run: |
@@ -50,6 +54,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
+        with:
+          install_args: --locked node python
+      - name: Install locked npm
+        run: mise install --locked npm
       - *plugin-tools
       - name: Install and test only this plugin in its own derived venv
         env:
@@ -63,6 +71,10 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
+        with:
+          install_args: --locked node python
+      - name: Install locked npm
+        run: mise install --locked npm
       - *plugin-tools
       - name: Build locked SDK3 payloads and package declared targets
         env:
@@ -96,6 +108,10 @@ jobs:
           ref: dev
           fetch-depth: 0
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
+        with:
+          install_args: --locked node python
+      - name: Install locked npm
+        run: mise install --locked npm
       - *plugin-tools
       - name: Build locked nightly payloads and package declared targets
         env:
