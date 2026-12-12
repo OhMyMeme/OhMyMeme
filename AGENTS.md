@@ -208,7 +208,7 @@ tests/
 - 基础图库不依赖安装任何业务插件。独立 sidecar CPython 保持 stdlib/动态扩展布局，`-I -S -u -B` 启动；只加载 sidecar stdlib/SDK 与当前包已物化 payload。缺 runtime、匹配 payload，或目标环境要求但缺原生 launcher 时必须 fail-closed，不能借宿主冻结 EXE、venv/site-packages、PATH 工具或其他插件依赖补齐。
 - `plugins/tools/build.py` 消费显式锁、离线 wheelhouse、runtime artifact 和 SDK 输入，在构建期生成完整库存及平台 ZIP；SDK 的 `runtime_bundle.py` 在宿主构建前校验库存。旧宿主安装期依赖物化、镜像测速和编译链已删除，不能恢复。源码目录、工厂 import、editable 或旧 canonical ZIP 都不是交付证明；缺少 payload 必须 fail-closed，报告保持 `release_verified: false`。
 - `--worker-runtime` 是宿主构建的可选显式输入；缺省不包含可执行扩展环境，但基础图库可用。Nuitka 携 runtime 的 onefile/macOS app 未实现，必须明确拒绝。Windows x64 原生 launcher 已在本机编译；库存/ZIP 报告不是发布批准。
-- 设置页按应用发行仓库的 Release 和 sidecar 平台标签查找官方插件。用户选择后，安装前复核附件身份与预览指纹。SDK3 管理只消费完整平台 ZIP，第三方仍用本地 ZIP。缺制品报 `payload_build_required`；应用启动时不自动安装。卸载不删图库，启用意图与本进程有效状态分离，安装来源不代表发布批准。
+- 设置页按独立仓库 `OhMyMeme/OhMyMeme-Plugins` 的最新稳定 Release 和 sidecar 平台标签查找官方插件。安装前按预览时的具体标签复核附件身份与预览指纹。预发布手动下载，不随宿主版本选取。SDK3 管理只消费完整平台 ZIP，第三方仍用本地 ZIP。缺制品报 `payload_build_required`；应用启动时不自动安装。卸载不删图库，启用意图与本进程有效状态分离，安装来源不代表发布批准。
 - SDK3 描述符拒绝旧 `runtime.dependencies`；宿主不提供安装期镜像、`allow_build`、pip 或编译脚本入口。wheel 校验、闭包物化与离线打包归插件构建工作区，不回到宿主。
 - 第三方许可矩阵与 NOTICE 打包工具链已移除，仅保留项目根 `LICENSE`（GPL-3.0）。缺失 payload/runtime 仍须 fail-closed，不得以历史证据冒充新发布批准。微信插件内 C++/CMake/offsets 源码不证明外部 helper EXE 可复现。
 - 不提供 marketplace、签名背书或不受信任 Python 沙箱。iframe 的 DOM/网络隔离不等于 OS 权限隔离；插件进程仍以用户权限运行。SDK3 以声明发现业务，不新增任意 Bridge、宿主代码反射或脚本/条件 DSL。

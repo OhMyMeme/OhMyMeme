@@ -72,7 +72,7 @@ request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/i
 | `sync.webdav` | [WebDAV README](plugins/sync.webdav/README.md) |
 | `transport.lan` | [LAN v1 README](plugins/transport.lan/README.md) |
 
-在「设置 → 插件」点「查找官方插件」，按名称选择适用于当前版本和平台的安装包。有多个匹配包时可选择版本和平台；其他来源的完整插件包通过「安装本地 ZIP」打开。
+在「设置 → 插件」点「查找官方插件」，从[独立插件仓库](https://github.com/OhMyMeme/OhMyMeme-Plugins/releases)的最新稳定版选择适合当前平台的安装包。只有预发布时，客户端会提示无法读取官方 Release。测试版请手动下载 ZIP，对照同一版本的 `SHA256SUMS.txt` 后用「安装本地 ZIP」打开。
 
 - **宿主**拥有图库 SQLite、图片持久提交、缩略图、manifest、同步 diff/hash/排序/pull commit、备份/恢复，以及原生窗口、剪贴板、拖拽和通用原生对话框。`ExtensionHost` 管安装身份/状态/动作，`HostServices` 只开放受控公共 callback；不把 DB、完整 Config、WebUI 或持久缓存目录交给插件。
 - worker 回调的身份及授权复核、排空计数、进度与有界日志由 `application/plugin/callbacks.py` 管理；原始插件日志不保证脱敏。
@@ -425,7 +425,9 @@ payload 构建可经构建机 mise 管理的 `pip --no-index` 正确展开离线
 mise exec -- python plugins/tools/build.py checks pack --inputs-archive "$ARCHIVE" --inputs-sha256 "$SHA256" --revision "$(git rev-parse HEAD)" --staging-root "$NEW_STAGING" --out dist/plugins
 ```
 
-首次生成库存需全新 staging 路径。已有完整库存可只传 `--staging-root` 和 `--out`。工作流上传的 `OhMyMeme-extension-<id>-v<版本>-<tag>.zip` 是未验收的 Actions artifact。官方在线安装读取对应 GitHub Release 的独立 ZIP 附件，不能直接读取 Actions artifact。切换版本时需同步更换锁定输入，回退时恢复整套匹配的宿主、运行环境和插件。
+首次生成库存需全新 staging 路径。已有完整库存可只传 `--staging-root` 和 `--out`。工作流上传的 `OhMyMeme-extension-<id>-v<版本>-<tag>.zip` 是未验收的 Actions artifact。构建器在生成库存前移除本机 wheel 地址与绑定临时解释器的包装器。切换版本时需同步更换锁定输入，回退时恢复整套匹配的宿主、运行环境和插件。
+
+插件发行独立于宿主版本。维护者使用新标签在 `OhMyMeme/OhMyMeme-Plugins` 创建 Release 草稿，上传本批平台 ZIP 和仅含这些附件的 `SHA256SUMS.txt`，逐一比对 GitHub 返回的附件名称、大小及 SHA-256。测试批次标记为预发布且不设为 Latest；正式版须单独验收。安装时按预览返回的具体标签重新校验附件，不跟随其间变动的最新版本。
 
 ## 外部兼容契约
 
