@@ -9,6 +9,7 @@ import tempfile
 import time
 import urllib.request
 import zipfile
+from contextlib import suppress
 from pathlib import Path
 
 from ohmymeme_plugin_sdk import TaskCancelled
@@ -468,9 +469,9 @@ class MobileQQProvider:
             handle, temporary_name = tempfile.mkstemp(
                 prefix=".qq-mobile-", suffix=".tmp", dir=output.parent
             )
-            os.close(handle)
             temporary = Path(temporary_name)
             try:
+                os.close(handle)
                 with (
                     temporary.open("wb") as destination,
                     archive.open("rb") as original,
@@ -484,7 +485,8 @@ class MobileQQProvider:
                 context.check_cancelled()
                 os.replace(temporary, output)
             finally:
-                temporary.unlink(missing_ok=True)
+                with suppress(OSError):
+                    temporary.unlink(missing_ok=True)
             result = {
                 "status": "done",
                 "progress": 100,

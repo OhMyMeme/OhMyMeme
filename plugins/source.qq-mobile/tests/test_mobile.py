@@ -294,7 +294,7 @@ def test_fake_pull_magic_zip_and_private_server_cleanup(tmp_path, monkeypatch):
     assert all(service in ("dialog@1", "resource@1") for service, _, _ in ctx.calls)
 
 
-@pytest.mark.parametrize("failure", ["mkstemp", "replace"])
+@pytest.mark.parametrize("failure", ["mkstemp", "close", "replace"])
 def test_export_zip_temporary_file_failure_reports_and_raises(
     tmp_path, monkeypatch, failure
 ):
@@ -308,8 +308,20 @@ def test_export_zip_temporary_file_failure_reports_and_raises(
     monkeypatch.setattr(provider, "_find_qq_favorite_dir", Mock(return_value="fixture"))
     commands = Mock(return_value=result())
     monkeypatch.setattr(provider, "_run_adb", commands)
-    owner = mobile.tempfile if failure == "mkstemp" else mobile.os
-    fail = Mock(side_effect=PermissionError("ZIP 临时文件不可写"))
+    if failure == "mkstemp":
+        owner = mobile.tempfile
+    else:
+        owner = Mock(wraps=mobile.os)
+        monkeypatch.setattr(mobile, "os", owner)
+    close = mobile.os.close
+
+    error = PermissionError("ZIP 临时文件不可写")
+
+    def fail_after_close(handle):
+        close(handle)
+        raise error
+
+    fail = Mock(side_effect=fail_after_close if failure == "close" else error)
     monkeypatch.setattr(owner, failure, fail)
 
     descriptor = load_descriptor(ROOT)
