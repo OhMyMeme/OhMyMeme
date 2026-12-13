@@ -278,8 +278,8 @@ it('reloads repository identities on repository_not_found and recovers through i
   expect(wrapper.get('.plugin-detail h2').text()).toBe('官方仓库插件')
 })
 
-it('distinguishes missing platform packages, empty catalogs and failed discovery', async () => {
-  const { wrapper, fetcher, choose, click, button } = fixture([])
+it('distinguishes empty catalogs and failed discovery', async () => {
+  const { wrapper, fetcher, choose, click } = fixture([])
   await flushPromises()
   fetcher.mockImplementationOnce(async () => failed('github_request_failed'))
   await choose(official.id)
@@ -289,9 +289,21 @@ it('distinguishes missing platform packages, empty catalogs and failed discovery
   fetcher.mockImplementation((url, options) => url === base + '/discover' ? Promise.resolve(response({ repository: official, plugins: [] })) : normal(url, options))
   await click('重试')
   expect(wrapper.text()).toContain('此仓库暂无插件')
-  fetcher.mockImplementation((url, options) => url === base + '/discover' ? Promise.resolve(response({ repository: official, plugins: [{ ...candidate, asset: null, compatible: false, reason: 'payload_build_required' }] })) : normal(url, options))
-  await (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh()
-  expect(wrapper.text()).toContain('仓库未提供当前平台的 ZIP')
+})
+
+it.each([
+  ['repository_platform_unavailable', '仓库未提供当前平台的 ZIP'],
+  ['repository_python_abi_mismatch', '仓库提供了当前平台的 ZIP，但其 Python ABI 与独立运行时不匹配'],
+  ['runtime_missing', '当前安装缺少插件所需的独立 Python 运行时'],
+  ['runtime_invalid', '当前安装的独立 Python 运行时不可用'],
+  ['incompatible_host', '当前宿主版本不兼容'],
+])('shows the repository block reason %s and keeps the local ZIP picker available', async (reason, message) => {
+  const { wrapper, fetcher, choose, button } = fixture([])
+  await flushPromises()
+  const normal = fetcher.getMockImplementation()!
+  fetcher.mockImplementation((url, options) => url === base + '/discover' ? Promise.resolve(response({ repository: official, plugins: [{ ...candidate, asset: null, compatible: false, reason }] })) : normal(url, options))
+  await choose(official.id)
+  expect(wrapper.text()).toContain(message)
   expect(button('预览安装')).toBeUndefined()
   expect(button('安装本地 ZIP')!.attributes('disabled')).toBeUndefined()
   expect(wrapper.get('input[type=file]').attributes('disabled')).toBeUndefined()

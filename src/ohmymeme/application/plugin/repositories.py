@@ -1,3 +1,4 @@
+import platform
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -5,6 +6,7 @@ from ohmymeme_plugin_sdk.descriptor import host_api_matches
 
 from ohmymeme.domain.errors import GitHubSourceError
 from ohmymeme.domain.plugin_repository import (
+    distribution_platform,
     fingerprint,
     repository_slug,
     repository_url,
@@ -17,11 +19,19 @@ class PluginRepositories:
         self.store = store
         self.installer = installer
 
-    def _source(self):
-        # 网络客户端只由组合根提供，平台取当前 sidecar 的标签顺序。
+    def _source(self, tags=()):
+        # 索引读取无需附件标签，Release 复核使用当前独立运行时的标签。
         return self.installer.github_source_factory(
-            self.installer.config.data_dir, self.installer.runtime_tags()
+            self.installer.config.data_dir, tags
         )
+
+    def _runtime_target(self):
+        # 保留索引浏览能力，按条目报告独立运行时不可用的原因。
+        try:
+            return self.installer.repository_runtime_tags(), ""
+        except (ValueError, OSError) as error:
+            missing = getattr(error, "reason", None) == "runtime_missing"
+            return (), "runtime_missing" if missing else "runtime_invalid"
 
     def list(self):
         # 管理列表读取持久来源。
@@ -48,9 +58,9 @@ class PluginRepositories:
             raise GitHubSourceError("repository_not_found")
         return row
 
-    def _project(self, index):
+    def _project(self, index, tags, runtime_issue):
         # 只向界面投影当前平台的附件，保留不兼容条目和原因。
-        tags = self.installer.runtime_tags()
+        platform_tag = distribution_platform(platform.system(), platform.machine())
         plugins = []
         for item in index["plugins"]:
             assets = {asset["tag"]: asset for asset in item["assets"]}
@@ -59,7 +69,13 @@ class PluginRepositories:
             if not host_api_matches(item["engine"]):
                 reason = "incompatible_host"
             elif asset is None:
-                reason = "payload_build_required"
+                has_platform = "py3-none-any" in assets or any(
+                    platform_tag in tag.rsplit("-", 1)[1].split(".") for tag in assets
+                )
+                if has_platform:
+                    reason = runtime_issue or "repository_python_abi_mismatch"
+                else:
+                    reason = "repository_platform_unavailable"
             plugins.append(
                 {
                     **{key: value for key, value in item.items() if key != "assets"},
@@ -90,7 +106,7 @@ class PluginRepositories:
         }
         return {
             "repository": row,
-            "plugins": self._project(index),
+            "plugins": self._project(index, *self._runtime_target()),
             "preview": fingerprint(url.casefold(), rows, index),
         }
 
@@ -138,15 +154,22 @@ class PluginRepositories:
         index = self._index(self._source(), row["url"])
         return {
             "repository": {**row, "name": index["repository"]["name"]},
-            "plugins": self._project(index),
+            "plugins": self._project(index, *self._runtime_target()),
         }
 
-    def _selection(self, repository_id, plugin_id, version, source):
+    def _selection(self, repository_id, plugin_id, version):
         # 复核仓库、版本、平台、Release 归属与本地活动版本。
         repository = self._repository(self.store.list(), repository_id)
+        tags, runtime_issue = self._runtime_target()
+        source = self._source(tags)
         index = self._index(source, repository["url"])
         plugin = next(
-            (item for item in self._project(index) if item["id"] == plugin_id), None
+            (
+                item
+                for item in self._project(index, tags, runtime_issue)
+                if item["id"] == plugin_id
+            ),
+            None,
         )
         if plugin is None or plugin["version"] != version:
             raise GitHubSourceError("repository_plugin_not_found")
@@ -187,17 +210,16 @@ class PluginRepositories:
             "preview": preview,
             "requires_source_confirmation": confirm_source,
         }
-        return result, repository, expected, asset, installed
+        return result, repository, expected, asset, installed, source
 
     def inspect(self, repository_id, plugin_id, version):
         # 只返回预览证据，无需下载 ZIP。
-        return self._selection(repository_id, plugin_id, version, self._source())[0]
+        return self._selection(repository_id, plugin_id, version)[0]
 
     def install(self, repository_id, plugin_id, version, preview, confirm_source=False):
         # 下载和静态检查后，持久提交前重查本地仓库及活动版本。
-        source = self._source()
-        result, repository, expected, asset, installed = self._selection(
-            repository_id, plugin_id, version, source
+        result, repository, expected, asset, installed, source = self._selection(
+            repository_id, plugin_id, version
         )
         if result["preview"] != preview:
             raise GitHubSourceError("repository_preview_changed")
@@ -219,6 +241,11 @@ class PluginRepositories:
                 != result["plugin"]["engine"]
             ):
                 raise GitHubSourceError("package_identity_mismatch")
+            tags, runtime_issue = self._runtime_target()
+            if expected["tag"] not in tags:
+                raise GitHubSourceError(
+                    runtime_issue or "repository_python_abi_mismatch"
+                )
 
         with source.fetch(
             repository_slug(repository["url"]),

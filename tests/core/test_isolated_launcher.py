@@ -240,3 +240,22 @@ def test_distribution_tags_follow_sidecar_version_not_current_python(
     assert runtime.IsolatedRuntime(tmp_path / "missing").target_tags() == (
         "py3-none-any",
     )
+
+
+def test_repository_tags_require_runtime_files_and_use_sidecar_abi(launcher_runtime):
+    runtime, _, _, document = launcher_runtime
+    with pytest.raises(isolated.IsolatedRuntimeError, match="runtime_missing"):
+        runtime.repository_target_tags()
+    document["python_version"] = "3.14"
+    manifest = runtime.root / "runtime.json"
+    manifest.write_text(json.dumps(document), encoding="utf-8")
+    tags = runtime.repository_target_tags()
+    assert tags == runtime.target_tags()
+    assert tags[0].startswith("cp314-cp314-")
+    (runtime.root / document["executable"]).unlink()
+    with pytest.raises(isolated.IsolatedRuntimeError, match="runtime_missing"):
+        runtime.repository_target_tags()
+    manifest.write_text("{", encoding="utf-8")
+    with pytest.raises(isolated.IsolatedRuntimeError, match="runtime_invalid"):
+        runtime.repository_target_tags()
+    isolated.subprocess.Popen.assert_not_called()

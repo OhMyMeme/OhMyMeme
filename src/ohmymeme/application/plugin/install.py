@@ -66,6 +66,17 @@ class PluginInstaller:
         target = getattr(runtime, "target_tags", None)
         return target() if callable(target) else ("py3-none-any",)
 
+    def repository_runtime_tags(self):
+        # 仓库匹配要求运行时适配器明确提供可用的标签。
+        runtime = self.runtime()
+        target = getattr(runtime, "repository_target_tags", None)
+        if not callable(target):
+            target = getattr(runtime, "target_tags", None)
+        tags = target() if callable(target) else ()
+        if not tags:
+            raise GitHubSourceError("runtime_missing")
+        return tags
+
     def installed_record(self, plugin_id):
         # 旧 SDK 同样有活动安装记录，读取时无需解析描述符。
         return next(

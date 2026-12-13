@@ -170,6 +170,17 @@ def test_repository_routes_envelope_and_strict_install_reference(routes):
         error = install()["error"]
         assert error["code"] == code and error["retryable"] is True
         assert bottle.response.status == status
+    for code in (
+        "incompatible_host",
+        "repository_platform_unavailable",
+        "repository_python_abi_mismatch",
+        "runtime_invalid",
+        "runtime_missing",
+    ):
+        host.repositories.install.side_effect = GitHubSourceError(code)
+        error = install()["error"]
+        assert error["code"] == code and error["retryable"] is False
+        assert bottle.response.status == 400
 
 
 @pytest.mark.parametrize("generation", [None, 0, 7])

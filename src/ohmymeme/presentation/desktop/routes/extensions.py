@@ -306,8 +306,12 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                             "repository_identity_mismatch",
                             "repository_index_missing",
                             "repository_not_found",
+                            "repository_platform_unavailable",
                             "repository_plugin_not_found",
+                            "repository_python_abi_mismatch",
                             "repository_store_invalid",
+                            "runtime_invalid",
+                            "runtime_missing",
                         }
                     )
                     reason = reason or str(error)

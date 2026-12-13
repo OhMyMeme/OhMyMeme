@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ohmymeme.domain.plugin_repository import distribution_platform
+
 from .runtime import process_tree
 from .runtime.channel import RpcChannel
 from .runtime.environment import EnvironmentError, PythonEnvironments
@@ -36,22 +38,9 @@ def _target_tags(document):
     version = str(document.get("python_version", ""))
     if not re.fullmatch(r"3\.\d+", version) or int(version.split(".")[1]) < 12:
         raise IsolatedRuntimeError("runtime_invalid", "SDK requires CPython >= 3.12")
-    machine = platform.machine().lower()
-    architecture = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
-    if os.name == "nt":
-        target = {
-            "x86_64": "win_amd64",
-            "aarch64": "win_arm64",
-            "x86": "win32",
-            "i386": "win32",
-            "i686": "win32",
-        }.get(architecture)
-        if target is None:
-            raise IsolatedRuntimeError("runtime_platform_unsupported")
-    elif platform.system() == "Darwin":
-        target = "macosx_" + architecture
-    else:
-        target = "linux_" + architecture
+    target = distribution_platform(platform.system(), platform.machine())
+    if target is None:
+        raise IsolatedRuntimeError("runtime_platform_unsupported")
     abi = version.replace(".", "")
     return (f"cp{abi}-cp{abi}-{target}", "py3-none-any")
 
@@ -337,14 +326,17 @@ class IsolatedRuntime:
             return ("py3-none-any",)
         return _target_tags(_json(self.root / "runtime.json", "runtime_missing"))
 
-    # 纯文件解析，不启动解释器或导入插件。
-    def resolve_descriptor(self, descriptor, package_dir):
-        if any(
-            action.get("task", {}).get("concurrency") == "parallel"
-            for action in descriptor.get("actions", [])
-        ):
-            raise IsolatedRuntimeError("parallel_not_supported")
-        document = _json(self.root / "runtime.json", "runtime_missing")
+    def repository_target_tags(self):
+        # 仓库只能用实际存在的独立运行时匹配附件，包括通用 ZIP。
+        document, _, _, _ = self._runtime_layout()
+        return _target_tags(document)
+
+    def _runtime_layout(self):
+        # 只检查独立运行时的文件与清单，不启动任何进程。
+        manifest = self.root / "runtime.json"
+        if not manifest.is_file():
+            raise IsolatedRuntimeError("runtime_missing")
+        document = _json(manifest, "runtime_invalid")
         required = {
             "schema_version",
             "executable",
@@ -370,6 +362,16 @@ class IsolatedRuntime:
             raise IsolatedRuntimeError("runtime_invalid", "stdlib paths required")
         if any(not _inside(self.root, value).exists() for value in stdlib):
             raise IsolatedRuntimeError("runtime_missing", "stdlib missing")
+        return document, launcher, executable, bootstrap
+
+    # 纯文件解析，不启动解释器或导入插件。
+    def resolve_descriptor(self, descriptor, package_dir):
+        if any(
+            action.get("task", {}).get("concurrency") == "parallel"
+            for action in descriptor.get("actions", [])
+        ):
+            raise IsolatedRuntimeError("parallel_not_supported")
+        document, launcher, executable, bootstrap = self._runtime_layout()
         package = Path(package_dir).resolve()
         tags = _target_tags(document)
         managed = descriptor.get("runtime", {}).get("environment")

@@ -14,6 +14,7 @@ import pytest
 
 from ohmymeme import __repository__
 from ohmymeme.adapters.plugins import github_source as github
+from ohmymeme.adapters.plugins.isolated_runtime import IsolatedRuntime
 from ohmymeme.adapters.plugins.package_store import PackageStore
 from ohmymeme.adapters.plugins.repository_store import PluginRepositoryStore
 from ohmymeme.application.plugin.install import PluginInstaller
@@ -422,7 +423,7 @@ def repositories(tmp_path):
     installer = PluginInstaller(
         Mock(data_dir=tmp_path),
         packages,
-        lambda: None,
+        lambda: SimpleNamespace(target_tags=lambda: (TAG,)),
         Mock(side_effect=lambda *_: nullcontext()),
         Mock(),
         lambda root, tags: github.GithubSource(root, opener, tags, packages=packages),
@@ -507,7 +508,7 @@ def test_repository_management_validates_before_persistence_and_keeps_source_ide
     opener.assert_not_called()
     index, _, _, _ = publish(url, "1.0.0", target="cp399-cp399-other_arch")
     preview = service.preview(url)
-    assert preview["plugins"][0]["reason"] == "payload_build_required"
+    assert preview["plugins"][0]["reason"] == "repository_platform_unavailable"
     assert len(service.list()["repositories"]) == 1
     index["repository"]["name"] = "已更新"
     with pytest.raises(github.GitHubSourceError, match="repository_preview_changed"):
@@ -528,6 +529,92 @@ def test_repository_management_validates_before_persistence_and_keeps_source_ide
     service.remove(saved["id"])
     with pytest.raises(github.GitHubSourceError, match="repository_not_found"):
         service.discover(saved["id"])
+
+
+@pytest.mark.parametrize(
+    "target,engine,runtime_tags,reason",
+    [
+        ("cp312-cp312-win_amd64", ">=3,<4", (), "runtime_missing"),
+        (TAG, ">=3,<4", (), "runtime_missing"),
+        (
+            "cp312-cp312-win_amd64",
+            ">=3,<4",
+            ("cp314-cp314-win_amd64", TAG),
+            "repository_python_abi_mismatch",
+        ),
+        ("cp312-cp312-win_arm64", ">=3,<4", (), "repository_platform_unavailable"),
+        (
+            "cp312-cp312-win_arm64",
+            ">=3,<4",
+            ("cp312-cp312-win_amd64", TAG),
+            "repository_platform_unavailable",
+        ),
+        ("cp312-cp312-win_amd64", ">=4,<5", (), "incompatible_host"),
+    ],
+)
+def test_repository_reports_why_zip_is_unavailable(
+    repositories, tmp_path, monkeypatch, target, engine, runtime_tags, reason
+):
+    service, _, opener, publish = repositories
+    monkeypatch.setattr("platform.system", lambda: "Windows")
+    monkeypatch.setattr("platform.machine", lambda: "AMD64")
+    runtime = (
+        SimpleNamespace(target_tags=lambda: runtime_tags)
+        if runtime_tags
+        else IsolatedRuntime(tmp_path / "missing-runtime")
+    )
+    service.installer.runtime = lambda: runtime
+    publish(OFFICIAL_URL, "1.0.0", target=target, engine=engine)
+    (preview,) = service.preview(OFFICIAL_URL)["plugins"]
+    (discovered,) = service.discover("official")["plugins"]
+    assert preview == discovered
+    assert (discovered["compatible"], discovered["reason"], discovered["asset"]) == (
+        False,
+        reason,
+        None,
+    )
+    with pytest.raises(github.GitHubSourceError, match=reason):
+        service.inspect("official", IDENTITY, "1.0.0")
+    assert all("/contents/index.json" in call.args[0] for call in opener.call_args_list)
+
+
+def test_repository_rechecks_runtime_after_download_and_preserves_portable_local_zip(
+    repositories, tmp_path
+):
+    service, packages, opener, publish = repositories
+    _, _, _, download = publish(OFFICIAL_URL, "1.0.0")
+    preview = service.inspect("official", IDENTITY, "1.0.0")
+    original_open = opener.side_effect
+
+    def remove_runtime_during_download(request_url):
+        if request_url == download:
+            service.installer.runtime = lambda: IsolatedRuntime(tmp_path / "missing")
+        return original_open(request_url)
+
+    opener.side_effect = remove_runtime_during_download
+    with pytest.raises(github.GitHubSourceError, match="runtime_missing"):
+        service.install("official", IDENTITY, "1.0.0", preview["preview"])
+    assert packages.list() == []
+    service.installer.change.assert_not_called()
+    local = tmp_path / "local.zip"
+    local.write_bytes(package(version="1.0.0"))
+    assert service.installer.install_zip(local)["version"] == "1.0.0"
+    assert packages.list()[0]["source"] == {"kind": "local-zip"}
+
+
+def test_repository_prefers_matching_sidecar_abi_to_portable_zip(repositories):
+    service, _, _, publish = repositories
+    native_tag = "cp314-cp314-win_amd64"
+    service.installer.runtime = lambda: SimpleNamespace(
+        target_tags=lambda: (native_tag, TAG)
+    )
+    _, portable, _, _ = publish(OFFICIAL_URL, "1.0.0")
+    index, native, _, _ = publish(OFFICIAL_URL, "1.0.0", target=native_tag)
+    index["plugins"][0]["assets"].insert(0, portable)
+    (candidate,) = service.discover("official")["plugins"]
+    assert candidate["compatible"] is True
+    assert candidate["reason"] == ""
+    assert candidate["asset"]["name"] == native["name"]
 
 
 def test_repository_upgrade_confirms_legacy_and_cross_source_and_keeps_old_on_failure(
@@ -610,7 +697,9 @@ def test_repository_managed_package_matches_target_and_requires_runtime(reposito
     with pytest.raises(github.GitHubSourceError, match="environment_code_missing"):
         service.install(chosen, IDENTITY, "1.0.0", preview["preview"])
     publish(url, "1.0.0", managed=True, target="cp399-cp399-other_arch")
-    with pytest.raises(github.GitHubSourceError, match="payload_build_required"):
+    with pytest.raises(
+        github.GitHubSourceError, match="repository_platform_unavailable"
+    ):
         service.inspect(chosen, IDENTITY, "1.0.0")
     publish(url, "1.0.0", managed=True)
     preview = service.inspect(chosen, IDENTITY, "1.0.0")
@@ -631,7 +720,8 @@ def test_repository_managed_package_matches_target_and_requires_runtime(reposito
         == "1.0.0"
     )
     environments.candidate.assert_called_once()
-    assert packages.environment_base(IDENTITY, packages.resolve(IDENTITY)["active"]) == generation
+    active = packages.resolve(IDENTITY)["active"]
+    assert packages.environment_base(IDENTITY, active) == generation
     service.installer.validate_payload.assert_not_called()
 
 

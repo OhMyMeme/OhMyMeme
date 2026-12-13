@@ -89,9 +89,10 @@ const locked = computed(() => busy.value || loading.value || !!error.value)
 const compatibilityIssue = computed(() => {
   const plugin = candidate.value
   if (!plugin) return ''
-  if (plugin.reason === 'incompatible_host') return '当前宿主版本不兼容'
-  if (!plugin.asset) return '仓库未提供当前平台的 ZIP'
-  if (!plugin.compatible) return '此版本不可安装'
+  if (!plugin.compatible || !plugin.asset) {
+    const reason = installFailureText(plugin.reason)
+    return plugin.reason && reason !== plugin.reason ? reason : '此版本不可安装'
+  }
   return ''
 })
 const noUpgrade = computed(() => !!(candidate.value && installed.value?.version && !repositoryApi.isVersionNewer(candidate.value.version, installed.value.version)))

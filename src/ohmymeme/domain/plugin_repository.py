@@ -13,6 +13,25 @@ SHA256 = r"[a-f0-9]{64}"
 ASSET_PREFIX = "OhMyMeme-extension-"
 
 
+def distribution_platform(system, machine):
+    # 平台名称只依赖操作系统和架构，不包含解释器 ABI。
+    machine = machine.lower()
+    architecture = {"amd64": "x86_64", "arm64": "aarch64"}.get(machine, machine)
+    if system == "Windows":
+        return {
+            "x86_64": "win_amd64",
+            "aarch64": "win_arm64",
+            "x86": "win32",
+            "i386": "win32",
+            "i686": "win32",
+        }.get(architecture)
+    if system == "Darwin":
+        return "macosx_" + architecture
+    if system == "Linux":
+        return "linux_" + architecture
+    return None
+
+
 def repository_url(value):
     # 仅接受公开 GitHub HTTPS 仓库，统一地址表示进行去重。
     match = re.fullmatch(
