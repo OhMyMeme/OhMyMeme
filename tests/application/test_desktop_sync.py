@@ -41,10 +41,10 @@ def test_default_desktop_orphan_scan_is_strict():
 
 
 def test_automatic_and_status():
-    # 连接已选中时先取清单再拉取；状态只比较本地远端集合。
+    # 自动同步的选项一次交给服务；状态只比较本地远端集合。
     sync, library = Mock(), Mock()
     sync.download_index.return_value = {"memes": [{"filename": "a"}]}
-    sync.pull.return_value = {"downloaded": 1}
+    sync.automatic.return_value = {"fetched": True, "synced": True, "error": ""}
     library.get_all_meme_filenames.return_value = ["a", "b"]
     actions = DesktopSync(
         sync,
@@ -58,7 +58,7 @@ def test_automatic_and_status():
         Mock(),
     )
     assert actions.automatic() == {"fetched": True, "synced": True, "error": ""}
-    sync.pull.assert_called_once_with(remove_local=False)
+    sync.automatic.assert_called_once_with(fetch=True, sync=True, remove=False)
     assert actions.status() == {
         "ok": True,
         "synced": False,
@@ -72,7 +72,6 @@ def test_automatic_and_status():
 
 def test_automatic_removes_local_only_after_explicit_opt_in():
     sync = Mock()
-    sync.pull.return_value = {"downloaded": 0}
     actions = DesktopSync(
         sync,
         {"sync_connection": {"id": "x"}, "sync_auto_sync": True, "sync_auto_remove_local": True},
@@ -80,7 +79,25 @@ def test_automatic_removes_local_only_after_explicit_opt_in():
         Mock(),
     )
     actions.automatic()
-    sync.pull.assert_called_once_with(remove_local=True)
+    sync.automatic.assert_called_once_with(fetch=False, sync=True, remove=True)
+
+
+def test_controller_passes_the_selected_target_to_preview_and_transfer():
+    sync = Mock()
+    sync.push.return_value = {"uploaded": 1}
+    sync.pull.return_value = {"downloaded": 1}
+    controller = SyncController(DesktopSync(sync, {}, Mock(), Mock()))
+    target = '["another.plugin","arbitrary.store"]'
+    controller.sync_preview("pull", False, target)
+    controller.sync_push(False, "approved", target)
+    controller.sync_pull(False, "approved", target)
+    sync.preview.assert_called_once_with("pull", False, target)
+    sync.push.assert_called_once_with(
+        delete_remote=False, approval="approved", target=target
+    )
+    sync.pull.assert_called_once_with(
+        remove_local=False, approval="approved", target=target
+    )
 
 
 def test_confirmed_transfer_retains_partial_and_cancelled_results():

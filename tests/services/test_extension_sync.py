@@ -126,8 +126,8 @@ class FakeOwner:
 
     # 单 owner 内每次 open 都返回独立连接。
     def open(self, arguments=None):
-        assert arguments == {"opaque": "value"}
         session = FakeSession(self)
+        session.arguments = arguments
         self.sessions.append(session)
         return session
 
@@ -274,6 +274,133 @@ def test_directional_preview_binds_option_and_both_manifests(harness):
     events.begin_sync.assert_not_called()
     events.finish_sync.assert_not_called()
     assert index_path.read_bytes() == original
+
+
+def test_explicit_target_uses_its_arguments_and_approval(harness):
+    original = harness.values["sync_connection"]
+    target = '["another.plugin","arbitrary.store"]'
+    other = {**original, "plugin_id": "another.plugin", "arguments": {"opaque": "other"}}
+    harness.values["sync_targets"] = [original, other]
+    local_files(harness, {"local.png": b"one"})
+
+    preview = harness.sync.preview("push", False, target=target)
+    assert preview["target"] == "another.plugin / arbitrary.store"
+    failed = harness.sync.push(False, approval=preview["approval"])
+    assert failed["outcome"] == "failed"
+    assert not harness.host.remote
+
+    result = harness.sync.push(False, approval=preview["approval"], target=target)
+    assert result["uploaded"] == 1
+    assert harness.host.references == [
+        ("another.plugin", "arbitrary.store"),
+        ("unknown.vendor", "arbitrary.store"),
+        ("another.plugin", "arbitrary.store"),
+    ]
+    assert all(
+        session.arguments == other["arguments"]
+        for index in (0, 2)
+        for session in harness.host.owners[index].sessions
+    )
+    assert harness.values["sync_connection"] is original
+    assert_drained(harness)
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "",
+        "invalid",
+        '["unknown.vendor"]',
+        '["unknown.vendor",3]',
+        '["UNKNOWN.vendor","arbitrary.store"]',
+        '["unknown.vendor","different.store"]',
+        '["unknown.vendor","arbitrary.store"]',
+    ],
+)
+def test_explicit_target_rejects_invalid_or_disabled_selection_before_owner(
+    harness, target
+):
+    if target == '["unknown.vendor","arbitrary.store"]':
+        harness.values["sync_targets"] = []
+    with pytest.raises(SyncError, match="同步目标"):
+        harness.sync.preview("push", False, target=target)
+    assert not harness.host.owners
+
+
+@pytest.mark.parametrize("change", ["disabled", "arguments", "malformed"])
+def test_explicit_target_rechecked_after_owner_is_acquired(harness, monkeypatch, change):
+    target = '["unknown.vendor","arbitrary.store"]'
+    reference = harness.values["sync_connection"]
+    harness.values["sync_targets"] = [reference]
+    local_files(harness, {"local.png": b"one"})
+    preview = harness.sync.preview("push", False, target=target)
+    service_owner = harness.host.service_owner
+
+    def change_target(*args, **kwargs):
+        owner = service_owner(*args, **kwargs)
+        if change == "disabled":
+            harness.values["sync_targets"] = []
+        elif change == "arguments":
+            reference["arguments"]["opaque"] = "changed"
+        else:
+            harness.values["sync_targets"] = [reference, reference]
+        return owner
+
+    monkeypatch.setattr(harness.host, "service_owner", change_target)
+    result = harness.sync.push(False, approval=preview["approval"], target=target)
+    assert result["outcome"] == "failed"
+    assert "对象存储连接已变化" in result["error"]
+    assert not harness.host.owners[-1].sessions
+    assert_drained(harness)
+
+
+def test_automatic_index_and_pull_share_one_default_owner(harness):
+    original = harness.values["sync_connection"]
+    other = {**original, "plugin_id": "another.plugin", "arguments": {"opaque": "other"}}
+    harness.values["sync_targets"] = [original, other]
+    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(
+        manifest({"cloud.png": b"one"})
+    ).encode()
+    harness.sync._pull_commit.commit.return_value = {
+        "skipped": [],
+        "cleanup_pending": False,
+    }
+
+    def change_default(_session, method, arguments):
+        if method == "download_file" and arguments["key"] == "/" + plan.REMOTE_INDEX:
+            harness.values["sync_connection"] = other
+        return NotImplemented
+
+    harness.host.on_call = change_default
+    outcome = harness.sync.automatic(fetch=True, sync=True, remove=False)
+    assert outcome == {"fetched": True, "synced": True, "error": ""}
+    assert harness.host.references == [("unknown.vendor", "arbitrary.store")]
+    assert len(harness.host.owners[0].sessions) == 3
+    assert all(
+        session.arguments == original["arguments"]
+        for session in harness.host.owners[0].sessions
+    )
+    assert harness.values["sync_connection"] is other
+    assert_drained(harness)
+
+
+@pytest.mark.parametrize("change", ["empty", "other_target", "other_arguments"])
+def test_default_connection_must_match_an_enabled_reference(harness, change):
+    reference = harness.values["sync_connection"]
+    harness.values["sync_targets"] = {
+        "empty": [],
+        "other_target": [{**reference, "plugin_id": "another.plugin"}],
+        "other_arguments": [{**reference, "arguments": {"opaque": "other"}}],
+    }[change]
+
+    with pytest.raises(SyncError, match="默认同步连接未启用"):
+        connection(harness.cfg)
+    with pytest.raises(SyncError, match="默认同步连接未启用"):
+        harness.sync.cleanup_remote_orphans()
+    with pytest.raises(SyncError, match="默认同步连接未启用"):
+        harness.sync.delete_all_remote()
+    assert "默认同步连接未启用" in harness.sync.automatic(True, True, False)["error"]
+    assert not harness.host.owners
 
 
 @pytest.mark.parametrize(

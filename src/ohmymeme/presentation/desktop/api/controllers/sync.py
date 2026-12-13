@@ -10,18 +10,20 @@ class SyncController:
         # 查询进度。
         return self._actions.progress()
 
-    def sync_preview(self, direction, option=None):
+    def sync_preview(self, direction, option=None, target=None):
         # 两个窗口使用相同范围预览。
-        return self._actions.preview(direction, option)
+        return self._actions.preview(direction, option, target)
 
-    def sync_push(self, delete_remote=None, approval=None):
+    def sync_push(self, delete_remote=None, approval=None, target=None):
         # 上传选项交给同步用例。
-        return self._actions.transfer("push", delete_remote, approval=approval)
+        return self._actions.transfer(
+            "push", delete_remote, approval=approval, target=target
+        )
 
-    def sync_pull(self, remove_local=None, approval=None):
+    def sync_pull(self, remove_local=None, approval=None, target=None):
         # 下载完成后的刷新由用例执行。
         return self._actions.transfer(
-            "pull", remove_local, self._settings_window, approval
+            "pull", remove_local, self._settings_window, approval, target
         )
 
     def run_auto_sync(self):

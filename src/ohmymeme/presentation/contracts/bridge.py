@@ -255,6 +255,7 @@ class SettingsData(BridgeModel):
     sync_auto_fetch_index: bool
     sync_auto_sync: bool
     sync_connection: SyncConnection | NoSyncConnection | None
+    sync_targets: list[SyncConnection] | None = None
     sync_interval_minutes: int
     sync_delete_remote: bool
     sync_remove_local: bool
@@ -632,9 +633,9 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
             string,
             boolean,
         ),
-        "sync_preview": (string, boolean_or_none),
-        "sync_push": (boolean_or_none, string_or_none),
-        "sync_pull": (boolean_or_none, string_or_none),
+        "sync_preview": (string, boolean_or_none, string_or_none),
+        "sync_push": (boolean_or_none, string_or_none, string_or_none),
+        "sync_pull": (boolean_or_none, string_or_none, string_or_none),
         "get_remote_orphans": (boolean, string_or_none),
         "backup_delete": (string,),
         "backup_restore": (string,),

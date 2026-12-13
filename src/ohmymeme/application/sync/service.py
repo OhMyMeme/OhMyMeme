@@ -96,14 +96,26 @@ class SyncService:
         # 网络连接由当前扩展宿主持有，不扫描全局 provider。
         self._extensions = host
 
-    def _sync_operation(self, kind, callback, mutate=False, commit=None, scoped=False):
+    def _sync_operation(
+        self,
+        kind,
+        callback,
+        mutate=False,
+        commit=None,
+        scoped=False,
+        *,
+        target=None,
+        migrate=True,
+    ):
         # 取消后仍等操作线程和 owner 退出，不提前释放写租约。
         host = self._extensions
         if host is None:
             raise SyncError("对象存储服务未绑定")
-        if not scoped and self._config.get("sync_connection") is None:
+        migrate = migrate and not scoped and target is None
+        if migrate and self._config.get("sync_connection") is None:
             host.resolve_connection()
-        reference = connection(self._config)
+        reference = connection(self._config, target)
+        reference_digest = plan.scope_digest(self._scope_key, reference)
         key = "plugin:%s:sync.%s:%s" % (reference["plugin_id"], kind, uuid.uuid4())
         results, failures, cancelled = [], [], []
         caller = copy_context()
@@ -139,17 +151,23 @@ class SyncService:
                             reference["plugin_id"],
                             reference["service_id"],
                             operation,
-                            **({"migrate": False} if scoped else {}),
+                            **({} if migrate else {"migrate": False}),
                         )
                     except Exception:
                         raise SyncError("对象存储服务不可用") from None
                     resources.enter_context(owner)
-                    target = None
+                    try:
+                        current = connection(self._config, target)
+                    except (SyncError, ValueError):
+                        raise SyncError(
+                            "对象存储连接已变化，请重新预览或扫描"
+                        ) from None
+                    if reference_digest != plan.scope_digest(self._scope_key, current):
+                        raise SyncError("对象存储连接已变化，请重新预览或扫描")
+                    scope = None
                     label = ""
                     if scoped:
-                        if reference != self._config.get("sync_connection"):
-                            raise SyncError("对象存储连接已切换，请重新预览或扫描")
-                        target = plan.scope_digest(
+                        scope = plan.scope_digest(
                             self._scope_key,
                             reference,
                             owner.scope.revision,
@@ -163,7 +181,7 @@ class SyncService:
                         return ObjectStoreBackend(owner, reference["arguments"])
 
                     with self._bind(
-                        lease, backend_factory, operation, target, label, begin_write
+                        lease, backend_factory, operation, scope, label, begin_write
                     ):
                         result = callback()
                         results.append(result)
@@ -267,17 +285,22 @@ class SyncService:
             raise SyncError("同步操作未完成")
         return results[0]
 
-    def preview(self, direction, option=None):
+    def preview(self, direction, option=None, target=None):
         # 只读预览获取当前清单及目标，不写入索引或配置。
         algorithm = push.push if direction == "push" else pull.pull
         return self._sync_operation(
             "preview." + direction,
             lambda: algorithm(self._context(), option, preview=True),
             scoped=True,
+            target=target,
         )
 
-    def push(self, delete_remote=None, approval=None):
+    def push(self, delete_remote=None, approval=None, target=None):
         # 算法只消费显式上下文，不反向调用编排模块。
+        if target is not None and (
+            not isinstance(approval, str) or not approval.strip()
+        ):
+            raise SyncError("请先预览并确认同步范围")
         return self._sync_operation(
             "push",
             lambda: push.push(self._context(), delete_remote, approval=approval),
@@ -288,10 +311,15 @@ class SyncService:
                 else None
             ),
             scoped=approval is not None,
+            target=target,
         )
 
-    def pull(self, remove_local=None, approval=None):
+    def pull(self, remove_local=None, approval=None, target=None):
         # 下载与持久提交的取消边界由 pull 用例定义。
+        if target is not None and (
+            not isinstance(approval, str) or not approval.strip()
+        ):
+            raise SyncError("请先预览并确认同步范围")
         return self._sync_operation(
             "pull",
             lambda: pull.pull(self._context(), remove_local, approval=approval),
@@ -302,7 +330,34 @@ class SyncService:
                 else None
             ),
             scoped=approval is not None,
+            target=target,
         )
+
+    def automatic(self, fetch, sync, remove):
+        # 索引检查和拉取共用默认连接的同一个 owner 和设置快照。
+        result = {"fetched": False, "synced": False, "error": ""}
+        if not self._config.get("sync_connection") or not (fetch or sync):
+            return result
+
+        def run():
+            ctx = self._context()
+            if fetch:
+                manifest = transfer.download_index(
+                    ctx, ctx.token.phase(push.PLAN_TIMEOUT)
+                )
+                result["fetched"] = manifest is not None
+            if sync:
+                outcome = pull.pull(ctx, remove)
+                result["synced"] = outcome.get("downloaded", 0) > 0
+                return outcome
+
+        try:
+            self._sync_operation(
+                "pull" if sync else "download_index", run, sync, migrate=False
+            )
+        except Exception as error:
+            result["error"] = str(error)
+        return result
 
     def upload_index(self):
         # 单独发布索引同样受写租约保护。
@@ -315,6 +370,7 @@ class SyncService:
             _delete_all_remote_impl,
             True,
             lambda result: bool(result.get("ok")),
+            migrate=False,
         )
 
     def cleanup_remote_orphans(self, delete=False, approval=None):

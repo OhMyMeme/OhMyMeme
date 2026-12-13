@@ -12,16 +12,18 @@ class DesktopSync:
         # 读取同步状态快照。
         return self._sync.get_sync_progress()
 
-    def preview(self, direction, option=None):
+    def preview(self, direction, option=None, target=None):
         # 正常读取失败也传回可读原因。
         if direction not in ("push", "pull"):
             return {"error": "未知同步方向"}
         try:
-            return self._sync.preview(direction, option)
+            return self._sync.preview(direction, option, target)
         except Exception as error:
             return {"error": str(error)}
 
-    def transfer(self, direction, option=None, refresh=False, approval=None):
+    def transfer(
+        self, direction, option=None, refresh=False, approval=None, target=None
+    ):
         # 失败保留当前失败项，成功时设置窗口才刷新图库。
         if not isinstance(approval, str) or not approval.strip():
             return {"outcome": "failed", "error": "请先预览并确认同步范围"}
@@ -31,7 +33,10 @@ class DesktopSync:
                 if direction == "push"
                 else (self._sync.pull, "remove_local")
             )
-            result = method(**{key: option, "approval": approval})
+            arguments = {key: option, "approval": approval}
+            if target is not None:
+                arguments["target"] = target
+            result = method(**arguments)
             result.setdefault("outcome", self._outcome(result))
             if refresh and result.get("committed"):
                 try:
@@ -52,22 +57,12 @@ class DesktopSync:
         return "completed"
 
     def automatic(self):
-        # 自动同步顺序和连接为空时的结果保持不变。
-        result = {"fetched": False, "synced": False, "error": ""}
-        if not self._config.get("sync_connection"):
-            return result
-        try:
-            if self._config.get("sync_auto_fetch_index", False):
-                result["fetched"] = self._sync.download_index() is not None
-            if self._config.get("sync_auto_sync", False):
-                transfer = self._sync.pull(
-                    remove_local=self._config.get("sync_auto_remove_local", False)
-                    is True
-                )
-                result["synced"] = transfer.get("downloaded", 0) > 0
-        except Exception as error:
-            result["error"] = str(error)
-        return result
+        # 将自动同步选项作为一次操作交给同步服务。
+        return self._sync.automatic(
+            fetch=self._config.get("sync_auto_fetch_index", False),
+            sync=self._config.get("sync_auto_sync", False),
+            remove=self._config.get("sync_auto_remove_local", False) is True,
+        )
 
     def test(self):
         # 保持连接测试的文本结果。

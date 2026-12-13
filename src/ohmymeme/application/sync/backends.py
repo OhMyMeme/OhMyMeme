@@ -1,4 +1,5 @@
 import copy
+import json
 import logging
 import shutil
 import sys
@@ -8,6 +9,7 @@ import uuid
 from pathlib import Path
 
 from ohmymeme.domain.paths import is_safe_filename
+from ohmymeme.domain.sync_targets import connection_id, enabled_connections
 
 logger = logging.getLogger(__name__)
 
@@ -28,8 +30,33 @@ class SyncError(RuntimeError):
 
 
 # 连接选择只包含不透明服务引用，不解释插件设置或读取密钥。
-def connection(cfg):
-    value = cfg.get("sync_connection")
+def connection(cfg, target=None):
+    if target is None:
+        value = cfg.get("sync_connection")
+    else:
+        if not isinstance(target, str):
+            raise SyncError("同步目标无效")
+        try:
+            identity = json.loads(target)
+        except (ValueError, RecursionError):
+            raise SyncError("同步目标无效") from None
+        if (
+            not isinstance(identity, list)
+            or len(identity) != 2
+            or any(not isinstance(part, str) or not part for part in identity)
+        ):
+            raise SyncError("同步目标无效")
+        key = tuple(identity)
+        value = next(
+            (
+                entry
+                for entry in enabled_connections(cfg)
+                if connection_id(entry) == key
+            ),
+            None,
+        )
+        if value is None:
+            raise SyncError("同步目标未启用或不存在")
     if not value:
         raise SyncError("同步连接未配置")
     if (
@@ -42,6 +69,13 @@ def connection(cfg):
         or not isinstance(value["arguments"], dict)
     ):
         raise SyncError("同步连接配置无效")
+    if target is None and cfg.get("sync_targets") is not None:
+        encoded = json.dumps(value, sort_keys=True)
+        if not any(
+            encoded == json.dumps(entry, sort_keys=True)
+            for entry in enabled_connections(cfg)
+        ):
+            raise SyncError("默认同步连接未启用或配置已变化")
     return copy.deepcopy(value)
 
 
