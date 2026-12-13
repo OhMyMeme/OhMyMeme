@@ -1,9 +1,11 @@
 import json
+import os
+from pathlib import Path
 
 import pytest
 
 from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
-from ohmymeme.ports.pull_commit import metadata_matches
+from ohmymeme.ports.pull_commit import PullRemovalChanged, metadata_matches
 from ohmymeme.adapters.filesystem.assets import AssetPaths
 
 
@@ -43,6 +45,33 @@ def test_remove_db_failure_restores_original(tmp_path):
         service.remove_local(database, "a.png")
     assert target.read_bytes() == b"original"
     assert not service.journal_path.exists()
+
+
+def test_remove_restores_file_swapped_at_the_move_boundary(tmp_path, monkeypatch):
+    assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
+    assets.cache_dir.mkdir(parents=True)
+    target = assets.cache_dir / "a.png"
+    target.write_bytes(b"original")
+    replacement = assets.cache_dir / "replacement.tmp"
+    replacement.write_bytes(b"replaced")
+    database = Database()
+    service = _service(assets, database, [])
+    expected = service.removal_plan(database, [target.name])[target.name]
+    replace = os.replace
+
+    def replace_at_boundary(source, destination):
+        if Path(source) == target:
+            replace(replacement, target)
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", replace_at_boundary)
+    with pytest.raises(PullRemovalChanged, match="重新预览"):
+        service.remove_local(database, target.name, expected=expected)
+
+    assert target.read_bytes() == b"replaced"
+    assert database.row == {"id": 1, "rel_path": ""}
+    assert not service.journal_path.exists()
+    assert not list(assets.cache_dir.glob("*.bak"))
 
 
 @pytest.mark.parametrize("committed", [False, True])

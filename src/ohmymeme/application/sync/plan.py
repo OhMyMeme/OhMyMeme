@@ -147,12 +147,14 @@ def pull_deletions(local, remote, remove_local):
     )
 
 
-def transfer_scope(ctx, direction, option, local, remote, replacements=()):
+def transfer_scope(
+    ctx, direction, option, local, remote, replacements=(), *, local_removals=()
+):
     # 实际执行与预览使用同一删除集合；下载会替换匹配名称的本地原件。
     source, target = (local, remote) if direction == "push" else (remote, local)
     src, dst = index_memes(source), index_memes(target)
     if direction == "pull":
-        deleted = pull_deletions(local, remote, option)
+        deleted = sorted(local_removals)
         replaced = replacements
     else:
         remote_by_identity = {identity_key(name): name for name in dst}
@@ -183,7 +185,7 @@ def transfer_scope(ctx, direction, option, local, remote, replacements=()):
             option,
             local,
             remote,
-            deleted,
+            local_removals if direction == "pull" else deleted,
             replaced,
         ),
     }, deleted

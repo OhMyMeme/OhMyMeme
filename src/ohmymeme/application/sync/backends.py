@@ -99,6 +99,14 @@ class ObjectStoreBackend:
 
     # RPC 返回前保留文件；超时等异常交给 owner 排空进程后统一回收。
     def upload_file(self, local_path, remote_path):
+        return self._upload_file(local_path, remote_path)
+
+    # 最终索引复用现有连接与 staging，保留独立的收尾时限。
+    def upload_final_index(self, local_path, remote_path, deadline):
+        return self._upload_file(local_path, remote_path, deadline=deadline)
+
+    # 暂存文件在确认 RPC 已返回后才回收。
+    def _upload_file(self, local_path, remote_path, *, deadline=None):
         with self._lock:
             staged, relative = self._stage()
             try:
@@ -106,7 +114,20 @@ class ObjectStoreBackend:
             except OSError:
                 staged.unlink(missing_ok=True)
                 return False
-            result = self._call("upload_file", {"path": relative, "key": remote_path})
+            arguments = {"path": relative, "key": remote_path}
+            if deadline is None:
+                result = self._call("upload_file", arguments)
+            else:
+                try:
+                    result = self._session.finish_upload(arguments, deadline)
+                except Exception as error:
+                    reason = (
+                        str(error)
+                        if type(error) is RuntimeError
+                        and str(error) in {"service_stopping", "service_finish_timeout"}
+                        else type(error).__name__
+                    )
+                    raise SyncError(f"远端索引收尾上传失败（{reason}）") from None
             staged.unlink(missing_ok=True)
             return self._boolean(result, "upload_file")
 

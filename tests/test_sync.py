@@ -231,17 +231,17 @@ class _FakeDb:
     def get_by_filename(self, filename):
         for i, r in enumerate(self.rows):
             if r["filename"] == filename:
-                return dict(r, id=i + 1)
+                return {"id": i + 1, **r}
         return None
 
     def get_by_hash(self, file_hash):
         for index, row in enumerate(self.rows):
             if row["file_hash"] == file_hash:
-                return dict(row, id=index + 1)
+                return {"id": index + 1, **row}
         return None
 
     def reorder_memes(self, meme_ids):
-        id_to_name = {i + 1: r["filename"] for i, r in enumerate(self.rows)}
+        id_to_name = {r.get("id", i + 1): r["filename"] for i, r in enumerate(self.rows)}
         self.order = [id_to_name.get(i) for i in meme_ids]
 
     def add_meme(
@@ -266,8 +266,10 @@ class _FakeDb:
         return len(self.rows)
 
     def delete_meme(self, meme_id):
-        if 0 < meme_id <= len(self.rows):
-            del self.rows[meme_id - 1]
+        for index, row in enumerate(self.rows):
+            if row.get("id", index + 1) == meme_id:
+                del self.rows[index]
+                return
 
     def create_collection(self, name, parent_id=None):
         return 1
@@ -276,13 +278,16 @@ class _FakeDb:
         pass
 
     def apply_remote_pull_metadata(self, remote_data):
+        for index, row in enumerate(self.rows):
+            row.setdefault("id", index + 1)
         self.order = [meme["filename"] for meme in remote_data.get("memes", [])]
         for meme in remote_data.get("memes", []):
             row = next(
                 (r for r in self.rows if r["filename"] == meme["filename"]), None
             )
             if row is None:
-                row = {"filename": meme["filename"]}
+                next_id = max((row["id"] for row in self.rows), default=0) + 1
+                row = {"filename": meme["filename"], "id": next_id}
                 self.rows.append(row)
             row.update(
                 original_name=meme.get("name", meme["filename"]),

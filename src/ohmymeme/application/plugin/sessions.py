@@ -1,6 +1,7 @@
 import copy
 import logging
 import threading
+import time
 
 from ohmymeme_plugin_sdk import validate_value
 
@@ -156,15 +157,33 @@ class ServiceSession:
         with self._lock:
             if self._closed or self.owner.scope.cancel_requested():
                 raise RuntimeError("service_closed")
-            return self.owner._handle.call(
-                "service.call",
-                {
-                    "handle": self.handle,
-                    "method": method,
-                    "arguments": arguments if arguments is not None else {},
-                },
-                timeout=timeout,
-            )
+            return self._call(method, arguments, timeout)
+
+    # 仅收尾上传可跨越业务取消，仍受 owner、宿主关闭和 RPC 时限约束。
+    def finish_upload(self, arguments, deadline):
+        with self._lock:
+            if (
+                self._closed
+                or self.owner._closing
+                or self.owner.scope.service_stopping()
+            ):
+                raise RuntimeError("service_stopping")
+            timeout = deadline - time.monotonic()
+            if timeout <= 0:
+                raise RuntimeError("service_finish_timeout")
+            return self._call("upload_file", arguments, timeout)
+
+    # 两条路径复用原会话及授权句柄。
+    def _call(self, method, arguments, timeout):
+        return self.owner._handle.call(
+            "service.call",
+            {
+                "handle": self.handle,
+                "method": method,
+                "arguments": arguments if arguments is not None else {},
+            },
+            timeout=timeout,
+        )
 
     def close(self):
         # 关闭成功前保留记录；失败仍由 owner 的树级租约兜底回收。

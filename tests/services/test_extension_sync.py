@@ -1,5 +1,6 @@
 import hashlib
 import json
+import os
 import shutil
 import threading
 from pathlib import Path
@@ -8,10 +9,13 @@ from unittest.mock import Mock
 
 import pytest
 
-from ohmymeme.application.operations.coordinator import OperationCoordinator
-from ohmymeme.ports.pull_commit import PullCommitError
-from ohmymeme.application.library.transactions import LibraryWriteGate
+from ohmymeme.adapters.filesystem.assets import AssetPaths
+from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
 from ohmymeme.application.library.errors import RemoteMutationBusyError
+from ohmymeme.application.library.transactions import LibraryWriteGate
+from ohmymeme.application.operations.coordinator import OperationCoordinator
+from ohmymeme.application.plugin.host import ExtensionHost, _AuthorizedServiceHandle
+from ohmymeme.application.plugin.sessions import ServiceSession
 from ohmymeme.application.sync import plan, pull, service
 from ohmymeme.application.sync.backends import (
     ObjectStoreBackend,
@@ -20,6 +24,7 @@ from ohmymeme.application.sync.backends import (
     get_backend,
 )
 from ohmymeme.domain import TaskKind, TaskState
+from ohmymeme.ports.pull_commit import PullCommitError, metadata_matches
 
 
 # 清单 fixture 使用真实哈希，但不导入图片、数据库或插件。
@@ -90,6 +95,10 @@ class FakeSession:
             "ensure_remote_dir",
         )
         return True
+
+    # 模拟可用的有界收尾上传。
+    def finish_upload(self, arguments, deadline):
+        return self.call("upload_file", arguments)
 
     # owner 关闭会排空所有假会话。
     def close(self):
@@ -195,6 +204,7 @@ def harness(tmp_path, monkeypatch):
     mutations = LibraryWriteGate(data)
     host = FakeHost(data)
     commit = Mock(assert_ready=Mock())
+    commit.removal_plan.side_effect = lambda _database, names: {name: {} for name in names}
     sync = service.SyncService(cfg, db, Mock(), write, mutations, commit, lambda name, directory: cache / directory / name)
     sync._pull_commit.replacement_plan.return_value = {"shared.png": (("shared.png", "", (0, 0, 0, 0, 0)), None)}
     sync.bind_extensions(host)
@@ -266,10 +276,83 @@ def test_directional_preview_binds_option_and_both_manifests(harness):
     assert index_path.read_bytes() == original
 
 
+@pytest.mark.parametrize("change", ["file", "id", "path", "after_commit", "none"])
+def test_confirmed_pull_only_removes_the_previewed_local_file(harness, change):
+    local_files(harness, {"local.png": b"original"})
+    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(manifest({})).encode()
+    row = {"id": 1, "rel_path": ""}
+    harness.db.get_by_filename.side_effect = lambda _filename: row or None
+    harness.db.delete_meme.side_effect = lambda _identifier: row.clear()
+    assets = AssetPaths(harness.cfg.data_dir, harness.cfg.cache_dir)
+    target = assets.cache_dir / "local.png"
+
+    def replace_local():
+        # 替换文件但保留原索引、文件长度和 mtime。
+        stamp = target.stat()
+        replacement = target.with_suffix(".tmp")
+        replacement.write_bytes(b"replaced")
+        os.utime(replacement, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+        replacement.replace(target)
+
+    def write_remote_manifest(projection):
+        harness.write(projection.to_data())
+        if change == "after_commit":
+            replace_local()
+
+    commit = PullCommitService(
+        assets,
+        Mock(),
+        write_remote_manifest,
+        Mock(),
+        lambda record: metadata_matches(harness.db, record),
+    )
+    harness.sync._pull_commit = commit
+    preview = harness.sync.preview("pull", True)
+    assert preview["delete_count"] == 1
+
+    if change == "file":
+        replace_local()
+    elif change == "id":
+        row["id"] = 2
+    elif change == "path":
+        new_directory = assets.cache_dir / "moved"
+        new_directory.mkdir()
+        target = target.rename(new_directory / target.name)
+
+    result = harness.sync.pull(True, approval=preview["approval"])
+
+    if change == "none":
+        assert result["removed_local"] == 1
+        assert not target.exists()
+        harness.db.delete_meme.assert_called_once_with(1)
+    else:
+        harness.db.delete_meme.assert_not_called()
+        assert target.read_bytes() == (
+            b"replaced" if change in {"file", "after_commit"} else b"original"
+        )
+        if change == "after_commit":
+            assert (
+                result["committed"]
+                and result["partial"]
+                and result["removal_interrupted"]
+            )
+            assert result["removed_local"] == 0
+            assert "重新预览" in result["failed_files"][0]["error"]
+        else:
+            assert result["outcome"] == "failed"
+            assert "重新预览" in result["error"]
+            commit._apply_metadata.assert_not_called()
+    assert not commit.journal_path.exists()
+
+
 def test_confirmed_push_validates_then_deletes_only_approved_set(harness):
     local_files(harness, {"new.png": b"new"})
-    harness.host.remote.update({"/memes/old.png": b"old", "/memes/orphan.png": b"orphan"})
-    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(manifest({"old.png": b"old"})).encode()
+    harness.host.remote.update(
+        {"/memes/old.png": b"old", "/memes/orphan.png": b"orphan"}
+    )
+    harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(
+        manifest({"old.png": b"old"})
+    ).encode()
     preview = harness.sync.preview("push", True)
     result = harness.sync.push(True, approval=preview["approval"])
     assert result["uploaded"] == result["deleted"] == 1
@@ -287,6 +370,170 @@ def test_confirmed_first_push_uses_empty_listing_to_initialize_store(harness):
     assert result["uploaded"] == 1
     assert result["final_manifest_committed"] is True
     assert harness.host.remote["/memes/new.png"] == b"new"
+
+
+@pytest.mark.parametrize(
+    ("stop", "confirmed", "final"),
+    [
+        ("cancel", "upload", True),
+        ("cancel", "delete", True),
+        ("cancel", "skip", False),
+        ("shutdown", "upload", False),
+        ("host_closed", "upload", False),
+        ("deadline", "upload", False),
+        ("upload_failed", "upload", False),
+    ],
+)
+def test_push_cancel_with_real_service_session(
+    harness, monkeypatch, stop, confirmed, final
+):
+    host = harness.host
+    local = {"fresh.png": b"new"}
+    remote = dict(local) if confirmed != "upload" else {}
+    if confirmed == "upload":
+        local["pending.png"] = b"pending"
+    harness.values["sync_threads"] = 1
+    if confirmed == "delete":
+        remote.update({"old-a.png": b"old", "old-b.png": b"old"})
+    local_files(harness, local)
+    index_key = "/" + plan.REMOTE_INDEX
+    host.remote.update({f"/memes/{name}": data for name, data in remote.items()})
+    host.remote[index_key] = original = json.dumps(manifest(remote)).encode()
+    approval = harness.sync.preview("push", confirmed == "delete")["approval"]
+
+    host._lock = threading.RLock()
+    host._changed = threading.Condition(host._lock)
+    host._closed = False
+    host._generations = {}
+    host._service_owners = {}
+    host.executor = None
+    host.status = Mock(return_value={"can_use": True})
+    host._plugin_busy = Mock(return_value=False)
+    host.permissions = Mock()
+    settings = host.settings
+    host.settings = Mock()
+    host.settings.read.return_value = settings
+    host.descriptor = Mock(
+        return_value=(
+            {"active": "v1"},
+            host.directory,
+            {
+                "services": [
+                    {
+                        "id": "arbitrary.store",
+                        "protocol": "object-store",
+                        "version": 1,
+                        "uses": [],
+                        "open_schema": {"type": "object", "additionalProperties": True},
+                    }
+                ],
+                "settings": {"schema": {"type": "object"}},
+            },
+        )
+    )
+    host.reserve_service_scope = ExtensionHost.reserve_service_scope.__get__(host)
+
+    workspace = host.directory / "service-workspace"
+    workspace.mkdir()
+    host.workspace_factory = Mock()
+    host.workspace_factory.create.return_value = SimpleNamespace(
+        path=workspace, cleanup=lambda: shutil.rmtree(workspace)
+    )
+    host.drain_service_callbacks = Mock()
+    host.release_service_scope = lambda _owner, scope: host._service_owners.pop(
+        scope.task_id
+    )
+    host.service_owner = ExtensionHost.service_owner.__get__(host)
+    rpc_calls = []
+
+    def start_worker(scope, register):
+        lease = Mock()
+        lease.poll.return_value = None
+
+        def release():
+            lease.poll.return_value = 0
+
+        lease.release.side_effect = lease.terminate.side_effect = (
+            lease.kill.side_effect
+        ) = release
+        register(lease)
+        sessions = {}
+
+        def rpc(method, params, timeout):
+            if method == "service.open":
+                handle = str(len(sessions))
+                sessions[handle] = FakeSession(host._service_owners[scope.task_id])
+                return {"handle": handle}
+            session = sessions[params["handle"]]
+            if method == "service.close":
+                return session.close()
+            assert method == "service.call"
+            name, args = params["method"], params["arguments"]
+            rpc_calls.append((name, args.get("key"), timeout))
+            if name == "upload_file" and args["key"] == index_key:
+                harness.mutations.validate_lease(service._runtime().lease)
+                if stop == "upload_failed":
+                    return False
+            result = session.call(name, args, timeout)
+            if (name, args.get("key")) == {
+                "upload": ("upload_file", "/memes/fresh.png"),
+                "delete": ("delete_file", "/memes/old-a.png"),
+                "skip": ("file_exists", "/memes/fresh.png"),
+            }[confirmed]:
+                if stop == "shutdown":
+                    host.coordinator.shutdown(timeout=0, child_grace=0)
+                else:
+                    host.coordinator.cancel(scope.operation._record.kind)
+                if stop == "host_closed":
+                    ExtensionHost.shutdown(host)
+            return result
+
+        return _AuthorizedServiceHandle(host, scope, SimpleNamespace(call=rpc))
+
+    host.start_service_worker = start_worker
+    real_finish = ServiceSession.finish_upload
+
+    def finish_upload(session, arguments, deadline):
+        assert session.owner.operation.cancel_requested
+        with pytest.raises(RuntimeError, match="service_closed"):
+            session.call("file_exists", {"key": index_key})
+        with pytest.raises(RuntimeError, match="service_owner_closed"):
+            session.owner.open({})
+        return real_finish(session, arguments, deadline)
+
+    monkeypatch.setattr(ServiceSession, "finish_upload", finish_upload)
+    if stop == "deadline":
+        monkeypatch.setattr("ohmymeme.application.sync.push.FINAL_INDEX_TIMEOUT", 0)
+
+    result = harness.sync.push(confirmed == "delete", approval=approval)
+    assert result["final_manifest_committed"] is final, result
+    assert result["cancelled"]
+    if confirmed == "skip":
+        assert not result["committed"]
+    else:
+        assert result["committed"] and result["partial"]
+        if not final:
+            assert any("收尾" in failure["error"] for failure in result["failed_files"])
+
+    index_writes = [
+        timeout
+        for name, key, timeout in rpc_calls
+        if name == "upload_file" and key == index_key
+    ]
+    if final or stop == "upload_failed":
+        assert len(index_writes) == 1 and 0 < index_writes[0] <= 60
+    else:
+        assert not index_writes
+    if final:
+        names = {
+            entry["filename"] for entry in json.loads(host.remote[index_key])["memes"]
+        }
+        assert names == (
+            {"fresh.png", "old-b.png"} if confirmed == "delete" else {"fresh.png"}
+        )
+    else:
+        assert host.remote[index_key] == original
+    assert not host._service_owners and not workspace.exists()
 
 
 def test_scoped_push_stops_if_unindexed_overwrite_cannot_be_enumerated(harness):

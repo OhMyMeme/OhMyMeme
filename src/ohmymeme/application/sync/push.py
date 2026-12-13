@@ -13,12 +13,40 @@ from ohmymeme.domain.manifest import INDEX_FILENAME
 from ohmymeme.ports.pull_commit import PullCommitError
 
 from . import plan, transfer
-from .backends import SyncError, close_backend
+from .backends import ObjectStoreBackend, SyncError, close_backend
 
 logger = logging.getLogger(__name__)
 PLAN_TIMEOUT = 300
 COMMIT_TIMEOUT = 300
+FINAL_INDEX_TIMEOUT = 60
 HEARTBEAT_INTERVAL = 5
+
+
+# 只在确认有远端变更后调用，沿用当前写租约和已打开的会话。
+def _finish_index(ctx, backend, manifest_file, remote_index):
+    ctx.coordinator.validate_lease(ctx.lease)
+    ctx.lease.assert_generation()
+    if isinstance(backend, ObjectStoreBackend):
+        return backend.upload_final_index(
+            manifest_file, remote_index, time.monotonic() + FINAL_INDEX_TIMEOUT
+        )
+    return backend.upload_file(manifest_file, remote_index)
+
+
+# 收尾快照只保留已确认上传和未确认删除的远端项。
+def _finish_snapshot(ctx, backend, remote_index, local, remote, confirmed, deleted):
+    data = transfer.heartbeat_data(
+        local,
+        {name: entry for name, entry in remote.items() if name not in deleted},
+        confirmed,
+    )
+    with tempfile.TemporaryDirectory(
+        prefix=".remote-final-", dir=ctx.config.data_dir
+    ) as directory:
+        manifest_file = Path(directory) / INDEX_FILENAME
+        manifest_file.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        if not _finish_index(ctx, backend, manifest_file, remote_index):
+            raise SyncError("远端索引收尾上传未确认")
 
 
 def push(ctx, delete_remote=None, *, preview=False, approval=None):
@@ -29,6 +57,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
     if delete_remote is None:
         delete_remote = cfg.get("sync_delete_remote", False)
     root = plan._remote_root(cfg)
+    remote_index = root.rstrip("/") + "/" + plan.REMOTE_INDEX
     workers = max(1, min(8, int(cfg.get("sync_threads", 3))))
     if preview or approval is not None:
         try:
@@ -65,6 +94,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
     deleted = set()
     completed = None
     final_manifest_committed = False
+    final_manifest_attempted = False
     heartbeat_manifest_committed = False
     failed = []
     try:
@@ -169,11 +199,15 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                     aggregated[key] += result[key]
                 for key in ("failed", "confirmed"):
                     aggregated[key].extend(result[key])
-                if time.monotonic() - heartbeat_at >= HEARTBEAT_INTERVAL:
+                if (
+                    not token.cancelled
+                    and not token.expired
+                    and time.monotonic() - heartbeat_at >= HEARTBEAT_INTERVAL
+                ):
                     ctx.lease.assert_generation()
                     published = transfer.publish_heartbeat(
                         backend,
-                        root.rstrip("/") + "/" + plan.REMOTE_INDEX,
+                        remote_index,
                         local,
                         remote,
                         aggregated["confirmed"],
@@ -273,11 +307,13 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                     json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8"
                 )
                 manifest_file = temporary
-            if not deleted:
+            if aggregated["uploaded"] or deleted:
+                final_manifest_attempted = True
+                published = _finish_index(ctx, backend, manifest_file, remote_index)
+            else:
                 commit.check()
-            if not backend.upload_file(
-                manifest_file, root.rstrip("/") + "/" + plan.REMOTE_INDEX
-            ):
+                published = backend.upload_file(manifest_file, remote_index)
+            if not published:
                 raise SyncError("远端 manifest 上传失败")
             result["committed"] = True
             final_manifest_committed = True
@@ -305,28 +341,46 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
     except Exception as error:
         if preview:
             raise
+        finish_error = None
         if (
             backend is not None
             and aggregated is not None
-            and (aggregated["confirmed"] or aggregated["errors"] or deleted)
+            and not final_manifest_committed
         ):
-            # 已发生的远端变更必须先尝试收敛清单，不能被取消检查跳过。
             try:
-                ctx.lease.assert_generation()
-                published = transfer.publish_heartbeat(
-                    backend,
-                    root.rstrip("/") + "/" + plan.REMOTE_INDEX,
-                    local,
-                    {
-                        name: entry
-                        for name, entry in remote.items()
-                        if name not in deleted
-                    },
-                    aggregated["confirmed"],
-                    cfg.data_dir,
-                )
-                heartbeat_manifest_committed |= published is True
-            except Exception:
+                if not final_manifest_attempted and (aggregated["uploaded"] or deleted):
+                    _finish_snapshot(
+                        ctx,
+                        backend,
+                        remote_index,
+                        local,
+                        remote,
+                        aggregated["confirmed"],
+                        deleted,
+                    )
+                    if ctx.token.cancelled:
+                        final_manifest_committed = True
+                    else:
+                        heartbeat_manifest_committed = True
+                elif not ctx.token.cancelled and (
+                    aggregated["confirmed"] or aggregated["errors"] or deleted
+                ):
+                    ctx.lease.assert_generation()
+                    published = transfer.publish_heartbeat(
+                        backend,
+                        remote_index,
+                        local,
+                        {
+                            name: entry
+                            for name, entry in remote.items()
+                            if name not in deleted
+                        },
+                        aggregated["confirmed"],
+                        cfg.data_dir,
+                    )
+                    heartbeat_manifest_committed |= published is True
+            except Exception as failure:
+                finish_error = failure
                 logger.warning("收敛清单失败，保留原始同步错误", exc_info=True)
         ctx.status.update(
             status="cancelled" if ctx.token.cancelled else "error", error=str(error)
@@ -337,6 +391,14 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                 failures.append(
                     {"filename": "", "status": "error", "error": str(error)}
                 )
+            if finish_error is not None:
+                failures.append(
+                    {"filename": "", "status": "error", "error": str(finish_error)}
+                )
+            elif final_manifest_attempted and not final_manifest_committed:
+                failure = {"filename": "", "status": "error", "error": str(error)}
+                if failure not in failures:
+                    failures.append(failure)
             committed = bool(
                 aggregated["uploaded"] or deleted or heartbeat_manifest_committed
             )

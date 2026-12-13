@@ -186,7 +186,9 @@ def test_push_publishes_manifest_and_drains_all_workers(tmp_path, monkeypatch, m
         assert result["errors"] > 0
         assert result["failed_files"]
         assert result["cancelled"] is (mode == "cancel")
-        assert result["final_manifest_committed"] is (mode == "post_commit_failure")
+        assert result["final_manifest_committed"] is (
+            mode in {"cancel", "post_commit_failure"}
+        )
         assert published
         assert {entry["filename"] for entry in published[-1]["memes"]} == set(uploaded)
     else:

@@ -1146,6 +1146,14 @@ class ExtensionHost:
             )
             validate_value(settings, descriptor["settings"]["schema"])
             key = "plugin:%s:service:%s" % (plugin_id, uuid.uuid4())
+
+            def service_stopping():
+                return (
+                    self._closed
+                    or cancelled()
+                    or operation.shutdown_deadline is not None
+                )
+
             scope = SimpleNamespace(
                 task_id=key,
                 plugin_id=plugin_id,
@@ -1165,7 +1173,9 @@ class ExtensionHost:
                 active=True,
                 accepting_callbacks=True,
                 callbacks=0,
-                cancel_requested=lambda: cancelled() or operation.cancel_requested,
+                service_stopping=service_stopping,
+                cancel_requested=lambda: service_stopping()
+                or operation.cancel_requested,
                 settings=settings,
             )
             owner.scope = scope

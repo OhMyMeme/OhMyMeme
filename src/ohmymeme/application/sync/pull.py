@@ -4,7 +4,7 @@ import time
 from pathlib import Path
 
 from ohmymeme.domain.manifest import ManifestService, ManifestValidationError
-from ohmymeme.ports.pull_commit import PullCommitError
+from ohmymeme.ports.pull_commit import PullCommitError, PullRemovalChanged
 
 from . import plan, transfer
 from .backends import SyncError, close_backend
@@ -53,21 +53,29 @@ def _pull_with_commit(ctx, remove_local, cancelled=None, preview=False, approval
         projection = ManifestService().parse_data(remote_data, strict_hash=True)
     except ManifestValidationError as error:
         raise SyncError("远端 manifest 解析失败: %s" % error) from error
+    remote_data = projection.to_data()
+    to_delete = plan.pull_deletions(local_data, remote_data, remove_local)
     options = {}
-    if preview or approval is not None:
-        try:
+    try:
+        removals = commit_service.removal_plan(database, to_delete) if to_delete else {}
+        if preview or approval is not None:
             replacements = commit_service.replacement_plan(projection)
-        except (OSError, PullCommitError) as error:
-            raise SyncError(str(error)) from error
-        scope, to_delete = plan.transfer_scope(
-            ctx, "pull", remove_local, local_data, projection.to_data(), replacements
+    except (OSError, PullCommitError) as error:
+        raise SyncError(str(error)) from error
+    if preview or approval is not None:
+        scope, _ = plan.transfer_scope(
+            ctx,
+            "pull",
+            remove_local,
+            local_data,
+            remote_data,
+            replacements,
+            local_removals=removals,
         )
         if preview:
             return scope
         plan.validate_scope(approval, scope["approval"], "下载范围已变化，请重新预览")
         options.update(replacements=replacements, before_write=ctx.begin_write)
-    else:
-        to_delete = plan.pull_deletions(local_data, projection.to_data(), remove_local)
     total = len(projection.memes)
     size = sum(meme.file_size for meme in projection.memes)
     ctx.status.reset("download", total, size)
@@ -194,8 +202,18 @@ def _pull_with_commit(ctx, remove_local, cancelled=None, preview=False, approval
                 break
             try:
                 results["removed_local"] += int(
-                    commit_service.remove_local(database, filename)
+                    commit_service.remove_local(
+                        database, filename, expected=removals[filename]
+                    )
                 )
+            except PullRemovalChanged as error:
+                results["errors"] += 1
+                results["removal_interrupted"] = True
+                results["cleanup_pending"] |= error.cleanup_pending
+                skipped.append(
+                    {"filename": filename, "status": "error", "error": str(error)}
+                )
+                break
             except Exception as error:
                 results["errors"] += 1
                 removed = isinstance(error, PullCommitError) and error.committed_files

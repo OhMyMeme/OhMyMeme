@@ -20,7 +20,7 @@ from ohmymeme.adapters.filesystem.storage_recovery import StorageRecovery
 from ohmymeme.domain import MAX_IMAGE_BYTES, check_dimensions
 from ohmymeme.domain.collation import identity_key
 from ohmymeme.domain.paths import is_safe_dir, is_safe_filename
-from ohmymeme.ports.pull_commit import PullCommitError
+from ohmymeme.ports.pull_commit import PullCommitError, PullRemovalChanged
 
 _JOURNAL_NAME = ".ohmymeme-pull-recovery.json"
 logger = logging.getLogger(__name__)
@@ -263,27 +263,56 @@ class PullCommitService:
                 return True
             raise PullCommitError("invalid_journal")
 
-    def remove_local(self, database, filename):
+    def removal_plan(self, database, filenames):
+        # 预览记录数据库归属、实际磁盘路径和原件身份。
+        return {
+            filename: self._removal_identity(database, filename)
+            for filename in filenames
+        }
+
+    def _removal_identity(self, database, filename):
+        # 缺失的行或文件也纳入比对，防止执行时删除后来出现的对象。
+        row = database.get_by_filename(filename)
+        if row is None:
+            return {}
+        directory = row.get("rel_path") or ""
+        identity = {"id": row["id"], "rel_path": directory}
+        path = self._assets.locate(filename, directory)
+        if path is not None:
+            try:
+                metadata = path.lstat()
+            except FileNotFoundError:
+                return identity
+            if stat.S_ISREG(metadata.st_mode):
+                identity.update(
+                    path=path.relative_to(self._assets.cache_dir).as_posix(),
+                    stamp=self._stamp(metadata),
+                )
+        return identity
+
+    def remove_local(self, database, filename, *, expected=None):
         # 清理缩略图的时机与旧同步调用一致。
-        removed = self._remove_local(database, filename)
+        removed = self._remove_local(database, filename, expected)
         try:
             (self._assets.thumbnail_dir / filename).unlink(missing_ok=True)
         except OSError:
             logger.warning("pull thumbnail cleanup failed", exc_info=True)
         return removed
 
-    def _remove_local(self, database, filename):
+    def _remove_local(self, database, filename, expected):
         # 删除前登记原文件和记录身份；数据库结果不明时保留日志。
         if self.journal_path.exists():
             self.recover()
         with self._storage_recovery.locked(self._assets.cache_dir):
-            row = database.get_by_filename(filename)
-            if not row:
+            current = self._removal_identity(database, filename)
+            if expected is not None and current != expected:
+                raise PullRemovalChanged()
+            if not current:
                 return False
-            path = self._assets.locate(filename, row.get("rel_path") or "")
-            if path is None or not path.is_file():
+            if "path" not in current:
                 raise PullCommitError("remove_original_missing")
-            directory = path.parent.relative_to(self._assets.cache_dir).as_posix()
+            path = Path(current["path"])
+            directory = path.parent.as_posix()
             if directory == ".":
                 directory = ""
             target = self._target_path(filename, directory)
@@ -295,13 +324,30 @@ class PullCommitService:
                 "phase": "remove_pending",
                 "filename": filename,
                 "dir": directory,
-                "id": row["id"],
+                "id": current["id"],
                 "backup": backup.name,
             }
             self._write_journal(record)
             try:
-                os.replace(target, backup)
-                database.delete_meme(row["id"])
+                if self._removal_identity(database, filename) != current:
+                    raise PullRemovalChanged()
+                try:
+                    self._move_original(
+                        target, backup, current["stamp"], renaming=False
+                    )
+                except (FileExistsError, FileNotFoundError) as error:
+                    raise PullRemovalChanged() from error
+                database.delete_meme(current["id"])
+            except PullRemovalChanged:
+                try:
+                    if backup.is_symlink():
+                        self._publish_rename(backup, target)
+                    elif backup.exists():
+                        self._restore_backup(backup, target)
+                    self._clear_journal()
+                except (OSError, PullCommitError) as error:
+                    raise PullRemovalChanged(cleanup_pending=True) from error
+                raise
             except BaseException:
                 try:
                     committed = self._recover_removal(record)
