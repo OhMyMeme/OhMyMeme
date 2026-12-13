@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "id": "source.douyin",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "display_name": "抖音",
   "permissions": {"library": ["write"], "background": {"tasks": 1, "runtime_seconds": 3600}},
   "engines": {"host_api": ">=3.0,<4"},

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ohmymeme-plugin-qq-mobile"
-version = "0.1.0"
+version = "0.1.1"
 description = "手机版 QQ ADB 缓存 ZIP 导出"
 requires-python = ">=3.12"
 dependencies = ["ohmymeme-plugin-sdk>=3,<4"]

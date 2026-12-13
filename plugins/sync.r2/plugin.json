@@ -1,5 +1,5 @@
 {
-  "schema_version": 3, "id": "sync.r2", "version": "0.1.0", "display_name": "Cloudflare R2",
+  "schema_version": 3, "id": "sync.r2", "version": "0.1.1", "display_name": "Cloudflare R2",
   "permissions": {},
   "engines": {"host_api": ">=3.0,<4"},
   "runtime": {

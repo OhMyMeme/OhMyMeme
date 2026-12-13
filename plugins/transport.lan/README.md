@@ -40,7 +40,7 @@ ExtensionSlot 取消任务；不会让脱离所属会话的监听器继续运行
 - 加密帧仍为 length + 12B IV + AES-GCM ciphertext/tag。MAX_FRAME 64MiB、
   握手 10s、空闲 60s、设备确认 60s、重放缓存 4096/600s 不变。
   重放身份限定 session/direction/frame-hash/command，只阻止写命令重放。
-- `ver` 字段仍为非空语义版本；现在由独立插件报告自身 `0.1.0`，不再偷取宿主版本。
+- `ver` 字段由独立插件报告自身的语义版本，当前为 `0.1.1`。
 - 设备确认使用插件 `ctx.call("dialog@1","confirm",{title,message},timeout=60)`，
   仅 `approved is True` 放行；缺 UI/超时/取消/过期批准均拒绝。旧 headless
   无回调自动批准路径不保留。审批结果只作用当前会话，不接受可重用 confirm_id。

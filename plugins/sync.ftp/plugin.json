@@ -1,5 +1,5 @@
 {
-  "schema_version": 3, "id": "sync.ftp", "version": "0.1.0", "display_name": "FTP / 显式 FTPS",
+  "schema_version": 3, "id": "sync.ftp", "version": "0.1.1", "display_name": "FTP / 显式 FTPS",
   "permissions": {},
   "engines": {"host_api": ">=3.0,<4"},
   "runtime": {

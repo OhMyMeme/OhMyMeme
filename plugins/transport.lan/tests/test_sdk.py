@@ -52,7 +52,7 @@ def test_inspection_and_factory_never_allocate_native_resources(tmp_path):
     assert first is not second and first._lock is not second._lock
     context = Context(tmp_path)
     result = first.inspect(context, {})
-    assert result["protocol"] == 1 and result["version"] == "0.1.0"
+    assert result["protocol"] == 1 and result["version"] == "0.1.1"
     assert type(result["available"]) is bool
     assert context.calls == [] and first._server is None
     socket.socket.assert_not_called()
