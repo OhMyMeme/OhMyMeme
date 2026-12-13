@@ -12,8 +12,9 @@ class EventQueueFull(RuntimeError):
 
 class GitHubSourceError(ValueError):
     # 发行来源失败的稳定原因码。
-    def __init__(self, reason, message=""):
+    def __init__(self, reason, message="", *, retry_at=None):
         self.reason = reason
+        self.retry_at = retry_at
         super().__init__(reason + (": " + message if message else ""))
 
 

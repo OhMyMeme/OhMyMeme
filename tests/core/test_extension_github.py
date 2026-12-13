@@ -6,6 +6,7 @@ import urllib.error
 import urllib.request
 import zipfile
 from contextlib import nullcontext
+from email.utils import formatdate
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -28,7 +29,11 @@ TAG = "py3-none-any"
 NAME = f"OhMyMeme-extension-{IDENTITY}-v{VERSION}-{TAG}.zip"
 API = f"https://api.github.com/repos/{REPO}/releases/tags/v2"
 LATEST_API = f"https://api.github.com/repos/{REPO}/releases/latest"
+INDEX_ADDRESS = f"https://github.com/{REPO}"
+INDEX_API = f"https://api.github.com/repos/{REPO}/contents/index.json"
 URL = f"https://github.com/{REPO}/releases/download/v2/{NAME}"
+CDN_URL = "https://release-assets.githubusercontent.com/download"
+NOW = 1_700_000_000
 
 
 class Response(io.BytesIO):
@@ -143,11 +148,230 @@ def source(tmp_path, data=None, digest=None, asset_patch=None, release_patch=Non
 @pytest.fixture(autouse=True)
 def no_real_http(monkeypatch):
     # 误接默认 opener 会立即失败，不产生真实 HTTP。
+    build_opener = urllib.request.build_opener
     monkeypatch.setattr(
         github.urllib.request,
         "build_opener",
         Mock(side_effect=AssertionError("real HTTP prohibited")),
     )
+    return build_opener
+
+
+# 使用标准重定向处理器，仅替换 HTTPS 收发。
+def mock_https(monkeypatch, build_opener, send):
+    class HTTPS(urllib.request.HTTPSHandler):
+        def https_open(self, request):
+            status, headers, body = send(request)
+            response = Response(body, request.full_url, headers)
+            response.status = response.code = status
+            response.msg = "synthetic HTTP response"
+            response.info = lambda: response.headers
+            return response
+
+    monkeypatch.setattr(
+        urllib.request,
+        "build_opener",
+        lambda redirects: build_opener(
+            urllib.request.ProxyHandler({}), HTTPS(), redirects
+        ),
+    )
+
+
+@pytest.mark.parametrize("token", ["", "synthetic-token"])
+def test_bearer_is_scoped_to_initial_metadata_requests(
+    tmp_path, monkeypatch, no_real_http, token
+):
+    data = package()
+    _, _, release = source(tmp_path, data)
+    redirected = "https://api.github.com/repositories/17/releases/tags/v2"
+    index = {
+        "schema_version": 1,
+        "repository": {"name": REPO, "url": INDEX_ADDRESS},
+        "plugins": [],
+    }
+    responses = {
+        INDEX_API: (
+            200,
+            {},
+            json.dumps(
+                {
+                    "type": "file",
+                    "path": "index.json",
+                    "encoding": "base64",
+                    "content": base64.b64encode(json.dumps(index).encode()).decode(),
+                }
+            ).encode(),
+        ),
+        API: (302, {"location": redirected}, b""),
+        redirected: (200, {}, json.dumps(release).encode()),
+        URL: (302, {"location": CDN_URL}, b""),
+        CDN_URL: (200, {}, data),
+    }
+    seen = []
+
+    def send(request):
+        seen.append((request.full_url, request.get_header("Authorization")))
+        return responses[request.full_url]
+
+    provider = Mock(return_value=token)
+    mock_https(monkeypatch, no_real_http, send)
+    importer = github.GithubSource(
+        tmp_path, packages=PackageStore(tmp_path), token_provider=provider
+    )
+    assert importer.read_index(INDEX_ADDRESS) == index
+    with importer.fetch(REPO, "v2", IDENTITY, NAME) as fetched:
+        assert fetched.package_file.read_bytes() == data
+    expected = f"Bearer {token}" if token else None
+    assert seen == [
+        (INDEX_API, expected),
+        (API, expected),
+        (redirected, None),
+        (URL, None),
+        (CDN_URL, None),
+    ]
+    assert provider.call_count == 2
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        CDN_URL,
+        "http://api.github.com/repos/redirected",
+        "https://api.github.com:444/repos/redirected",
+    ],
+)
+def test_metadata_redirect_cannot_send_bearer_outside_api(
+    tmp_path, monkeypatch, no_real_http, target
+):
+    send = Mock(return_value=(302, {"location": target}, b""))
+    mock_https(monkeypatch, no_real_http, send)
+    importer = github.GithubSource(
+        tmp_path,
+        packages=PackageStore(tmp_path),
+        token_provider=lambda: "synthetic-token",
+    )
+    with pytest.raises(github.GitHubSourceError, match="blocked_github_url"):
+        importer.discover(REPO)
+    (request,) = send.call_args.args
+    assert request.full_url == LATEST_API
+    assert request.get_header("Authorization") == "Bearer synthetic-token"
+    assert send.call_count == 1
+
+
+@pytest.mark.parametrize("entry", ["index", "release"])
+@pytest.mark.parametrize(
+    "status,headers,message,reason,retry_at",
+    [
+        (429, {}, "", "github_rate_limited", NOW + 60),
+        (429, {"Retry-After": "0"}, "", "github_rate_limited", NOW),
+        (403, {"retry-after": "12"}, "", "github_rate_limited", NOW + 12),
+        (
+            429,
+            {"Retry-After": formatdate(NOW + 45, usegmt=True)},
+            "",
+            "github_rate_limited",
+            NOW + 45,
+        ),
+        (
+            403,
+            {"X-RateLimit-Remaining": "0", "x-ratelimit-reset": str(NOW + 120)},
+            "",
+            "github_rate_limited",
+            NOW + 120,
+        ),
+        (
+            403,
+            {
+                "Retry-After": "12",
+                "x-ratelimit-remaining": "0",
+                "X-RateLimit-Reset": str(NOW + 120),
+            },
+            "",
+            "github_rate_limited",
+            NOW + 120,
+        ),
+        (
+            403,
+            {
+                "Retry-After": "bad",
+                "X-RateLimit-Remaining": "0",
+                "X-RateLimit-Reset": str(NOW - 2),
+            },
+            "",
+            "github_rate_limited",
+            NOW + 60,
+        ),
+        (
+            403,
+            {"X-RateLimit-Remaining": "17", "X-RateLimit-Reset": str(NOW + 120)},
+            "You have exceeded a secondary rate limit",
+            "github_rate_limited",
+            NOW + 60,
+        ),
+        (403, {}, "API rate limit exceeded", "github_rate_limited", NOW + 60),
+        (403, {}, "Resource not accessible", "github_forbidden", None),
+        (401, {"Retry-After": "10"}, "Bad credentials", "github_token_invalid", None),
+        (502, {}, "Upstream failure", "github_request_failed", None),
+    ],
+)
+def test_metadata_errors_report_only_stable_reason_and_retry_time(
+    tmp_path, monkeypatch, entry, status, headers, message, reason, retry_at
+):
+    monkeypatch.setattr(github.time, "time", lambda: NOW)
+    url = INDEX_API if entry == "index" else LATEST_API
+    token = "synthetic-token"
+    body = io.BytesIO(json.dumps({"message": f"{message} {token}"}).encode())
+    opener = Mock(side_effect=urllib.error.HTTPError(url, status, token, headers, body))
+    on_rate_limit = Mock()
+    importer = github.GithubSource(
+        tmp_path,
+        opener,
+        packages=PackageStore(tmp_path),
+        token_provider=lambda: token,
+        on_rate_limit=on_rate_limit,
+    )
+    with pytest.raises(github.GitHubSourceError) as error:
+        if entry == "index":
+            importer.read_index(INDEX_ADDRESS)
+        else:
+            importer.discover(REPO)
+    assert error.value.reason == reason
+    assert error.value.retry_at == retry_at
+    assert str(error.value) == (
+        f"{reason}: 502" if status == 502 and entry == "release" else reason
+    )
+    assert error.value.__cause__ is None
+    assert body.closed
+    opener.assert_called_once_with(url)
+    if retry_at is None:
+        on_rate_limit.assert_not_called()
+    else:
+        on_rate_limit.assert_called_once_with(retry_at)
+
+
+@pytest.mark.parametrize("entry", ["index", "release"])
+def test_token_provider_cooldown_passes_through_without_request_or_callback(
+    tmp_path, entry
+):
+    cooldown = github.GitHubSourceError("github_rate_limited", retry_at=NOW + 60)
+    provider = Mock(side_effect=cooldown)
+    opener, on_rate_limit = Mock(), Mock()
+    importer = github.GithubSource(
+        tmp_path,
+        opener,
+        packages=PackageStore(tmp_path),
+        token_provider=provider,
+        on_rate_limit=on_rate_limit,
+    )
+    with pytest.raises(github.GitHubSourceError) as error:
+        if entry == "index":
+            importer.read_index(INDEX_ADDRESS)
+        else:
+            importer.discover(REPO)
+    assert error.value is cooldown
+    provider.assert_called_once_with()
+    opener.assert_not_called()
+    on_rate_limit.assert_not_called()
 
 
 def test_inspect_dynamic_identity_and_matching_filename_only(tmp_path):
