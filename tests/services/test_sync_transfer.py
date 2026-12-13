@@ -225,12 +225,15 @@ def test_local_removal_restores_file_when_database_delete_fails(tmp_path):
     original = assets.cache_dir / "local.png"
     original.write_bytes(b"original")
     database = Mock()
-    database.get_by_filename.return_value = {"id": 1, "rel_path": ""}
-    database.delete_meme.side_effect = RuntimeError("database failed")
+    digest = hashlib.sha256(b"original").hexdigest()
+    row = {"id": 1, "filename": "local.png", "rel_path": "", "file_hash": digest}
+    database.get_by_filename.return_value = row
+    database.get_by_id.return_value = row
+    database.delete_pull_meme.side_effect = RuntimeError("database failed")
     commit = PullCommitService(
         assets, None, None, lambda: None, lambda record: metadata_matches(database, record)
     )
-    entry = {"dir": "", "sha256": hashlib.sha256(b"original").hexdigest()}
+    entry = {"dir": "", "sha256": digest}
     expected = commit.removal_plan(database, {"local.png": entry})["local.png"]
 
     with pytest.raises(RuntimeError, match="database failed"):

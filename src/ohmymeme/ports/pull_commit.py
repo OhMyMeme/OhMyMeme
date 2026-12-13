@@ -44,13 +44,27 @@ class PullCommitPort(Protocol):
     def recover(self): ...
 
 
+def removal_row_matches(row, filename, directory, digest=None):
+    # 可移植查询返回的行必须逐字段精确匹配。
+    return (
+        row is not None
+        and row["filename"] == filename
+        and row["rel_path"] == directory
+        and (digest is None or row["file_hash"] == digest)
+    )
+
+
 def metadata_matches(database, record):
-    # 删除按原记录 ID 判断，普通提交按完整元数据判断。
+    # 删除按原记录身份判断，普通提交按完整元数据判断。
     if record.get("operation") == "remove":
-        row = database.get_by_filename(record["filename"])
+        row = database.get_by_id(record["id"])
         if row is None:
-            return True
-        if row["id"] != record["id"]:
+            if database.get_by_filename(record["filename"]) is None:
+                return True
+            raise PullCommitError("remove_identity_conflict")
+        if not removal_row_matches(
+            row, record["filename"], record["dir"], record.get("sha256")
+        ):
             raise PullCommitError("remove_identity_conflict")
         return False
     if record.get("version") != 2 or not isinstance(record.get("metadata"), dict):

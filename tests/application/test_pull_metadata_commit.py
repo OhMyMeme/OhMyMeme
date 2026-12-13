@@ -13,7 +13,11 @@ from PIL import Image
 from ohmymeme.composition.container import Container
 from ohmymeme.application.operations.coordinator import OperationCoordinator
 from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
-from ohmymeme.ports.pull_commit import PullCommitError, metadata_matches
+from ohmymeme.ports.pull_commit import (
+    PullCommitError,
+    PullRemovalChanged,
+    metadata_matches,
+)
 from ohmymeme.application.library.transactions import LibraryWriteGate
 from ohmymeme.adapters.filesystem.assets import AssetPaths
 from ohmymeme.adapters.config_store import Config
@@ -389,6 +393,113 @@ def test_confirmed_pull_counts_deleted_file_when_cleanup_is_pending(env, monkeyp
     assert result["cleanup_pending"] is True
     assert result["final_manifest_committed"] is False
     assert env.db.get_by_filename("old.png") is None
+
+
+@pytest.mark.parametrize("field", ["filename", "file_hash", "rel_path", "both"])
+def test_pull_preview_requires_exact_sqlite_row_even_when_original_matches(env, field):
+    original = _png("red")
+    meme_id, target = _existing(env, original, directory="album")
+    _rebuild(env)
+    other_hash = hashlib.sha256(_png("blue")).hexdigest()
+    changes = {
+        "filename": {"filename": "A.png"},
+        "file_hash": {"file_hash": other_hash},
+        "rel_path": {"rel_path": "ALBUM"},
+        "both": {"filename": "A.png", "file_hash": other_hash},
+    }
+    env.db.update_meme(meme_id, **changes[field])
+    row = env.db.get_by_filename("a.png")
+    assert row["id"] == meme_id
+    backend = _Backend({"version": 5, "memes": [], "collections": []}, {})
+    service, host = _sync_service(env, backend)
+    try:
+        with pytest.raises(sync.SyncError, match="图库记录与索引不一致"):
+            service.preview("pull", True)
+        with pytest.raises(sync.SyncError, match="图库记录与索引不一致"):
+            service.pull(True)
+    finally:
+        host.coordinator.shutdown(timeout=2, child_grace=0)
+    assert env.db.get_by_id(meme_id) == row
+    assert target.read_bytes() == original
+    assert not service._pull_commit.journal_path.exists()
+
+
+@pytest.mark.parametrize("field", ["filename", "file_hash", "rel_path", None])
+def test_pull_removal_checks_sqlite_identity_in_the_delete_statement(
+    env, monkeypatch, field
+):
+    original = _png("red")
+    meme_id, target = _existing(env, original, directory="album")
+    service = _service(env, env.db.apply_remote_pull_metadata)
+    entry = _meme("a.png", original, "album")
+    expected = service.removal_plan(env.db, {"a.png": entry})["a.png"]
+    delete = env.db.delete_pull_meme
+    changes = {
+        "filename": "A.png",
+        "file_hash": hashlib.sha256(_png("blue")).hexdigest(),
+        "rel_path": "ALBUM",
+    }
+
+    def delete_after_row_update(*identity):
+        # 注入适配器复核后的 SQLite 更新，条件删除必须保留变更过的行。
+        assert not target.exists()
+        env.db.update_meme(meme_id, **{field: changes[field]})
+        return delete(*identity)
+
+    if field is not None:
+        monkeypatch.setattr(env.db, "delete_pull_meme", delete_after_row_update)
+        with pytest.raises(PullRemovalChanged, match="重新预览"):
+            service.remove_local(env.db, "a.png", expected=expected)
+        assert env.db.get_by_id(meme_id)[field] == changes[field]
+        assert target.read_bytes() == original
+    else:
+        assert service.remove_local(env.db, "a.png", expected=expected)
+        assert env.db.get_by_id(meme_id) is None
+        assert not target.exists()
+    assert not service.journal_path.exists()
+    assert not list(env.assets.cache_dir.glob(".a.png.pull-*.bak"))
+
+
+@pytest.mark.parametrize("changed", ["row_name", "row_hash", "alias", "backup"])
+def test_pull_removal_recovery_preserves_journal_on_identity_conflict(env, changed):
+    original = _png("red")
+    meme_id, target = _existing(env, original, directory="album")
+    service = _service(env, env.db.apply_remote_pull_metadata)
+    backup = env.assets.cache_dir / ".a.png.pull-recovery.bak"
+    target.replace(backup)
+    service._write_journal(
+        {
+            "version": 2,
+            "operation": "remove",
+            "phase": "remove_pending",
+            "cache_root": str(env.assets.cache_dir.resolve()),
+            "filename": "a.png",
+            "dir": "album",
+            "id": meme_id,
+            "sha256": hashlib.sha256(original).hexdigest(),
+            "backup": backup.name,
+        }
+    )
+    other = _png("blue")
+    if changed == "row_name":
+        env.db.update_meme(meme_id, filename="renamed.png")
+    elif changed == "row_hash":
+        env.db.update_meme(meme_id, file_hash=hashlib.sha256(other).hexdigest())
+    elif changed == "alias":
+        env.db.delete_meme(meme_id)
+        meme_id = env.db.add_meme("A.png", hashlib.sha256(other).hexdigest())
+    elif changed == "backup":
+        env.db.delete_meme(meme_id)
+        backup.write_bytes(other)
+    row = env.db.get_by_id(meme_id)
+
+    with pytest.raises(PullCommitError, match="remove_(backup_)?identity_conflict"):
+        service.recover()
+
+    assert service.journal_path.exists()
+    assert backup.read_bytes() == (other if changed == "backup" else original)
+    assert env.db.get_by_id(meme_id) == row
+    assert not target.exists()
 
 
 @pytest.mark.parametrize("local_name,remote_name", [("A.PNG", "a.png"), ("Cafe\u0301.png", "Café.png")])

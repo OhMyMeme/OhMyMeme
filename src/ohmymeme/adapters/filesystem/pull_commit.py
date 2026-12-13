@@ -21,9 +21,14 @@ from ohmymeme.adapters.filesystem.storage_recovery import StorageRecovery
 from ohmymeme.domain import MAX_IMAGE_BYTES, check_dimensions
 from ohmymeme.domain.collation import identity_key
 from ohmymeme.domain.paths import is_safe_dir, is_safe_filename
-from ohmymeme.ports.pull_commit import PullCommitError, PullRemovalChanged
+from ohmymeme.ports.pull_commit import (
+    PullCommitError,
+    PullRemovalChanged,
+    removal_row_matches,
+)
 
 _JOURNAL_NAME = ".ohmymeme-pull-recovery.json"
+_SHA256 = re.compile(r"[0-9a-f]{64}")
 logger = logging.getLogger(__name__)
 
 
@@ -269,12 +274,11 @@ class PullCommitService:
         removals = {}
         for filename, entry in entries.items():
             digest = entry["sha256"]
-            if (
-                not isinstance(digest, str)
-                or re.fullmatch(r"[0-9a-f]{64}", digest) is None
-            ):
+            if not isinstance(digest, str) or _SHA256.fullmatch(digest) is None:
                 raise PullRemovalChanged("本地待删除条目的索引缺少有效 SHA-256")
-            target, identity = self._removal_identity(database, filename, entry["dir"])
+            target, identity = self._removal_identity(
+                database, filename, entry["dir"], digest
+            )
             try:
                 if (
                     self._hash(target) != digest
@@ -286,11 +290,11 @@ class PullCommitService:
             removals[filename] = {**identity, "sha256": digest}
         return removals
 
-    def _removal_identity(self, database, filename, directory):
+    def _removal_identity(self, database, filename, directory, digest):
         # 只在清单指定的缓存路径取原件，目录别名也不能重定向删除。
         row = database.get_by_filename(filename)
-        if row is None or (row.get("rel_path") or "") != directory:
-            raise PullRemovalChanged("本地待删除文件的图库归属与索引不一致")
+        if not removal_row_matches(row, filename, directory, digest):
+            raise PullRemovalChanged("本地待删除文件的图库记录与索引不一致")
         try:
             target = self._target_path(filename, directory)
             metadata = target.lstat()
@@ -323,7 +327,9 @@ class PullCommitService:
             self.recover()
         with self._storage_recovery.locked(self._assets.cache_dir):
             directory, digest = expected["dir"], expected["sha256"]
-            target, current = self._removal_identity(database, filename, directory)
+            target, current = self._removal_identity(
+                database, filename, directory, digest
+            )
             if {**current, "sha256": digest} != expected:
                 raise PullRemovalChanged()
             backup = self._new_backup(filename)
@@ -334,12 +340,16 @@ class PullCommitService:
                 "phase": "remove_pending",
                 "filename": filename,
                 "dir": directory,
+                "sha256": digest,
                 "id": current["id"],
                 "backup": backup.name,
             }
             self._write_journal(record)
             try:
-                if self._removal_identity(database, filename, directory)[1] != current:
+                _, actual = self._removal_identity(
+                    database, filename, directory, digest
+                )
+                if actual != current:
                     raise PullRemovalChanged()
                 try:
                     self._move_original(
@@ -349,7 +359,10 @@ class PullCommitService:
                     raise PullRemovalChanged() from error
                 if self._hash(backup) != digest:
                     raise PullRemovalChanged("本地待删除文件的内容与索引不一致")
-                database.delete_meme(current["id"])
+                if not database.delete_pull_meme(
+                    current["id"], filename, digest, directory
+                ):
+                    raise PullRemovalChanged("本地待删除文件的图库记录已变化")
             except PullRemovalChanged:
                 try:
                     if backup.is_symlink():
@@ -388,6 +401,12 @@ class PullCommitService:
         backup = self._owned_path(record["backup"], ".")
         committed = self._metadata_committed(record)
         if committed:
+            if (
+                "sha256" in record
+                and backup.exists()
+                and self._hash(backup) != record["sha256"]
+            ):
+                raise PullCommitError("remove_backup_identity_conflict")
             self._rebuild_manifest()
             backup.unlink(missing_ok=True)
         elif backup.exists():
@@ -827,6 +846,7 @@ class PullCommitService:
             filename = record.get("filename")
             directory = record.get("dir")
             backup = record.get("backup")
+            digest = record.get("sha256")
             if (
                 record.get("phase") != "remove_pending"
                 or not is_safe_filename(filename)
@@ -836,6 +856,12 @@ class PullCommitService:
                 or not isinstance(backup, str)
                 or Path(backup).name != backup
                 or not backup.startswith(f".{filename}.pull-")
+                or (
+                    "sha256" in record
+                    and (
+                        not isinstance(digest, str) or _SHA256.fullmatch(digest) is None
+                    )
+                )
             ):
                 raise PullCommitError("invalid_journal")
             return record

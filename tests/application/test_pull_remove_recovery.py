@@ -9,19 +9,31 @@ from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
 from ohmymeme.ports.pull_commit import PullRemovalChanged, metadata_matches
 from ohmymeme.adapters.filesystem.assets import AssetPaths
 
+_ORIGINAL_HASH = hashlib.sha256(b"original").hexdigest()
+
 
 class Database:
     def __init__(self):
-        self.row = {"id": 1, "rel_path": ""}
+        self.row = {"id": 1, "filename": "a.png", "rel_path": "", "file_hash": _ORIGINAL_HASH}
         self.fail = False
 
     def get_by_filename(self, _filename):
         return self.row
 
-    def delete_meme(self, _identifier):
+    def get_by_id(self, identifier):
+        return self.row if self.row is not None and self.row["id"] == identifier else None
+
+    def delete_pull_meme(self, identifier, filename, file_hash, rel_path):
+        assert self.row == {
+            "id": identifier,
+            "filename": filename,
+            "rel_path": rel_path,
+            "file_hash": file_hash,
+        }
         if self.fail:
             raise OSError("delete failed")
         self.row = None
+        return True
 
 
 def _service(assets, database, rebuilt):
@@ -35,7 +47,7 @@ def _service(assets, database, rebuilt):
 
 
 def _approved_removal(service, database):
-    entry = {"dir": "", "sha256": hashlib.sha256(b"original").hexdigest()}
+    entry = {"dir": "", "sha256": _ORIGINAL_HASH}
     return service.removal_plan(database, {"a.png": entry})["a.png"]
 
 
@@ -83,7 +95,7 @@ def test_remove_restores_file_changed_at_the_move_boundary(tmp_path, monkeypatch
         service.remove_local(database, target.name, expected=expected)
 
     assert target.read_bytes() == b"replaced"
-    assert database.row == {"id": 1, "rel_path": ""}
+    assert database.row == {"id": 1, "filename": "a.png", "rel_path": "", "file_hash": _ORIGINAL_HASH}
     assert not service.journal_path.exists()
     assert not list(assets.cache_dir.glob("*.bak"))
 
@@ -120,11 +132,11 @@ def test_delete_commit_then_exception_reports_removed(tmp_path):
     (assets.cache_dir / "a.png").write_bytes(b"original")
     database = Database()
 
-    def delete_then_fail(_identifier):
+    def delete_then_fail(*_identity):
         database.row = None
         raise OSError("after commit")
 
-    database.delete_meme = delete_then_fail
+    database.delete_pull_meme = delete_then_fail
     rebuilt = []
     service = _service(assets, database, rebuilt)
     expected = _approved_removal(service, database)

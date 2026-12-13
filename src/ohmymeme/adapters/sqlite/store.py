@@ -332,6 +332,18 @@ class MemeDB:
     def delete_meme(self, meme_id: int):
         self.delete_memes([meme_id])
 
+    def delete_pull_meme(self, meme_id, filename, file_hash, rel_path):
+        # 下载清理在同一条语句里校验原行并删除，防止复核后行被更新。
+        with self._lock, self._write_transaction() as conn:
+            removed = conn.execute(
+                "DELETE FROM memes WHERE id=? AND filename=? COLLATE BINARY "
+                "AND file_hash=? COLLATE BINARY AND rel_path=? COLLATE BINARY",
+                (meme_id, filename, file_hash, rel_path),
+            ).rowcount
+            if removed:
+                self._prune_orphan_tags(conn)
+            return removed == 1
+
     def update_meme(self, meme_id: int, **kwargs):
         if "filename" in kwargs and not is_safe_filename(kwargs["filename"]):
             raise ValueError("nonportable_meme_path")

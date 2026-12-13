@@ -297,9 +297,23 @@ def test_confirmed_pull_only_removes_the_previewed_local_file(harness, change):
         document["memes"][0]["sha256"] = ""
     harness.write(document)
     harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(manifest({})).encode()
-    row = {"id": 1, "rel_path": "" if change == "row_dir" else "album"}
+    row = {
+        "id": 1,
+        "filename": "local.png",
+        "rel_path": "" if change == "row_dir" else "album",
+        "file_hash": hashlib.sha256(b"original").hexdigest(),
+    }
     harness.db.get_by_filename.side_effect = lambda _filename: row or None
-    harness.db.delete_meme.side_effect = lambda _identifier: row.clear()
+    harness.db.get_by_id.side_effect = lambda identifier: (
+        row if row.get("id") == identifier else None
+    )
+
+    def delete_local_row(*identity):
+        assert identity == (row["id"], row["filename"], row["file_hash"], row["rel_path"])
+        row.clear()
+        return True
+
+    harness.db.delete_pull_meme.side_effect = delete_local_row
     assets = AssetPaths(harness.cfg.data_dir, harness.cfg.cache_dir)
     decoy = assets.cache_dir / "local.png"
     decoy.write_bytes(b"decoy")
@@ -333,7 +347,7 @@ def test_confirmed_pull_only_removes_the_previewed_local_file(harness, change):
         "missing": "索引位置已变化",
         "content": "内容与索引不一致",
         "invalid_hash": "缺少有效 SHA-256",
-        "row_dir": "图库归属与索引不一致",
+        "row_dir": "图库记录与索引不一致",
     }
     if change in blocked:
         with pytest.raises(SyncError, match=blocked[change]):
@@ -345,7 +359,7 @@ def test_confirmed_pull_only_removes_the_previewed_local_file(harness, change):
             assert target.read_bytes() == (
                 b"replaced" if change == "content" else b"original"
             )
-        harness.db.delete_meme.assert_not_called()
+        harness.db.delete_pull_meme.assert_not_called()
         commit._apply_metadata.assert_not_called()
         assert not commit.journal_path.exists()
         return
@@ -367,9 +381,11 @@ def test_confirmed_pull_only_removes_the_previewed_local_file(harness, change):
     if change == "none":
         assert result["removed_local"] == 1
         assert not target.exists()
-        harness.db.delete_meme.assert_called_once_with(1)
+        harness.db.delete_pull_meme.assert_called_once_with(
+            1, "local.png", hashlib.sha256(b"original").hexdigest(), "album"
+        )
     else:
-        harness.db.delete_meme.assert_not_called()
+        harness.db.delete_pull_meme.assert_not_called()
         assert target.read_bytes() == (
             b"replaced" if change in {"file", "after_commit"} else b"original"
         )
