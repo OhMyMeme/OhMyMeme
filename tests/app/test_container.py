@@ -63,6 +63,138 @@ def test_base_library_without_installed_plugins_or_worker_start(tmp_path, monkey
         container.close()
 
 
+def test_repository_cache_expiry_and_identity(tmp_path, monkeypatch):
+    # 使用独立时钟验证过期回退期限和异常索引隔离。
+    from unittest.mock import Mock
+
+    from ohmymeme.application.plugin import repositories
+    from ohmymeme.domain.errors import GitHubSourceError
+    from ohmymeme.domain.plugin_repository import OFFICIAL_URL
+
+    clock = Mock()
+    now = 1900000000
+    clock.time.return_value = now
+    monkeypatch.setattr(repositories, "time", clock)
+    container = Container(tmp_path)
+    try:
+        service = container.extensions.repositories
+        source = Mock()
+        monkeypatch.setattr(service, "_source", lambda: source)
+        index = {
+            "schema_version": 1,
+            "repository": {"url": OFFICIAL_URL, "name": "test"},
+            "plugins": [],
+        }
+        source.read_index.return_value = index
+        service.discover("official")
+        source.read_index.side_effect = GitHubSourceError("github_request_failed")
+        clock.time.return_value = now + 899
+        assert service.discover("official")["cache"]["state"] == "fresh"
+        clock.time.return_value += 1
+        assert service.discover("official")["cache"] == {
+            "fetched_at": now,
+            "state": "stale",
+            "reason": "github_request_failed",
+        }
+        clock.time.return_value = now + 7 * 86400 + 1
+        with pytest.raises(GitHubSourceError, match="github_request_failed"):
+            service.discover("official")
+        clock.time.return_value = now
+        index["repository"]["url"] = "https://github.com/other/other.git"
+        service.store.cache_index(OFFICIAL_URL, "anonymous", index, now)
+        with pytest.raises(GitHubSourceError, match="github_request_failed"):
+            service.discover("official")
+    finally:
+        container.close()
+
+
+def test_repository_access_and_cached_discovery(tmp_path, monkeypatch):
+    # 走真实装配、加密和索引校验，只替换网络与机器标识。
+    import base64
+    import http.client
+    import io
+    import time
+    from unittest.mock import Mock
+
+    from ohmymeme.domain.errors import GitHubSourceError
+    from ohmymeme.domain.plugin_repository import OFFICIAL_URL
+
+    monkeypatch.setattr(
+        "ohmymeme.adapters.security.secret_box.get_machine_id", lambda: "synthetic"
+    )
+    opener = Mock()
+    monkeypatch.setattr("urllib.request.build_opener", lambda *_: opener)
+    index = {
+        "schema_version": 1,
+        "repository": {"url": OFFICIAL_URL, "name": "test"},
+        "plugins": [],
+    }
+
+    def reply():
+        encoded = base64.b64encode(json.dumps(index).encode()).decode()
+        return io.BytesIO(
+            json.dumps(
+                {
+                    "type": "file",
+                    "path": "index.json",
+                    "encoding": "base64",
+                    "content": encoded,
+                }
+            ).encode()
+        )
+
+    container = Container(tmp_path)
+    try:
+        service = container.extensions.repositories
+        opener.open.side_effect = lambda *_a, **_kw: reply()
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            rows = list(pool.map(service.discover, ["official"] * 3))
+        assert sum("cache" in row for row in rows) == 2
+        assert opener.open.call_count == 1
+        assert not opener.open.call_args.args[0].has_header("Authorization")
+        opener.open.side_effect = http.client.IncompleteRead(b"partial")
+        notice = service.discover("official", force=True)["cache"]
+        assert notice["reason"] == "github_request_failed"
+        opener.open.side_effect = lambda *_a, **_kw: reply()
+        opener.open.reset_mock()
+        token = "synthetic_token_1234"
+        assert service.update_token(token) == {"ok": True, "configured": True}
+        assert token not in (tmp_path / "data/github-token.json").read_text()
+        assert token not in str(container.config.to_dict())
+        assert "cache" not in service.discover("official")
+        request = opener.open.call_args.args[0]
+        assert request.get_header("Authorization") == "Bearer " + token
+        assert opener.open.call_count == 1
+        cached = next((tmp_path / "data/plugin-index-cache").glob("*.json"))
+        assert OFFICIAL_URL not in cached.read_text() and token not in cached.read_text()
+    finally:
+        container.close()
+
+    container = Container(tmp_path)
+    try:
+        service = container.extensions.repositories
+        assert service.discover("official")["cache"]["state"] == "fresh"
+        assert opener.open.call_count == 1
+        response = io.BytesIO(b"")
+        response.status = 429
+        response.headers = {"Retry-After": "90"}
+        opener.open.side_effect = [response]
+        notice = service.discover("official", force=True)["cache"]
+        assert notice["state"] == "stale" and notice["reason"] == "github_rate_limited"
+        assert notice["retry_at"] > time.time()
+        with pytest.raises(GitHubSourceError, match="github_rate_limited"):
+            service.inspect("official", "example.plugin", "1.0.0")
+        assert opener.open.call_count == 2
+        service.update_token(None)
+        assert not service.token_status()["configured"]
+        opener.open.side_effect = OSError("offline")
+        with pytest.raises(GitHubSourceError, match="github_request_failed"):
+            service.discover("official")
+        assert opener.open.call_count == 3
+    finally:
+        container.close()
+
+
 def test_manifest_concurrent_containers_keep_owned_dependencies(tmp_path, monkeypatch):
     # 两个实例同时读库和发布，不修改模块级兼容 getter
     from ohmymeme.application.library import manifest

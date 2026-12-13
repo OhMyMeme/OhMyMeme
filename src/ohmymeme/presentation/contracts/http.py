@@ -212,8 +212,16 @@ class HttpRepository(HttpModel):
     repository: RepositoryProjection
 
 
+class RepositoryCache(BaseModel):
+    state: Literal["fresh", "stale"]
+    fetched_at: int
+    reason: Literal["github_request_failed", "github_rate_limited"] | None = None
+    retry_at: int | None = None
+
+
 class HttpRepositoryDiscovery(HttpRepository):
     plugins: list[RepositoryPlugin]
+    cache: RepositoryCache | None = None
 
 
 class HttpRepositoryPreview(HttpRepositoryDiscovery):
@@ -254,6 +262,10 @@ class RepositorySelectBody(EmptyBody):
     repository_id: str = Field(pattern=r"^(official|[a-f0-9]{32})$")
 
 
+class RepositoryDiscoverBody(RepositorySelectBody):
+    force: bool = False
+
+
 class RepositoryInspectBody(RepositorySelectBody):
     plugin_id: str = Field(min_length=1, max_length=128)
     version: str = Field(min_length=1, max_length=64)
@@ -266,6 +278,16 @@ class RepositoryInstallBody(RepositoryInspectBody):
 
 class SelectBody(HttpModel):
     connection: ConnectionReference | EmptyConnection
+
+
+class GithubTokenBody(EmptyBody):
+    operation: Literal["set", "clear"]
+    token: str | None = Field(default=None, min_length=1, max_length=512, repr=False)
+
+
+class GithubTokenStatus(EmptyBody):
+    ok: Literal[True]
+    configured: bool
 
 
 class GithubInspectBody(HttpModel):
@@ -302,6 +324,8 @@ HTTP_CONTRACTS: dict[
     "select_connection": (SelectBody, HttpSelected),
     "migrate_connection": (EmptyBody, HttpSelected),
     "install": (BinaryBody, HttpInstall),
+    "github_token_status": (None, GithubTokenStatus),
+    "update_github_token": (GithubTokenBody, GithubTokenStatus),
     "discover_github": (EmptyBody, HttpGithubDiscovery),
     "inspect_github": (GithubInspectBody, HttpGithubInspect),
     "install_github": (GithubInstallBody, HttpInstall),
@@ -309,7 +333,7 @@ HTTP_CONTRACTS: dict[
     "preview_repository": (RepositoryPreviewBody, HttpRepositoryPreview),
     "save_repository": (RepositorySaveBody, HttpRepository),
     "remove_repository": (RepositorySelectBody, HttpSuccess),
-    "discover_repository": (RepositorySelectBody, HttpRepositoryDiscovery),
+    "discover_repository": (RepositoryDiscoverBody, HttpRepositoryDiscovery),
     "inspect_repository": (RepositoryInspectBody, HttpRepositoryInspect),
     "install_repository": (RepositoryInstallBody, HttpInstall),
     "uninstall": (EmptyBody, HttpSuccess),

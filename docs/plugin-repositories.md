@@ -1,5 +1,11 @@
 # 插件仓库索引 v1
 
+`POST /api/extensions/repositories/discover` 接收 `repository_id` 与可选布尔值 `force`。浏览默认复用 15 分钟内的索引，手动刷新传 `force: true`。缓存按规范化地址和凭据隔离。读取时重新校验仓库身份、格式和版本，并按当前运行环境计算兼容性。预览、保存来源、检查附件和安装均要求在线数据。
+
+在线成功时不返回 `cache`。缓存命中时返回 `cache.state` 和 `cache.fetched_at`（Unix 秒）。`fresh` 表示直接复用，`stale` 表示在线刷新失败，有效回退期限为 7 天。仅 `github_request_failed` 和 `github_rate_limited` 允许回退，原因写入 `cache.reason`。限流时 `cache.retry_at` 是建议重试的 Unix 时间。无缓存可用时限流返回 HTTP 429，错误码 `github_rate_limited`，时间在 `error.details.retry_at`。普通拒绝访问为 `github_forbidden`，令牌无效为 `github_token_invalid`。同一凭据在本次进程的限流窗口内暂停元数据请求。
+
+`GET /api/extensions/github/token` 只返回 `ok` 和 `configured`。POST 同一路径，保存使用 `operation: set` 和 `token`，清除只传 `operation: clear`。凭据不进入普通设置、配置分享或索引缓存。保存操作不会主动访问 GitHub。
+
 发布方将 `index.json` 放在公开 GitHub 仓库默认分支根目录。仓库地址接受 `https://github.com/owner/repository`、可选 `.git` 和末尾 `/`。地址按 GitHub 仓库身份去重。宿主经 GitHub Contents API 获取索引，经该仓库的 Release API 校验和下载平台附件。
 
 索引包含 `schema_version: 1`、`repository: {name, url}` 和 `plugins`。每个插件 ID 只出现一次，指定当前可发现版本、名称、说明和 SDK `engines.host_api` 兼容范围。每个平台指定 `{tag, ref, name, sha256}`，分别为 sidecar 平台标签、Release 标签、平台 ZIP 附件名和完整 ZIP 的 SHA-256。附件名采用 `OhMyMeme-extension-{id}-v{version}-{tag}.zip`。无匹配平台时仍显示条目。空 `assets` 可用于展示尚未提供平台 ZIP 的插件。

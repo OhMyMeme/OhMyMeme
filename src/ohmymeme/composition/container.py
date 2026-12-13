@@ -387,12 +387,27 @@ class Container:
         )
         from ohmymeme.adapters.plugins.service_files import PluginFiles
 
+        repositories = PluginRepositoryStore(self.config.data_dir)
+
+        # 仓库索引和 Release 元数据共用凭据与限流窗口。
+        def github_source(data_dir, *, target_tags, packages):
+            scope = repositories.access_scope()
+            return GithubSource(
+                data_dir,
+                target_tags=target_tags,
+                packages=packages,
+                token_provider=lambda: repositories.token_for(scope),
+                on_rate_limit=lambda retry_at: repositories.rate_limited(
+                    scope, retry_at
+                ),
+            )
+
         self.extensions = ExtensionHost(
             self.config,
             self.operations,
             self.create_import_sink,
-            github_source_factory=GithubSource,
-            repository_store=PluginRepositoryStore(self.config.data_dir),
+            github_source_factory=github_source,
+            repository_store=repositories,
             validate_payload=payload_digest,
             packages=PackageStore(self.config.data_dir),
             settings=PluginSettingsStore(self.config.data_dir),

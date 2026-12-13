@@ -29,8 +29,10 @@ from ohmymeme.presentation.contracts.http import (
     EnabledBody,
     GithubInspectBody,
     GithubInstallBody,
+    GithubTokenBody,
     InvokeBody,
     JsonBody,
+    RepositoryDiscoverBody,
     RepositoryInspectBody,
     RepositoryInstallBody,
     RepositoryPreviewBody,
@@ -116,7 +118,9 @@ class Repositories(Protocol):
         self, url: str, preview: str, repository_id: str | None
     ) -> dict[str, JsonValue]: ...
     def remove(self, repository_id: str) -> None: ...
-    def discover(self, repository_id: str) -> dict[str, JsonValue]: ...
+    def token_status(self) -> dict[str, JsonValue]: ...
+    def update_token(self, token: str | None) -> dict[str, JsonValue]: ...
+    def discover(self, repository_id: str, force: bool) -> dict[str, JsonValue]: ...
     def inspect(
         self, repository_id: str, plugin_id: str, version: str
     ) -> dict[str, JsonValue]: ...
@@ -215,6 +219,7 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
 
         @wraps(callback)
         def checked(*args: P.args, **kwargs: P.kwargs) -> R | dict[str, JsonValue]:
+            details: dict[str, JsonValue] = {}
             try:
                 if request_model is not None and issubclass(request_model, BaseModel):
                     _ = request_model.model_validate(bottle.request.json, strict=True)
@@ -278,6 +283,10 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                     "invalid_package",
                     "asset_not_in_release",
                     "github_request_failed",
+                    "github_rate_limited",
+                    "github_token_invalid",
+                    "github_token_unavailable",
+                    "github_forbidden",
                     "release_preview_changed",
                     "release_ref_mismatch",
                 }
@@ -326,7 +335,12 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                     or (repository_errors and str(error) == "plugin_changing")
                     else reason if reason in allowed else "invalid_request"
                 )
-                if repository_errors and code in {
+                if code == "github_rate_limited":
+                    bottle.response.status = 429
+                    retry_at = getattr(error, "retry_at", None)
+                    if type(retry_at) is int and retry_at > 0:
+                        details["retry_at"] = retry_at
+                elif repository_errors and code in {
                     "repository_not_found",
                     "repository_plugin_not_found",
                 }:
@@ -353,7 +367,8 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                         "error": {
                             "code": code,
                             "message": "Extension request failed",
-                            "retryable": code in {"busy", "stale_generation"}
+                            "retryable": code
+                            in {"busy", "stale_generation", "github_rate_limited"}
                             or (
                                 repository_errors
                                 and code
@@ -364,7 +379,7 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                                     "release_preview_changed",
                                 }
                             ),
-                            "details": {},
+                            "details": details,
                         },
                     }
                 ).model_dump(mode="json", exclude_unset=True),
@@ -476,6 +491,23 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
             raise KeyError("repositories")
         return host.repositories
 
+    @app.route("/api/extensions/github/token")
+    @reply
+    def github_token_status() -> dict[str, JsonValue]:
+        return repository_service().token_status()
+
+    @app.route("/api/extensions/github/token", method="POST")
+    @reply
+    def update_github_token() -> dict[str, JsonValue]:
+        # 清除与替换必须显式区分，不接受空值清除。
+        payload = GithubTokenBody.model_validate(bottle.request.json, strict=True)
+        if payload.operation == "clear":
+            if "token" in payload.model_fields_set:
+                raise ValueError("invalid_request")
+        elif not payload.token:
+            raise ValueError("invalid_request")
+        return repository_service().update_token(payload.token)
+
     @app.route("/api/extensions/repositories")
     @repository_reply
     def repositories() -> dict[str, JsonValue]:
@@ -505,8 +537,10 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
     @app.route("/api/extensions/repositories/discover", method="POST")
     @repository_reply
     def discover_repository() -> dict[str, JsonValue]:
-        payload = RepositorySelectBody.model_validate(bottle.request.json, strict=True)
-        return repository_service().discover(payload.repository_id)
+        payload = RepositoryDiscoverBody.model_validate(
+            bottle.request.json, strict=True
+        )
+        return repository_service().discover(payload.repository_id, payload.force)
 
     @app.route("/api/extensions/repositories/inspect", method="POST")
     @repository_reply

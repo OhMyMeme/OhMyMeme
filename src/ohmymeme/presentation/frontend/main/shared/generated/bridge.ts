@@ -133,7 +133,11 @@ export type PluginId4 = string;
 export type Preview1 = string | null;
 export type Ref1 = string | null;
 export type Repo1 = string | null;
+export type Operation = "set" | "clear";
+export type Token = string | null;
+export type Configured = boolean;
 export type Ok4 = true;
+export type Ok5 = true;
 export type Active = string | null;
 export type Id5 = string;
 export type UpgradeRequired = boolean | null;
@@ -176,28 +180,32 @@ export type Source = {
 export type Version2 = string | null;
 export type Plugins = PluginProjection[];
 export type Connections = ConnectionCandidate[];
-export type Ok5 = true;
+export type Ok6 = true;
 export type Selected = ConnectionReference | EmptyConnection | null;
 export type Name5 = string;
 export type Size1 = number;
 export type Candidates = GithubCandidate[];
-export type Ok6 = true;
+export type Ok7 = true;
 export type Ref2 = string;
 export type Assets = HttpGithubAsset[];
-export type Ok7 = true;
+export type Ok8 = true;
 export type PluginId5 = string;
 export type Ref3 = string | null;
 export type Repo2 = string;
-export type Ok8 = true;
+export type Ok9 = true;
 export type Plugin = string;
 export type Version3 = string;
-export type Ok9 = true;
 export type Ok10 = true;
+export type Ok11 = true;
 export type Builtin = boolean;
 export type Id9 = string;
 export type Name6 = string;
 export type Url = string;
 export type Repositories = RepositoryProjection[];
+export type FetchedAt = number;
+export type Reason4 = ("github_request_failed" | "github_rate_limited") | null;
+export type RetryAt = number | null;
+export type State = "fresh" | "stale";
 export type Name7 = string;
 export type Ref4 = string;
 export type Tag = string;
@@ -206,7 +214,7 @@ export type Description = string;
 export type Engine = string;
 export type Id10 = string;
 export type Name8 = string;
-export type Reason4 = string;
+export type Reason5 = string;
 export type Version4 = string;
 export type Plugins1 = RepositoryPlugin[];
 export type Name9 = string;
@@ -217,24 +225,24 @@ export type Preview2 = string;
 export type RequiresSourceConfirmation = boolean;
 export type Plugins2 = RepositoryPlugin[];
 export type Preview3 = string;
-export type Ok11 = true;
+export type Ok12 = true;
 export type Selected1 = ConnectionReference | EmptyConnection | null;
 export type MigrationRequired = string[];
-export type Ok12 = true;
 export type Ok13 = true;
 export type Ok14 = true;
 export type Ok15 = true;
+export type Ok16 = true;
 export type ActionId = string | null;
 export type CancelRequested = boolean | null;
 export type Cancellable = boolean | null;
 export type Generation1 = number | string | null;
 export type PluginId6 = string | null;
-export type State = string;
+export type State1 = string;
 export type TaskId = string;
 export type Cancelled = boolean | null;
 export type Error = string | null;
 export type Imported = number | null;
-export type Ok16 = boolean;
+export type Ok17 = boolean;
 export type Rejected = number | null;
 export type Action1 = string;
 export type ExpectedGeneration = number | null;
@@ -286,7 +294,7 @@ export type Limit = number;
 export type Offset = number;
 export type Total = number;
 export type Error1 = "contract_violation" | "extension_error";
-export type Ok17 = false;
+export type Ok18 = false;
 /**
  * Extension configuration draft envelope.
  *
@@ -294,7 +302,7 @@ export type Ok17 = false;
  * via the `definition` "PluginConfigGetResponse".
  */
 export type PluginConfigGetResponse = PluginConfigGetSuccess | PluginBridgeFailure;
-export type Ok18 = true;
+export type Ok19 = true;
 /**
  * Extension configuration update envelope.
  *
@@ -302,7 +310,7 @@ export type Ok18 = true;
  * via the `definition` "PluginConfigPatchResponse".
  */
 export type PluginConfigPatchResponse = PluginConfigPatchSuccess | PluginBridgeFailure;
-export type Ok19 = true;
+export type Ok20 = true;
 /**
  * Extension request result envelope.
  *
@@ -310,7 +318,7 @@ export type Ok19 = true;
  * via the `definition` "PluginInvokeResponse".
  */
 export type PluginInvokeResponse = PluginInvokeSuccess | PluginBridgeFailure;
-export type Ok20 = true;
+export type Ok21 = true;
 /**
  * Extension catalog result envelope.
  *
@@ -329,20 +337,22 @@ export type Plugins3 = {
  * via the `definition` "PluginTaskResponse".
  */
 export type PluginTaskResponse = PluginTaskSuccess | PluginBridgeFailure;
-export type Ok21 = true;
-export type PluginId7 = string;
+export type Ok22 = true;
+export type Force = boolean;
 export type RepositoryId = string;
+export type PluginId7 = string;
+export type RepositoryId1 = string;
 export type Version5 = string;
 export type ConfirmSource = boolean;
 export type PluginId8 = string;
 export type Preview4 = string;
-export type RepositoryId1 = string;
+export type RepositoryId2 = string;
 export type Version6 = string;
 export type Url1 = string;
 export type Preview5 = string;
-export type RepositoryId2 = string | null;
+export type RepositoryId3 = string | null;
 export type Url2 = string;
-export type RepositoryId3 = string;
+export type RepositoryId4 = string;
 export type Depth = number;
 export type Id11 = number;
 export type Name10 = string;
@@ -680,10 +690,26 @@ export interface GithubInstallBody {
 }
 /**
  * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "GithubTokenBody".
+ */
+export interface GithubTokenBody {
+  operation: Operation;
+  token?: Token;
+}
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "GithubTokenStatus".
+ */
+export interface GithubTokenStatus {
+  configured: Configured;
+  ok: Ok4;
+}
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
  * via the `definition` "HttpActivation".
  */
 export interface HttpActivation {
-  ok: Ok4;
+  ok: Ok5;
   plugin: InstalledPlugin;
   [k: string]: unknown;
 }
@@ -781,7 +807,7 @@ export interface PointView {
  */
 export interface HttpConnections {
   connections: Connections;
-  ok: Ok5;
+  ok: Ok6;
   selected: Selected;
   [k: string]: unknown;
 }
@@ -800,7 +826,7 @@ export interface HttpGithubAsset {
  */
 export interface HttpGithubDiscovery {
   candidates: Candidates;
-  ok: Ok6;
+  ok: Ok7;
   ref: Ref2;
   [k: string]: unknown;
 }
@@ -810,7 +836,7 @@ export interface HttpGithubDiscovery {
  */
 export interface HttpGithubInspect {
   assets: Assets;
-  ok: Ok7;
+  ok: Ok8;
   plugin_id: PluginId5;
   ref?: Ref3;
   repo: Repo2;
@@ -821,7 +847,7 @@ export interface HttpGithubInspect {
  * via the `definition` "HttpInstall".
  */
 export interface HttpInstall {
-  ok: Ok8;
+  ok: Ok9;
   plugin: Plugin;
   version: Version3;
   [k: string]: unknown;
@@ -831,7 +857,7 @@ export interface HttpInstall {
  * via the `definition` "HttpInvoke".
  */
 export interface HttpInvoke {
-  ok: Ok9;
+  ok: Ok10;
   result: JsonValue;
   [k: string]: unknown;
 }
@@ -840,7 +866,7 @@ export interface HttpInvoke {
  * via the `definition` "HttpPlugin".
  */
 export interface HttpPlugin {
-  ok: Ok10;
+  ok: Ok11;
   plugin: PluginProjection;
   [k: string]: unknown;
 }
@@ -876,8 +902,20 @@ export interface HttpRepository {
  * via the `definition` "HttpRepositoryDiscovery".
  */
 export interface HttpRepositoryDiscovery {
+  cache?: RepositoryCache | null;
   plugins: Plugins1;
   repository: RepositoryProjection;
+  [k: string]: unknown;
+}
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "RepositoryCache".
+ */
+export interface RepositoryCache {
+  fetched_at: FetchedAt;
+  reason?: Reason4;
+  retry_at?: RetryAt;
+  state: State;
   [k: string]: unknown;
 }
 /**
@@ -891,7 +929,7 @@ export interface RepositoryPlugin {
   engine: Engine;
   id: Id10;
   name: Name8;
-  reason: Reason4;
+  reason: Reason5;
   version: Version4;
   [k: string]: unknown;
 }
@@ -933,6 +971,7 @@ export interface RepositoryReleaseAsset {
  * via the `definition` "HttpRepositoryPreview".
  */
 export interface HttpRepositoryPreview {
+  cache?: RepositoryCache | null;
   plugins: Plugins2;
   preview: Preview3;
   repository: RepositoryProjection;
@@ -943,7 +982,7 @@ export interface HttpRepositoryPreview {
  * via the `definition` "HttpSelected".
  */
 export interface HttpSelected {
-  ok: Ok11;
+  ok: Ok12;
   selected: Selected1;
   [k: string]: unknown;
 }
@@ -953,7 +992,7 @@ export interface HttpSelected {
  */
 export interface HttpSettings {
   migration_required: MigrationRequired;
-  ok: Ok12;
+  ok: Ok13;
   schema: Schema;
   values: Values;
   [k: string]: unknown;
@@ -969,7 +1008,7 @@ export interface Values {
  * via the `definition` "HttpSettingsSaved".
  */
 export interface HttpSettingsSaved {
-  ok: Ok13;
+  ok: Ok14;
   values: Values1;
   [k: string]: unknown;
 }
@@ -981,7 +1020,7 @@ export interface Values1 {
  * via the `definition` "HttpSuccess".
  */
 export interface HttpSuccess {
-  ok: Ok14;
+  ok: Ok15;
   [k: string]: unknown;
 }
 /**
@@ -989,7 +1028,7 @@ export interface HttpSuccess {
  * via the `definition` "HttpTask".
  */
 export interface HttpTask {
-  ok: Ok15;
+  ok: Ok16;
   task: TaskProjection;
   [k: string]: unknown;
 }
@@ -1012,7 +1051,7 @@ export interface TaskProjection {
     | null;
   generation?: Generation1;
   plugin_id?: PluginId6;
-  state: State;
+  state: State1;
   task_id: TaskId;
   [k: string]: unknown;
 }
@@ -1026,7 +1065,7 @@ export interface ImportResult {
   cancelled?: Cancelled;
   error?: Error;
   imported?: Imported;
-  ok: Ok16;
+  ok: Ok17;
   rejected?: Rejected;
 }
 /**
@@ -1094,7 +1133,7 @@ export interface Page {
  */
 export interface PluginBridgeFailure {
   error: Error1;
-  ok: Ok17;
+  ok: Ok18;
 }
 /**
  * Plugin-owned schema and masked draft settings.
@@ -1103,7 +1142,7 @@ export interface PluginBridgeFailure {
  * via the `definition` "PluginConfigGetSuccess".
  */
 export interface PluginConfigGetSuccess {
-  ok: Ok18;
+  ok: Ok19;
   schema: Schema1;
   values: Values2;
 }
@@ -1120,7 +1159,7 @@ export interface Values2 {
  * via the `definition` "PluginConfigPatchSuccess".
  */
 export interface PluginConfigPatchSuccess {
-  ok: Ok19;
+  ok: Ok20;
   values: Values3;
 }
 export interface Values3 {
@@ -1133,7 +1172,7 @@ export interface Values3 {
  * via the `definition` "PluginInvokeSuccess".
  */
 export interface PluginInvokeSuccess {
-  ok: Ok20;
+  ok: Ok21;
   result: JsonValue;
 }
 /**
@@ -1153,7 +1192,7 @@ export interface PluginListSuccess {
  * via the `definition` "PluginTaskSuccess".
  */
 export interface PluginTaskSuccess {
-  ok: Ok21;
+  ok: Ok22;
   task: Task;
 }
 export interface Task {
@@ -1161,11 +1200,19 @@ export interface Task {
 }
 /**
  * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "RepositoryDiscoverBody".
+ */
+export interface RepositoryDiscoverBody {
+  force?: Force;
+  repository_id: RepositoryId;
+}
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
  * via the `definition` "RepositoryInspectBody".
  */
 export interface RepositoryInspectBody {
   plugin_id: PluginId7;
-  repository_id: RepositoryId;
+  repository_id: RepositoryId1;
   version: Version5;
 }
 /**
@@ -1176,7 +1223,7 @@ export interface RepositoryInstallBody {
   confirm_source?: ConfirmSource;
   plugin_id: PluginId8;
   preview: Preview4;
-  repository_id: RepositoryId1;
+  repository_id: RepositoryId2;
   version: Version6;
 }
 /**
@@ -1192,7 +1239,7 @@ export interface RepositoryPreviewBody {
  */
 export interface RepositorySaveBody {
   preview: Preview5;
-  repository_id?: RepositoryId2;
+  repository_id?: RepositoryId3;
   url: Url2;
 }
 /**
@@ -1200,7 +1247,7 @@ export interface RepositorySaveBody {
  * via the `definition` "RepositorySelectBody".
  */
 export interface RepositorySelectBody {
-  repository_id: RepositoryId3;
+  repository_id: RepositoryId4;
 }
 /**
  * Collection search DTO returned by the add-to-group dialog.
@@ -1481,6 +1528,7 @@ export interface ExtensionHttpRoutes {
   "GET /api/extensions/<plugin_id>/settings": BridgeResult<HttpSettings>;
   "GET /api/extensions/<plugin_id>/ui/<asset:path>": Blob;
   "GET /api/extensions/connections": BridgeResult<HttpConnections>;
+  "GET /api/extensions/github/token": BridgeResult<GithubTokenStatus>;
   "GET /api/extensions/repositories": BridgeResult<HttpRepositories>;
   "GET /api/extensions/tasks/<task_id>": BridgeResult<HttpTask>;
   "POST /api/extensions/<plugin_id>/activate": BridgeResult<HttpActivation>;
@@ -1493,6 +1541,7 @@ export interface ExtensionHttpRoutes {
   "POST /api/extensions/github/discover": BridgeResult<HttpGithubDiscovery>;
   "POST /api/extensions/github/inspect": BridgeResult<HttpGithubInspect>;
   "POST /api/extensions/github/install": BridgeResult<HttpInstall>;
+  "POST /api/extensions/github/token": BridgeResult<GithubTokenStatus>;
   "POST /api/extensions/install": BridgeResult<HttpInstall>;
   "POST /api/extensions/repositories": BridgeResult<HttpRepository>;
   "POST /api/extensions/repositories/discover": BridgeResult<HttpRepositoryDiscovery>;
@@ -1507,6 +1556,7 @@ export interface ExtensionHttpRequests {
   "GET /api/extensions/<plugin_id>/settings": { "plugin_id": string; };
   "GET /api/extensions/<plugin_id>/ui/<asset:path>": { "plugin_id": string; "asset": string; };
   "GET /api/extensions/connections": {  };
+  "GET /api/extensions/github/token": {  };
   "GET /api/extensions/repositories": {  };
   "GET /api/extensions/tasks/<task_id>": { "task_id": string; };
   "POST /api/extensions/<plugin_id>/activate": { "plugin_id": string; body: ActivateBody; };
@@ -1519,9 +1569,10 @@ export interface ExtensionHttpRequests {
   "POST /api/extensions/github/discover": { body: EmptyBody; };
   "POST /api/extensions/github/inspect": { body: GithubInspectBody; };
   "POST /api/extensions/github/install": { body: GithubInstallBody; };
+  "POST /api/extensions/github/token": { body: GithubTokenBody; };
   "POST /api/extensions/install": { body: ArrayBuffer; };
   "POST /api/extensions/repositories": { body: RepositorySaveBody; };
-  "POST /api/extensions/repositories/discover": { body: RepositorySelectBody; };
+  "POST /api/extensions/repositories/discover": { body: RepositoryDiscoverBody; };
   "POST /api/extensions/repositories/inspect": { body: RepositoryInspectBody; };
   "POST /api/extensions/repositories/install": { body: RepositoryInstallBody; };
   "POST /api/extensions/repositories/preview": { body: RepositoryPreviewBody; };

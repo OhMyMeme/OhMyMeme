@@ -97,7 +97,14 @@ class _Redirects(urllib.request.HTTPRedirectHandler):
 
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         _verify_url(newurl, self.metadata)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        redirected = super().redirect_request(req, fp, code, msg, headers, newurl)
+        # 仓库改名时仅允许已复核的同源 API 跳转继续使用认证额度。
+        if self.metadata and redirected is not None:
+            _verify_url(redirected.full_url, metadata=True)
+            auth = req.get_header("Authorization")
+            if auth:
+                redirected.add_unredirected_header("Authorization", auth)
+        return redirected
 
 
 # JSON 不允许重复键或 NaN，避免证据在解析时被覆盖。
@@ -205,7 +212,7 @@ class GithubSource:
                 else "github_request_failed"
             )
             raise GitHubSourceError(reason) from None
-        except OSError:
+        except (OSError, http.client.HTTPException):
             raise GitHubSourceError("github_request_failed") from None
         if (
             not isinstance(document, dict)
@@ -316,6 +323,8 @@ class GithubSource:
             if total > limit:
                 raise GitHubSourceError("github_response_too_large")
             yield chunk
+        if metadata and length is not None and total != int(length):
+            raise GitHubSourceError("github_request_failed")
 
     # 按显式 tag 或最新稳定版检查单个插件。
     def inspect(self, repo, ref, plugin_id):
@@ -362,7 +371,7 @@ class GithubSource:
             if error.code == 404 and ref is not None:
                 return None
             raise GitHubSourceError("github_request_failed", str(error.code)) from None
-        except OSError:
+        except (OSError, http.client.HTTPException):
             raise GitHubSourceError("github_request_failed") from None
         if not isinstance(release, dict) or not isinstance(release.get("assets"), list):
             raise GitHubSourceError("invalid_github_metadata")
@@ -596,6 +605,6 @@ class GithubSource:
                     raise GitHubSourceError(
                         "payload_build_required", "不是有效的 SDK3 平台 ZIP"
                     ) from error
-            except OSError as error:
+            except (OSError, http.client.HTTPException) as error:
                 raise GitHubSourceError("github_download_failed") from error
             yield FetchedPackage(package, metadata)

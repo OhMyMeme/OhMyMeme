@@ -205,6 +205,8 @@ tests/
 
 ## 插件实现与交付边界
 
+- 仓库浏览缓存位于 `data_dir/plugin-index-cache`，按仓库 URL 和凭据区分，认证索引加密保存。15 分钟内复用，网络失败或限流可回退至 7 天内的已校验索引。手动刷新跳过新鲜缓存，预览、安装必须在线复核。`data_dir/github-token.json` 独立加密保存，设置只读配置状态。仅 `api.github.com` 元数据请求和逐跳复核的同源跳转携带认证，附件不得携带。限流使用 `github_rate_limited` 和 Unix 秒 `retry_at`。
+
 - 官方插件修改 `plugins/<id>/ui.openui` 与包内业务脚本，共享组件和主题修改 `packages/plugin-openui`。在该目录运行 `mise exec -- npm run build` 并提交生成的 `index.html`、`style.css`、`theme.js`，用 `mise exec -- npm run check` 核对。宿主在 SDK3 init 提供 `theme.colors`，只接受当前已初始化 iframe 的 `ui.resize` 高度提示。
 
 - 插件管理页用 Naive UI 组件和 Lucide 图标。空列表时合并为单页，「浏览官方插件」仅点击后查询内置仓库索引。来源、管理仓库和唯一的「安装本地 ZIP」按钮常驻工具栏。安装按钮触发隐藏文件选择器。详情优先展示功能入口，诊断与 JSON 编辑收在「高级设置」，禁用与卸载须确认并复核目录状态。`ExtensionSlot` 从点击起计时，10 秒提示慢加载，120 秒结束等待。重新加载立即撤销旧会话，再等待目录刷新并核对资格；已超时、关闭或失效的会话不能继续初始化或发出排队动作。

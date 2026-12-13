@@ -78,6 +78,10 @@ request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/i
 
 在主窗口打开「更多 → 插件」。首次使用时，点「浏览官方插件」查看官方仓库的插件。右上角工具栏常驻「安装本地 ZIP」，仓库读取失败时也可以选择已下载的插件包。安装后，从顶部切换来源，选中插件即可看到可用功能和版本。窄窗口下点「返回插件列表」切换插件。
 
+仓库列表使用 15 分钟的本地索引缓存。点击右上角刷新可立即检查更新。网络故障或 GitHub 限流时，列表会显示最近 7 天内的缓存及获取时间。限流提示会注明何时可重试。预览和安装仍需联网复核。
+
+在「设置 → 基础设置 → GitHub Token」可以保存、替换或清除[个人访问令牌](https://github.com/settings/personal-access-tokens/new)。只读公开仓库即可，无需写权限。GitHub REST API 的[常规额度](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)从匿名每 IP 每小时 60 次提高到认证后每账号每小时 5,000 次，与同账号的其他应用共享。Token 在本机加密保存，仅用于插件仓库和 Release 元数据查询。保存立即生效，下次联网时验证。
+
 点「管理仓库」可添加其他来源，或通过「查找官方插件」查看[独立插件仓库](https://github.com/OhMyMeme/OhMyMeme-Plugins/releases)的最新稳定版附件。手动下载 ZIP 时，请核对同一版本的 `SHA256SUMS.txt`。
 
 每个已安装的 SDK3 插件只有一个「启用插件」开关，重启后生效。同步插件启用后会自动出现在可用同步目标中。在插件里配置好服务器和账号，即可手动上传或下载。

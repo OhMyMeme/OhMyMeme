@@ -1,4 +1,6 @@
 import platform
+import threading
+import time
 from contextlib import contextmanager
 from uuid import uuid4
 
@@ -10,7 +12,11 @@ from ohmymeme.domain.plugin_repository import (
     fingerprint,
     repository_slug,
     repository_url,
+    validate_repository_index,
 )
+
+INDEX_TTL = 15 * 60
+INDEX_MAX_AGE = 7 * 86400
 
 
 class PluginRepositories:
@@ -18,6 +24,16 @@ class PluginRepositories:
     def __init__(self, store, installer):
         self.store = store
         self.installer = installer
+        self._index_locks = tuple(threading.Lock() for _ in range(16))
+
+    # 管理界面只能看到是否已配置。
+    def token_status(self):
+        return {"ok": True, "configured": self.store.token_configured()}
+
+    # 凭据修改不触发网络访问。
+    def update_token(self, token):
+        self.store.set_token(token)
+        return self.token_status()
 
     def _source(self, tags=()):
         # 索引读取无需附件标签，Release 复核使用当前独立运行时的标签。
@@ -39,8 +55,11 @@ class PluginRepositories:
 
     @staticmethod
     def _index(source, url):
+        return PluginRepositories._check_versions(source.read_index(url))
+
+    @staticmethod
+    def _check_versions(index):
         # SDK 版本比较器同时验证索引兼容范围及插件版本。
-        index = source.read_index(url)
         try:
             for plugin in index["plugins"]:
                 host_api_matches(plugin["engine"])
@@ -148,13 +167,51 @@ class PluginRepositories:
             rows.remove(row)
             self.store.write(rows)
 
-    def discover(self, repository_id):
-        # 每次显式刷新重新读取当前来源。
+    # 仅浏览使用缓存，预览、保存来源和安装继续独立复核在线索引。
+    def _browse(self, url, scope, force):
+        cached = self.store.cached_index(url, scope)
+        now = int(time.time())
+        previous = None
+        if cached:
+            fetched = cached.get("fetched_at")
+            if type(fetched) is int and 0 <= now - fetched <= INDEX_MAX_AGE:
+                try:
+                    previous = self._check_versions(
+                        validate_repository_index(cached.get("index"), url)
+                    )
+                except (ValueError, TypeError, RecursionError):
+                    pass
+                if previous and not force and now - fetched < INDEX_TTL:
+                    return previous, {"state": "fresh", "fetched_at": fetched}
+        try:
+            index = self._index(self._source(), url)
+        except GitHubSourceError as error:
+            if not previous or error.reason not in {
+                "github_rate_limited",
+                "github_request_failed",
+            }:
+                raise
+            notice = {"state": "stale", "fetched_at": fetched, "reason": error.reason}
+            if getattr(error, "retry_at", None):
+                notice["retry_at"] = error.retry_at
+            return previous, notice
+        if scope == self.store.access_scope():
+            self.store.cache_index(url, scope, index, int(time.time()))
+        return index, None
+
+    def discover(self, repository_id, force=False):
+        # 同来源的并发读取共用一次成功刷新，平台资格始终重新计算。
         row = self._repository(self.store.list(), repository_id)
-        index = self._index(self._source(), row["url"])
+        url = row["url"]
+        with self._index_locks[hash(url.casefold()) % len(self._index_locks)]:
+            scope = self.store.access_scope()
+            index, cache = self._browse(url, scope, force)
+            if scope != self.store.access_scope():
+                raise GitHubSourceError("github_token_unavailable")
         return {
             "repository": {**row, "name": index["repository"]["name"]},
             "plugins": self._project(index, *self._runtime_target()),
+            **({"cache": cache} if cache else {}),
         }
 
     def _selection(self, repository_id, plugin_id, version):

@@ -178,7 +178,7 @@ def mock_https(monkeypatch, build_opener, send):
 
 
 @pytest.mark.parametrize("token", ["", "synthetic-token"])
-def test_bearer_is_scoped_to_initial_metadata_requests(
+def test_bearer_is_scoped_to_same_origin_metadata_requests(
     tmp_path, monkeypatch, no_real_http, token
 ):
     data = package()
@@ -225,7 +225,7 @@ def test_bearer_is_scoped_to_initial_metadata_requests(
     assert seen == [
         (INDEX_API, expected),
         (API, expected),
-        (redirected, None),
+        (redirected, expected),
         (URL, None),
         (CDN_URL, None),
     ]

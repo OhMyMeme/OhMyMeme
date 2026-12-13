@@ -131,6 +131,43 @@ def test_github_install_forwards_exact_preview(routes):
         assert bottle.response.status == 400
 
 
+def test_token_routes_never_echo_secrets_and_require_explicit_clear(routes):
+    callbacks, host, bottle, _ = routes
+    path = "/api/extensions/github/token"
+    save = callbacks[("POST", path)]
+    token = "fake_token_123"
+    status = {"ok": True, "configured": True}
+    host.repositories.update_token.return_value = status
+    host.repositories.token_status.return_value = status
+    for payload in ({"operation": "set"}, {"operation": "clear", "token": token}):
+        bottle.request.json = payload
+        result = save()
+        assert not result["ok"] and token not in str(result)
+    host.repositories.update_token.assert_not_called()
+    bottle.request.json = {"operation": "set", "token": token}
+    assert save()["data"] == status
+    host.repositories.update_token.assert_called_once_with(token)
+    assert callbacks[("GET", path)]()["data"] == status
+    bottle.request.json = {"operation": "clear"}
+    host.repositories.update_token.return_value = {**status, "configured": False}
+    assert not save()["data"]["configured"]
+    host.repositories.update_token.assert_called_with(None)
+
+
+def test_repository_limit_exposes_only_retry_time(routes):
+    callbacks, host, bottle, _ = routes
+    bottle.request.json = {"repository_id": "official", "force": True}
+    host.repositories.discover.side_effect = GitHubSourceError(
+        "github_rate_limited", "private", retry_at=1900000000
+    )
+    result = callbacks[("POST", "/api/extensions/repositories/discover")]()
+    host.repositories.discover.assert_called_once_with("official", True)
+    assert bottle.response.status == 429
+    assert result["error"]["code"] == "github_rate_limited"
+    assert result["error"]["details"] == {"retry_at": 1900000000}
+    assert result["error"]["retryable"] and "private" not in str(result)
+
+
 def test_repository_routes_envelope_and_strict_install_reference(routes):
     # 路由只接收候选标识和预览指纹，错误可触发重新预览。
     callbacks, host, bottle, _ = routes
