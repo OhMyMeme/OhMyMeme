@@ -166,7 +166,8 @@ def test_repository_access_and_cached_discovery(tmp_path, monkeypatch):
         assert request.get_header("Authorization") == "Bearer " + token
         assert opener.open.call_count == 1
         cached = next((tmp_path / "data/plugin-index-cache").glob("*.json"))
-        assert OFFICIAL_URL not in cached.read_text() and token not in cached.read_text()
+        content = cached.read_text(encoding="utf-8")
+        assert OFFICIAL_URL not in content and token not in content
     finally:
         container.close()
 
