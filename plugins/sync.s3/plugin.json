@@ -1,5 +1,5 @@
 {
-  "schema_version": 3, "id": "sync.s3", "version": "0.1.1", "display_name": "S3 / OSS",
+  "schema_version": 3, "id": "sync.s3", "version": "0.1.2", "display_name": "S3 / OSS",
   "permissions": {},
   "engines": {"host_api": ">=3.0,<4"},
   "runtime": {

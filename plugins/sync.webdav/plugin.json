@@ -1,5 +1,5 @@
 {
-  "schema_version": 3, "id": "sync.webdav", "version": "0.1.1", "display_name": "WebDAV",
+  "schema_version": 3, "id": "sync.webdav", "version": "0.1.2", "display_name": "WebDAV",
   "permissions": {},
   "engines": {"host_api": ">=3.0,<4"},
   "runtime": {

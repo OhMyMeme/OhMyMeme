@@ -134,6 +134,14 @@ result = registrar.dispatch("import", context, arguments)
 事件 handler 成功后 worker 才以请求 `event.ack({event_id,token})` 确认；缺 token、未知主题或
 处理失败不确认，重投会再次执行 handler，应按业务需要保证幂等。
 
+## 设置页同步操作
+
+声明 `object-store` v1 的插件可在 `settings.section` 使用 OpenUI `SyncControls("store")`，参数为服务 ID。宿主在 `init.sync_services` 中给出本插件的 `{service_id, policy}` 数组。未提供数组时隐藏操作区，缺少策略时可用 `read` 重试。
+
+iframe 发送 `{type: 'sync.request', request_id, service_id, operation}`。`operation` 支持 `read`、`save`、`push`、`pull`、`compare` 和 `cleanup`。仅 `save` 附加完整 `policy`，包含整数 `sync_threads`（1–8）和布尔值 `sync_auto_fetch_index`、`sync_auto_sync`、`sync_auto_remove_local`、`sync_delete_remote`、`sync_remove_local`。连接配置仍由插件自行保存。
+
+按 `request_id` 匹配 `result` 或 `error`，成功响应的 `result` 可包含 `policy` 和 `message`。宿主决定目标身份、显示确认、保管清理凭据并管理传输进度。关闭页面会取消尚未确认的操作，已启动的传输可在主窗口查看。
+
 ## object-store v1 会话 RPC
 
 插件通过 `registrar.service(service_id, factory)` 绑定

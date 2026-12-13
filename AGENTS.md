@@ -196,7 +196,7 @@ tests/
 - 长寿命服务的 `library.transaction` 表示公共回调内的短事务准入，不得在整个监听/网络等待期间持有 `library.write` 或数据库写锁；通用图库/SQLite 端口归 `ports`，不能为某个来源或 LAN 复制一套私有宿主 API。
 - `application/plugin/transfer.py::ConfigurationTransfer` 只分享公共基础设置和描述符声明的投影。默认不含密钥；secret export/apply 必须由宿主原生确认授予当前作用域，不接受插件传 `approved` 绕过，不承诺多配置文件全局事务。LAN wire 名称、认证/审批、加密和命令归 LAN 插件，宿主只消费公共图库、受控配置和原生对话框回调。
 - settings 的 secret 由 `x-secret` 标注，持久修改显式 `operation: set/clear/keep`，通用 UI 不回显；瞬时密码/Cookie 仅是动作 `x-secret` 参数，不保存到设置或日志。迁移先保留旧原始字节；`legacy-flat-config-v1` 声明字段映射，`legacy-service-selection-v1` 声明旧值精确别名及非 secret partial patch。按 `from` 分流，不对后一类型读取 `rules`；不得在宿主认识品牌或猜旧字段含义。
-- 同步插件只使用「启用插件」开关，重启生效。手动同步目标来自可用插件声明的 `object-store` v1 服务，上传多选逐个预览，下载单选。`domain/sync_targets.py` 仅从旧列表找回连接参数，列表不决定资格。`sync_connection` 保存自动下载和维护使用的默认引用 `{plugin_id, service_id, arguments}`，未知、卸载、禁用时不得自动改选，旧归档不能覆盖新选择。
+- 同步插件只使用「启用插件」开关，重启生效。手动同步目标来自可用插件声明的 `object-store` v1 服务，上传多选逐个预览，下载单选。`domain/sync_targets.py` 按插件和服务读取 `sync_policies`。旧 `sync_connection` 和列表只用于迁移、参数恢复与旧配置交换，不决定资格。旧策略只归原服务。`shared/plugin-sync.ts` 把设置 iframe 的 `sync.request` 绑定到当前插件、服务和代次，策略保存、传输和孤儿删除均由宿主确认。云端全量删除每次显式选择目标。
 - `ServiceOwner` 持有同一宿主操作的 worker 租约及 workspace，多个 `ServiceSession` 为独立远端连接；SDK `object_store.py` 固定分派 `service.open/call/close`，每连接串行、不同连接可并行，不接受任意实例方法或 socket/LAN 专用 RPC。宿主 `ObjectStoreBackend` 保留 staging、真实布尔检查、列表过滤；diff/hash/排序/pull commit 仍归宿主同步算法。
 - 取消只请求停止，不能当作已排空。先登记 worker/临时资源，再允许阻塞；任务、工厂、会话、回调和子进程退出后才释放 lease/workspace。关闭失败保留可回收记录，超时由通用进程树 deadline 兜底，不能清理仍被使用的目录。
 - `can_use` 为已安装、有效启用、兼容且 runtime/payload 完整的静态资格，不等于 worker 已启动或网络已通过；`configured_enabled/effective_enabled/pending_restart` 区分意图与本进程状态，`runtime_health` 单列实际启动健康。查询不 import 插件、不启动 worker、不访问远端；前端初始/失败不放行，重试与聚焦/可见刷新通过 `extension-state.ts`，不做状态高频轮询。
@@ -288,7 +288,7 @@ tests/
 - 前端通过 `shared/useSyncRun.ts` 发起同步。展开进度时每 300ms 轮询 `get_sync_progress()`，显示当前文件、百分比与速度。从主窗口更多菜单可重开当前进度或最近一次结果。
 - 手动同步预览绑定方向、清理选项、连接、缓存根和清单。启用删除或存在已知覆盖时需要用户确认。执行在写租约内复核计划，发现变化要求重新预览。四个设置项控制进度和完成弹窗是否主动显示。`sync_auto_remove_local` 独立控制启动下载的本地清理，旧配置默认保留本地独有文件。「检查文件名差异」只读，不保存设置草稿。
 - **同步分层**：`application/sync/service.py` 负责准入、owner/lease 与排空；`push.py`、`pull.py` 是算法主体，`transfer.py` 负责独立连接、push worker 屏障和心跳；`plan.py` 负责计划，`status.py` 管实例进度，`cancellation.py` 管协作取消
-- 并发数: 配置项 `sync_threads`（默认 3，范围 1-8），通过 `config.json` 或 `SettingsApi` 修改
+- `sync_threads` 为每个服务的上传并发数（默认 3，范围 1–8）。六项策略经 `/api/extensions/connections/policy` 保存，四项进度与完成提示由基础设置保存。
 - **传输并发与取消**：push 使用显式上下文和独立连接，线程退出后才允许释放租约；pull 经 `PullCommitService` 暂存/提交，不使用旧下载 worker。共享 `CancellationToken` 派生相位预算，只能缩短上层 deadline；它不能强制打断阻塞 I/O，也不代表资源已排空
 - **预算与收敛**：同步操作预算 2400s，计划/提交前预算 300s、传输预算 1800s，按单调时钟协作检查。已发生远端上传/删除时，取消后仍尝试收敛确认项清单；持久提交窗口不强制中断。pull 可选本地清理经 `PullCommitService.remove_local` 写 journal 后换出原图，按数据库记录身份前滚删除或回滚原图，恢复失败保留现场。部分成功结果区分 `committed/partial/cancelled/final_manifest_committed`，不得把取消请求或部分提交当作全部成功。
 - **后端目录缓存**：通用连接每轮调用 `clear_directory_cache`，不在宿主按协议分支维护缓存；具体建目录/网络去重归相应插件，回归说明见 [WebDAV README](plugins/sync.webdav/README.md)。
@@ -341,7 +341,7 @@ tests/
 - Vue `MainWindow.vue` 挂载后:
   1. 立即: `loadInitData()` → `get_init_data()` 加载数据库数据 → 秒开
   2. `checkUpdateAndPrompt()` 立即执行（与 rescan/同步并行）
-  3. **动画开启**：播放期间 `rescan_cache()` → 重取扩展资格与精确同步连接 → 仅所选 object-store 服务 can_use 时 `run_auto_sync()` → 刷新搜索/标签/分组；**动画关闭**：延迟 300ms 后同序。同步不可用不阻止本地重扫；query 失败不能放行 auto_sync。桥接偶发失败保留成功数据并有限重试，init 校验结构/重试后才提示，重扫/同步失败写后端日志
+  3. **动画开启**时播放期间重扫，关闭时延迟 300ms。`rescan_cache()` 成功后重取扩展资格和服务策略，有可用服务开启启动任务时调用 `run_auto_sync()`，最后刷新搜索、标签和分组。按插件和服务 ID 串行执行，失败逐目标记录。多个可用自动下载目标禁止自动删除本地独有文件。自动下载遇到内容冲突跳过该目标。
   4. `setInterval` 每 24h 再跑一次更新检测
 - **300ms 延时不可移除** — 给 Bottle + pywebview 桥接稳定时间
 - **必须先 rescan_cache 再 run_auto_sync** — 确保本地文件与 DB 一致后再对比远端，否则同步产生错误 diff
