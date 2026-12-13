@@ -304,6 +304,34 @@ def test_macos_bundle_id_is_read_from_build_input(monkeypatch, tmp_path):
         contract_report(target="macos-arm64")
 
 
+@pytest.mark.parametrize(
+    ("errors", "expected_code", "waits"),
+    [
+        (["Resource busy", ""], 0, [3]),
+        (["Resource busy"] * 3, 1, [3, 9]),
+        (["Permission denied"], 1, []),
+    ],
+)
+def test_dmg_retries_only_transient_busy_errors(
+    monkeypatch, errors, expected_code, waits
+):
+    # 真实创建进程由合成结果代替，确保永久错误与重试耗尽时仍然失败。
+    from scripts import build
+
+    delays = []
+    outcomes = iter(errors)
+
+    def run(command, **kwargs):
+        error = next(outcomes)
+        stderr = f"hdiutil: create failed - {error}\n" if error else ""
+        return subprocess.CompletedProcess(command, int(bool(error)), stderr=stderr)
+
+    monkeypatch.setattr(build, "_run_bounded", run)
+    monkeypatch.setattr(build.time, "sleep", delays.append)
+    assert build._create_dmg(["hdiutil", "create"]).returncode == expected_code
+    assert delays == waits
+
+
 def test_macos_packaging_copies_bundle_id_build_input(monkeypatch, tmp_path):
     """Given a macOS app, when DMG staging runs, then it copies Info.plist."""
     from scripts import build
@@ -317,6 +345,7 @@ def test_macos_packaging_copies_bundle_id_build_input(monkeypatch, tmp_path):
 
     class Result:
         returncode = 0
+        stderr = ""
 
     monkeypatch.setattr(build, "PROJECT_ROOT", project)
     monkeypatch.setattr(build, "BUILD_DIR", tmp_path / "dist")

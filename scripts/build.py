@@ -21,7 +21,9 @@ import os
 import platform
 import re
 import shutil
+import subprocess
 import sys
+import time
 from pathlib import Path
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -437,6 +439,29 @@ def _sign_macos_app(app_dir):
         sys.exit(result.returncode)
 
 
+def _create_dmg(command):
+    # macOS 有时仍占用磁盘映像，复用暂存目录和 -ov 参数有限重试。
+    for delay in (0, 3, 9):
+        if delay:
+            print(f"hdiutil: retrying in {delay}s", file=sys.stderr)
+            time.sleep(delay)
+        result = _run_bounded(
+            command,
+            cwd=str(PROJECT_ROOT),
+            stderr=subprocess.PIPE,
+            encoding="utf-8",
+            errors="replace",
+        )
+        if result.stderr:
+            print(result.stderr, end="", file=sys.stderr)
+        if (
+            not result.returncode
+            or "create failed - Resource busy" not in result.stderr
+        ):
+            break
+    return result
+
+
 def build_macos_packages(version, filename_version=None, arch=None):
     """制作 macOS .dmg（内含 .app）；version 用于 dmg 文件名版本段，arch 追加架构后缀"""
     filename_version = filename_version or version
@@ -479,7 +504,7 @@ def build_macos_packages(version, filename_version=None, arch=None):
         pass
 
     try:
-        result = _run_bounded(
+        result = _create_dmg(
             [
                 "hdiutil",
                 "create",
@@ -491,8 +516,7 @@ def build_macos_packages(version, filename_version=None, arch=None):
                 "-format",
                 "UDZO",
                 str(dmg_path),
-            ],
-            cwd=str(PROJECT_ROOT),
+            ]
         )
     finally:
         shutil.rmtree(staging, ignore_errors=True)
