@@ -168,3 +168,42 @@ def test_service_selection_projection_and_required_patch_are_plugin_data(project
         transfer.apply(
             "future.peer", {}, {}, selection={"retired_store": "unknown-choice"}
         )
+
+
+def test_transfer_threads_only_apply_to_explicit_selection(projection):
+    # 旧线格式线程数只属于映射服务，不继承其他服务的自动或删除权限。
+    transfer, config, _, _ = projection
+    descriptor = transfer.host.descriptor("future.objects")[2]
+    descriptor["migrations"].append(
+        {
+            "from": "legacy-service-selection-v1",
+            "source": "retired_store",
+            "service": "remote",
+            "aliases": {"choice": {}},
+        }
+    )
+    old = {"plugin_id": "other.plugin", "service_id": "old", "arguments": {}}
+    config.save_patch(
+        {
+            "sync_connection": old,
+            "sync_threads": 3,
+            "sync_auto_sync": True,
+            "sync_delete_remote": True,
+        }
+    )
+    transfer.host.select_connection = lambda ref: config.save_patch(
+        {"sync_connection": ref}
+    )
+    transfer.apply(
+        "future.peer", {"sync_threads": 8}, {}, selection={"retired_store": "choice"}
+    )
+    from ohmymeme.domain.sync_targets import sync_policy
+
+    old_policy = sync_policy(config, "other.plugin", "old")
+    new_policy = sync_policy(config, "future.objects", "remote")
+    assert old_policy["sync_threads"] == 3 and old_policy["sync_auto_sync"]
+    assert new_policy["sync_threads"] == 8
+    assert not new_policy["sync_auto_sync"] and not new_policy["sync_delete_remote"]
+    transfer.apply("future.peer", {"sync_threads": 2}, {})
+    assert sync_policy(config, "future.objects", "remote") == new_policy
+    assert transfer.export("future.peer")["base"]["sync_threads"] == 8

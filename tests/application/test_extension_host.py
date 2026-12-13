@@ -857,10 +857,17 @@ def test_plugin_services_share_plugin_switch(host, tmp_path, monkeypatch):
     assert value.object_stores() == []
 
 
-def test_service_selection_migration_uses_unknown_plugin_alias_and_patch(tmp_path):
+def test_service_selection_migration_uses_unknown_plugin_alias_and_patch(
+    tmp_path, monkeypatch
+):
     # 宿主对旧字段名、别名和值补丁均无预置知识，强选项不能丢失。
     source = tmp_path / "config.json"
-    source.write_text(json.dumps({"retired_choice": "old-strong"}), encoding="utf-8")
+    source.write_text(
+        json.dumps(
+            {"retired_choice": "old-strong", "sync_threads": 7, "sync_auto_sync": True}
+        ),
+        encoding="utf-8",
+    )
     config = Config(source, tmp_path / "data")
     coordinator = OperationCoordinator()
     value = _host(
@@ -900,11 +907,32 @@ def test_service_selection_migration_uses_unknown_plugin_alias_and_patch(tmp_pat
         archive.writestr("plugin.json", json.dumps(declaration))
         add_payload(archive)
     value.install_zip(package)
+    installed = value.packages.list()
+    monkeypatch.setattr(
+        value.packages,
+        "list",
+        lambda: [{"id": "broken.plugin", "schema_version": 3}, *installed],
+    )
+    original_descriptor = value.connections.catalog.descriptor
+
+    def descriptor_with_broken(plugin_id):
+        if plugin_id == "broken.plugin":
+            raise ValueError("invalid descriptor")
+        return original_descriptor(plugin_id)
+
+    monkeypatch.setattr(value.connections.catalog, "descriptor", descriptor_with_broken)
+    from ohmymeme.domain.sync_targets import sync_policy
+
+    other = dict(sync_policy(config, "other.plugin", "other"), sync_threads=4)
+    config.save_patch({"sync_policies": {"other.plugin": {"other": other}}})
     assert value.resolve_connection() == {
         "plugin_id": "future.unlisted",
         "service_id": "remote",
         "arguments": {},
     }
+    assert sync_policy(config, "future.unlisted", "remote")["sync_threads"] == 7
+    assert sync_policy(config, "future.unlisted", "remote")["sync_auto_sync"] is True
+    assert sync_policy(config, "other.plugin", "other") == other
     assert value.settings.read(
         "future.unlisted", declaration["settings"]["schema"]
     ) == {"strong": True}

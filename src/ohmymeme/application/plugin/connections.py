@@ -5,6 +5,7 @@ from ohmymeme_plugin_sdk import validate_value
 from ohmymeme.domain.sync_targets import (
     connection_id,
     default_patch,
+    legacy_policy,
     policy_snapshot,
     service_reference,
     sync_policy,
@@ -101,7 +102,7 @@ class PluginConnections:
         validate_value(reference["arguments"], service["open_schema"])
         return copy.deepcopy(reference)
 
-    def select(self, reference, *, enabled_only=False):
+    def select(self, reference, *, enabled_only=False, migrate_policy=False):
         # 与旧值迁移共享宿主原子变更边界。
         def commit():
             if enabled_only and reference:
@@ -114,6 +115,17 @@ class PluginConnections:
             patch = default_patch(self.config, selected)
             if self.config.get("sync_connection") is not None:
                 patch["sync_policies"] = policy_snapshot(self.config)
+            elif migrate_policy and selected:
+                policies = policy_snapshot(self.config)
+                plugin, service = connection_id(selected)
+                services = policies.get(plugin, {})
+                if not isinstance(services, dict):
+                    raise ValueError("sync_policy_invalid")
+                policies[plugin] = {
+                    **services,
+                    service: services.get(service, legacy_policy(self.config)),
+                }
+                patch["sync_policies"] = policies
             self.config.save_patch(patch)
             self.settings.migration_complete("service-selection-v1", mark=True)
             return copy.deepcopy(selected)
@@ -133,7 +145,10 @@ class PluginConnections:
                 plugin_id = plugin["id"]
                 if plugin.get("schema_version") != 3 or self.disabled(plugin_id):
                     continue
-                _, _, descriptor = self.catalog.descriptor(plugin_id)
+                try:
+                    _, _, descriptor = self.catalog.descriptor(plugin_id)
+                except (ValueError, RuntimeError, OSError, KeyError):
+                    continue
                 for migration in descriptor.get("migrations", []):
                     if migration["from"] != "legacy-service-selection-v1":
                         continue
@@ -154,7 +169,8 @@ class PluginConnections:
                     "plugin_id": plugin_id,
                     "service_id": migration["service"],
                     "arguments": {},
-                }
+                },
+                migrate_policy=True,
             )
 
         return self.atomic(resolve_locked)

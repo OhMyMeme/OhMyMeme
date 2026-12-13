@@ -2,6 +2,8 @@ import copy
 
 from ohmymeme_plugin_sdk import apply_defaults, validate_value
 
+from ohmymeme.domain.sync_targets import policy_snapshot, sync_policy
+
 SHAREABLE_BASE_SETTINGS = frozenset(
     {
         "hotkey",
@@ -136,6 +138,10 @@ class ConfigurationTransfer:
         selection = {}
         selections = self._selections(projections)
         current = self.config.get("sync_connection") or {}
+        if current.get("plugin_id") and current.get("service_id"):
+            base["sync_threads"] = sync_policy(
+                self.config, current["plugin_id"], current["service_id"]
+            )["sync_threads"]
         for plugin_id, descriptor, migration in selections:
             if (
                 current.get("plugin_id") != plugin_id
@@ -176,6 +182,8 @@ class ConfigurationTransfer:
         for key, value in base.items():
             if type(value) is not type(self.config.DEFAULTS[key]):
                 raise ValueError("base_setting_type_mismatch")
+        if "sync_threads" in base and not 1 <= base["sync_threads"] <= 8:
+            raise ValueError("sync_policy_invalid")
         projections = self._projections(requester)
         if set(plugins) - projections.keys():
             raise ValueError("plugin_settings_not_shareable")
@@ -245,8 +253,23 @@ class ConfigurationTransfer:
                 self.host.settings.write(plugin_id, schema, patch)
                 applied.append(plugin_id)
             for key, value in base.items():
+                if key == "sync_threads":
+                    continue
                 self.config.set(key, value)
             if selected is not None:
+                if "sync_threads" in base:
+                    plugin_id, service_id = (
+                        selected["plugin_id"],
+                        selected["service_id"],
+                    )
+                    policies = policy_snapshot(self.config)
+                    services = policies.get(plugin_id, {})
+                    if not isinstance(services, dict):
+                        raise ValueError("sync_policy_invalid")
+                    policy = sync_policy(self.config, plugin_id, service_id)
+                    policy["sync_threads"] = base["sync_threads"]
+                    policies[plugin_id] = {**services, service_id: policy}
+                    self.config.save_patch({"sync_policies": policies})
                 self.host.select_connection(selected)
             elif base:
                 self.config.save()

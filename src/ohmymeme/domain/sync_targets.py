@@ -36,6 +36,14 @@ def sync_policy(config, plugin_id, service_id):
     return dict(policy) if valid_policy(policy) else defaults
 
 
+# 旧全局策略只在明确识别原服务时使用。
+def legacy_policy(config):
+    policy = {key: config.get(key, DEFAULTS[key]) for key in POLICY_KEYS}
+    return (
+        policy if valid_policy(policy) else {key: DEFAULTS[key] for key in POLICY_KEYS}
+    )
+
+
 # 在首次按服务保存前保留旧连接的策略，后续旧别名变化不能迁移删除权限。
 def policy_snapshot(config):
     policies = config.get("sync_policies")
