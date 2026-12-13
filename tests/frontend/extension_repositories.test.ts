@@ -184,7 +184,7 @@ it('checks before opening the install dialog, hides technical details and requir
   await choose(official.id)
   await click('安装')
   const dialog = wrapper.get('[role=dialog]')
-  expect(dialog.attributes('title')).toContain(candidate.name)
+  expect(dialog.attributes('aria-label')).toBe(`确认安装 ${candidate.name}？`)
   const summary = dialog.get('dl').text()
   for (const field of [candidate.version, 'OhMyMeme 官方仓库', 'Windows 64 位', '51 KB', '兼容']) expect(summary).toContain(field)
   const details = dialog.get('details')

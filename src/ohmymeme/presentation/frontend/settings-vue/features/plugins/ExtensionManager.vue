@@ -372,7 +372,7 @@ function platformLabel(tag: string) {
   if (platform === 'win_arm64') return 'Windows ARM64'
   if (platform === 'win32') return 'Windows 32 位'
   if (platform.startsWith('macosx_')) {
-    if (platform.endsWith('_arm64')) return 'macOS（Apple 芯片）'
+    if (platform.endsWith('_arm64') || platform.endsWith('_aarch64')) return 'macOS（Apple 芯片）'
     if (platform.endsWith('_x86_64')) return 'macOS（Intel）'
     return 'macOS'
   }
@@ -392,6 +392,7 @@ function downloadSize(bytes: number) {
 }
 
 const inspecting = ref(false)
+const installTitle = computed(() => `确认${installed.value ? '升级' : '安装'} ${installPreview.value?.plugin.name ?? ''}？`)
 // 仅为当前选择打开已在线核对的安装确认框。
 async function inspect() {
   const repository = currentSource.value
@@ -714,7 +715,7 @@ defineExpose({ refresh })
       </div>
     </div>
     <NModal :show="!!installPreview" preset="card" size="small" :mask-closable="false"
-      :title="`确认${installed ? '升级' : '安装'} ${installPreview?.plugin.name ?? ''}？`"
+      :title="installTitle" :aria-label="installTitle"
       style="width: min(420px, calc(100vw - 32px)); overflow-wrap: anywhere"
       @update:show="(show: boolean) => { if (!show) installPreview = null }">
       <div v-if="installPreview" class="install-summary">
