@@ -94,14 +94,19 @@ def test_push_publishes_manifest_and_drains_all_workers(tmp_path, monkeypatch, m
     token = CancellationToken()
     remote = (
         {
-            name: dict(manifest["memes"][0], filename=name, sha256="b" * 64)
-            for name in ("old1.png", "old2.png")
+            name: dict(
+                manifest["memes"][0], filename=name, sha256="b" * 64, sort_order=i
+            )
+            for i, name in enumerate(("old1.png", "old2.png"))
         }
         if mode == "delete_cancel"
         else {}
     )
     monkeypatch.setattr(
-        "ohmymeme.application.sync.plan._fetch_remote_memes", lambda *_: remote
+        "ohmymeme.application.sync.plan.fetch_push_index",
+        lambda *_, **kwargs: {
+            "version": 5, "memes": list(remote.values()), "collections": []
+        },
     )
     if mode == "startup_failure":
         class FailingExecutor(ThreadPoolExecutor):

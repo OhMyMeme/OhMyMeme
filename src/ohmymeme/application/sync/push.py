@@ -34,11 +34,14 @@ def _finish_index(ctx, backend, manifest_file, remote_index):
 
 
 # 收尾快照只保留已确认上传和未确认删除的远端项。
-def _finish_snapshot(ctx, backend, remote_index, local, remote, confirmed, deleted):
+def _finish_snapshot(
+    ctx, backend, remote_index, local, remote, confirmed, deleted, remote_collections
+):
     data = transfer.heartbeat_data(
         local,
         {name: entry for name, entry in remote.items() if name not in deleted},
         confirmed,
+        remote_collections=remote_collections,
     )
     with tempfile.TemporaryDirectory(
         prefix=".remote-final-", dir=ctx.config.data_dir
@@ -91,6 +94,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
     backend = None
     aggregated = None
     remote = {}
+    remote_collections = ()
     deleted = set()
     completed = None
     final_manifest_committed = False
@@ -102,9 +106,12 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
         backend = ctx.backend_factory()
         backend.connect()
         planning.check()
+        remote_data = plan.fetch_push_index(
+            backend, root, cfg, verify_missing=preview or approval is not None
+        )
+        remote = plan.index_memes(remote_data)
+        remote_collections = (remote_data or {}).get("collections", [])
         if preview or approval is not None:
-            remote_data = plan.fetch_push_index(backend, root, cfg, verify_missing=True)
-            remote = plan.index_memes(remote_data)
             unindexed = {entry["filename"] for entry in local["memes"]} - remote.keys()
             existing = set()
             if unindexed:
@@ -127,7 +134,6 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                 approval, scope["approval"], "上传范围已变化，请重新预览"
             )
         else:
-            remote = plan._fetch_remote_memes(backend, root, cfg)
             to_delete = (
                 remote.keys() - {entry["filename"] for entry in local["memes"]}
                 if delete_remote
@@ -212,6 +218,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                         remote,
                         aggregated["confirmed"],
                         cfg.data_dir,
+                        remote_collections=remote_collections,
                     )
                     heartbeat_manifest_committed |= published is True
                     heartbeat_at = time.monotonic()
@@ -318,6 +325,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                         remote,
                         aggregated["confirmed"],
                         deleted,
+                        remote_collections,
                     )
                     published = True
                 else:
@@ -369,6 +377,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                         remote,
                         aggregated["confirmed"],
                         deleted,
+                        remote_collections,
                     )
                     if ctx.token.cancelled:
                         final_manifest_committed = True
@@ -389,6 +398,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                         },
                         aggregated["confirmed"],
                         cfg.data_dir,
+                        remote_collections=remote_collections,
                     )
                     heartbeat_manifest_committed |= published is True
             except Exception as failure:

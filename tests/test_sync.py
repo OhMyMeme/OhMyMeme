@@ -271,6 +271,20 @@ class _FakeDb:
                 del self.rows[index]
                 return
 
+    def get_by_id(self, meme_id):
+        for index, row in enumerate(self.rows):
+            if row.get("id", index + 1) == meme_id:
+                return {"id": index + 1, **row}
+        return None
+
+    def delete_pull_meme(self, meme_id, filename, file_hash, rel_path):
+        row = self.get_by_id(meme_id)
+        assert (row["filename"], row["file_hash"], row["rel_path"]) == (
+            filename, file_hash, rel_path
+        )
+        self.delete_meme(meme_id)
+        return True
+
     def create_collection(self, name, parent_id=None):
         return 1
 
@@ -396,6 +410,7 @@ class TestSyncPush(unittest.TestCase):
                 "original_name": m["filename"],
                 "file_hash": m["sha256"],
                 "file_size": m.get("file_size", 8),
+                "rel_path": "",
             }
             for m in normalized
         ]
@@ -1135,6 +1150,174 @@ class TestSyncPush(unittest.TestCase):
         assert [entry["sort_order"] for entry in entries] == list(range(5))
         assert entries[1]["sha256"] == local["memes"][0]["sha256"]
         assert entries[0]["sha256"] == remote["b.png"]["sha256"]
+
+    def test_cancelled_push_keeps_remote_nested_collection_order(self):
+        self._set_local_memes([_entry(name) for name in ("new.png", "b.png", "a.png")])
+        local = {
+            "version": 5,
+            "memes": [
+                dict(_entry(name, sort_order=index), dir="parent/child")
+                for index, name in enumerate(("new.png", "b.png", "a.png"))
+            ],
+            "collections": [
+                {
+                    "name": "parent",
+                    "filenames": [],
+                    "children": [
+                        {"name": "child", "filenames": ["b.png", "a.png", "new.png"]},
+                    ],
+                }
+            ],
+        }
+        remote = {
+            "version": 5,
+            "memes": [
+                dict(_entry(name, sort_order=index), dir=directory)
+                for index, (name, directory) in enumerate(
+                    (
+                        ("a.png", "parent/child"),
+                        ("b.png", "parent/child"),
+                        ("remote.png", "parent/remote-only"),
+                    )
+                )
+            ],
+            "collections": [
+                {
+                    "name": "parent",
+                    "filenames": [],
+                    "children": [
+                        {"name": "child", "filenames": ["a.png", "b.png"]},
+                        {"name": "remote-only", "filenames": ["remote.png"]},
+                    ],
+                }
+            ],
+        }
+        (self.data_dir / INDEX_FILENAME).write_text(json.dumps(local), encoding="utf-8")
+        self.fake_backend.manifest_content = json.dumps(remote)
+        upload = self.fake_backend.upload_file
+        token = self.sync_instance._context().token
+
+        def cancel_after_upload(path, key):
+            result = upload(path, key)
+            if key.endswith("/new.png"):
+                token.cancel()
+            return result
+
+        with patch.object(
+            self.fake_backend, "upload_file", side_effect=cancel_after_upload
+        ):
+            result = sync.push()
+
+        assert result["cancelled"] and result["final_manifest_committed"]
+        assert (result["uploaded"], result["skipped"]) == (1, 0)
+        expected = remote["collections"]
+        expected[0]["children"][0]["filenames"].append("new.png")
+        assert self.fake_backend.manifest_payload["collections"] == expected
+
+    def test_cancelled_push_keeps_unconfirmed_members_and_moves_confirmed_member(self):
+        self._set_local_memes([_entry(name) for name in ("move.png", "pending.png")])
+        local = {
+            "version": 5,
+            "memes": [
+                dict(_entry("move.png"), dir="target"),
+                dict(_entry("pending.png", sort_order=1), dir="target"),
+            ],
+            "collections": [
+                {"name": "target", "filenames": ["pending.png", "move.png"]}
+            ],
+        }
+        remote = {
+            "version": 5,
+            "memes": [
+                dict(_entry("move.png"), sha256="a" * 64, dir="old"),
+                dict(_entry("pending.png", sort_order=1), dir="old"),
+                dict(_entry("resident.png", sort_order=2), dir="target"),
+            ],
+            "collections": [
+                {"name": "old", "filenames": ["move.png", "pending.png"]},
+                {"name": "target", "filenames": ["resident.png"]},
+            ],
+        }
+        (self.data_dir / INDEX_FILENAME).write_text(json.dumps(local), encoding="utf-8")
+        self.fake_backend.manifest_content = json.dumps(remote)
+        upload = self.fake_backend.upload_file
+        token = self.sync_instance._context().token
+
+        def cancel_after_upload(path, key):
+            result = upload(path, key)
+            if key.endswith("/move.png"):
+                token.cancel()
+            return result
+
+        with patch.object(
+            self.fake_backend, "upload_file", side_effect=cancel_after_upload
+        ):
+            result = sync.push()
+
+        assert result["cancelled"] and result["final_manifest_committed"]
+        payload = self.fake_backend.manifest_payload
+        assert payload["collections"] == [
+            {"name": "old", "filenames": ["pending.png"]},
+            {"name": "target", "filenames": ["resident.png", "move.png"]},
+        ]
+        assert {entry["filename"]: entry["dir"] for entry in payload["memes"]} == {
+            "move.png": "target",
+            "pending.png": "old",
+            "resident.png": "target",
+        }
+
+    def test_cancelled_push_prunes_confirmed_deletion_from_remote_collection(self):
+        self.fake_backend.remote_memes = {
+            "a-deleted.png": dict(_entry("a-deleted.png"), dir="parent/pruned"),
+            "b-retained.png": dict(
+                _entry("b-retained.png", sort_order=1), dir="parent/kept"
+            ),
+        }
+        self.fake_backend.manifest_content = json.dumps(
+            {
+                "version": 5,
+                "memes": list(self.fake_backend.remote_memes.values()),
+                "collections": [
+                    {
+                        "name": "parent",
+                        "filenames": [],
+                        "children": [
+                            {"name": "pruned", "filenames": ["a-deleted.png"]},
+                            {"name": "kept", "filenames": ["b-retained.png"]},
+                        ],
+                    }
+                ],
+            }
+        )
+        delete = self.fake_backend.delete_file
+        token = self.sync_instance._context().token
+
+        def cancel_after_delete(key):
+            result = delete(key)
+            token.cancel()
+            return result
+
+        with patch.object(
+            self.fake_backend, "delete_file", side_effect=cancel_after_delete
+        ):
+            result = sync.push(delete_remote=True)
+
+        assert result["cancelled"] and result["final_manifest_committed"]
+        assert result["deleted"] == 1
+        payload = self.fake_backend.manifest_payload
+        assert payload["collections"] == [
+            {
+                "name": "parent",
+                "filenames": [],
+                "children": [
+                    {"name": "kept", "filenames": ["b-retained.png"]},
+                ],
+            }
+        ]
+        assert [entry["filename"] for entry in payload["memes"]] == [
+            "b-retained.png",
+            "test.png",
+        ]
 
     # ─── manifest v4 目录字段与 pull 落盘 ───
 

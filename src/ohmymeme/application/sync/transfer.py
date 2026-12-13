@@ -6,6 +6,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from ohmymeme.domain.collation import identity_key
 from ohmymeme.domain.manifest import ManifestService, ManifestValidationError
 
 from . import plan
@@ -162,7 +163,7 @@ def push_worker(ctx, token, entries, remote_root, remote_memes, rel_paths):
         lease.worker_done()
 
 
-def heartbeat_data(local, remote_memes, confirmed):
+def heartbeat_data(local, remote_memes, confirmed, *, remote_collections=()):
     # 远端既有项原位更新，已确认的新增项按本地清单顺序追加。
     names = set(confirmed)
     confirmed_local = {
@@ -177,23 +178,9 @@ def heartbeat_data(local, remote_memes, confirmed):
     entries = [{**entry, "sort_order": i} for i, entry in enumerate(entries)]
     known = {entry["filename"] for entry in entries}
 
-    def retain(collection):
-        children = [
-            value
-            for child in collection.get("children", [])
-            if (value := retain(child))
-        ]
-        filenames = [name for name in collection.get("filenames", []) if name in known]
-        if not filenames and not children:
-            return None
-        data = {"name": collection["name"], "filenames": filenames}
-        if children:
-            data["children"] = children
-        return data
-
-    collections = [
-        value for item in local.get("collections", []) if (value := retain(item))
-    ]
+    collections = _merge_collections(
+        remote_collections, local.get("collections", []), known, confirmed_local
+    )
     return (
         ManifestService()
         .parse_data({"version": 5, "memes": entries, "collections": collections})
@@ -201,11 +188,58 @@ def heartbeat_data(local, remote_memes, confirmed):
     )
 
 
-def publish_heartbeat(backend, remote_path, local, remote_memes, confirmed, data_dir):
+# 以远端组树为起点，只应用已确认条目的本地归属和已确认的删除。
+def _merge_collections(remote, local, known, confirmed):
+    remote_groups = {identity_key(group["name"]): group for group in remote}
+    local_groups = {identity_key(group["name"]): group for group in local}
+    merged = []
+    for key in remote_groups | local_groups:
+        remote_group = remote_groups.get(key, {})
+        local_group = local_groups.get(key, {})
+        local_members = local_group.get("filenames", [])
+        local_names = set(local_members)
+        filenames = [
+            name
+            for name in remote_group.get("filenames", [])
+            if name in known and (name not in confirmed or name in local_names)
+        ]
+        retained = set(filenames)
+        filenames.extend(
+            name for name in local_members if name in confirmed and name not in retained
+        )
+        children = _merge_collections(
+            remote_group.get("children", []),
+            local_group.get("children", []),
+            known,
+            confirmed,
+        )
+        if filenames or children:
+            group = {
+                "name": (remote_group or local_group)["name"],
+                "filenames": filenames,
+            }
+            if children:
+                group["children"] = children
+            merged.append(group)
+    return merged
+
+
+def publish_heartbeat(
+    backend,
+    remote_path,
+    local,
+    remote_memes,
+    confirmed,
+    data_dir,
+    *,
+    remote_collections=(),
+):
     # 心跳失败不阻断传输，临时文件只由创建者回收。
     temporary = None
     try:
-        data = heartbeat_data(local, remote_memes, confirmed)
+        data = heartbeat_data(
+            local, remote_memes, confirmed, remote_collections=remote_collections
+        )
         fd, name = tempfile.mkstemp(
             prefix=".manifest-heartbeat-", suffix=".json", dir=str(data_dir)
         )
