@@ -24,8 +24,8 @@ const staticAssets = new Map([
 
 const extensionResponses = new Map([
   ['GET /api/extensions', { api_version: 3, plugins: [] }],
-  ['GET /api/extensions/connections', { ok: true, connections: [], selected: null }],
-  ['POST /api/extensions/connections/migrate', { ok: true, selected: {} }],
+  ['GET /api/extensions/connections', { ok: true, connections: [] }],
+  ['POST /api/extensions/connections/migrate', { ok: true }],
 ])
 
 async function startMainServer() {

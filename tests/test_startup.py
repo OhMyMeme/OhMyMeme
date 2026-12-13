@@ -791,10 +791,14 @@ def test_webui_html_exists():
     settings_vue = frontend / "settings-vue"
     assert (settings_vue / "shared" / "bridge.ts").exists()
     assert (settings_vue / "shared" / "store.ts").exists()
-    import_group = settings_vue / "features" / "import"
-    for wizard in ():
-        assert (import_group / wizard).exists()
-    assert (settings_vue / "features" / "network" / "NetworkGroup.vue").exists()
+    shell = (settings_vue / "app" / "SettingsShell.vue").read_text(encoding="utf-8")
+    assert "BaseGroup" in shell and "NetworkGroup" not in shell
+    base = (settings_vue / "features" / "base" / "BaseGroup.vue").read_text(
+        encoding="utf-8"
+    )
+    for direction in ("upload", "download"):
+        for notice in ("progress", "done"):
+            assert f"settings.show_{direction}_{notice}" in base
     workspace = (settings_vue / "app" / "WorkspacePanels.vue").read_text(
         encoding="utf-8"
     )

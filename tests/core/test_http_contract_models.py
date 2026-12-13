@@ -99,11 +99,35 @@ def test_point_projection_is_typed_and_preserves_unknown_details():
         )
 
 
-def test_connections_and_tasks_reject_malformed_known_values():
-    with pytest.raises(ValidationError):
-        HttpConnections.model_validate(
-            {"ok": True, "connections": [], "selected": {"plugin_id": "x"}}
-        )
+def test_connections_validate_each_service_policy():
+    # 先确认有效投影可读，再单独破坏一个字段以定位校验失败的原因。
+    policy = {
+        "sync_threads": 3,
+        "sync_auto_fetch_index": False,
+        "sync_auto_sync": False,
+        "sync_auto_remove_local": False,
+        "sync_delete_remote": False,
+        "sync_remove_local": False,
+    }
+    service = {
+        "plugin_id": "example.remote",
+        "service_id": "store",
+        "generation": 1,
+        "label": "Example",
+        "can_use": True,
+        "reason": "",
+        "policy": policy,
+    }
+    data = {"ok": True, "connections": [service]}
+    assert HttpConnections.model_validate(data).model_dump() == data
+    for field, invalid in (("sync_threads", 9), ("sync_auto_remove_local", "true")):
+        service["policy"] = {**policy, field: invalid}
+        with pytest.raises(ValidationError) as error:
+            HttpConnections.model_validate(data)
+        assert error.value.errors()[0]["loc"] == ("connections", 0, "policy", field)
+
+
+def test_tasks_and_invocations_reject_malformed_known_values():
     with pytest.raises(ValidationError):
         HttpTask.model_validate(
             {"ok": True, "task": {"task_id": 2, "state": "running"}}
