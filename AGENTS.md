@@ -41,7 +41,7 @@ WebView 窗口 (pywebview) → Bottle HTTP 服务器 (localhost)
 - **GitHub Actions** (lint+test on Ubuntu, build+installer on Windows/Linux/macOS)
 
 ## 开发工具链
-- `mise.toml` 与 `mise.lock` 是共享工具链版本的来源；使用 `mise install python node npm --locked` 安装锁定版本
+- `mise.toml` 与 `mise.lock` 是共享工具链版本的来源；使用 `mise install python uv node npm --locked` 安装锁定版本
 - 使用 `mise run <task>` 执行项目工作流；运行 `mise tasks ls` 查看可用任务
 - `mise.local.toml`、`mise.local.lock` 及其他本地 mise 状态不得提交
 - 前端类型门禁采用 `tsconfig.json` 的严格配置：主窗口 `app/`/`features/` 的 TS/Vue、`main/shared` TS、设置窗口与 `tests/frontend` TS 纳入根文件；`main/app/main.ts` 与 `main/shared/bridge.ts` 暂不作为根文件，被 import 的 bridge 仍进入依赖检查；`main_window_virtual` 接线测试不再临时排除，类型检查不等于运行时 Bridge 数据验证
@@ -476,7 +476,7 @@ tests/
 
 ## 构建 & 测试
 ```bash
-mise install python node npm --locked
+mise install python uv node npm --locked
 mise run setup
 mise run run
 mise run check

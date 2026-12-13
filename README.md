@@ -107,10 +107,10 @@ request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/i
 
 **环境要求**: Python 3.12；前端构建使用 Node 22。宿主开发环境与插件运行环境分离。
 
-项目提供 `mise.toml` 与 `mise.lock` 固定 Python 3.12 和 Node 22，并统一常用开发命令：
+项目通过 `mise.toml` 与 `mise.lock` 统一管理 Python、uv、Node 和 npm。首次运行或工具链更新后，在仓库根目录执行以下命令。
 
 ```bash
-mise install python node npm --locked
+mise install python uv node npm --locked
 mise run setup
 mise run run
 ```
@@ -149,6 +149,7 @@ yay -S webkit2gtk  # 依赖 libsoup，通过 yay 安装
 ```bash
 git clone https://github.com/OhMyMeme/OhMyMeme.git
 cd OhMyMeme
+mise install python uv node npm --locked
 mise run setup
 mise run run
 ```

@@ -2,6 +2,7 @@ min_version = '2026.8.0'
 
 [tools]
 python = '3.12'
+uv = '0.12.15'
 node = '22'
 npm = '10.9.8'
 
