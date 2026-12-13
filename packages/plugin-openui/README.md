@@ -25,7 +25,7 @@ task = Task("导入进度", "取消任务", "重新连接")
 
 | 用途 | 组件与行为 |
 | --- | --- |
-| 布局 | `Row` 自动换行，`Stack` 纵排，`Columns` 在 440px 及以下切成单列。`Group`、`Section`、`Details`、`List` 负责分组与展开。 |
+| 布局 | `Row` 自动换行，`Stack` 纵排，`Columns` 在 440px 及以下切成单列。`Group`、`Section`、`List` 负责分组。`Details` 初始隐藏，业务脚本设置 `hidden = false` 后用户才能展开。 |
 | 输入 | `Field` 用 ID 关联标签。`Input`、`Select`、`Check`、`Button` 保留原生控件语义。`Config` 默认禁用，初始化完成后由插件启用。 |
 | 设置 | `Form` 内用 `Setting`、`Choice`、`Secret` 和 `SaveBar`。`Secret` 默认保留旧值，切换时由插件清空新值。保存和 Enter 事件由包内脚本处理。参见 [FTP](../../plugins/sync.ftp/ui.openui)。 |
 | 反馈 | `Note`、`Status`、`Alert`、`Instructions`、`Suggestions` 展示说明和反馈。`Task` 放在 `Config` 外，避免任务期间取消按钮一起禁用。 |

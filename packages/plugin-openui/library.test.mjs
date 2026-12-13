@@ -49,3 +49,21 @@ test('theme accepts one SDK3 parent snapshot and only known color properties', (
   assert.deepEqual([...properties], [['--blue-9', '#123456']])
   assert.equal(window.receive, undefined)
 })
+
+test('an older init without colors keeps defaults and reports only changed body heights', () => {
+  const heights = []
+  const parent = { postMessage(data) { heights.push([data.type, data.sdk, data.height]) } }
+  const window = { addEventListener(_, fn) { this.receive = fn }, removeEventListener() {} }
+  const document = { body: { getBoundingClientRect: () => ({ height: document.body.height }) } }
+  class ResizeObserver {
+    constructor(callback) { this.notify = callback }
+    observe(target) {
+      assert.equal(target, document.body)
+      for (target.height of [0, 216.25, 216.75, 398, 0, 216.5]) this.notify()
+    }
+  }
+  runInNewContext(readFileSync(new URL('theme.js', import.meta.url), 'utf8'), { parent, window, document, ResizeObserver })
+  assert.deepEqual(heights, [])
+  window.receive({ source: parent, data: { type: 'init', sdk: 3, theme: { colorScheme: 'dark' } } })
+  assert.deepEqual(heights, [217, 398, 217].map(height => ['ui.resize', 3, height]))
+})
