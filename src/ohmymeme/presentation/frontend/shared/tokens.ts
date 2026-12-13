@@ -145,6 +145,11 @@ for (const [name, scale] of [
   }
 }
 
+// 插件默认样式与 SDK3 初始化共用同一组公开色阶。
+export const pluginColors = Object.freeze(Object.fromEntries(
+  Object.entries(cssVariables).filter(([name]) => /^--(gray|blue|red|green)-\d+$/.test(name)),
+))
+
 // 把 Radix 色阶注入 :root，供两窗口的 CSS 变量消费
 export function applyDesignTokens(): void {
   if (typeof document === 'undefined') return

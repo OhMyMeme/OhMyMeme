@@ -297,6 +297,22 @@ describe('通用 v2 扩展状态', () => {
 })
 
 describe('通用贡献 iframe 协议', () => {
+  it('bounds content size hints from the initialized iframe', async () => {
+    mockApi()
+    const wrapper = slot()
+    const { source } = await opened(wrapper)
+    const frame = wrapper.get('.frame-body').element as HTMLElement
+    const resize = (height: unknown) => ({ type: 'ui.resize', sdk: 3, height })
+    send(source, resize(228))
+    send(window, resize(300))
+    send(source, resize('420'))
+    await flushPromises()
+    expect(frame.style.maxHeight).toBe('228px')
+    send(source, resize(10000))
+    await flushPromises()
+    expect(frame.style.maxHeight).toBe('540px')
+  })
+
   it('posts a cloneable init snapshot rather than Vue proxies at any depth', async () => {
     mockApi()
     const wrapper = slot()
@@ -308,6 +324,8 @@ describe('通用贡献 iframe 协议', () => {
     expect(isProxy(payload.contribution)).toBe(false)
     expect(isProxy(payload.settings)).toBe(false)
     expect(isProxy(payload.actions[0])).toBe(false)
+    expect(payload.theme.colors).toMatchObject({ '--gray-1': '#111111', '--blue-9': '#0090ff' })
+    expect(Object.values(payload.theme.colors).every(value => /^#[a-f0-9]{6}$/i.test(String(value)))).toBe(true)
     expect(payload.settings).toEqual({ [inputField]: 'sample', [secretField]: { configured: true } })
   })
 

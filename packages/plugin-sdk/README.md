@@ -47,6 +47,8 @@ legacy-service-selection-v1 的精确值别名到本插件服务/设置补丁声
 HTML 使用 UTF-8 和外置可执行脚本，不使用 `on*` 事件属性或 `style` 属性；样式可置于
 `<style>` 或包内 CSS。构建器与宿主共用纯 stdlib 的 `ui_policy.validate_ui_html(bytes)`，
 对实际返回字节生成样式 CSP 摘要，不启用 `unsafe-inline`，也不放宽 iframe sandbox。
+
+可用 [OpenUI 组件库](../plugin-openui/README.md) 生成包内页面。SDK3 `init.theme.colors` 可选，包含 `--gray-1` 等 Radix 色值，缺失时沿用包内默认主题。初始化后 iframe 可以发送 `{type: 'ui.resize', sdk: 3, height: 240}`，单位为 CSS 像素。宿主只接受当前窗口的正安全整数，将最大高度约束在 160–540px 并受窗口可用高度限制。此通知不需要 `request_id` 或响应。旧宿主可忽略它。
 该校验不是 HTML 净化器，不提供 OS 沙箱，也不替代实际 WebView 的运行验证。
 
 `extension_dependencies` 为 `[{"id":"vendor.plugin","version":">=1.0,<2"}]`，版本范围使用公开的

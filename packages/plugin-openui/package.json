@@ -1,0 +1,15 @@
+{
+  "name": "@ohmymeme/plugin-openui",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "exports": "./library.mjs",
+  "scripts": {
+    "build": "node build.mjs",
+    "check": "node --test library.test.mjs && node build.mjs --check"
+  },
+  "dependencies": {
+    "@openuidev/lang-core": "1.3.0",
+    "zod": "4.6.7"
+  }
+}

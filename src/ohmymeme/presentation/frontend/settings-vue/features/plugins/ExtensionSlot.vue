@@ -4,6 +4,7 @@ import { NButton, NModal } from 'naive-ui'
 import { ChevronRight, ImagePlus, RefreshCw, Settings2, PanelsTopLeft } from '@lucide/vue'
 import { extensionPath, extensionRequest, isObject, useExtensionState } from '../../../shared/extension-state'
 import type { ExtensionContribution, ExtensionPlugin } from '../../../shared/extension-state'
+import { pluginColors } from '../../../shared/tokens'
 
 const props = defineProps<{ slot: 'imports' | 'settings' | 'menus'; heading?: string }>()
 const state = useExtensionState()
@@ -17,6 +18,7 @@ const rows = computed(() => state.plugins.value.filter(state.canUse).flatMap(plu
   }).map(contribution => ({ plugin, contribution }))))
 const active = shallowRef<{ plugin: ExtensionPlugin; contribution: ExtensionContribution } | null>(null)
 const frame = ref<HTMLIFrameElement | null>(null)
+const contentHeight = ref<number>()
 const settings = ref<Record<string, unknown> | null>(null)
 const migrationRequired = ref<string[]>([])
 const frameError = ref('')
@@ -43,6 +45,7 @@ function close() {
   window.clearTimeout(deadline)
   refreshTimedOut = false
   ready.value = false
+  contentHeight.value = undefined
   slow.value = false
   tasks.forEach(cancelTask)
   tasks.clear()
@@ -90,6 +93,13 @@ async function receive(event: MessageEvent) {
   const current = session
   const initializing = data['type'] === 'ready' && data['sdk'] === 3
   const ownsFrame = () => current === session && !frameError.value && active.value === row && target === frame.value?.contentWindow
+  if (data['type'] === 'ui.resize') {
+    const height = data['height']
+    if (ready.value && ownsFrame() && data['sdk'] === 3 && typeof height === 'number' && Number.isSafeInteger(height) && height > 0) {
+      contentHeight.value = Math.min(540, Math.max(160, height))
+    }
+    return
+  }
   if (!initializing) {
     if ((!ready.value && !state.loading.value) || typeof data['request_id'] !== 'string' || requests.has(data['request_id'])) return
     if (data['type'] !== 'call' && data['type'] !== 'task.get' && data['type'] !== 'task.cancel') return
@@ -104,7 +114,7 @@ async function receive(event: MessageEvent) {
       // JSON 协议快照去掉深层 Vue Proxy，不能只对顶层对象 toRaw。
       const payload = JSON.parse(JSON.stringify({ type: 'init', sdk: 3, plugin: row.plugin, contribution: row.contribution, settings: settings.value, migration_required: migrationRequired.value,
         actions: row.plugin.descriptor?.actions.filter(a => row.contribution.actions?.includes(a.id)),
-        theme: { colorScheme: getComputedStyle(document.documentElement).colorScheme || 'dark' } }))
+        theme: { colorScheme: getComputedStyle(document.documentElement).colorScheme || 'dark', colors: pluginColors } }))
       target.postMessage(payload, '*')
       window.clearTimeout(loadingTimer)
       window.clearTimeout(deadline)
@@ -170,7 +180,7 @@ onUnmounted(() => { close(); window.removeEventListener('message', receive) })
       <template v-if="active">
         <p v-if="migrationRequired.length" role="status">以下路径需要在扩展界面中重新选择并授权：{{ migrationRequired.join('、') }}</p>
         <p v-if="frameError" role="alert">{{ frameError }} <NButton @click="open(active)">重试</NButton></p>
-        <div v-else class="frame-body" :aria-busy="!ready">
+        <div v-else class="frame-body" :aria-busy="!ready" :style="contentHeight ? { maxHeight: `${contentHeight}px` } : undefined">
           <p v-if="!ready" role="status">{{ slow ? '加载时间较长，可继续等待或重新加载。' : loading ? '正在检查插件状态…' : settings ? '正在加载插件界面…' : '正在读取插件配置…' }}</p>
           <iframe v-if="settings" :key="session" ref="frame" :class="{ pending: !ready }" :src="frameUrl" :title="active.contribution.label" sandbox="allow-scripts" referrerpolicy="no-referrer" @error="frameError = '扩展界面加载失败'" />
         </div>
