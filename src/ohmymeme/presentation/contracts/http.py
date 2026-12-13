@@ -67,17 +67,19 @@ class PluginProjection(HttpModel):
     source: dict[str, JsonValue] | None = None
 
 
-class ConnectionReference(HttpModel):
-    plugin_id: str
-    service_id: str
-    arguments: dict[str, JsonValue]
-
-
-class EmptyConnection(BaseModel):
+class SyncPolicy(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(strict=True, extra="forbid")
+    sync_threads: int = Field(ge=1, le=8)
+    sync_auto_fetch_index: bool
+    sync_auto_sync: bool
+    sync_auto_remove_local: bool
+    sync_delete_remote: bool
+    sync_remove_local: bool
 
 
 class ConnectionCandidate(HttpModel):
+    policy: SyncPolicy
+    generation: int
     plugin_id: str
     service_id: str
     label: str
@@ -107,11 +109,10 @@ class HttpSuccess(HttpModel):
 
 class HttpConnections(HttpSuccess):
     connections: list[ConnectionCandidate]
-    selected: ConnectionReference | EmptyConnection | None
 
 
-class HttpSelected(HttpSuccess):
-    selected: ConnectionReference | EmptyConnection | None
+class HttpSyncPolicy(HttpSuccess):
+    policy: SyncPolicy
 
 
 class HttpInstall(HttpSuccess):
@@ -277,8 +278,11 @@ class RepositoryInstallBody(RepositoryInspectBody):
     confirm_source: bool = False
 
 
-class SelectBody(HttpModel):
-    connection: ConnectionReference | EmptyConnection
+class SyncPolicyBody(EmptyBody):
+    plugin_id: str = Field(min_length=1, max_length=128)
+    service_id: str = Field(min_length=1, max_length=128)
+    expected_generation: int = Field(ge=0)
+    policy: SyncPolicy
 
 
 class GithubTokenBody(EmptyBody):
@@ -322,8 +326,8 @@ HTTP_CONTRACTS: dict[
 ] = {
     "extensions": (None, HttpCatalog),
     "connections": (None, HttpConnections),
-    "select_connection": (SelectBody, HttpSelected),
-    "migrate_connection": (EmptyBody, HttpSelected),
+    "save_sync_policy": (SyncPolicyBody, HttpSyncPolicy),
+    "migrate_connection": (EmptyBody, HttpSuccess),
     "install": (BinaryBody, HttpInstall),
     "github_token_status": (None, GithubTokenStatus),
     "update_github_token": (GithubTokenBody, GithubTokenStatus),

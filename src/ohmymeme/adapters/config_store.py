@@ -25,7 +25,7 @@ _REMOVED_KEYS = {
     "settings_window_width",
     "settings_window_height",
 }
-_LOCAL_WINDOW_SIZE_KEYS = {"window_width", "window_height"}
+_LOCAL_CONFIG_KEYS = {"window_width", "window_height", "sync_policies"}
 _CONFIG_LOCKS = {}
 _CONFIG_LOCKS_GUARD = threading.Lock()
 _DIRECTORY_RECHECK_SECONDS = 5
@@ -167,7 +167,7 @@ class Config:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         if self._path.exists():
             raw = self._read_raw()
-            for k in self.DEFAULTS.keys() | _LOCAL_WINDOW_SIZE_KEYS:
+            for k in self.DEFAULTS.keys() | _LOCAL_CONFIG_KEYS:
                 if k in raw:
                     self._data[k] = raw[k]
             self._migrate(raw)
@@ -218,7 +218,7 @@ class Config:
             {
                 key: value
                 for key, value in values.items()
-                if key in self.DEFAULTS or key in _LOCAL_WINDOW_SIZE_KEYS
+                if key in self.DEFAULTS or key in _LOCAL_CONFIG_KEYS
             }
         )
 

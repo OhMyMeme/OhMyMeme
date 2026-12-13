@@ -38,7 +38,7 @@ from ohmymeme.presentation.contracts.http import (
     RepositoryPreviewBody,
     RepositorySaveBody,
     RepositorySelectBody,
-    SelectBody,
+    SyncPolicyBody,
 )
 
 P = ParamSpec("P")
@@ -141,8 +141,12 @@ class Host(Protocol):
 
     def list_plugins(self) -> JsonValue: ...
     def object_stores(self) -> JsonValue: ...
-    def select_connection(
-        self, connection: dict[str, JsonValue], *, enabled_only: bool
+    def save_sync_policy(
+        self,
+        plugin_id: str,
+        service_id: str,
+        generation: int,
+        policy: dict[str, JsonValue],
     ) -> JsonValue: ...
     def resolve_connection(self) -> JsonValue: ...
     def install_zip(self, path: str) -> dict[str, JsonValue]: ...
@@ -406,18 +410,21 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
         return {
             "ok": True,
             "connections": host.object_stores(),
-            "selected": host.config.get("sync_connection"),
         }
 
-    @app.route("/api/extensions/connections", method="POST")
+    @app.route("/api/extensions/connections/policy", method="POST")
     @reply
-    def select_connection() -> dict[str, JsonValue]:
-        # 选择即保存公共连接引用，不向基础 Config 写插件字段。
-        payload = SelectBody.model_validate(bottle.request.json, strict=True)
-        connection = payload.connection.model_dump(mode="json", exclude_unset=True)
+    def save_sync_policy() -> dict[str, JsonValue]:
+        # 只保存一个已经核验的服务策略。
+        payload = SyncPolicyBody.model_validate(bottle.request.json, strict=True)
         return {
             "ok": True,
-            "selected": host.select_connection(connection, enabled_only=True),
+            "policy": host.save_sync_policy(
+                payload.plugin_id,
+                payload.service_id,
+                payload.expected_generation,
+                payload.policy.model_dump(mode="json"),
+            ),
         }
 
     @app.route("/api/extensions/connections/migrate", method="POST")
@@ -426,7 +433,9 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
         # 迁移是独立的显式写操作，别名来自插件声明而非宿主分支。
         if json_object():
             raise ValueError("invalid_request")
-        return {"ok": True, "selected": host.resolve_connection()}
+        if host.config.get("sync_connection") is None:
+            host.resolve_connection()
+        return {"ok": True}
 
     @app.route("/api/extensions/install", method="POST")
     @reply
@@ -683,7 +692,7 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
     _ = (
         extensions,
         connections,
-        select_connection,
+        save_sync_policy,
         migrate_connection,
         install,
         discover_github,

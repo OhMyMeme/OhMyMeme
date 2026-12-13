@@ -105,12 +105,17 @@ export type Width1 = number | null;
  */
 export type CollectionMemberList = CollectionMember[];
 export type CanUse = boolean;
+export type Generation = number;
 export type Label = string;
 export type PluginId = string;
+export type SyncAutoFetchIndex = boolean;
+export type SyncAutoRemoveLocal = boolean;
+export type SyncAutoSync = boolean;
+export type SyncDeleteRemote = boolean;
+export type SyncRemoveLocal = boolean;
+export type SyncThreads = number;
 export type Reason = string;
 export type ServiceId = string;
-export type PluginId1 = string;
-export type ServiceId1 = string;
 export type Ok3 = boolean;
 export type Status3 = "copied" | "copy_failed";
 export type Enabled = boolean;
@@ -120,16 +125,16 @@ export type Reason1 = string;
 export type Version = string;
 export type Label1 = string | null;
 export type Name4 = string;
-export type PluginId2 = string;
+export type PluginId1 = string;
 export type Preview = string;
 export type Size = number;
 export type TargetTag = string;
 export type Version1 = string;
-export type PluginId3 = string;
+export type PluginId2 = string;
 export type Ref = string | null;
 export type Repo = string | null;
 export type AssetName = string;
-export type PluginId4 = string;
+export type PluginId3 = string;
 export type Preview1 = string | null;
 export type Ref1 = string | null;
 export type Repo1 = string | null;
@@ -152,7 +157,7 @@ export type Descriptor = {
 export type EffectiveEnabled = boolean | null;
 export type EnvironmentCompatible = boolean | null;
 export type ExtensionDependencies = ExtensionDependency[] | null;
-export type Generation = number | string | null;
+export type Generation1 = number | string | null;
 export type Id6 = string;
 export type Label2 = string | null;
 export type PendingRestart = boolean | null;
@@ -181,7 +186,6 @@ export type Version2 = string | null;
 export type Plugins = PluginProjection[];
 export type Connections = ConnectionCandidate[];
 export type Ok6 = true;
-export type Selected = ConnectionReference | EmptyConnection | null;
 export type Name5 = string;
 export type Size1 = number;
 export type Candidates = GithubCandidate[];
@@ -189,7 +193,7 @@ export type Ok7 = true;
 export type Ref2 = string;
 export type Assets = HttpGithubAsset[];
 export type Ok8 = true;
-export type PluginId5 = string;
+export type PluginId4 = string;
 export type Ref3 = string | null;
 export type Repo2 = string;
 export type Ok9 = true;
@@ -226,9 +230,8 @@ export type Preview2 = string;
 export type RequiresSourceConfirmation = boolean;
 export type Plugins2 = RepositoryPlugin[];
 export type Preview3 = string;
-export type Ok12 = true;
-export type Selected1 = ConnectionReference | EmptyConnection | null;
 export type MigrationRequired = string[];
+export type Ok12 = true;
 export type Ok13 = true;
 export type Ok14 = true;
 export type Ok15 = true;
@@ -236,8 +239,8 @@ export type Ok16 = true;
 export type ActionId = string | null;
 export type CancelRequested = boolean | null;
 export type Cancellable = boolean | null;
-export type Generation1 = number | string | null;
-export type PluginId6 = string | null;
+export type Generation2 = number | string | null;
+export type PluginId5 = string | null;
 export type State1 = string;
 export type TaskId = string;
 export type Cancelled = boolean | null;
@@ -341,11 +344,11 @@ export type PluginTaskResponse = PluginTaskSuccess | PluginBridgeFailure;
 export type Ok22 = true;
 export type Force = boolean;
 export type RepositoryId = string;
-export type PluginId7 = string;
+export type PluginId6 = string;
 export type RepositoryId1 = string;
 export type Version5 = string;
 export type ConfirmSource = boolean;
-export type PluginId8 = string;
+export type PluginId7 = string;
 export type Preview4 = string;
 export type RepositoryId2 = string;
 export type Version6 = string;
@@ -364,7 +367,6 @@ export type Name10 = string;
  * via the `definition` "SearchCollectionList".
  */
 export type SearchCollectionList = SearchCollection[];
-export type Connection = ConnectionReference | EmptyConnection;
 export type AutoPlayGif2 = boolean;
 export type AutoStart = boolean;
 export type CacheDir = string;
@@ -386,17 +388,17 @@ export type ShowUncategorized = boolean;
 export type ShowUploadDone = boolean;
 export type ShowUploadProgress = boolean;
 export type SilentStart = boolean;
-export type SyncAutoFetchIndex = boolean;
-export type SyncAutoRemoveLocal = boolean;
-export type SyncAutoSync = boolean;
+export type SyncAutoFetchIndex1 = boolean;
+export type SyncAutoRemoveLocal1 = boolean;
+export type SyncAutoSync1 = boolean;
 export type SyncConnection = SyncConnection1 | NoSyncConnection | null;
-export type PluginId9 = string;
-export type ServiceId2 = string;
-export type SyncDeleteRemote = boolean;
+export type PluginId8 = string;
+export type ServiceId1 = string;
+export type SyncDeleteRemote1 = boolean;
 export type SyncHideUploadWarning = boolean;
 export type SyncIntervalMinutes = number;
-export type SyncRemoveLocal = boolean;
-export type SyncThreads = number;
+export type SyncRemoveLocal1 = boolean;
+export type SyncThreads1 = number;
 export type Theme = string;
 export type ThumbnailSize = number;
 export type Version7 = string;
@@ -423,14 +425,8 @@ export type ShowUncategorized1 = boolean | null;
 export type ShowUploadDone1 = boolean | null;
 export type ShowUploadProgress1 = boolean | null;
 export type SilentStart1 = boolean | null;
-export type SyncAutoFetchIndex1 = boolean | null;
-export type SyncAutoRemoveLocal1 = boolean | null;
-export type SyncAutoSync1 = boolean | null;
-export type SyncDeleteRemote1 = boolean | null;
 export type SyncHideUploadWarning1 = boolean | null;
 export type SyncIntervalMinutes1 = number | null;
-export type SyncRemoveLocal1 = boolean | null;
-export type SyncThreads1 = number | null;
 export type Theme1 = string | null;
 export type ThumbnailSize1 = number | null;
 export type Version8 = string | null;
@@ -443,6 +439,9 @@ export type WindowY1 = number | null;
  * via the `definition` "StringList".
  */
 export type StringList = string[];
+export type ExpectedGeneration1 = number;
+export type PluginId9 = string;
+export type ServiceId2 = string;
 export type Count1 = number;
 export type Name11 = string;
 
@@ -595,24 +594,25 @@ export interface CollectionMember {
  */
 export interface ConnectionCandidate {
   can_use: CanUse;
+  generation: Generation;
   label: Label;
   plugin_id: PluginId;
+  policy: SyncPolicy;
   reason: Reason;
   service_id: ServiceId;
   [k: string]: unknown;
 }
 /**
  * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
- * via the `definition` "ConnectionReference".
+ * via the `definition` "SyncPolicy".
  */
-export interface ConnectionReference {
-  arguments: Arguments;
-  plugin_id: PluginId1;
-  service_id: ServiceId1;
-  [k: string]: unknown;
-}
-export interface Arguments {
-  [k: string]: JsonValue;
+export interface SyncPolicy {
+  sync_auto_fetch_index: SyncAutoFetchIndex;
+  sync_auto_remove_local: SyncAutoRemoveLocal;
+  sync_auto_sync: SyncAutoSync;
+  sync_delete_remote: SyncDeleteRemote;
+  sync_remove_local: SyncRemoveLocal;
+  sync_threads: SyncThreads;
 }
 /**
  * Historical copy result envelope.
@@ -629,11 +629,6 @@ export interface CopyResult {
  * via the `definition` "EmptyBody".
  */
 export interface EmptyBody {}
-/**
- * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
- * via the `definition` "EmptyConnection".
- */
-export interface EmptyConnection {}
 /**
  * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
  * via the `definition` "EnabledBody".
@@ -660,7 +655,7 @@ export interface ExtensionDependency {
 export interface GithubCandidate {
   label: Label1;
   name: Name4;
-  plugin_id: PluginId2;
+  plugin_id: PluginId1;
   preview: Preview;
   size: Size;
   target_tag: TargetTag;
@@ -672,7 +667,7 @@ export interface GithubCandidate {
  * via the `definition` "GithubInspectBody".
  */
 export interface GithubInspectBody {
-  plugin_id: PluginId3;
+  plugin_id: PluginId2;
   ref?: Ref;
   repo?: Repo;
   [k: string]: unknown;
@@ -683,7 +678,7 @@ export interface GithubInspectBody {
  */
 export interface GithubInstallBody {
   asset_name: AssetName;
-  plugin_id: PluginId4;
+  plugin_id: PluginId3;
   preview?: Preview1;
   ref?: Ref1;
   repo?: Repo1;
@@ -746,7 +741,7 @@ export interface PluginProjection {
   effective_enabled?: EffectiveEnabled;
   environment_compatible?: EnvironmentCompatible;
   extension_dependencies?: ExtensionDependencies;
-  generation?: Generation;
+  generation?: Generation1;
   id: Id6;
   label?: Label2;
   pending_restart?: PendingRestart;
@@ -809,7 +804,6 @@ export interface PointView {
 export interface HttpConnections {
   connections: Connections;
   ok: Ok6;
-  selected: Selected;
   [k: string]: unknown;
 }
 /**
@@ -838,7 +832,7 @@ export interface HttpGithubDiscovery {
 export interface HttpGithubInspect {
   assets: Assets;
   ok: Ok8;
-  plugin_id: PluginId5;
+  plugin_id: PluginId4;
   ref?: Ref3;
   repo: Repo2;
   [k: string]: unknown;
@@ -981,20 +975,11 @@ export interface HttpRepositoryPreview {
 }
 /**
  * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
- * via the `definition` "HttpSelected".
- */
-export interface HttpSelected {
-  ok: Ok12;
-  selected: Selected1;
-  [k: string]: unknown;
-}
-/**
- * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
  * via the `definition` "HttpSettings".
  */
 export interface HttpSettings {
   migration_required: MigrationRequired;
-  ok: Ok13;
+  ok: Ok12;
   schema: Schema;
   values: Values;
   [k: string]: unknown;
@@ -1010,7 +995,7 @@ export interface Values {
  * via the `definition` "HttpSettingsSaved".
  */
 export interface HttpSettingsSaved {
-  ok: Ok14;
+  ok: Ok13;
   values: Values1;
   [k: string]: unknown;
 }
@@ -1022,7 +1007,16 @@ export interface Values1 {
  * via the `definition` "HttpSuccess".
  */
 export interface HttpSuccess {
+  ok: Ok14;
+  [k: string]: unknown;
+}
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "HttpSyncPolicy".
+ */
+export interface HttpSyncPolicy {
   ok: Ok15;
+  policy: SyncPolicy;
   [k: string]: unknown;
 }
 /**
@@ -1051,8 +1045,8 @@ export interface TaskProjection {
         [k: string]: JsonValue;
       }
     | null;
-  generation?: Generation1;
-  plugin_id?: PluginId6;
+  generation?: Generation2;
+  plugin_id?: PluginId5;
   state: State1;
   task_id: TaskId;
   [k: string]: unknown;
@@ -1076,11 +1070,11 @@ export interface ImportResult {
  */
 export interface InvokeBody {
   action: Action1;
-  arguments?: Arguments1;
+  arguments?: Arguments;
   expected_generation?: ExpectedGeneration;
   [k: string]: unknown;
 }
-export interface Arguments1 {
+export interface Arguments {
   [k: string]: JsonValue;
 }
 /**
@@ -1213,7 +1207,7 @@ export interface RepositoryDiscoverBody {
  * via the `definition` "RepositoryInspectBody".
  */
 export interface RepositoryInspectBody {
-  plugin_id: PluginId7;
+  plugin_id: PluginId6;
   repository_id: RepositoryId1;
   version: Version5;
 }
@@ -1223,7 +1217,7 @@ export interface RepositoryInspectBody {
  */
 export interface RepositoryInstallBody {
   confirm_source?: ConfirmSource;
-  plugin_id: PluginId8;
+  plugin_id: PluginId7;
   preview: Preview4;
   repository_id: RepositoryId2;
   version: Version6;
@@ -1263,14 +1257,6 @@ export interface SearchCollection {
   name: Name10;
 }
 /**
- * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
- * via the `definition` "SelectBody".
- */
-export interface SelectBody {
-  connection: Connection;
-  [k: string]: unknown;
-}
-/**
  * Complete settings DTO returned to the settings window.
  *
  * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
@@ -1298,15 +1284,15 @@ export interface SettingsData {
   show_upload_done: ShowUploadDone;
   show_upload_progress: ShowUploadProgress;
   silent_start: SilentStart;
-  sync_auto_fetch_index: SyncAutoFetchIndex;
-  sync_auto_remove_local?: SyncAutoRemoveLocal;
-  sync_auto_sync: SyncAutoSync;
+  sync_auto_fetch_index: SyncAutoFetchIndex1;
+  sync_auto_remove_local?: SyncAutoRemoveLocal1;
+  sync_auto_sync: SyncAutoSync1;
   sync_connection: SyncConnection;
-  sync_delete_remote: SyncDeleteRemote;
+  sync_delete_remote: SyncDeleteRemote1;
   sync_hide_upload_warning: SyncHideUploadWarning;
   sync_interval_minutes: SyncIntervalMinutes;
-  sync_remove_local: SyncRemoveLocal;
-  sync_threads: SyncThreads;
+  sync_remove_local: SyncRemoveLocal1;
+  sync_threads: SyncThreads1;
   theme: Theme;
   thumbnail_size: ThumbnailSize;
   version: Version7;
@@ -1320,11 +1306,11 @@ export interface SettingsData {
  * via the `definition` "SyncConnection".
  */
 export interface SyncConnection1 {
-  arguments: Arguments2;
-  plugin_id: PluginId9;
-  service_id: ServiceId2;
+  arguments: Arguments1;
+  plugin_id: PluginId8;
+  service_id: ServiceId1;
 }
-export interface Arguments2 {
+export interface Arguments1 {
   [k: string]: JsonValue;
 }
 /**
@@ -1355,19 +1341,23 @@ export interface SettingsPatch {
   show_upload_done?: ShowUploadDone1;
   show_upload_progress?: ShowUploadProgress1;
   silent_start?: SilentStart1;
-  sync_auto_fetch_index?: SyncAutoFetchIndex1;
-  sync_auto_remove_local?: SyncAutoRemoveLocal1;
-  sync_auto_sync?: SyncAutoSync1;
-  sync_delete_remote?: SyncDeleteRemote1;
   sync_hide_upload_warning?: SyncHideUploadWarning1;
   sync_interval_minutes?: SyncIntervalMinutes1;
-  sync_remove_local?: SyncRemoveLocal1;
-  sync_threads?: SyncThreads1;
   theme?: Theme1;
   thumbnail_size?: ThumbnailSize1;
   version?: Version8;
   window_x?: WindowX1;
   window_y?: WindowY1;
+}
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "SyncPolicyBody".
+ */
+export interface SyncPolicyBody {
+  expected_generation: ExpectedGeneration1;
+  plugin_id: PluginId9;
+  policy: SyncPolicy;
+  service_id: ServiceId2;
 }
 /**
  * Main-window tag DTO.
@@ -1402,13 +1392,13 @@ export interface MainBridgeApi {
   backup_progress(): Promise<BridgeResult<JsonObjectModel>>;
   backup_restore(path: string): Promise<BridgeResult<JsonObjectModel>>;
   backup_restore_listed(name: string): Promise<BridgeResult<JsonObjectModel>>;
-  check_sync_status(): Promise<BridgeResult<JsonObjectModel>>;
+  check_sync_status(target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   check_update(debug?: boolean, force?: boolean): Promise<BridgeResult<JsonObjectModel>>;
   clear_recent(): Promise<BridgeResult<boolean>>;
   copy_meme(meme_id: number): Promise<BridgeResult<CopyResult>>;
   count_memes(keyword?: string, tags?: Array<string> | null, collection_id?: number | null): Promise<BridgeResult<number>>;
   create_subcollection(name: string, parent_id: number): Promise<BridgeResult<JsonValue>>;
-  delete_all_cloud(): Promise<BridgeResult<JsonObjectModel>>;
+  delete_all_cloud(target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   delete_all_local(): Promise<BridgeResult<JsonObjectModel>>;
   delete_collection(collection_id: number): Promise<BridgeResult<boolean>>;
   delete_meme(meme_id: number): Promise<BridgeResult<boolean>>;
@@ -1425,7 +1415,7 @@ export interface MainBridgeApi {
   get_meme_path(meme_id: number): Promise<BridgeResult<string>>;
   get_meme_paths(meme_ids: Array<number>): Promise<BridgeResult<MemePaths>>;
   get_meme_tags(meme_id: number): Promise<BridgeResult<StringList>>;
-  get_remote_orphans(delete_?: boolean, approval?: string | null): Promise<BridgeResult<JsonObjectModel>>;
+  get_remote_orphans(delete_?: boolean, approval?: string | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   get_settings(): Promise<BridgeResult<JsonObjectModel>>;
   get_storage_info(): Promise<BridgeResult<JsonObjectModel>>;
   get_sync_progress(): Promise<BridgeResult<JsonObjectModel>>;
@@ -1476,7 +1466,7 @@ export interface MainBridgeApi {
   sync_preview(direction: string, option?: boolean | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   sync_pull(remove_local?: boolean | null, approval?: string | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   sync_push(delete_remote?: boolean | null, approval?: string | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
-  sync_test(): Promise<BridgeResult<string>>;
+  sync_test(target?: string | null): Promise<BridgeResult<string>>;
   toggle_favorite(meme_id: number): Promise<BridgeResult<boolean>>;
 }
 export interface SettingsBridgeApi {
@@ -1489,16 +1479,16 @@ export interface SettingsBridgeApi {
   backup_progress(): Promise<BridgeResult<JsonObjectModel>>;
   backup_restore(path: string): Promise<BridgeResult<JsonObjectModel>>;
   backup_restore_listed(name: string): Promise<BridgeResult<JsonObjectModel>>;
-  check_sync_status(): Promise<BridgeResult<JsonObjectModel>>;
+  check_sync_status(target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   check_update(debug?: boolean, force?: boolean): Promise<BridgeResult<JsonObjectModel>>;
   close_settings(): Promise<BridgeResult<null>>;
-  delete_all_cloud(): Promise<BridgeResult<JsonObjectModel>>;
+  delete_all_cloud(target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   delete_all_local(): Promise<BridgeResult<JsonObjectModel>>;
   download_update(url: string): Promise<BridgeResult<JsonObjectModel>>;
   export_logs(): Promise<BridgeResult<JsonObjectModel>>;
   get_current_version(): Promise<BridgeResult<string>>;
   get_download_progress(): Promise<BridgeResult<JsonObjectModel>>;
-  get_remote_orphans(delete_?: boolean, approval?: string | null): Promise<BridgeResult<JsonObjectModel>>;
+  get_remote_orphans(delete_?: boolean, approval?: string | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   get_settings(): Promise<BridgeResult<JsonObjectModel>>;
   get_storage_info(): Promise<BridgeResult<JsonObjectModel>>;
   get_sync_progress(): Promise<BridgeResult<JsonObjectModel>>;
@@ -1523,7 +1513,7 @@ export interface SettingsBridgeApi {
   sync_preview(direction: string, option?: boolean | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   sync_pull(remove_local?: boolean | null, approval?: string | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   sync_push(delete_remote?: boolean | null, approval?: string | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
-  sync_test(): Promise<BridgeResult<string>>;
+  sync_test(target?: string | null): Promise<BridgeResult<string>>;
 }
 export interface ExtensionHttpRoutes {
   "GET /api/extensions": BridgeResult<HttpCatalog>;
@@ -1538,8 +1528,8 @@ export interface ExtensionHttpRoutes {
   "POST /api/extensions/<plugin_id>/invoke": BridgeResult<HttpInvoke>;
   "POST /api/extensions/<plugin_id>/settings": BridgeResult<HttpSettingsSaved>;
   "POST /api/extensions/<plugin_id>/uninstall": BridgeResult<HttpSuccess>;
-  "POST /api/extensions/connections": BridgeResult<HttpSelected>;
-  "POST /api/extensions/connections/migrate": BridgeResult<HttpSelected>;
+  "POST /api/extensions/connections/migrate": BridgeResult<HttpSuccess>;
+  "POST /api/extensions/connections/policy": BridgeResult<HttpSyncPolicy>;
   "POST /api/extensions/github/discover": BridgeResult<HttpGithubDiscovery>;
   "POST /api/extensions/github/inspect": BridgeResult<HttpGithubInspect>;
   "POST /api/extensions/github/install": BridgeResult<HttpInstall>;
@@ -1566,8 +1556,8 @@ export interface ExtensionHttpRequests {
   "POST /api/extensions/<plugin_id>/invoke": { "plugin_id": string; body: InvokeBody; };
   "POST /api/extensions/<plugin_id>/settings": { "plugin_id": string; body: JsonBody; };
   "POST /api/extensions/<plugin_id>/uninstall": { "plugin_id": string; body: EmptyBody; };
-  "POST /api/extensions/connections": { body: SelectBody; };
   "POST /api/extensions/connections/migrate": { body: EmptyBody; };
+  "POST /api/extensions/connections/policy": { body: SyncPolicyBody; };
   "POST /api/extensions/github/discover": { body: EmptyBody; };
   "POST /api/extensions/github/inspect": { body: GithubInspectBody; };
   "POST /api/extensions/github/install": { body: GithubInstallBody; };

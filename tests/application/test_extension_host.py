@@ -797,7 +797,7 @@ def test_legacy_archive_and_plugin_owned_migration(tmp_path):
     assert json.loads(archive.read_bytes())["unrecognized"] == [1, 2]
 
 
-# 插件启用后所有服务可用，默认选择只决定自动和维护目标。
+# 同一个插件的多个服务共享启用状态，策略和连接参数彼此隔离。
 def test_plugin_services_share_plugin_switch(host, tmp_path, monkeypatch):
     value, _, _ = host
     declaration = descriptor()
@@ -821,12 +821,26 @@ def test_plugin_services_share_plugin_switch(host, tmp_path, monkeypatch):
     plugin = declaration["id"]
     old = dict(plugin_id=plugin, service_id="one", arguments={"key": "saved"})
     second = dict(plugin_id=plugin, service_id="two", arguments={})
-    value.config.save_patch({"sync_connection": old})
+    value.config.save_patch({"sync_connection": old, "sync_auto_sync": True})
     assert [item["can_use"] for item in value.object_stores()] == [True, True]
+    first, other = value.object_stores()
+    assert first["policy"]["sync_auto_sync"] and not other["policy"]["sync_auto_sync"]
+    policy = dict(other["policy"], sync_threads=6, sync_delete_remote=True)
+    with pytest.raises(ValueError, match="stale_generation"):
+        value.save_sync_policy(plugin, "two", 1, policy)
+    with pytest.raises(ValueError, match="service_not_declared"):
+        value.save_sync_policy(plugin, "absent", 0, policy)
+    assert value.save_sync_policy(plugin, "two", 0, policy) == policy
+    assert value.object_stores()[0] == first
+    assert value.config.get("sync_connection") == old
     assert value.select_connection(second, enabled_only=True) == second
     assert value.select_connection({}) == {}
     restored = Config(tmp_path / "config.json", tmp_path / "data")
     assert restored.get("sync_targets") == [old]
+    assert restored.get("sync_policies")[plugin] == {
+        "one": first["policy"],
+        "two": policy,
+    }
     assert restored.get("sync_connection") == {}
     assert value.select_connection({**old, "arguments": {}}, enabled_only=True) == old
     monkeypatch.setattr(

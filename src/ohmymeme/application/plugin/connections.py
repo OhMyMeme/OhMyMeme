@@ -5,7 +5,10 @@ from ohmymeme_plugin_sdk import validate_value
 from ohmymeme.domain.sync_targets import (
     connection_id,
     default_patch,
+    policy_snapshot,
     service_reference,
+    sync_policy,
+    valid_policy,
 )
 
 
@@ -44,9 +47,32 @@ class PluginConnections:
                         "label": label,
                         "can_use": status["can_use"],
                         "reason": status["reason"],
+                        "generation": status.get("generation", 0),
+                        "policy": sync_policy(self.config, plugin["id"], service["id"]),
                     }
                 )
         return rows
+
+    # 仅当前可用的对象存储服务能保存自身策略，不接收连接参数或凭据。
+    def save_policy(self, plugin_id, service_id, generation, policy):
+        def commit():
+            status = self.catalog.status(plugin_id)
+            if status.get("generation", 0) != generation:
+                raise ValueError("stale_generation")
+            if not status["can_use"]:
+                raise ValueError("service_unavailable")
+            self.reference(service_reference(self.config, plugin_id, service_id))
+            if not valid_policy(policy):
+                raise ValueError("sync_policy_invalid")
+            policies = policy_snapshot(self.config)
+            services = policies.get(plugin_id, {})
+            if not isinstance(services, dict):
+                raise ValueError("sync_policy_invalid")
+            policies[plugin_id] = {**services, service_id: dict(policy)}
+            self.config.save_patch({"sync_policies": policies})
+            return sync_policy(self.config, plugin_id, service_id)
+
+        return self.atomic(commit)
 
     def reference(self, reference):
         # 校验完整身份与声明的参数 schema。
@@ -85,7 +111,10 @@ class PluginConnections:
                 selected = self.reference(match)
             else:
                 selected = self.reference(reference)
-            self.config.save_patch(default_patch(self.config, selected))
+            patch = default_patch(self.config, selected)
+            if self.config.get("sync_connection") is not None:
+                patch["sync_policies"] = policy_snapshot(self.config)
+            self.config.save_patch(patch)
             self.settings.migration_complete("service-selection-v1", mark=True)
             return copy.deepcopy(selected)
 

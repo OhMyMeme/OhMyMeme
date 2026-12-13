@@ -1291,6 +1291,10 @@ class ExtensionHost:
     def object_stores(self):
         return self.connections.object_stores()
 
+    # 策略写入经服务目录和当前运行代次核验。
+    def save_sync_policy(self, plugin_id, service_id, generation, policy):
+        return self.connections.save_policy(plugin_id, service_id, generation, policy)
+
     # 用户明确选择或清空后记录完成意图，旧值不会再次自动覆盖。
     def select_connection(self, reference, *, enabled_only=False):
         return self.connections.select(reference, enabled_only=enabled_only)

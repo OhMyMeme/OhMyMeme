@@ -1,3 +1,58 @@
+from .config_defaults import DEFAULTS
+
+POLICY_KEYS = (
+    "sync_threads",
+    "sync_auto_fetch_index",
+    "sync_auto_sync",
+    "sync_auto_remove_local",
+    "sync_delete_remote",
+    "sync_remove_local",
+)
+
+
+# 存储中的异常值不能开启自动下载或删除。
+def valid_policy(policy):
+    return (
+        isinstance(policy, dict)
+        and policy.keys() == set(POLICY_KEYS)
+        and type(policy["sync_threads"]) is int
+        and 1 <= policy["sync_threads"] <= 8
+        and all(type(policy[key]) is bool for key in POLICY_KEYS[1:])
+    )
+
+
+# 旧的全局策略仅归原来明确选择的服务，其他服务从保守默认值开始。
+def sync_policy(config, plugin_id, service_id):
+    defaults = {key: DEFAULTS[key] for key in POLICY_KEYS}
+    policies = config.get("sync_policies")
+    if policies is None:
+        if matches(config.get("sync_connection"), (plugin_id, service_id)):
+            legacy = {key: config.get(key, value) for key, value in defaults.items()}
+            if valid_policy(legacy):
+                return legacy
+        return defaults
+    services = policies.get(plugin_id) if isinstance(policies, dict) else None
+    policy = services.get(service_id) if isinstance(services, dict) else None
+    return dict(policy) if valid_policy(policy) else defaults
+
+
+# 在首次按服务保存前保留旧连接的策略，后续旧别名变化不能迁移删除权限。
+def policy_snapshot(config):
+    policies = config.get("sync_policies")
+    if policies is not None:
+        if not isinstance(policies, dict):
+            raise ValueError("sync_policy_invalid")
+        return dict(policies)
+    previous = config.get("sync_connection")
+    if isinstance(previous, dict) and all(
+        isinstance(previous.get(key), str) and previous[key]
+        for key in ("plugin_id", "service_id")
+    ):
+        plugin, service = connection_id(previous)
+        return {plugin: {service: sync_policy(config, plugin, service)}}
+    return {}
+
+
 # 同一插件声明的多个对象存储服务分别参与同步。
 def connection_id(reference):
     return reference["plugin_id"], reference["service_id"]

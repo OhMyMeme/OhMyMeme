@@ -509,11 +509,39 @@ def test_connection_state_is_read_only_and_migration_is_explicit(routes):
     assert callbacks[("GET", "/api/extensions/connections")]()["data"] == {
         "ok": True,
         "connections": [],
-        "selected": None,
     }
     host.resolve_connection.assert_not_called()
     assert callbacks[("POST", "/api/extensions/connections/migrate")]()["ok"]
     host.resolve_connection.assert_called_once_with()
+
+
+def test_service_policy_is_strict_and_never_selects_a_default(routes):
+    callbacks, host, bottle, _ = routes
+    path = "/api/extensions/connections"
+    assert ("POST", path) not in callbacks
+    save = callbacks[("POST", path + "/policy")]
+    policy = dict(
+        sync_threads=4,
+        sync_auto_fetch_index=True,
+        sync_auto_sync=False,
+        sync_auto_remove_local=False,
+        sync_delete_remote=False,
+        sync_remove_local=True,
+    )
+    body = dict(
+        plugin_id="test.remote",
+        service_id="objects",
+        expected_generation=3,
+        policy=policy,
+    )
+    for patch in ({"sync_threads": 9}, {"sync_remove_local": 1}, {"approved": True}):
+        bottle.request.json = {**body, "policy": {**policy, **patch}}
+        assert not save()["ok"]
+    host.save_sync_policy.assert_not_called()
+    host.save_sync_policy.return_value = policy
+    bottle.request.json = body
+    assert save()["data"]["policy"] == policy
+    host.save_sync_policy.assert_called_once_with("test.remote", "objects", 3, policy)
 
 
 @pytest.mark.parametrize("value", [None, False, 0, "not-an-object", []])
