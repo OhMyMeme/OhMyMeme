@@ -200,9 +200,13 @@ def _complete_groups(collections, entries):
         # 为显式成员保留组内位置，不修改原清单。
         for item in items:
             path = (*parent, identity_key(item["name"]))
-            group = {"name": item["name"], "filenames": [], "children": []}
+            group = {
+                "name": item["name"],
+                "filenames": list(item.get("filenames", [])),
+                "children": [],
+            }
             target.append(group)
-            order = {name: i for i, name in enumerate(item.get("filenames", []))}
+            order = {name: i for i, name in enumerate(group["filenames"])}
             groups[path] = group, order
             copy_groups(item.get("children", []), path, group["children"])
 
@@ -221,8 +225,9 @@ def _complete_groups(collections, entries):
             group, order = groups[path]
             target = group["children"]
         name = entry["filename"]
-        group["filenames"].append(name)
-        order.setdefault(name, index)
+        if name not in order:
+            group["filenames"].append(name)
+            order[name] = index
     for group, order in groups.values():
         group["filenames"].sort(key=order.__getitem__)
     return roots
