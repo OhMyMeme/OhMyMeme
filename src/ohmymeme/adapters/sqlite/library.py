@@ -135,8 +135,10 @@ class MemeDbLibraryPort:
         return self._database.is_favorite(meme_id)
 
     @_translate
-    def create_collection(self, name: str, parent_id: int | None = None) -> int:
-        return self._database.create_collection(name, parent_id)
+    def create_collection(
+        self, name: str, parent_id: int | None = None, *, derived: bool = False
+    ) -> int:
+        return self._database.create_collection(name, parent_id, derived=derived)
 
     @_translate
     def collection_exists(self, name: str, parent_id: int | None = None) -> bool:

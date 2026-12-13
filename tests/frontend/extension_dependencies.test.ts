@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import ExtensionManager from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionManager.vue'
 import { installFailureText } from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/installFailure'
@@ -7,30 +6,33 @@ import { installFailureText } from '../../src/ohmymeme/presentation/frontend/set
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
 it('installs only complete ZIP without probing or enabling local builds', async () => {
-  const fetcher = vi.fn(async (url: string) => ({
-    ok: true, status: 200,
-    json: async () => ({ ok: true, status: 'success', data: url === '/api/extensions' ? { api_version: 3, plugins: [] } : { ok: true, plugin: 'example', version: '1' }, failures: [] }),
-  }))
+  const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
+    let data: unknown
+    if (url === '/api/extensions') data = { api_version: 3, plugins: [] }
+    else if (url === '/api/extensions/repositories') data = { repositories: [] }
+    else if (url === '/api/extensions/install') data = { ok: true, plugin: 'example', version: '1' }
+    else throw new Error(`Unexpected endpoint ${url} (${options?.method})`)
+    return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) }
+  })
   vi.stubGlobal('fetch', fetcher)
   const wrapper = mount(ExtensionManager, { global: { stubs: {
-    ExtensionSlot: true,
-    Button: defineComponent({ setup: (_, { slots }) => () => h('button', slots['default']?.()) }),
-    Input: true, Select: true,
+    ExtensionSlot: true, NetworkGroup: true,
   } } })
   await flushPromises()
-  expect(wrapper.text()).toContain('暂无已安装的插件')
+  expect(wrapper.text()).toContain('尚未安装插件')
   const input = wrapper.get<HTMLInputElement>('input[type="file"]')
-  expect(input.attributes('hidden')).toBeDefined()
-  const openPicker = vi.spyOn(input.element, 'click')
-  await wrapper.findAll('button').find(button => button.text() === '安装本地 ZIP')!.trigger('click')
-  expect(openPicker).toHaveBeenCalledOnce()
+  expect(input.attributes('accept')).toBe('.zip')
+  expect(wrapper.get('label.local-install').text()).toContain('安装本地 ZIP')
+  expect(fetcher.mock.calls.some(([url]) => url === '/api/extensions/install')).toBe(false)
   const file = new File(['zip'], 'plugin.zip', { type: 'application/zip' })
   Object.defineProperty(file, 'arrayBuffer', { value: async () => new ArrayBuffer(8) })
   Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
   await input.trigger('change')
   await flushPromises()
-  expect(fetcher.mock.calls.map(call => call[0])).toContain('/api/extensions/install')
-  expect(fetcher.mock.calls.every(call => !String(call[0]).includes('dependency-indexes') && !String(call[0]).includes('allow_build'))).toBe(true)
+  const uploads = fetcher.mock.calls.filter(([url]) => url === '/api/extensions/install')
+  expect(uploads).toEqual([['/api/extensions/install', expect.objectContaining({ method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: new ArrayBuffer(8) })]])
+  expect([...new Set(fetcher.mock.calls.map(([url]) => url))].sort()).toEqual(['/api/extensions', '/api/extensions/install', '/api/extensions/repositories'])
+  expect(wrapper.text()).toContain('已安装 example 1')
   expect(wrapper.text()).not.toContain('测速')
   expect(wrapper.text()).not.toContain('构建脚本')
   wrapper.unmount()

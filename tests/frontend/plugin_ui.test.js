@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
+import { h, nextTick, ref } from 'vue'
 // 组件库在收集阶段加载；用例仍重置业务模块，不将首次编译算作交互耗时。
-import 'naive-ui'
+import { NDialogProvider, NMessageProvider } from 'naive-ui'
 
 const wrappers = []
 const reference = { plugin_id: 'community.remote', service_id: 'objects', arguments: {} }
@@ -118,8 +119,8 @@ describe('通用连接与公共同步面板', () => {
     const wrapper = mountTracked(ui.NetworkGroup, { global: { stubs: { Modal: ModalStub } } })
     await flushPromises()
     expect(wrapper.findAll('button').some(row => row.text() === '测试连接')).toBe(false)
-    await clickButton(wrapper, '检查同步状态')
-    expect(wrapper.find('#s-sync-status').text()).toContain('本地共 5 个，云端共 3 个，本地多余 2 个')
+    await clickButton(wrapper, '检查文件名差异')
+    expect(wrapper.find('#s-sync-status').text()).toBe('本地 5 个，远端 3 个。仅本地有 2 个，仅远端有 0 个。')
     expect(calls.some(row => row.method === 'sync_test')).toBe(false)
   })
 
@@ -127,7 +128,8 @@ describe('通用连接与公共同步面板', () => {
     const ui = await loadFresh()
     let finish
     const calls = bridgeStub({
-      get_sync_progress: { status: 'uploading', current_file: 'one.webp', progress: 41, speed: 123 },
+      sync_preview: { direction: 'push', approval: 'fixture', replace_count: 0 },
+      get_sync_progress: () => ({ status: 'uploading', start_time: Date.now() / 1000, current_file: 'one.webp', progress: 41, speed: 123 }),
       sync_push: new Promise(resolve => { finish = resolve }),
     })
     const wrapper = mountTracked(ui.NetworkGroup, { global: { stubs: { Modal: ModalStub } } })
@@ -141,12 +143,14 @@ describe('通用连接与公共同步面板', () => {
     await flushPromises()
   })
 
-  it('selects none immediately through HTTP without saving root plugin fields', async () => {
+  it('lets the plugins panel select none without showing the removed sync settings group', async () => {
     const ui = await loadFresh()
     const calls = bridgeStub()
     const fixture = mockConnections()
-    const wrapper = mountTracked(ui.NetworkGroup)
+    const wrapper = mountTracked(ui.NetworkGroup, { props: { connectionOnly: true } })
     await flushPromises()
+    expect(wrapper.text()).not.toContain('上传到远端')
+    expect(wrapper.text()).not.toContain('管理插件')
     wrapper.findComponent({ name: 'Select' }).vm.$emit('update:value', 'none')
     await flushPromises()
     expect(fixture.state.selected).toEqual({})
@@ -158,17 +162,122 @@ describe('通用连接与公共同步面板', () => {
 })
 
 describe('基础设置不依赖固定投影或扩展状态', () => {
+  it('keeps settings edits when reset is rejected', async () => {
+    const { store } = await loadFresh()
+    const reset = vi.fn().mockRejectedValueOnce(new Error('reset failed'))
+      .mockResolvedValueOnce({ hotkey: 'Ctrl+Alt+N' })
+    bridgeStub({ reset_settings: reset })
+    const info = vi.fn()
+    store.registerMessage({ info })
+    store.settings.hotkey = 'Ctrl+Shift+X'
+    store.markDirty()
+
+    await store.reset()
+    expect(store.settings.hotkey).toBe('Ctrl+Shift+X')
+    expect(store.dirty.value).toBe(true)
+    expect(info).toHaveBeenLastCalledWith('恢复默认设置失败，请重试', expect.anything())
+
+    await store.reset()
+    expect(store.settings.hotkey).toBe('Ctrl+Alt+N')
+    expect(store.dirty.value).toBe(false)
+    expect(info).toHaveBeenLastCalledWith('已恢复默认设置', expect.anything())
+  })
+
+  it('keeps rejected hotkey edits dirty until a successful save', async () => {
+    const ui = await loadFresh()
+    const save = vi.fn().mockReturnValueOnce(false).mockReturnValueOnce(true)
+    bridgeStub({ save_settings: save })
+    const info = vi.fn()
+    ui.store.registerMessage({ info })
+    ui.store.settings.hotkey = 'Ctrl+Shift+X'
+    ui.store.markDirty()
+
+    await ui.store.save()
+    expect(ui.store.dirty.value).toBe(true)
+    expect(info).toHaveBeenLastCalledWith('保存失败，请重试', expect.anything())
+
+    await ui.store.save()
+    expect(ui.store.dirty.value).toBe(false)
+    expect(info).toHaveBeenLastCalledWith('设置已保存', expect.anything())
+  })
+
   it('mounts the base shell after settings load even when extension queries fail', async () => {
-    await loadFresh()
+    const { store } = await loadFresh()
     const calls = bridgeStub()
     const fetcher = vi.fn(async () => { throw new Error('extension unavailable') })
     globalThis.fetch = fetcher
     const App = (await import('../../src/ohmymeme/presentation/frontend/settings-vue/app/App.vue')).default
-    const wrapper = mountTracked(App)
+    mountTracked(App)
     await flushPromises()
-    expect(wrapper.vm.ready).toBe(true)
+    const nav = document.querySelector('#settings-nav')
+    expect([...nav.querySelectorAll('[data-group]')].map(row => row.dataset.group)).toEqual(['base', 'danger', 'logs', 'backup', 'about'])
     expect(calls.some(row => row.method === 'get_settings')).toBe(true)
+    expect(document.querySelector('.workspace-panel').textContent).not.toContain('安装本地 ZIP')
+    await store.reset()
+    await flushPromises()
+    expect(calls.some(row => row.method === 'check_connectivity')).toBe(false)
     expect(fetcher.mock.calls.every(([url]) => url.startsWith('/api/extensions'))).toBe(true)
+  })
+
+  it('uses independent masked panels and routes settings close through the dirty confirmation', async () => {
+    const { store } = await loadFresh()
+    const calls = bridgeStub()
+    const WorkspacePanels = (await import('../../src/ohmymeme/presentation/frontend/settings-vue/app/WorkspacePanels.vue')).default
+    const panel = ref(null)
+    const close = vi.fn(() => { panel.value = null })
+    const wrapper = mountTracked({ render: () => h(NMessageProvider, null, () => h(NDialogProvider, null, () => [
+      h('button', { onClick: () => { panel.value = 'settings' } }, '打开设置'),
+      h(WorkspacePanels, { panel: panel.value, onClose: close }),
+    ])) }, { attachTo: document.body, global: { stubs: { Transition: false } } })
+    const trigger = wrapper.get('button').element
+    trigger.focus()
+    trigger.click()
+    await flushPromises()
+
+    const settings = document.querySelector('.workspace-panel')
+    expect(settings.getAttribute('aria-modal')).toBe('true')
+    expect(document.getElementById(settings.getAttribute('aria-labelledby')).textContent).toBe('设置')
+    expect(document.activeElement).toBe(settings.querySelector('[aria-label="关闭设置"]'))
+    const mask = document.querySelector('.n-modal-mask')
+    for (const type of ['mousedown', 'mouseup', 'click']) mask.dispatchEvent(new MouseEvent(type, { bubbles: true }))
+    expect(close).not.toHaveBeenCalled()
+
+    const escape = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
+    store.markDirty()
+    escape()
+    await nextTick()
+    expect(document.querySelector('.settings-discard-dialog')).toBeTruthy()
+    expect(document.activeElement.textContent.trim()).toBe('取消')
+    escape()
+    await nextTick()
+    expect(close).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(settings.querySelector('[aria-label="关闭设置"]'))
+
+    settings.querySelector('.workspace-panel-close').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true, cancelable: true }))
+    await flushPromises()
+    expect(calls.filter(row => row.method === 'save_settings')).toHaveLength(1)
+    expect(store.dirty.value).toBe(false)
+
+    store.markDirty()
+    settings.querySelector('[aria-label="关闭设置"]').click()
+    await nextTick()
+    expect(close).not.toHaveBeenCalled()
+    document.querySelector('.settings-discard-dialog button:last-child').click()
+    await flushPromises()
+    expect(close).toHaveBeenCalledTimes(1)
+    expect(document.activeElement).toBe(trigger)
+
+    panel.value = 'plugins'
+    await flushPromises()
+    const plugins = document.querySelector('.workspace-panel')
+    expect(document.getElementById(plugins.getAttribute('aria-labelledby')).textContent).toBe('插件')
+    expect(plugins.textContent).toContain('安装本地 ZIP')
+    expect(plugins.querySelector('#settings-nav')).toBeNull()
+    expect(calls.filter(row => row.method === 'get_settings')).toHaveLength(1)
+    expect(store.dirty.value).toBe(false)
+    plugins.querySelector('[aria-label="关闭插件"]').click()
+    await nextTick()
+    expect(close).toHaveBeenCalledTimes(2)
   })
 
   it('saves and resets only public settings without stale extension enablement or source calls', async () => {
@@ -181,8 +290,36 @@ describe('基础设置不依赖固定投影或扩展状态', () => {
     expect(payload.hotkey).toBe('Ctrl+Shift+X')
     expect(payload).not.toHaveProperty('disabled_plugins')
     expect(payload).not.toHaveProperty('sync_connection')
+    expect(payload).not.toHaveProperty('try_original_image')
     calls.length = 0
     await ui.store.reset()
     expect(calls.map(row => row.method)).toEqual(['reset_settings'])
+  })
+
+  it.each([
+    ['save', 'save_settings', true],
+    ['reset', 'reset_settings', { hotkey: 'Ctrl+Alt+N' }],
+  ])('keeps a reopened settings draft after a delayed %s', async (action, method, result) => {
+    const { store } = await loadFresh()
+    let complete
+    bridgeStub({ [method]: new Promise(resolve => { complete = resolve }) })
+    const WorkspacePanels = (await import('../../src/ohmymeme/presentation/frontend/settings-vue/app/WorkspacePanels.vue')).default
+    const panel = ref('settings')
+    mountTracked({ render: () => h(NMessageProvider, null, () => h(NDialogProvider, null, () =>
+      h(WorkspacePanels, { panel: panel.value })
+    )) }, { attachTo: document.body })
+    await flushPromises()
+
+    const saving = store[action]()
+    panel.value = null
+    await nextTick()
+    panel.value = 'settings'
+    await flushPromises()
+    store.settings.hotkey = 'Ctrl+Shift+X'
+    store.markDirty()
+    complete(result)
+    await saving
+    expect(store.settings.hotkey).toBe('Ctrl+Shift+X')
+    expect(store.dirty.value).toBe(true)
   })
 })

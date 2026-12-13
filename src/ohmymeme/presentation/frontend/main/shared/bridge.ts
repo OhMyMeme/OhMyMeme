@@ -27,6 +27,9 @@ export type MainBridgeResults = {
   readonly start_native_drag: boolean
   readonly copy_meme: JsonObjectModel
   readonly open_settings: boolean
+  readonly open_project_page: boolean
+  readonly resize_main_window: boolean
+  readonly start_window_resize: boolean
 }
 
 type RuntimeApi = {
@@ -42,12 +45,14 @@ const listMethods = [
   'get_child_collections', 'get_collection_members',
 ] as const
 const stringMethods = ['sync_test', 'get_current_version'] as const
-const booleanMethods = ['start_native_drag', 'open_settings'] as const
+const booleanMethods = [
+  'start_native_drag', 'open_settings', 'open_project_page', 'resize_main_window', 'start_window_resize',
+] as const
 const objectMethods = [
   'get_init_data', 'get_meme_paths', 'copy_meme', 'get_settings',
-  'get_download_progress', 'get_sync_progress', 'sync_push', 'sync_pull',
+  'get_download_progress', 'get_sync_progress', 'sync_push', 'sync_pull', 'sync_preview',
   'run_auto_sync', 'import_memes', 'import_folder', 'import_from_clipboard',
-  'download_update', 'check_connectivity', 'download_original_image',
+  'download_update', 'download_original_image',
 ] as const
 
 function includes<T extends string>(values: readonly T[], value: string): boolean {

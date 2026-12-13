@@ -6,6 +6,7 @@ import re
 import unicodedata
 from dataclasses import dataclass
 
+from .collation import identity_key
 from .paths import is_safe_dir, is_safe_filename
 
 INDEX_FILENAME = "meme-index.json"
@@ -111,7 +112,7 @@ class ManifestService:
             parsed = _parse_meme(entry, sort_order, strict_hash)
             if parsed.filename in filenames:
                 raise ManifestValidationError("duplicate_filename")
-            identity = unicodedata.normalize("NFC", parsed.filename).casefold()
+            identity = identity_key(parsed.filename)
             if identity in filename_identities:
                 raise ManifestValidationError("filename_case_conflict")
             filenames.add(parsed.filename)

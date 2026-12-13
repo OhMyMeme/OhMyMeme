@@ -1,0 +1,30 @@
+body {
+  margin: 0;
+  background: var(--gray-1);
+}
+
+.oom-panel {
+  box-sizing: border-box;
+  min-height: 100vh;
+  padding: 12px;
+  color-scheme: dark;
+  color: var(--gray-12);
+  background: var(--gray-1);
+  font: 14px/1.5 system-ui, sans-serif;
+}
+
+.oom-panel[data-scheme='light'] {
+  color-scheme: light;
+  color: var(--oom-panel-text, CanvasText);
+  background: var(--oom-panel-background, Canvas);
+}
+
+.oom-panel :focus-visible { outline: 2px solid var(--blue-9); outline-offset: 2px; }
+.oom-panel [role='alert'], .oom-path-value { overflow-wrap: anywhere; }
+.oom-dialog { width: min(560px, calc(100% - 24px)); }
+
+.oom-panel[data-reduced-motion] * { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+
+@media (prefers-reduced-motion: reduce) {
+  .oom-panel * { animation-duration: .01ms !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

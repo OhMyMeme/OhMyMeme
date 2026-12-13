@@ -702,7 +702,7 @@ export function useMemes() {
   async function runSeed(gen: number, snapshot: QuerySnapshot, life: number): Promise<boolean> {
     const invalidation = rangeInvalidationGen
     const [countResult, pageResult] = await Promise.all([
-      api('count_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId),
+      api('count_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId).catch(() => null),
       fetchPage(snapshot, 0),
     ])
     if (disposed || life !== lifeGen || gen !== state.queryGen) return true
@@ -1015,8 +1015,9 @@ export function useMemes() {
   async function refreshTags() {
     const life = lifeGen
     const tags = await api('get_tags')
-    if (disposed || life !== lifeGen) return
-    if (Array.isArray(tags)) state.allTags = [...tags]
+    if (disposed || life !== lifeGen || !Array.isArray(tags)) return false
+    state.allTags = [...tags]
+    return true
   }
 
   // 分组刷新：失败走独立有限退避重试，不无条件触发整库 search

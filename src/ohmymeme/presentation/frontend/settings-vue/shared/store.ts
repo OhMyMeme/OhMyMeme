@@ -13,14 +13,24 @@ export type SettingsForm = { [K in keyof SettingsData]?: SettingsData[K] | null 
 export const settings = reactive<SettingsForm>({})
 export const activeGroup = ref('base')
 export const dirty = ref(false)
+let draftRevision = 0
+
+// 关闭弹层或继续编辑时，之前发起的请求不能更新当前草稿。
+export function invalidateSettingsDraft() {
+  draftRevision++
+}
 
 export function markDirty() {
+  invalidateSettingsDraft()
   dirty.value = true
 }
 
-// 应用内消息 API：由 SettingsShell 在 NMessageProvider 内注册后供全局调用
+// 应用内消息 API：由弹层在 NMessageProvider 内注册后供全局调用
 let messageApi: MessageApi | null = null
-export function registerMessage(api: MessageApi) { messageApi = api }
+export function registerMessage(api: MessageApi) {
+  messageApi = api
+  return () => { if (messageApi === api) messageApi = null }
+}
 
 // 全局提示：走 Naive NMessage，无注册时静默降级
 export function showToast(msg: string) { messageApi?.info(msg, { duration: 1600 }) }
@@ -37,6 +47,7 @@ export function collectSync(): SettingsPatch {
   return {
     sync_auto_fetch_index: s.sync_auto_fetch_index === true,
     sync_auto_sync: s.sync_auto_sync === true,
+    sync_auto_remove_local: s.sync_auto_remove_local === true,
     sync_delete_remote: s.sync_delete_remote === true,
     sync_remove_local: s.sync_remove_local === true,
     sync_hide_upload_warning: s.sync_hide_upload_warning === true,
@@ -58,6 +69,7 @@ function replaceSettings(data: SettingsData): void {
 // 组装 save_settings 载荷：从响应式表单读取（而非扫 DOM），键与原实现逐一对齐
 export async function save(): Promise<void> {
   if (!bridgeReady()) { showToast('无法连接应用后端'); return }
+  const revision = draftRevision
   const s = settings
   const sync = collectSync()
   const patch: SettingsPatch = {
@@ -66,7 +78,6 @@ export async function save(): Promise<void> {
     disable_auto_hide: s.disable_auto_hide === true,
     auto_play_gif: s.auto_play_gif !== false,
     hover_to_play: s.hover_to_play === true,
-    try_original_image: s.try_original_image === true,
     copy_resize_mode: toInt(s.copy_resize_mode, 1),
     auto_start: s.auto_start === true,
     silent_start: s.silent_start === true,
@@ -75,32 +86,37 @@ export async function save(): Promise<void> {
     show_startup_animation: s.show_startup_animation !== false,
     ...sync,
   }
-  try {
-    await api('save_settings', patch)
-  } catch {
+  const saved = await api('save_settings', patch).catch(() => false)
+  if (saved === true) notifyExtensionsChanged()
+  if (revision !== draftRevision) return
+  if (saved !== true) {
     showToast('保存失败，请重试')
     return
   }
-  notifyExtensionsChanged()
   showToast('设置已保存')
   dirty.value = false
 }
 
 // 恢复公共默认设置，不识别或控制具体扩展任务。
-export const resetSignal = ref(0)
 export async function reset(): Promise<void> {
-  const resolved = await api('reset_settings')
-  if (!resolved || typeof resolved.hotkey !== 'string') return
+  const revision = draftRevision
+  const resolved = await api('reset_settings').catch(() => null)
+  const valid = resolved && typeof resolved.hotkey === 'string'
+  if (valid) notifyExtensionsChanged()
+  if (revision !== draftRevision) return
+  if (!valid) {
+    showToast('恢复默认设置失败，请重试')
+    return
+  }
   replaceSettings(resolved as SettingsData)
-  resetSignal.value++
-  notifyExtensionsChanged()
   showToast('已恢复默认设置')
   dirty.value = false
 }
 
 // 拉取后端设置并填充共享状态
-export async function loadSettings(): Promise<boolean> {
+export async function loadSettings(isCurrent = () => true): Promise<boolean> {
   const resolved = await api('get_settings')
+  if (!isCurrent()) return false
   if (!resolved || typeof resolved.hotkey !== 'string') { setReadiness('data', 'error'); return false }
   replaceSettings(resolved as SettingsData)
   dirty.value = false

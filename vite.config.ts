@@ -11,7 +11,7 @@ export default defineConfig({
     rollupOptions: {
       input: resolve(__dirname, 'src/ohmymeme/presentation/frontend/main/app/main.ts'),
       output: {
-        entryFileNames: 'ohmymeme.js',
+        entryFileNames: 'ohmymeme-desktop.js',
         inlineDynamicImports: true,
         format: 'iife',
       },

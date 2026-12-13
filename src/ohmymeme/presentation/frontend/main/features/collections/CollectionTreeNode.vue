@@ -8,7 +8,6 @@ const props = defineProps<{
   node: Collection
   activeId: number | null
   depth: number
-  collapsed: boolean
 }>()
 
 const emit = defineEmits<{
@@ -18,11 +17,6 @@ const emit = defineEmits<{
 
 const expanded = ref(props.depth < 2)
 const hasChildren = computed(() => !!(props.node.children && props.node.children.length > 0))
-// 折叠态头像：取分组名首 1-2 字符
-const avatarText = computed(() => {
-  const name = (props.node.name || '').trim()
-  return name ? Array.from(name).slice(0, 2).join('') : '?'
-})
 
 function toggleExpand(e: Event) {
   e.stopPropagation()
@@ -43,38 +37,35 @@ function onMoreClick(e: MouseEvent) {
     <div
       class="tree-row"
       :class="{ active: activeId === node.id }"
-      :style="{ paddingLeft: (8 + depth * 14) + 'px' }"
+      :style="{ paddingInlineStart: (3 + Math.min(depth, 5) * 11) + 'px' }"
       role="treeitem"
       tabindex="0"
       :aria-selected="activeId === node.id"
       @click="emit('select', node.id)"
       @contextmenu="emit('folder-context', $event, node.id, node.name)"
-      @keydown.enter.prevent="emit('select', node.id)"
-      @keydown.space.prevent="emit('select', node.id)"
+      @keydown.enter.self.prevent="emit('select', node.id)"
+      @keydown.space.self.prevent="emit('select', node.id)"
     >
       <span
-        v-if="hasChildren && !collapsed"
+        v-if="hasChildren"
         class="tree-toggle"
         :class="{ expanded }"
         role="button"
         tabindex="0"
         :aria-expanded="expanded"
+        :aria-label="expanded ? '收起子分组' : '展开子分组'"
         @click="toggleExpand"
         @keydown.enter.prevent="toggleExpand"
         @keydown.space.prevent="toggleExpand"
       ><ChevronRight :size="12" /></span>
-      <span v-else-if="!collapsed" class="tree-toggle leaf"></span>
-      <span class="tree-icon" :title="collapsed ? node.name : ''">
-        <template v-if="collapsed">
-          <span class="tree-avatar" :title="node.name">{{ avatarText }}</span>
-        </template>
-        <Inbox v-else-if="node.id === -4" :size="16" :stroke-width="1.75" />
+      <span v-else class="tree-toggle-space" aria-hidden="true"></span>
+      <span class="tree-icon">
+        <Inbox v-if="node.id === -4" :size="16" :stroke-width="1.75" />
         <Folder v-else :size="16" :stroke-width="1.75" />
       </span>
-      <span v-if="!collapsed" class="tree-label">{{ node.name }}</span>
-      <span v-if="!collapsed" class="tree-count">{{ node.count || 0 }}</span>
+      <span class="tree-label" :title="node.name">{{ node.name }}</span>
+      <span class="tree-count">{{ node.count || 0 }}</span>
       <NButton
-        v-if="!collapsed"
         class="tree-more"
         quaternary
         size="tiny"
@@ -83,14 +74,13 @@ function onMoreClick(e: MouseEvent) {
       ><Ellipsis :size="14" /></NButton>
     </div>
 
-    <div v-if="hasChildren && expanded && !collapsed" class="tree-children">
+    <div v-if="hasChildren && expanded" class="tree-children">
       <CollectionTreeNode
         v-for="child in node.children"
         :key="child.id"
         :node="child"
         :active-id="activeId"
         :depth="depth + 1"
-        :collapsed="collapsed"
         @select="emit('select', $event)"
         @folder-context="onChildContext"
       />
@@ -106,8 +96,8 @@ function onMoreClick(e: MouseEvent) {
 .tree-row {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
+  gap: 5px;
+  padding: 5px 3px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   transition: background 0.1s;
@@ -123,8 +113,12 @@ function onMoreClick(e: MouseEvent) {
   color: var(--blue-11);
 }
 
+.tree-toggle,
+.tree-toggle-space {
+  flex: 0 0 12px;
+}
+
 .tree-toggle {
-  width: 14px;
   height: 14px;
   font-size: 9px;
   color: var(--gray-11);
@@ -132,7 +126,6 @@ function onMoreClick(e: MouseEvent) {
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-shrink: 0;
   transition: transform 0.15s ease;
   user-select: none;
 }
@@ -141,33 +134,9 @@ function onMoreClick(e: MouseEvent) {
   transform: rotate(90deg);
 }
 
-.tree-toggle.leaf {
-  cursor: default;
-}
-
 .tree-icon {
   font-size: 13px;
   flex-shrink: 0;
-}
-
-.tree-avatar {
-  width: 26px;
-  height: 26px;
-  border-radius: 7px;
-  background: var(--gray-3);
-  color: var(--gray-11);
-  font-size: 11px;
-  font-weight: 600;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  user-select: none;
-}
-
-.tree-row.active .tree-avatar {
-  background: var(--blue-5);
-  color: var(--blue-11);
 }
 
 .tree-more {

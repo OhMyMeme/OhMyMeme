@@ -151,6 +151,8 @@ export const pluginColors = Object.freeze(Object.fromEntries(
 ))
 
 // 把 Radix 色阶注入 :root，供两窗口的 CSS 变量消费
+export const designTokenNames = Object.keys(cssVariables)
+
 export function applyDesignTokens(): void {
   if (typeof document === 'undefined') return
   const root = document.documentElement

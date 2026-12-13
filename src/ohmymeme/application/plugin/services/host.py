@@ -47,6 +47,7 @@ class HostServices:
         self._files = service_files
         self._settings = settings_store
         self._dialog = dialog
+        self._python_environments = None
         self._library = None
         self._transfers = None
         self._path_grants: PluginPathGrantsPort | None = None
@@ -101,6 +102,10 @@ class HostServices:
         answer = self._dialog("confirm", {"title": title, "message": message})
         return isinstance(answer, dict) and answer.get("approved") is True
 
+    # 托管环境的任务管理由扩展宿主注入。
+    def bind_python_environments(self, tasks):
+        self._python_environments = tasks
+
     # 容器注入公共图库投影、导出和元数据提交，不向插件暴露持久路径。
     def bind_library(self, snapshot, export_file, apply_metadata, describe):
         self._library = (snapshot, export_file, apply_metadata, describe)
@@ -130,6 +135,12 @@ class HostServices:
         action = _scope(scope, "action")
         if service not in action.get("uses", []):
             raise ValueError("service_not_declared")
+        if service == "python.environment@1":
+            if type(arguments) is not dict:
+                raise ValueError("environment_arguments_invalid")
+            if self._python_environments is None:
+                raise ValueError("environment_runtime_missing")
+            return self._python_environments.call(scope, method, arguments)
         methods = {
             "library.import@1": {"import_batch"},
             "library@1": {

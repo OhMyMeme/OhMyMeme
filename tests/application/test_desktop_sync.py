@@ -1,5 +1,7 @@
 from unittest.mock import Mock
 
+import pytest
+
 from ohmymeme.application.sync.desktop import DesktopSync
 from ohmymeme.presentation.desktop.api.controllers.sync import SyncController
 
@@ -7,19 +9,35 @@ from ohmymeme.presentation.desktop.api.controllers.sync import SyncController
 def test_transfer_refresh_and_failure():
     # 设置窗口拉取成功刷新；异常保留失败项，不触发刷新。
     sync, refresh = Mock(), Mock()
-    sync.pull.return_value = {"downloaded": 1}
-    sync.get_sync_progress.return_value = {"failed_items": ["a"]}
+    sync.pull.return_value = {"downloaded": 1, "committed": True}
     controller = SyncController(DesktopSync(sync, {}, Mock(), refresh), True)
-    assert controller.sync_pull(True) == {"downloaded": 1, "ok": True}
-    sync.pull.assert_called_once_with(remove_local=True)
+    assert controller.sync_pull(True, "approved") == {"downloaded": 1, "committed": True, "outcome": "completed"}
+    sync.pull.assert_called_once_with(remove_local=True, approval="approved")
     refresh.assert_called_once_with()
     sync.push.side_effect = RuntimeError("offline")
-    assert controller.sync_push(False) == {
-        "ok": False,
+    assert controller.sync_push(False, "approved") == {
+        "outcome": "failed",
         "error": "offline",
-        "failed_files": ["a"],
     }
     refresh.assert_called_once_with()
+
+
+@pytest.mark.parametrize("approval", [None, "", "  "])
+def test_desktop_refuses_unapproved_transfer_and_orphan_delete(approval):
+    sync = Mock()
+    actions = DesktopSync(sync, {}, Mock(), Mock())
+    for direction in ("push", "pull"):
+        assert actions.transfer(direction, True, approval=approval)["outcome"] == "failed"
+    assert actions.orphans(True, approval)["outcome"] == "failed"
+    assert not sync.mock_calls
+
+
+def test_default_desktop_orphan_scan_is_strict():
+    sync = Mock()
+    sync.cleanup_remote_orphans.return_value = {"ok": True, "approval": "scanned", "orphans": []}
+    actions = DesktopSync(sync, {}, Mock(), Mock())
+    assert actions.orphans()["approval"] == "scanned"
+    sync.cleanup_remote_orphans.assert_called_once_with(delete=False, approval=None)
 
 
 def test_automatic_and_status():
@@ -34,11 +52,13 @@ def test_automatic_and_status():
             "sync_connection": {"id": "x"},
             "sync_auto_fetch_index": True,
             "sync_auto_sync": True,
+            "sync_remove_local": True,
         },
         library,
         Mock(),
     )
     assert actions.automatic() == {"fetched": True, "synced": True, "error": ""}
+    sync.pull.assert_called_once_with(remove_local=False)
     assert actions.status() == {
         "ok": True,
         "synced": False,
@@ -47,3 +67,28 @@ def test_automatic_and_status():
         "local_extra": 1,
         "local_missing": 0,
     }
+    sync.download_index.assert_called_with(read_only=True)
+
+
+def test_automatic_removes_local_only_after_explicit_opt_in():
+    sync = Mock()
+    sync.pull.return_value = {"downloaded": 0}
+    actions = DesktopSync(
+        sync,
+        {"sync_connection": {"id": "x"}, "sync_auto_sync": True, "sync_auto_remove_local": True},
+        Mock(),
+        Mock(),
+    )
+    actions.automatic()
+    sync.pull.assert_called_once_with(remove_local=True)
+
+
+def test_confirmed_transfer_retains_partial_and_cancelled_results():
+    sync, refresh = Mock(), Mock()
+    sync.pull.return_value = {"downloaded": 2, "committed": True, "cancelled": True, "partial": True}
+    actions = DesktopSync(sync, {}, Mock(), refresh)
+    result = actions.transfer("pull", True, True, "approved")
+    sync.pull.assert_called_once_with(remove_local=True, approval="approved")
+    assert result["outcome"] == "cancelled"
+    assert result["downloaded"] == 2
+    refresh.assert_called_once()

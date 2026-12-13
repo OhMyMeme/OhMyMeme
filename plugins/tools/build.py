@@ -23,6 +23,7 @@ def main(argv=None):
         "artifact",
         "sdk-root",
         "launcher-input",
+        "uv-input",
         "out",
         "python-root",
         "python-version",
@@ -40,7 +41,9 @@ def main(argv=None):
     payload.add_argument("--index", action="append", default=[])
     package = commands.add_parser("package")
     package.add_argument("--plugin-root", required=True)
-    package.add_argument("--payload-root", required=True)
+    package.add_argument(
+        "--payload-root", help="materialized directory for payload mode"
+    )
     package.add_argument("--target", action="append", default=[])
     package.add_argument("--out", required=True)
     inventory = commands.add_parser("inventory")
@@ -67,24 +70,20 @@ def main(argv=None):
     run.add_argument("--lifecycle", action="store_true")
     run.add_argument("--arguments", default="{}")
     device = probes.add_parser("device")
-    import probe as probe_lib
-
-    device.add_argument("--stage", default=str(probe_lib.DEFAULT_STAGE))
+    device.add_argument("--stage")
     device.add_argument("--work")
     device.add_argument("--only", default="")
     for flag in ("keep", "gui", "resume", "no-cdp"):
         device.add_argument("--" + flag, action="store_true")
     device.add_argument("--cdp-port", type=int, default=0)
-    import plugin_stage_windows as stage_lib
-
     stage = commands.add_parser("stage")
     stages = stage.add_subparsers(dest="stage_command", required=True)
     for name in ("runtime", "launcher", "lock", "package", "all"):
         sub = stages.add_parser(name)
-        sub.add_argument("--stage", default=str(stage_lib.DEFAULT_STAGE))
+        sub.add_argument("--stage")
         if name == "runtime":
             sub.add_argument("--runtime-artifact", required=True)
-            sub.add_argument("--sdk-root", default=str(stage_lib.SDK_ROOT))
+            sub.add_argument("--sdk-root")
             sub.add_argument("--launcher")
             sub.add_argument("--force", action="store_true")
         elif name == "launcher":
@@ -94,7 +93,7 @@ def main(argv=None):
         else:
             sub.add_argument("--only", default="")
         if name in ("lock", "all"):
-            sub.add_argument("--index", default=stage_lib.DEFAULT_INDEX)
+            sub.add_argument("--index")
     args = parser.parse_args(argv)
 
     def require(*names):
@@ -111,13 +110,14 @@ def main(argv=None):
         if unexpected:
             parser.error("arguments not valid for this mode: " + ", ".join(unexpected))
 
+    stage_error = ()
     try:
         if args.command in ("runtime", "payload"):
             if args.local_prototype:
                 from payload import prototype
 
                 if args.command == "runtime":
-                    reject("lock", "artifact", "launcher_input")
+                    reject("lock", "artifact", "launcher_input", "uv_input")
                     require(
                         "python_root",
                         "sdk_root",
@@ -155,12 +155,14 @@ def main(argv=None):
                         "revision",
                     )
                     require("lock", "artifact", "sdk_root", "out")
+                    extra_inputs = {"uv_input": args.uv_input} if args.uv_input else {}
                     result = builder.build_runtime(
                         args.lock,
                         args.artifact,
                         args.sdk_root,
                         args.out,
                         launcher_input=args.launcher_input,
+                        **extra_inputs,
                     )
                 else:
                     from payload import wheels as builder
@@ -234,31 +236,40 @@ def main(argv=None):
                     args.out,
                 )
         elif args.command == "stage":
-            stage_path = stage_lib.resolve_stage(args.stage)
+            import plugin_stage_windows as stage_lib
+
+            stage_error = stage_lib.StageError
+            stage_path = stage_lib.resolve_stage(
+                str(stage_lib.DEFAULT_STAGE) if args.stage is None else args.stage
+            )
             stage_path.mkdir(parents=True, exist_ok=True)
             if args.stage_command == "runtime":
                 result = stage_lib.stage_runtime(
                     stage_path,
                     args.runtime_artifact,
-                    args.sdk_root,
+                    str(stage_lib.SDK_ROOT) if args.sdk_root is None else args.sdk_root,
                     args.launcher,
                     args.force,
                 )
             elif args.stage_command == "launcher":
                 result = stage_lib.stage_launcher(stage_path, args.out)
             elif args.stage_command == "lock":
-                result = stage_lib.stage_lock(stage_path, args.plugin, index=args.index)
+                index = stage_lib.DEFAULT_INDEX if args.index is None else args.index
+                result = stage_lib.stage_lock(stage_path, args.plugin, index=index)
             elif args.stage_command == "package":
                 result = stage_lib.stage_package(stage_path, args.plugin)
             else:
-                result = stage_lib.stage_all(stage_path, args.only, index=args.index)
+                index = stage_lib.DEFAULT_INDEX if args.index is None else args.index
+                result = stage_lib.stage_all(stage_path, args.only, index=index)
         else:
+            import probe as probe_lib
+
             args.command = args.probe_command
-            return (
-                probe_lib._run_prototype(parser, args)
-                if args.command == "run"
-                else probe_lib._run_device(parser, args)
-            )
+            if args.command == "run":
+                return probe_lib._run_prototype(parser, args)
+            if args.stage is None:
+                args.stage = str(probe_lib.DEFAULT_STAGE)
+            return probe_lib._run_device(parser, args)
     except (
         ValueError,
         OSError,
@@ -268,7 +279,7 @@ def main(argv=None):
         tarfile.TarError,
         subprocess.CalledProcessError,
     ) as error:
-        if isinstance(error, stage_lib.StageError):
+        if isinstance(error, stage_error):
             message = error.reason + (": " + error.message if error.message else "")
             parser.exit(2, "stage_failed: " + message + "\n")
         prefix = (

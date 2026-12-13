@@ -58,6 +58,8 @@ def fake_kernel(monkeypatch, jobs=(101, 202)):
         OpenProcess=Mock(return_value=9001),
         AssignProcessToJobObject=Mock(return_value=True),
         TerminateJobObject=Mock(return_value=True),
+        QueryInformationJobObject=Mock(return_value=True),
+        WaitForSingleObject=Mock(return_value=0),
         CloseHandle=Mock(return_value=True),
     )
     monkeypatch.setattr(process_tree, "_kernel32", lambda: kernel)
@@ -107,7 +109,7 @@ def test_concurrent_reclaim_closes_one_job_once_without_pid_fallback(monkeypatch
     def reclaim():
         try:
             barrier.wait(3)
-            process_tree._terminate_windows(process)
+            process_tree._terminate_windows(process, 3)
             outcomes.append("closed")
         except BaseException as error:
             outcomes.append(error)
@@ -169,6 +171,54 @@ def test_failed_close_keeps_own_job_recoverable_instead_of_faking_drain(monkeypa
     process_tree.kill_tree(process, timeout=0)
     assert not process_tree.has_worker_job(process)
     process_tree.subprocess.run.assert_not_called()
+
+
+def test_failed_accounting_keeps_job_for_retry_after_root_exit(monkeypatch):
+    kernel = fake_kernel(monkeypatch, jobs=(502,))
+    process = fake_process()
+    process_tree._assign_job(process)
+    process.returncode = 0
+    kernel.CloseHandle.reset_mock()
+    kernel.QueryInformationJobObject.side_effect = [True, False, True]
+    with pytest.raises(OSError, match="Job accounting unavailable"):
+        process_tree.kill_tree(process, timeout=0)
+    assert process_tree.has_worker_job(process)
+    assert not process_tree.worker_job_drained(process)
+    kernel.CloseHandle.assert_not_called()
+    process_tree.kill_tree(process, timeout=0)
+    assert process_tree.worker_job_drained(process)
+    kernel.CloseHandle.assert_called_once_with(502)
+    process_tree.subprocess.run.assert_not_called()
+
+
+def test_job_retry_waits_for_original_descendant_handle_after_pid_list_empties(
+    monkeypatch,
+):
+    kernel = fake_kernel(monkeypatch, jobs=(503,))
+    process = fake_process()
+    process_tree._assign_job(process)
+    process.returncode = 0
+    kernel.CloseHandle.reset_mock()
+
+    def query(_job, info_class, pointer, _size, _length):
+        if info_class == 3:
+            pointer._obj.count = 1
+            pointer._obj.pids[0] = 12345
+        return True
+
+    kernel.QueryInformationJobObject.side_effect = query
+    kernel.WaitForSingleObject.side_effect = [258, 0]
+    with pytest.raises(OSError, match="Job process did not exit"):
+        process_tree.kill_tree(process, timeout=0)
+    assert process_tree.has_worker_job(process)
+    kernel.CloseHandle.assert_not_called()
+    process_tree.kill_tree(process, timeout=0)
+    assert process_tree.worker_job_drained(process)
+    assert kernel.WaitForSingleObject.call_args_list == [call(9001, 0), call(9001, 0)]
+    assert [
+        entry.args[1] for entry in kernel.QueryInformationJobObject.call_args_list
+    ] == [3, 1]
+    assert kernel.CloseHandle.call_args_list == [call(503), call(9001)]
 
 
 @pytest.mark.parametrize("launcher", [False, True])

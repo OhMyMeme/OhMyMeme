@@ -31,6 +31,11 @@ from ohmymeme.presentation.contracts.http import (
     GithubInstallBody,
     InvokeBody,
     JsonBody,
+    RepositoryInspectBody,
+    RepositoryInstallBody,
+    RepositoryPreviewBody,
+    RepositorySaveBody,
+    RepositorySelectBody,
     SelectBody,
 )
 
@@ -104,9 +109,31 @@ class Descriptor(TypedDict):
     contributes: list[Contribution]
 
 
+class Repositories(Protocol):
+    def list(self) -> dict[str, JsonValue]: ...
+    def preview(self, url: str) -> dict[str, JsonValue]: ...
+    def save(
+        self, url: str, preview: str, repository_id: str | None
+    ) -> dict[str, JsonValue]: ...
+    def remove(self, repository_id: str) -> None: ...
+    def discover(self, repository_id: str) -> dict[str, JsonValue]: ...
+    def inspect(
+        self, repository_id: str, plugin_id: str, version: str
+    ) -> dict[str, JsonValue]: ...
+    def install(
+        self,
+        repository_id: str,
+        plugin_id: str,
+        version: str,
+        preview: str,
+        confirm_source: bool,
+    ) -> dict[str, JsonValue]: ...
+
+
 class Host(Protocol):
     config: Config
     settings: Settings
+    repositories: Repositories | None
 
     def list_plugins(self) -> JsonValue: ...
     def object_stores(self) -> JsonValue: ...
@@ -130,11 +157,13 @@ class Host(Protocol):
     def activate(self, plugin_id: str, revision: str) -> JsonValue: ...
     def set_enabled(self, plugin_id: str, enabled: bool) -> JsonValue: ...
     def descriptor(self, plugin_id: str) -> tuple[object, Path, Descriptor]: ...
-    def start_task(
-        self, plugin_id: str, action_id: str, arguments: dict[str, JsonValue]
-    ) -> JsonValue: ...
-    def invoke(
-        self, plugin_id: str, action_id: str, arguments: dict[str, JsonValue]
+    def invoke_action(
+        self,
+        plugin_id: str,
+        action_id: str,
+        arguments: dict[str, JsonValue],
+        *,
+        expected_generation: int | None = None,
     ) -> JsonValue: ...
     def get_task(self, task_id: str) -> JsonValue: ...
     def cancel_task(self, task_id: str) -> JsonValue: ...
@@ -176,7 +205,9 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
         # JSON 请求必须是对象，不能将 false/null 或数组当作空设置写入。
         return JsonBody.model_validate(bottle.request.json, strict=True).root
 
-    def reply(callback: Callable[P, R]) -> Callable[P, R | dict[str, JsonValue]]:
+    def reply(
+        callback: Callable[P, R], *, repository_errors: bool = False
+    ) -> Callable[P, R | dict[str, JsonValue]]:
         # 统一失败形状，不回传异常中的参数或配置值。
         request_model, result_model = HTTP_CONTRACTS[callback.__name__]
 
@@ -248,12 +279,65 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                     "release_preview_changed",
                     "release_ref_mismatch",
                 }
+                if repository_errors or callback.__name__ == "install_github":
+                    allowed.update(
+                        {
+                            "repository_preview_changed",
+                            "repository_source_confirmation_required",
+                            "repository_version_not_newer",
+                        }
+                    )
+                if repository_errors:
+                    allowed.update(
+                        {
+                            "asset_digest_mismatch",
+                            "asset_size_mismatch",
+                            "builtin_repository",
+                            "duplicate_repository",
+                            "environment_code_missing",
+                            "environment_platform_unsupported",
+                            "environment_runtime_invalid",
+                            "environment_runtime_missing",
+                            "github_download_failed",
+                            "incompatible_host",
+                            "invalid_repo",
+                            "invalid_repository_index",
+                            "package_identity_mismatch",
+                            "repository_identity_mismatch",
+                            "repository_index_missing",
+                            "repository_not_found",
+                            "repository_plugin_not_found",
+                            "repository_store_invalid",
+                        }
+                    )
+                    reason = reason or str(error)
+                if callback.__name__ == "invoke" and str(error) == "stale_generation":
+                    reason = "stale_generation"
+                    allowed.add(reason)
                 code = (
                     "busy"
                     if str(error) == "plugin_busy"
+                    or (repository_errors and str(error) == "plugin_changing")
                     else reason if reason in allowed else "invalid_request"
                 )
-                bottle.response.status = 409 if code == "busy" else 400
+                if repository_errors and code in {
+                    "repository_not_found",
+                    "repository_plugin_not_found",
+                }:
+                    bottle.response.status = 404
+                elif code in {"busy", "stale_generation"} or (
+                    repository_errors
+                    and code
+                    in {
+                        "repository_preview_changed",
+                        "release_preview_changed",
+                        "repository_source_confirmation_required",
+                        "duplicate_repository",
+                    }
+                ):
+                    bottle.response.status = 409
+                else:
+                    bottle.response.status = 400
             return cast(
                 dict[str, JsonValue],
                 BridgeEnvelope.model_validate(
@@ -263,7 +347,17 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                         "error": {
                             "code": code,
                             "message": "Extension request failed",
-                            "retryable": code == "busy",
+                            "retryable": code in {"busy", "stale_generation"}
+                            or (
+                                repository_errors
+                                and code
+                                in {
+                                    "github_request_failed",
+                                    "github_download_failed",
+                                    "repository_preview_changed",
+                                    "release_preview_changed",
+                                }
+                            ),
                             "details": {},
                         },
                     }
@@ -271,6 +365,12 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
             )
 
         return checked
+
+    def repository_reply(
+        callback: Callable[P, R],
+    ) -> Callable[P, R | dict[str, JsonValue]]:
+        # 来源管理的冲突及重试语义独立于旧 GitHub 路由。
+        return reply(callback, repository_errors=True)
 
     @app.route("/api/extensions")
     @reply
@@ -361,6 +461,65 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
         )
         return {"ok": True, "plugin": spec["id"], "version": spec["version"]}
 
+    def repository_service() -> Repositories:
+        # 组合根负责注入持久来源和网络客户端。
+        if host is None or host.repositories is None:
+            raise KeyError("repositories")
+        return host.repositories
+
+    @app.route("/api/extensions/repositories")
+    @repository_reply
+    def repositories() -> dict[str, JsonValue]:
+        return repository_service().list()
+
+    @app.route("/api/extensions/repositories/preview", method="POST")
+    @repository_reply
+    def preview_repository() -> dict[str, JsonValue]:
+        payload = RepositoryPreviewBody.model_validate(bottle.request.json, strict=True)
+        return repository_service().preview(payload.url)
+
+    @app.route("/api/extensions/repositories", method="POST")
+    @repository_reply
+    def save_repository() -> dict[str, JsonValue]:
+        payload = RepositorySaveBody.model_validate(bottle.request.json, strict=True)
+        return repository_service().save(
+            payload.url, payload.preview, payload.repository_id
+        )
+
+    @app.route("/api/extensions/repositories/remove", method="POST")
+    @repository_reply
+    def remove_repository() -> dict[str, JsonValue]:
+        payload = RepositorySelectBody.model_validate(bottle.request.json, strict=True)
+        repository_service().remove(payload.repository_id)
+        return {"ok": True}
+
+    @app.route("/api/extensions/repositories/discover", method="POST")
+    @repository_reply
+    def discover_repository() -> dict[str, JsonValue]:
+        payload = RepositorySelectBody.model_validate(bottle.request.json, strict=True)
+        return repository_service().discover(payload.repository_id)
+
+    @app.route("/api/extensions/repositories/inspect", method="POST")
+    @repository_reply
+    def inspect_repository() -> dict[str, JsonValue]:
+        payload = RepositoryInspectBody.model_validate(bottle.request.json, strict=True)
+        return repository_service().inspect(
+            payload.repository_id, payload.plugin_id, payload.version
+        )
+
+    @app.route("/api/extensions/repositories/install", method="POST")
+    @repository_reply
+    def install_repository() -> dict[str, JsonValue]:
+        payload = RepositoryInstallBody.model_validate(bottle.request.json, strict=True)
+        spec = repository_service().install(
+            payload.repository_id,
+            payload.plugin_id,
+            payload.version,
+            payload.preview,
+            payload.confirm_source,
+        )
+        return {"ok": True, "plugin": spec["id"], "version": spec["version"]}
+
     @app.route("/api/extensions/<plugin_id>/uninstall", method="POST")
     @reply
     def uninstall(plugin_id: str) -> dict[str, JsonValue]:
@@ -387,18 +546,12 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
     def invoke(plugin_id: str) -> dict[str, JsonValue]:
         # 输入形状和执行方式都由插件动作声明决定。
         payload = InvokeBody.model_validate(bottle.request.json, strict=True)
-        action_id = payload.action
-        _, _, descriptor = host.descriptor(plugin_id)
-        action = next(
-            (row for row in descriptor["actions"] if row["id"] == action_id), None
+        result = host.invoke_action(
+            plugin_id,
+            payload.action,
+            payload.arguments,
+            expected_generation=payload.expected_generation,
         )
-        if action is None:
-            raise ValueError("action_not_declared")
-        arguments = payload.arguments
-        if action["execution"] == "task":
-            result = host.start_task(plugin_id, action_id, arguments)
-        else:
-            result = host.invoke(plugin_id, action_id, arguments)
         return {"ok": True, "result": result}
 
     @app.route("/api/extensions/tasks/<task_id>")
@@ -493,6 +646,13 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
         discover_github,
         inspect_github,
         install_github,
+        repositories,
+        preview_repository,
+        save_repository,
+        remove_repository,
+        discover_repository,
+        inspect_repository,
+        install_repository,
         uninstall,
         activate,
         enabled,

@@ -31,6 +31,7 @@ from ohmymeme.application.imports.service import HostImportSink, ImageImportServ
 from ohmymeme.application.library.manifest import build
 from ohmymeme.application.operations.coordinator import OperationCoordinator
 from ohmymeme.application.plugin.host import ExtensionHost
+from ohmymeme.presentation.desktop.routes.extensions import register_extension_routes
 
 
 def _host(config, *args, **kwargs):
@@ -336,6 +337,54 @@ def test_trigger_pin_remains_until_scheduler_releases(host, monkeypatch):
     assert task["task_id"] in value.coordinator.prune_plugin_records(retain=0)
 
 
+@pytest.mark.parametrize("interaction", ["none", "dialog", "native_confirm"])
+def test_background_http_start_requires_one_native_confirmation(
+    host, monkeypatch, interaction
+):
+    value, _, _ = host
+    plugin_id = "future.unlisted"
+    original = value.descriptor
+
+    def declaration(plugin_id):
+        spec, root, descriptor = original(plugin_id)
+        descriptor["actions"][0].update(background=True, interaction=interaction)
+        return spec, root, descriptor
+
+    monkeypatch.setattr(value, "descriptor", declaration)
+    generation = value.catalog_state(plugin_id)["generation"]
+    confirmations = []
+    admitted = []
+
+    def confirm(*identity):
+        confirmations.append(identity)
+        return len(confirmations) > 1
+
+    def admit(*args, **kwargs):
+        admitted.append(args)
+        return {"task_id": "accepted"}
+
+    value.bind_user_gesture_check(confirm)
+    monkeypatch.setattr(value, "_start_admitted", admit)
+    with pytest.raises(ValueError, match="user_gesture_required"):
+        value.invoke_action(plugin_id, "submit", {}, expected_generation=generation)
+    assert admitted == []
+    assert value.invoke_action(
+        plugin_id, "submit", {}, expected_generation=generation
+    ) == {"task_id": "accepted"}
+    assert confirmations == [(plugin_id, "submit")] * 2
+    assert len(admitted) == 1
+
+    def confirm_during_upgrade(*_):
+        with value.change(plugin_id, "activate"):
+            pass
+        return True
+
+    value.bind_user_gesture_check(confirm_during_upgrade)
+    with pytest.raises(ValueError, match="stale_generation"):
+        value.invoke_action(plugin_id, "submit", {}, expected_generation=generation)
+    assert len(admitted) == 1
+
+
 @pytest.mark.parametrize(
     "options",
     [
@@ -440,7 +489,7 @@ def test_task_deadline_requests_cancel_and_waits_for_cleanup(host, monkeypatch):
     assert value.task_settled_state(task["task_id"]) == "cancelled"
 
 
-def test_startup_activation_only_after_executor_attached_and_granted(host, monkeypatch):
+def test_startup_activation_metadata_does_not_start_worker(host, monkeypatch):
     value, _, _ = host
     original = value.descriptor
     started = threading.Event()
@@ -452,13 +501,11 @@ def test_startup_activation_only_after_executor_attached_and_granted(host, monke
 
     monkeypatch.setattr(value, "descriptor", declaration)
     monkeypatch.setattr(value.executor, "start", lambda *args, **kwargs: started.set())
-    value.revoke_permissions("future.unlisted")
-    value._activate_startup()
-    assert not started.is_set()
     spec, _, descriptor = declaration("future.unlisted")
     value.permissions.authorize("future.unlisted", spec["active"], descriptor)
     value.attach_executor(value.executor, value.runtime)
-    assert started.wait(5)
+    assert value.list_plugins()
+    assert not started.is_set()
 
 
 def test_requests_use_declared_action_and_reject_unknown_before_execution(host):
@@ -470,6 +517,101 @@ def test_requests_use_declared_action_and_reject_unknown_before_execution(host):
         value.invoke("future.unlisted", "submit", {})
     assert not value.executor.starts
     assert value.invoke("future.unlisted", "inspect", {}) == "ready"
+
+
+@pytest.mark.parametrize(
+    "action,entry", [("inspect", "invoke"), ("submit", "start_task")]
+)
+def test_http_action_generation_must_match_at_task_admission(
+    host, monkeypatch, action, entry
+):
+    value, _, _ = host
+    plugin_id = "future.unlisted"
+    clicked_generation = value.catalog_state(plugin_id)["generation"]
+    start = getattr(value, entry)
+
+    def change_before_admission(*args, **kwargs):
+        with value.change(plugin_id):
+            pass
+        return start(*args, **kwargs)
+
+    monkeypatch.setattr(value, entry, change_before_admission)
+    before = set(value._tasks)
+    with pytest.raises(ValueError, match="stale_generation"):
+        value.invoke_action(
+            plugin_id, action, {}, expected_generation=clicked_generation
+        )
+    assert set(value._tasks) == before
+    assert not value.executor.starts
+
+    monkeypatch.setattr(value, entry, start)
+    with pytest.raises(ValueError, match="stale_generation"):
+        value.invoke_action(
+            plugin_id, action, {}, expected_generation=clicked_generation
+        )
+    assert set(value._tasks) == before
+    assert not value.executor.starts
+    fresh = value.catalog_state(plugin_id)["generation"]
+    assert (
+        value.invoke_action(plugin_id, "inspect", {}, expected_generation=fresh)
+        == "ready"
+    )
+    assert value.invoke_action(plugin_id, "inspect", {}) == "ready"
+
+
+def test_old_iframe_cannot_start_same_named_action_after_plugin_upgrade(host, tmp_path):
+    value, _, _ = host
+    plugin_id = "future.unlisted"
+    callbacks = {}
+
+    class App:
+        def route(self, path, method="GET"):
+            def register(callback):
+                callbacks[method, path] = callback
+                return callback
+
+            return register
+
+    bottle = SimpleNamespace(
+        request=SimpleNamespace(json={}), response=SimpleNamespace(status=200)
+    )
+    register_extension_routes(
+        SimpleNamespace(_container=SimpleNamespace(extensions=value), _port=51234),
+        App(),
+        bottle,
+    )
+    catalog = callbacks["GET", "/api/extensions"]
+    invoke = callbacks["POST", "/api/extensions/<plugin_id>/invoke"]
+    old = catalog()["data"]["plugins"][0]
+
+    upgraded = descriptor()
+    upgraded["version"] = "2.0.0"
+    package = tmp_path / "upgraded.zip"
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("plugin.json", json.dumps(upgraded))
+        add_payload(archive)
+    value.install_zip(package)
+    current = catalog()["data"]["plugins"][0]
+    assert current["generation"] > old["generation"]
+    assert current["version"] == "2.0.0"
+    assert "submit" in {row["id"] for row in current["descriptor"]["actions"]}
+
+    bottle.request.json = {
+        "action": "submit",
+        "expected_generation": old["generation"],
+    }
+    before = set(value._tasks)
+    assert invoke(plugin_id)["error"]["code"] == "stale_generation"
+    assert bottle.response.status == 409
+    assert set(value._tasks) == before
+    assert not value.executor.starts
+
+    bottle.request.json["expected_generation"] = current["generation"]
+    started = invoke(plugin_id)["data"]["result"]
+    assert started["generation"] == current["generation"]
+    assert started["task_id"] not in before
+    value.coordinator.wait(started["task_id"], 5)
+    assert value.executor.starts == [(plugin_id, current["generation"])]
 
 
 def test_cancel_before_worker_start_never_activates_plugin(host, monkeypatch):
@@ -864,7 +1006,14 @@ def test_github_authorization_precedes_network_and_uses_sidecar_tags(host, monke
     )
     factory.return_value.discover.assert_called_once_with(plugin_repo)
 
-    fetched = Mock(package_file="package.zip", metadata={"ref": published["ref"]})
+    fetched = Mock(
+        package_file="package.zip",
+        metadata={
+            "ref": published["ref"],
+            "version": "1.0.0",
+            "target_tag": "cp314-cp314-win_amd64",
+        },
+    )
     factory.return_value.fetch.return_value = nullcontext(fetched)
     install_zip = Mock()
     monkeypatch.setattr(value.installer, "install_zip", install_zip)
@@ -879,5 +1028,9 @@ def test_github_authorization_precedes_network_and_uses_sidecar_tags(host, monke
         plugin_repo, published["ref"], "unknown.remote", "platform.zip", preview=preview
     )
     install_zip.assert_called_once_with(
-        fetched.package_file, source=fetched.metadata, cancelled=None
+        fetched.package_file,
+        source=fetched.metadata,
+        cancelled=None,
+        expected_installation=(None, None, None),
+        target_tag=fetched.metadata["target_tag"],
     )

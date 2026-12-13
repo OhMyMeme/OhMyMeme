@@ -95,7 +95,6 @@ def test_dependency_eligibility_and_projection(tmp_path, monkeypatch):
         ("missing", "descriptor_invalid"),
         ("version", "version_mismatch"),
         ("changing", "plugin_changing"),
-        ("failure", "activation_failed"),
         ("runtime", "descriptor_invalid"),
     ],
 )
@@ -106,8 +105,6 @@ def test_dependency_rejects_unavailable(tmp_path, monkeypatch, case, reason):
         add("b")
     if case == "changing":
         states["b"]["changing"] = True
-    if case == "failure":
-        states["b"]["failures"].add("rev")
     if case == "runtime":
         runtime.resolve_descriptor.side_effect = lambda descriptor, _: (
             (_ for _ in ()).throw(ValueError("missing payload"))
@@ -118,6 +115,16 @@ def test_dependency_rejects_unavailable(tmp_path, monkeypatch, case, reason):
     assert not row["can_use"]
     assert row["extension_dependencies"][0]["reason"] == reason
     assert row["point_projection"]["points"] == []
+
+
+def test_failed_worker_keeps_static_admission_for_explicit_retry(tmp_path, monkeypatch):
+    catalog, add, states, _, _ = catalog_fixture(tmp_path, monkeypatch)
+    add("a", [{"id": "b", "version": ">=1"}])
+    add("b")
+    states["b"]["failures"].add("rev")
+    assert catalog.status("a")["can_use"]
+    assert catalog.status("b")["can_use"]
+    assert catalog.status("b")["runtime_health"] == "failed"
 
 
 def test_dependency_cycle_rejected_without_repeated_loading(tmp_path, monkeypatch):

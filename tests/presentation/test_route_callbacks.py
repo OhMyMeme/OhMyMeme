@@ -63,29 +63,19 @@ def env(tmp_path):
     return SimpleNamespace(owner=owner, app=_App(), bottle=bottle, importer=importer)
 
 
-@pytest.mark.parametrize(
-    "path,html,bundle,label",
-    [
-        ("/", "vue.html", "ohmymeme.js", "主窗口"),
-        ("/settings/", "vue-settings.html", "settings-vue.js", "设置窗口"),
-    ],
-)
-def test_page_callbacks_keep_missing_build_503_and_vue_entry(
-    env, path, html, bundle, label
-):
-    # 页面已存在但没有 bundle 仍返回原 503，不回退旧页面
+def test_page_callbacks_keep_missing_build_503_and_vue_entry(env):
+    # 主窗口产物缺失返回 503，设置由主页面提供。
     pages.register_page_routes(env.owner, env.app, env.bottle)
-    callback = env.app.routes[(path, "GET")]
+    assert ("/settings/", "GET") not in env.app.routes
+    callback = env.app.routes[("/", "GET")]
+    html = "vue.html"
     (env.owner._html_dir / html).touch()
 
-    assert callback() == (
-        f"{label}前端产物缺失：请先构建两个窗口"
-        "（vite build 与 vite build --config vite.settings.config.ts）"
-    )
+    assert callback() == "主窗口前端产物缺失：请先运行 vite build"
     assert env.bottle.response.status == 503
     env.bottle.static_file.assert_not_called()
     (env.owner._html_dir / "dist").mkdir()
-    (env.owner._html_dir / "dist" / bundle).touch()
+    (env.owner._html_dir / "dist" / "ohmymeme-desktop.js").touch()
     assert callback() == "static response"
     env.bottle.static_file.assert_called_once_with(html, root=str(env.owner._html_dir))
 

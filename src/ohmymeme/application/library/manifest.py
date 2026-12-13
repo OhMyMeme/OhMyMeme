@@ -78,7 +78,7 @@ def _guard_duplicate_names(order, selected):
     return [key for key in order if key == winners[key[1]]]
 
 
-def build(db: ManifestPersistencePort, files: ManifestFilesPort):
+def build(db: ManifestPersistencePort, files: ManifestFilesPort, *, prune_empty=True):
     """从数据库重建完整索引并写入磁盘。"""
     if db is None or files is None:
         raise ValueError("db and files must be supplied together")
@@ -119,8 +119,9 @@ def build(db: ManifestPersistencePort, files: ManifestFilesPort):
     data = {"version": 5, "memes": memes, "collections": collections}
     try:
         write(data, files)
-        for collection_id in empty_ids:
-            db.delete_collection(collection_id)
+        if prune_empty:
+            for collection_id in empty_ids:
+                db.delete_collection(collection_id)
         logger.debug(
             "manifest written: %d memes, %d collections", len(memes), len(collections)
         )

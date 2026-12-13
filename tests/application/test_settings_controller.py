@@ -4,7 +4,7 @@ from ohmymeme.presentation.desktop.api.controllers.settings import SettingsContr
 
 
 def test_settings_and_storage_delegate_without_io():
-    # 保存及重置通知热键，存储调用只交给注入用例。
+    # 保存及重置把热键提交能力交给设置用例，存储调用单独转发。
     settings, hotkey, storage = Mock(), Mock(), Mock()
     settings.save_settings.return_value = "Ctrl+K"
     settings.reset_settings.return_value = {"hotkey": "Ctrl+N"}
@@ -12,12 +12,14 @@ def test_settings_and_storage_delegate_without_io():
     controller = SettingsController(settings, hotkey, lambda: storage, Mock(), Mock())
     assert controller.save_settings({"x": 1})
     assert controller.reset_settings() == {"hotkey": "Ctrl+N"}
-    assert hotkey.call_args_list == [(("Ctrl+K",),), (("Ctrl+N",),)]
+    settings.save_settings.assert_called_once_with({"x": 1}, hotkey)
+    settings.reset_settings.assert_called_once_with(hotkey)
     assert controller.apply_storage_dir("somewhere", True) == {"ok": True}
     storage.apply.assert_called_once_with("somewhere", True)
     settings.save_settings.side_effect = ValueError("invalid")
     assert controller.save_settings({}) is False
-    assert hotkey.call_count == 2
+    settings.reset_settings.side_effect = ValueError("hotkey_change_failed")
+    assert controller.reset_settings() == {"ok": False}
 
 
 def test_backup_picker_and_service_paths():

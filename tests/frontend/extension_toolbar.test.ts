@@ -21,7 +21,7 @@ describe('扩展工具栏', () => {
     vi.clearAllMocks()
     mocked.state.canUse.mockReturnValue(true)
     mocked.request.mockResolvedValue({ result: {} })
-    mocked.state.plugins = ref([{ id: 'example.one', effective_enabled: true,
+    mocked.state.plugins = ref([{ id: 'example.one', effective_enabled: true, generation: 0,
       descriptor: { actions: [{ id: 'go', execution: 'request' }] },
       point_projection: { points: [
         { id: 'b', point: 'main.toolbar', renderer: 'toolbar', label: '<安全>', action: 'go', execution: 'request', order: 1 },
@@ -34,7 +34,7 @@ describe('扩展工具栏', () => {
     expect(wrapper.findAll('button').map(button => button.attributes('aria-label'))).toEqual(['先', '<安全>'])
     await wrapper.find('button').trigger('click')
     await flushPromises()
-    expect(mocked.request).toHaveBeenCalledWith('/example.one/invoke', { action: 'go', arguments: {} })
+    expect(mocked.request).toHaveBeenCalledWith('/example.one/invoke', { action: 'go', arguments: {}, expected_generation: 0 })
     mocked.state.canUse.mockReturnValue(false)
     await wrapper.setProps({ view: 'recent' })
     expect(wrapper.findAll('button')).toHaveLength(0)

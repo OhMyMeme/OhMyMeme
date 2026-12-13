@@ -188,44 +188,46 @@ def test_policy_uses_one_total_deadline_for_connect_and_read(monkeypatch):
         policy.fetch_bytes("https://public.example/data")
 
 
-def test_storage_settings_image_download_uses_policy_and_cleans_staging():
+def test_original_image_download_ignores_legacy_disabled_setting(tmp_path):
+    from types import SimpleNamespace
     from unittest.mock import Mock
 
-    from ohmymeme.adapters.network.original_image import (
-        downloaded_image,
-        local_image_path,
+    from ohmymeme.adapters.config_store import Config
+    from ohmymeme.composition.container import Container
+
+    config_path = tmp_path / "config.json"
+    config_path.write_text('{"try_original_image": false}', encoding="utf-8")
+    config = Config(config_path)
+    image = _png_bytes()
+    resolver = FakeResolver([["93.184.216.34"]])
+    connector = FakeConnector([FakeResponse(200, image, {})])
+    container = SimpleNamespace(
+        config=config,
+        fetch_policy=FetchPolicy(resolver=resolver, connector=connector),
     )
-    from ohmymeme.application.imports.desktop import ImportActions
-    class Config:
-        def get(self, key, default=None):
-            return True if key == "try_original_image" else default
+    imported = []
 
-    class Webui:
-        def __init__(self):
-            self.imported = []
+    def import_paths(paths):
+        imported.extend(Path(path) for path in paths)
+        assert imported[0].read_bytes() == image
+        return {"ids": [7], "rejected": 0}
 
-        def _do_import(self, paths):
-            self.imported.extend(paths)
-            return {"ids": [7], "rejected": 0}
-
-    class ImagePolicy:
-        def fetch_bytes(self, url, **kwargs):
-            assert url == "https://public.example/image.png"
-            assert kwargs["image"] is True
-            return _png_bytes()
-
-    webui = Webui()
-    policy = ImagePolicy()
-    actions = ImportActions(
-        webui._do_import, Mock(), Mock(), Mock(), local_image_path,
-        lambda url: downloaded_image(policy.fetch_bytes, url), Config(),
-        lambda: {"ok": True},
+    controller = Container.create_import_controller(
+        container, Mock(), import_paths, Mock(), "main"
     )
-    result = actions.original_image("https://public.example/image.png")
+    result = controller.download_original_image(
+        " https://public.example/image.png@preview?size=large "
+    )
 
     assert result == {"ok": True, "id": 7}
-    assert len(webui.imported) == 1
-    assert not Path(webui.imported[0]).exists()
+    assert resolver.calls == [("public.example", 443)]
+    assert len(connector.calls) == 1
+    assert connector.calls[0][0].request_target == "/image.png?size=large"
+    assert len(imported) == 1
+    assert not imported[0].exists()
+    assert "try_original_image" not in config.to_dict()
+    config.save()
+    assert "try_original_image" not in config_path.read_text(encoding="utf-8")
 
 
 def test_updater_download_seam_uses_atomic_policy_destination(tmp_path, monkeypatch):

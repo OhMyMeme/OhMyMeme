@@ -92,20 +92,55 @@ class FtpBackend:
             return False
 
     def delete_file(self, path):
-        # FTP 550 remains idempotent success, unlike WebDAV 404.
+        # A 550 is idempotent only when the parent listing confirms absence.
+        remote = self._path(path)
         try:
-            self.ftp.delete(self._path(path))
+            self.ftp.delete(remote)
             return True
         except error_perm as error:
-            return "550" in str(error)
+            if not str(error).startswith("550"):
+                return False
+            parent, _, name = remote.rpartition("/")
+            try:
+                siblings = {entry.casefold() for entry, _ in self.ftp.mlsd(parent or "/")}
+            except Exception:
+                return False
+            return name.casefold() not in siblings
         except Exception:
             return False
 
     def list_files(self, path):
         # Listing errors must propagate, not resemble an empty remote.
         names = []
-        self.ftp.retrlines("NLST %s" % self._path(path), names.append)
+        remote = self._path(path)
+        try:
+            self.ftp.retrlines("NLST %s" % remote, names.append)
+        except error_perm as error:
+            if not str(error).startswith("550"):
+                raise
+            return self._list_after_nlst_failure(remote, error)
         return [n.split("/")[-1] for n in names if n and not n.endswith("/")]
+
+    def _list_after_nlst_failure(self, remote, original_error):
+        # A 550 can also mean an empty directory or missing listing permission.
+        candidate, missing_child = remote.rstrip("/") or "/", None
+        while True:
+            try:
+                entries = list(self.ftp.mlsd(candidate))
+            except error_perm as error:
+                if candidate == "/" or not str(error).startswith("550"):
+                    raise
+                parent, _, missing_child = candidate.rpartition("/")
+                candidate = parent or "/"
+                continue
+            if missing_child is None:
+                return [
+                    name for name, facts in entries
+                    if facts.get("type") not in {"dir", "cdir", "pdir"}
+                ]
+            if missing_child.casefold() in {name.casefold() for name, _ in entries}:
+                raise original_error
+            return []
 
     def test_connection(self):
         # FTP login already performs the legacy connection probe.

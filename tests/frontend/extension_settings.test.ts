@@ -18,6 +18,7 @@ it('generates explicit keep operations for nested and array secrets', async () =
   const requests: Record<string, unknown>[] = []
   vi.stubGlobal('fetch', vi.fn(async (url: string, options?: RequestInit) => {
     if (url === '/api/extensions') return { ok: true, json: async () => ({ ok: true, status: 'success', data: { api_version: 3, plugins: [{ id, label: 'Custom settings', schema_version: 3, can_use: false, reason: 'runtime_missing' }] }, failures: [] }) }
+    if (url === '/api/extensions/repositories') return { ok: true, json: async () => ({ ok: true, status: 'success', data: { repositories: [] }, failures: [] }) }
     if (url === endpoint) {
       if (options?.method === 'POST') requests.push(JSON.parse(String(options.body)))
       return { ok: true, json: async () => ({ ok: true, status: 'success', data: { ok: true, schema, values, migration_required: ['profile.path'] }, failures: [] }) }
@@ -28,9 +29,9 @@ it('generates explicit keep operations for nested and array secrets', async () =
   const Input = defineComponent({ inheritAttrs: false, props: ['value', 'type'], emits: ['update:value'], setup: (props, { attrs, emit }) => () => h(props['type'] === 'textarea' ? 'textarea' : 'input', {
     ...attrs, value: props['value'], onInput: (event: Event) => emit('update:value', (event.target as HTMLInputElement).value),
   }) })
-  wrapper = mount(ExtensionManager, { global: { stubs: { Button, Input, Select: true, ExtensionSlot: true } } })
+  wrapper = mount(ExtensionManager, { global: { stubs: { Button, Input, ExtensionSlot: true, NetworkGroup: true } } })
   await flushPromises()
-  await wrapper.get('button[aria-expanded]').trigger('click')
+  await wrapper.get('.plugin-row').trigger('click')
   await wrapper.findAll('button').find(button => button.text() === '查看 / 编辑配置')!.trigger('click')
   await flushPromises()
   const editor = wrapper.get('textarea[aria-label="扩展配置 JSON"]')
@@ -41,4 +42,6 @@ it('generates explicit keep operations for nested and array secrets', async () =
   await wrapper.findAll('button').find(button => button.text() === '保存配置')!.trigger('click')
   await flushPromises()
   expect(requests).toEqual([expected])
+  expect(wrapper.find('textarea').exists()).toBe(false)
+  expect(wrapper.text()).toContain('配置已保存')
 })

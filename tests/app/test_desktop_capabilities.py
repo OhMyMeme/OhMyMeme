@@ -133,7 +133,11 @@ def test_webui_wires_clipboard_after_window_and_unbinds_on_stop(monkeypatch):
     from ohmymeme.presentation.desktop import window_manager
 
     calls = []
-    window = SimpleNamespace(destroy=lambda: calls.append("destroy"))
+    window = SimpleNamespace(
+        native=object(),
+        events=SimpleNamespace(shown=SimpleNamespace(is_set=lambda: True)),
+        destroy=lambda: calls.append("destroy"),
+    )
     fake_webview = SimpleNamespace(
         create_window=lambda *args, **kwargs: calls.append("window") or window,
         start=lambda **kwargs: calls.append("gui_loop"),
@@ -142,7 +146,18 @@ def test_webui_wires_clipboard_after_window_and_unbinds_on_stop(monkeypatch):
     monkeypatch.setattr(window_manager, "HAS_WEBVIEW", True)
     monkeypatch.setattr(window_manager, "HAS_BOTTLE", True)
     monkeypatch.setattr(window_manager.time, "sleep", lambda _: None)
+    monkeypatch.setattr(
+        window_manager.WebUI, "_find_free_port", staticmethod(lambda: 1234)
+    )
+    monkeypatch.setattr(window_manager, "JsApi", lambda *_: None)
+    monkeypatch.setattr(window_manager, "SettingsApi", lambda *_: None)
     container = SimpleNamespace(
+        config={},
+        catalog=None,
+        settings=None,
+        resource_locator=SimpleNamespace(webui_dir=None, resources_dir=None),
+        assets=SimpleNamespace(resolve=None, locate=None),
+        decode_desktop_stego=None,
         bind_desktop_clipboard=lambda: calls.append("bind"),
         unbind_desktop_clipboard=lambda: calls.append("unbind"),
         extensions=SimpleNamespace(
@@ -151,21 +166,14 @@ def test_webui_wires_clipboard_after_window_and_unbinds_on_stop(monkeypatch):
             )
         ),
     )
-    ui = object.__new__(window_manager.WebUI)
-    ui._container = container
-    ui._cfg = SimpleNamespace(get=lambda key, default=None: default)
-    ui._port = 1234
-    ui._api = None
-    ui._silent_start = False
-    ui._window_state_gen = 0
+    ui = window_manager.WebUI(container)
     ui._setup_bottle = lambda: None
     ui._start_folder_watch = lambda: None
-    ui._folder_watch = None
-    ui._settings_window = None
-    ui._save_window_position = lambda: None
+    ui._save_window_position = lambda _window: None
     assert ui.start()
     ui.stop()
     assert calls == [
+        ("dialog", ui._extension_dialog),
         "window",
         "bind",
         "gui_loop",

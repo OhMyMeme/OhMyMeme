@@ -22,7 +22,7 @@ describe('settings bridge decoder', () => {
 
   it('closes a malformed async result into null without throwing', async () => {
     await expect(
-      decodeBridgeResult('check_connectivity', Promise.resolve('malformed')),
+      decodeBridgeResult('get_storage_info', Promise.resolve('malformed')),
     ).resolves.toBeNull()
   })
 })

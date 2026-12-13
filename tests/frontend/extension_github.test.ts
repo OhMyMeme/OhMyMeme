@@ -1,5 +1,4 @@
 import { afterEach, expect, it, vi } from 'vitest'
-import { defineComponent, h } from 'vue'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import ExtensionManager from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionManager.vue'
@@ -12,21 +11,21 @@ const wrappers: VueWrapper[] = []
 const existing = { id: 'already.installed', label: 'Existing extension', schema_version: 3, version: '1', can_use: false }
 
 // 仅挂载内存展示桩，fetch 全为假响应，不启动浏览器。
-const stubs = {
-  ExtensionSlot: true,
-  Modal: defineComponent({ props: ['show'], setup: (props, { slots }) => () => props['show'] ? h('section', { role: 'dialog' }, [slots['default']?.(), slots['footer']?.()]) : null }),
-  Button: defineComponent({ props: ['disabled'], setup: (props, { slots }) => () => h('button', { disabled: props['disabled'] }, slots['default']?.()) }),
-  Input: defineComponent({ props: ['value', 'type', 'disabled', 'autosize'], emits: ['update:value'], setup: (props, { emit }) => () => h(props['type'] === 'textarea' ? 'textarea' : 'input', { value: props['value'], disabled: props['disabled'], onInput: (event: Event) => emit('update:value', (event.target as HTMLInputElement).value) }) }),
-}
+const stubs = { ExtensionSlot: true, NetworkGroup: true }
+const official = { id: 'official', name: '官方仓库', url: 'https://github.com/OhMyMeme/OhMyMeme-Plugins.git', builtin: true }
 
 function response(data: unknown, ok = true) { return { ok, status: ok ? 200 : 400, json: async () => ok ? { ok: true, status: 'success', data, failures: [] } : { ok: false, status: 'error', error: { code: (data as { error: string }).error, message: 'failed', retryable: false, details: {} } } } }
 function fixture(candidates: unknown[] = [candidate]) {
+  let installed = [existing]
   const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
-    if (url === '/api/extensions') return response({ api_version: 3, plugins: [existing] })
+    if (url === '/api/extensions') return response({ api_version: 3, plugins: installed })
+    if (url === '/api/extensions/repositories') return response({ repositories: [official] })
+    if (url === '/api/extensions/repositories/discover') return response({ error: 'invalid_repository_index' }, false)
     if (url === '/api/extensions/github/discover') return response({ ok: true, ref: 'v2', candidates })
-    if (url === '/api/extensions/github/install' || url === '/api/extensions/install') return response({ ok: true, plugin: id, version: '1.2.3' })
-    if (url.endsWith('/enabled')) return response({ ok: true })
-    if (url.endsWith('/settings')) return response({ ok: true, schema: { type: 'object', properties: {} }, values: {}, migration_required: [] })
+    if (url === '/api/extensions/github/install') {
+      installed = [...installed, { ...existing, id, label: '示例插件', version: '1.2.3' }]
+      return response({ ok: true, plugin: id, version: '1.2.3' })
+    }
     throw new Error('unexpected endpoint: ' + url + ' ' + String(options?.method))
   })
   vi.stubGlobal('fetch', fetcher)
@@ -34,8 +33,16 @@ function fixture(candidates: unknown[] = [candidate]) {
   wrappers.push(wrapper)
   return { wrapper, fetcher }
 }
-function button(wrapper: VueWrapper, text: string) { return wrapper.findAll('button').find(value => value.text() === text)! }
-async function discover(wrapper: VueWrapper) { await button(wrapper, '查找官方插件').trigger('click'); await flushPromises() }
+function button(wrapper: VueWrapper, text: string) { return wrapper.findAll('button').find(value => value.text() === text) }
+async function manageRepositories(wrapper: VueWrapper) {
+  await flushPromises()
+  await wrapper.get('button[aria-label="管理仓库"]').trigger('click')
+}
+async function discover(wrapper: VueWrapper) {
+  await manageRepositories(wrapper)
+  await button(wrapper, '查找官方插件')!.trigger('click')
+  await flushPromises()
+}
 function pluginSelect(wrapper: VueWrapper) { return wrapper.get('.github-field select') }
 
 afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
@@ -44,8 +51,11 @@ it('loads candidates on demand without manual input or installation', async () =
   const { wrapper, fetcher } = fixture()
   await flushPromises()
   expect(fetcher.mock.calls.some(([url]) => url.includes('/github/'))).toBe(false)
-  expect(wrapper.find('input:not([type="file"])').exists()).toBe(false)
-  await discover(wrapper)
+  expect(button(wrapper, '查找官方插件')).toBeUndefined()
+  await manageRepositories(wrapper)
+  expect(fetcher.mock.calls.some(([url]) => url.includes('/github/'))).toBe(false)
+  await button(wrapper, '查找官方插件')!.trigger('click')
+  await flushPromises()
   const call = fetcher.mock.calls.find(([url]) => url.endsWith('/github/discover'))!
   expect(JSON.parse(String(call[1]?.body))).toEqual({})
   expect(pluginSelect(wrapper).text()).toContain('示例插件')
@@ -60,10 +70,12 @@ it('auto-selects the only asset after plugin selection and installs its preview 
   await pluginSelect(wrapper).setValue(id)
   expect(wrapper.findAll('.github-field select')).toHaveLength(1)
   expect(wrapper.text()).toContain('1.2.3 · py3-none-any')
-  await button(wrapper, '安装所选插件').trigger('click'); await flushPromises()
+  await button(wrapper, '安装所选插件')!.trigger('click'); await flushPromises()
   const call = fetcher.mock.calls.find(([url]) => url.endsWith('/github/install'))!
   expect(JSON.parse(String(call[1]?.body))).toEqual({ ref: 'v2', plugin_id: id, asset_name: name, preview })
   expect(wrapper.text()).toContain('已安装 示例插件 1.2.3')
+  expect(wrapper.get('.plugin-rows').text()).toContain('示例插件')
+  expect(fetcher.mock.calls.filter(([url]) => url === '/api/extensions')).toHaveLength(2)
 })
 
 it('requires explicit version selection and clears it when switching plugins', async () => {
@@ -79,12 +91,12 @@ it('requires explicit version selection and clears it when switching plugins', a
   await plugin.setValue(id)
   const versions = wrapper.findAll('.github-field select')[1]!
   expect(versions.text()).toContain('2.0.0 · py3-none-any')
-  expect(button(wrapper, '安装所选插件').attributes('disabled')).toBeDefined()
+  expect(button(wrapper, '安装所选插件')!.attributes('disabled')).toBeDefined()
   await versions.setValue(name)
-  expect(button(wrapper, '安装所选插件').attributes('disabled')).toBeUndefined()
+  expect(button(wrapper, '安装所选插件')!.attributes('disabled')).toBeUndefined()
   await plugin.setValue(other)
   await plugin.setValue(id)
-  expect(button(wrapper, '安装所选插件').attributes('disabled')).toBeDefined()
+  expect(button(wrapper, '安装所选插件')!.attributes('disabled')).toBeDefined()
   expect(fetcher.mock.calls.some(([url]) => url.endsWith('/github/install'))).toBe(false)
 })
 
@@ -103,30 +115,34 @@ it('keeps the current plugin when server revalidation refuses installation', asy
   await discover(wrapper)
   await pluginSelect(wrapper).setValue(id)
   fetcher.mockImplementationOnce(async () => response({ ok: false, error: 'release_preview_changed' }, false))
-  await button(wrapper, '安装所选插件').trigger('click'); await flushPromises()
+  await button(wrapper, '安装所选插件')!.trigger('click'); await flushPromises()
   expect(wrapper.text()).toContain('请重新查找官方插件')
   expect(button(wrapper, '安装所选插件')).toBeUndefined()
   expect(wrapper.text()).toContain('Existing extension')
 })
 
-it('preserves local ZIP upload and existing enable/config actions', async () => {
+it('keeps index failures visible and only discovers the official Release on request', async () => {
   const { wrapper, fetcher } = fixture()
   await flushPromises()
-  const file = new File(['unit-only'], 'local.zip', { type: 'application/zip' })
-  Object.defineProperty(file, 'arrayBuffer', { value: async () => new ArrayBuffer(8) })
-  const input = wrapper.get('input[type="file"]')
-  Object.defineProperty(input.element, 'files', { configurable: true, value: [file] })
-  await input.trigger('change'); await flushPromises()
-  expect(fetcher.mock.calls.some(([url]) => url === '/api/extensions/install')).toBe(true)
-  await wrapper.get('button[aria-expanded]').trigger('click')
-  await button(wrapper, '禁用（重启生效）').trigger('click'); await flushPromises()
-  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/enabled'))).toBe(false)
-  await button(wrapper, '取消').trigger('click')
-  expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
-  await button(wrapper, '禁用（重启生效）').trigger('click')
-  await button(wrapper, '确认禁用').trigger('click'); await flushPromises()
-  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/enabled'))).toBe(true)
-  await button(wrapper, '查看 / 编辑配置').trigger('click'); await flushPromises()
-  expect(wrapper.find('textarea[aria-label="扩展配置 JSON"]').exists()).toBe(true)
-  expect(fetcher.mock.calls.some(([url]) => url.includes('/api/plugins'))).toBe(false)
+  const source = wrapper.get('.source-picker select')
+  await source.setValue(official.id)
+  await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toContain('仓库索引格式无效')
+  expect(fetcher.mock.calls.some(([url]) => url.includes('/github/'))).toBe(false)
+  await discover(wrapper)
+  expect(wrapper.get('[role="alert"]').text()).toContain('仓库索引格式无效')
+  expect((source.element as HTMLSelectElement).value).toBe(official.id)
+  expect(pluginSelect(wrapper).text()).toContain('示例插件')
+})
+
+it('rejects malformed or ambiguous attachment previews', async () => {
+  const { wrapper, fetcher } = fixture([{ ...candidate, preview: 'invalid' }])
+  await discover(wrapper)
+  expect(wrapper.get('[role="alert"]').text()).toContain('官方插件列表格式错误')
+  expect(wrapper.find('.github-field select').exists()).toBe(false)
+  fetcher.mockImplementationOnce(async () => response({ ok: true, ref: 'v2', candidates: [candidate, candidate] }))
+  await button(wrapper, '查找官方插件')!.trigger('click')
+  await flushPromises()
+  expect(wrapper.get('[role="alert"]').text()).toContain('重复附件')
+  expect(button(wrapper, '安装所选插件')).toBeUndefined()
 })

@@ -15,6 +15,8 @@ SDK3、持久化及六层迁址正在联调；仍存在的 `app/`、`core/` 实�
 OhMyMeme/
 ├── AGENTS.md                                  通用行为约束与当前改造授权
 ├── README.md                                  使用、边界与证据说明
+├── packages/plugin-openui/                    [source] 官方插件静态 HTML 与主题生成器
+├── packages/plugin-ui-sdk/                    [source] Naive UI 组件、iframe 客户端与离线示例
 ├── packages/plugin-sdk/                       [source] 独立 ohmymeme-plugin-sdk v3
 │   ├── README.md                              公开契约、会话/迁移与字段 schema 子集
 │   ├── src/ohmymeme_plugin_sdk/
@@ -99,7 +101,7 @@ OhMyMeme/
 │   │       ├── desktop/bottle_app.py           本地 HTTP 请求/响应安全钩子
 │   │       ├── desktop/media.py / security.py  通用媒体与本地安全边界
 │   │       ├── desktop/imports.py              桌面导入路径到当前 sink 的适配
-│   │       ├── desktop/api/                   主/设置窗口通用 Bridge、facade/shared
+│   │       ├── desktop/api/                   主窗口及弹层通用 Bridge、facade/shared
 │   │       ├── desktop/routes/extensions.py   SDK3 目录/安装/动作/任务/设置/UI
 │   │       ├── desktop/routes/ 其他文件        页面、媒体、上传、贡献者
 │   │       └── frontend/
@@ -107,13 +109,13 @@ OhMyMeme/
 │   │           ├── main/app/MainWindow.vue    主窗口布局、启动、虚拟网格和手势接线
 │   │           ├── main/features/             图库/分组/标签/排序/通用导入/同步/更新
 │   │           ├── main/shared/               唯一受控 Bridge、类型与 generated DTO
-│   │           ├── settings-vue/app/           独立设置窗口壳、导航、保存与脏状态
+│   │           ├── settings-vue/app/           设置弹层、导航、保存与脏状态
 │   │           ├── settings-vue/features/plugins/ExtensionManager.vue
 │   │           ├── settings-vue/features/plugins/ExtensionSlot.vue
 │   │           ├── settings-vue/features/plugins/installFailure.ts 安装失败原因中文文案
 │   │           └── settings-vue/ 其他分组      基础/备份/日志/关于/通用连接
-│   ├── webui/                                 宿主两窗口 HTML 与静态资源
-│   │   └── dist/                              [generated] 两个 Vite IIFE JS
+│   ├── webui/                                 主窗口及设置预览 HTML 与静态资源
+│   │   └── dist/                              [generated] ohmymeme-desktop.js 与预览用 settings-vue.js
 │   └── resources/                             启动视频、宿主品牌图标
 ├── scripts/
 │   ├── build.py / buildlib.py / launcher.py   宿主 PyInstaller/安装器输入、共用 helper 与启动
@@ -139,7 +141,7 @@ OhMyMeme/
 ├── mise.toml / mise.lock                       共享开发工具链与任务
 ├── pyproject.toml / uv.lock
 ├── package.json / package-lock.json / tsconfig.json
-├── vite.config.ts / vite.settings.config.ts    主/设置窗口独立构建
+├── vite.config.ts / vite.settings.config.ts    桌面入口及独立设置预览构建
 └── .venv/ / node_modules/ / .pytest_cache/ 等    [local] 不作为插件交付输入
 ```
 

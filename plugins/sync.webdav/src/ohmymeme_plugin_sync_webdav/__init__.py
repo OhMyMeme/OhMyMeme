@@ -267,10 +267,14 @@ class WebDAVBackend:
         # Parse the original Depth-1 DAV representation, preserving error results.
         url = self._url(path) + "/"
         try:
-            with self._request("PROPFIND", url, headers={"Depth": "1"}) as response:
-                raw = response.read().decode("utf-8", errors="replace")
-                url = response.geturl() or url
+            files, _ = self._list_children(url)
         except urllib.error.HTTPError as error:
+            if error.code == 404:
+                configured = "/".join(
+                    filter(None, (self.config.path.strip("/"), path.strip("/")))
+                )
+                if self._confirmed_missing_collection(configured):
+                    return []
             if error.code in (405, 501):
                 raise SyncError(
                     "WebDAV 服务器不支持 PROPFIND（HTTP %d）" % error.code
@@ -278,33 +282,102 @@ class WebDAVBackend:
             raise SyncError("WebDAV list_files failed: HTTP %d" % error.code) from error
         except Exception as error:
             raise SyncError("WebDAV list_files failed: %s" % error) from error
-        requested = urlparse(url).path.rstrip("/") or "/"
+        return files
+
+    def _confirmed_missing_collection(self, path):
+        # Walk only within the configured DAV base URL to prove a missing prefix.
+        while path:
+            parent, _, name = path.rpartition("/")
+            try:
+                files, directories = self._list_children(self._url(parent, include_root=False) + "/")
+            except urllib.error.HTTPError as error:
+                if error.code != 404:
+                    raise
+                path = parent
+                continue
+            return name.casefold() not in {child.casefold() for child in files + directories}
+        return False
+
+    def _list_children(self, url):
+        # A successful parent listing retains DAV collections for absence checks.
+        with self._request("PROPFIND", url, headers={"Depth": "1"}) as response:
+            if response.status != 207:
+                raise SyncError("WebDAV PROPFIND 未返回多状态清单")
+            raw = response.read().decode("utf-8", errors="replace")
+            url = response.geturl() or url
+        requested = unquote(urlparse(url).path).rstrip("/") or "/"
         try:
             root = ET.fromstring(raw)
         except ET.ParseError as error:
             raise SyncError("WebDAV PROPFIND 响应不是合法 XML: %s" % error) from error
+        if root.tag != "{DAV:}multistatus":
+            raise SyncError("WebDAV PROPFIND 响应缺少集合清单")
         files = []
+        directories = []
+        found_self = False
         for response in root.findall("{DAV:}response"):
             href_element = response.find("{DAV:}href")
             if href_element is None or href_element.text is None:
-                continue
+                raise SyncError("WebDAV PROPFIND 响应缺少资源地址")
             href = href_element.text.strip()
-            if href.endswith("/"):
-                continue
-            href_path = urlparse(href).path if "://" in href else href
-            href_path = href_path.rstrip("/") or "/"
+            parts = urlparse(href)
+            if parts.netloc and _origin(href) != _origin(url):
+                raise SyncError("WebDAV PROPFIND 返回不同源资源")
+            if not parts.path.startswith("/"):
+                raise SyncError("WebDAV PROPFIND 返回无效资源地址")
+            collection = self._listed_resource_collection(response)
+            href_path = unquote(parts.path).rstrip("/") or "/"
             if href_path == requested:
+                if found_self or collection is False:
+                    raise SyncError("WebDAV PROPFIND 未确认可读的父集合")
+                found_self = True
                 continue
             prefix = requested.rstrip("/") + "/"
-            name = (
-                href_path[len(prefix) :]
-                if href_path.startswith(prefix)
-                else href_path.split("/")[-1]
-            )
-            name = unquote(name)
-            if name:
-                files.append(name)
-        return files
+            name = href_path.removeprefix(prefix)
+            if not name or "/" in name:
+                raise SyncError("WebDAV PROPFIND 返回非直接子资源")
+            is_directory = collection if collection is not None else parts.path.endswith("/")
+            (directories if is_directory else files).append(name)
+        if not found_self:
+            raise SyncError("WebDAV PROPFIND 未确认可读的父集合")
+        return files, directories
+
+    @staticmethod
+    def _listed_resource_collection(response):
+        # 资源级错误拒绝整个枚举。成功属性组可伴随缺失的可选属性。
+        def code(node):
+            statuses = node.findall("{DAV:}status")
+            value = (statuses[0].text or "").split() if len(statuses) == 1 else []
+            if (
+                len(value) < 2 or not value[0].startswith("HTTP/")
+                or not value[1].isdigit() or len(value[1]) != 3
+            ):
+                raise SyncError("WebDAV PROPFIND 资源状态无效")
+            return int(value[1])
+
+        if response.find("{DAV:}status") is not None and not 200 <= code(response) < 300:
+            raise SyncError("WebDAV PROPFIND 资源不可读")
+        properties = response.findall("{DAV:}propstat")
+        if not properties:
+            if response.find("{DAV:}status") is None:
+                raise SyncError("WebDAV PROPFIND 缺少资源状态")
+            return None
+        success, collection = False, None
+        for entry in properties:
+            status = code(entry)
+            prop = entry.find("{DAV:}prop")
+            if prop is None:
+                raise SyncError("WebDAV PROPFIND 缺少属性组")
+            if 200 <= status < 300:
+                success = True
+                resource_type = prop.find("{DAV:}resourcetype")
+                if resource_type is not None:
+                    collection = resource_type.find("{DAV:}collection") is not None
+            elif status != 404:
+                raise SyncError("WebDAV PROPFIND 属性组不可读")
+        if not success:
+            raise SyncError("WebDAV PROPFIND 缺少可读属性组")
+        return collection
 
     def close(self):
         # Drop derived authentication as soon as the operation closes.

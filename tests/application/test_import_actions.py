@@ -8,9 +8,7 @@ from ohmymeme.presentation.desktop.api.controllers.imports import ImportControll
 def test_import_files_cancel_and_import_result():
     # 取消时不导入；选择文件后使用同一宿主导入入口。
     do_import = Mock(return_value={"ids": [4, 5], "rejected": 1})
-    actions = ImportActions(
-        do_import, Mock(), Mock(), Mock(), Mock(), Mock(), {}, Mock()
-    )
+    actions = ImportActions(do_import, Mock(), Mock(), Mock(), Mock(), Mock())
     picker = Mock(side_effect=[[], ["a.png"]])
     controller = ImportController(actions, picker)
     assert controller.import_memes() == {"ok": False, "cancelled": True}
@@ -26,9 +24,7 @@ def test_folder_import_uses_scan_names_and_optional_group(tmp_path):
     scan = Mock(return_value=(["a.png"], ["a"]))
     catalog = Mock()
     catalog.add_imported_to_collection.return_value = 7
-    actions = ImportActions(
-        do_import, scan, catalog, Mock(), Mock(), Mock(), {}, Mock()
-    )
+    actions = ImportActions(do_import, scan, catalog, Mock(), Mock(), Mock())
     result = actions.folder(folder)
     assert result == {
         "ok": True,
@@ -51,8 +47,6 @@ def test_empty_folder_does_not_import():
         Mock(),
         Mock(),
         Mock(),
-        {},
-        Mock(),
     ).folder("dir")
     assert result == {"ok": False, "error": "文件夹中没有支持的图片"}
     do_import.assert_not_called()
@@ -68,9 +62,7 @@ def test_clipboard_image_duplicate_and_success():
     catalog.has_meme_hash.side_effect = [True, False]
     catalog.get_meme_display_name.return_value = "image"
     importer = Mock(return_value={"ids": [9], "rejected": 0})
-    actions = ImportActions(
-        importer, Mock(), catalog, source, Mock(), Mock(), {}, Mock()
-    )
+    actions = ImportActions(importer, Mock(), catalog, source, Mock(), Mock())
     assert actions.clipboard() == {"ok": False, "error": "该图片已存在"}
     importer.assert_not_called()
     assert actions.clipboard() == {"ok": True, "id": 9, "name": "image", "rejected": 0}
@@ -86,21 +78,20 @@ def test_original_image_local_and_download():
 
     importer = Mock(return_value={"ids": [3]})
     path = Mock(side_effect=["local.png", None])
-    online = Mock(return_value={"ok": True})
+    download_image = Mock(side_effect=download)
     actions = ImportActions(
         importer,
         Mock(),
         Mock(),
         Mock(),
         path,
-        download,
-        {"try_original_image": True},
-        online,
+        download_image,
     )
     assert actions.original_image("file:///local.png") == {"ok": True, "id": 3}
-    online.assert_not_called()
+    download_image.assert_not_called()
     assert actions.original_image("https://example.com/a.png@large?x=1") == {
         "ok": True,
         "id": 3,
     }
+    download_image.assert_called_once_with("https://example.com/a.png?x=1")
     assert importer.call_args_list == [((["local.png"],),), ((["download.png"],),)]

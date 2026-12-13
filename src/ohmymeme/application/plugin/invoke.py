@@ -19,11 +19,20 @@ class PluginInvoker:
         value = (action or {}).get("timeout_seconds")
         return value if type(value) is int and value > 0 else 30
 
-    def invoke(self, plugin_id, action_id, arguments, timeout=None):
+    def invoke(
+        self, plugin_id, action_id, arguments, timeout=None, *, expected_generation=None
+    ):
         # 超时只请求取消，不将取消视为资源已排空。
         if timeout is None:
             timeout = self.timeout(plugin_id, action_id)
-        ref = self.start(plugin_id, action_id, arguments, "request", timeout)
+        ref = self.start(
+            plugin_id,
+            action_id,
+            arguments,
+            "request",
+            timeout,
+            expected_generation=expected_generation,
+        )
         self.wait(ref["task_id"], timeout)
         result = self.get_task(ref["task_id"])
         if result["state"] not in ("completed", "failed", "cancelled"):

@@ -4,12 +4,10 @@ import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 const root = fileURLToPath(new URL('../../src/webui/', import.meta.url))
-// 现用两窗口入口：主窗口 vue.html/dist/ohmymeme.js，设置窗口 vue-settings.html/dist/settings-vue.js
+// 桌面入口只需要主窗口 bundle，设置由同一 WebView 的面板打开。
 const files = new Map([
   ['/vue.html', ['vue.html', 'text/html; charset=utf-8']],
-  ['/dist/ohmymeme.js', ['dist/ohmymeme.js', 'text/javascript; charset=utf-8']],
-  ['/settings/', ['vue-settings.html', 'text/html; charset=utf-8']],
-  ['/dist/settings-vue.js', ['dist/settings-vue.js', 'text/javascript; charset=utf-8']],
+  ['/dist/ohmymeme-desktop.js', ['dist/ohmymeme-desktop.js', 'text/javascript; charset=utf-8']],
 ])
 
 function startServer() {
@@ -37,12 +35,13 @@ test('main bridge rejects malformed init payload without breaking the shell', as
     await page.addInitScript(() => {
       const success = data => ({ ok: true, status: 'success', data, failures: [] })
       window.pywebview = { api: {
-        get_init_data: async () => [],
+        get_init_data: async () => success([]),
         count_memes: async () => success(0),
         search_memes: async () => success([]),
         get_tags: async () => success([]),
         get_collections: async () => success([]),
         rescan_cache: async () => success(true),
+        run_auto_sync: async () => success({ fetched: false, synced: false, error: '' }),
         log: async () => success(null),
         check_update: async () => success({ pending: false, has_update: false }),
       } }
@@ -58,21 +57,22 @@ test('main bridge rejects malformed init payload without breaking the shell', as
   }
 })
 
-// 使用未知插件和真实 Naive 弹窗检查窗口高度、键盘入口与隔离握手。
-test('plugin panel fits a short settings window and can be closed from the keyboard', async ({ page }) => {
+// 使用合成插件验证窄窗口中的键盘入口、iframe 握手和关闭按钮。
+test('plugin panel fits a short window and can be closed from the keyboard', async ({ page }) => {
   const server = await startServer()
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('server address unavailable')
   try {
     const view = { kind: 'iframe', entry: 'ui/index.html', assets_root: 'ui' }
-    const point = { id: 'demo', label: '示例导入', point: 'import.dialog', view, actions: [] }
+    const point = { id: 'demo', label: '示例设置', point: 'settings.section', view, actions: [] }
     const plugin = {
       id: 'test.demo', version: '1.0', schema_version: 3, can_use: true,
       descriptor: { actions: [], contributes: [point] },
-      point_projection: { points: [{ ...point, renderer: 'imports' }], diagnostics: [] },
+      point_projection: { points: [{ ...point, renderer: 'settings' }], diagnostics: [] },
     }
     const success = data => ({ json: { ok: true, status: 'success', failures: [], data } })
     await page.route('**/api/extensions', route => route.fulfill(success({ api_version: 3, plugins: [plugin] })))
+    await page.route('**/api/extensions/repositories', route => route.fulfill(success({ repositories: [] })))
     await page.route('**/api/extensions/test.demo/settings', route => route.fulfill(success({ values: {}, migration_required: [] })))
     await page.route('**/api/extensions/test.demo/ui/ui/index.html', route => route.fulfill({
       contentType: 'text/html',
@@ -84,24 +84,29 @@ test('plugin panel fits a short settings window and can be closed from the keybo
     await page.addInitScript(() => {
       const reply = data => async () => ({ ok: true, status: 'success', data, failures: [] })
       window.pywebview = { api: {
-        get_settings: reply({ hotkey: 'Ctrl+Alt+N' }),
-        get_storage_info: reply({ file_count: 0, total_size: 0, custom: false }),
-        backup_get_info: reply({ ok: true, directory: '', custom: false, backups: [] }),
-        get_current_version: reply('0.0.0'),
-        check_connectivity: reply({ ok: false }),
+        get_init_data: reply({ memes: [], tags: [], collections: [], show_startup_animation: false, startup_bg_color: '#000000' }),
+        count_memes: reply(0),
+        search_memes: reply([]),
+        get_tags: reply([]),
+        get_collections: reply([]),
+        rescan_cache: reply(true),
+        log: reply(null),
+        check_update: reply({ pending: false, has_update: false }),
       } }
     })
     await page.setViewportSize({ width: 540, height: 380 })
-    await page.goto(`http://127.0.0.1:${address.port}/settings/`)
-    await page.locator('[data-group="import"]').click()
-    const entry = page.getByRole('button', { name: '示例导入' })
+    await page.goto(`http://127.0.0.1:${address.port}/vue.html`)
+    await page.getByRole('button', { name: '更多操作' }).click()
+    await page.getByText('插件', { exact: true }).click()
+    await page.getByRole('button', { name: /test\.demo/ }).click()
+    const entry = page.getByRole('button', { name: '示例设置' })
     await entry.press('Enter')
-    const frame = page.locator('iframe')
+    const frame = page.locator('iframe[title="示例设置"]')
     await expect(frame).toHaveAttribute('sandbox', 'allow-scripts')
     await expect(frame.contentFrame().locator('body')).toHaveText('test.demo')
     await expect(page.locator('.frame-actions')).toBeInViewport({ ratio: 1 })
     await expect(frame).toBeInViewport({ ratio: 1 })
-    await page.locator('.frame-actions').getByRole('button', { name: '关闭' }).press('Enter')
+    await page.locator('.frame-actions').getByRole('button', { name: '关闭', exact: true }).press('Enter')
     await expect(frame).toHaveCount(0)
     await expect(entry).toBeVisible()
   } finally {
@@ -111,38 +116,37 @@ test('plugin panel fits a short settings window and can be closed from the keybo
   }
 })
 
-test('settings decoder turns a malformed bridge result into a fail-closed UI state', async ({ page }) => {
+test('settings loads without a browser image toggle or connectivity probe', async ({ page }) => {
   const server = await startServer()
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('server address unavailable')
   try {
     await page.addInitScript(() => {
       const success = data => ({ ok: true, status: 'success', data, failures: [] })
-      window.__connectivityChecks = 0
+      window.connectivityProbes = 0
       window.pywebview = { api: {
+        get_init_data: async () => success({ memes: [], tags: [], collections: [], show_startup_animation: false, startup_bg_color: '#000000' }),
+        count_memes: async () => success(0),
+        search_memes: async () => success([]),
+        get_tags: async () => success([]),
+        get_collections: async () => success([]),
+        rescan_cache: async () => success(true),
+        log: async () => success(null),
+        check_update: async () => success({ pending: false, has_update: false }),
         get_settings: async () => success({ hotkey: 'Ctrl+Alt+N' }),
-        get_storage_info: async () => success({ file_count: 0, total_size: 0, custom: false }),
-        backup_get_info: async () => success({ ok: true, directory: '', custom: false, backups: [] }),
-        get_current_version: async () => success('0.0.0'),
-        check_connectivity: async () => {
-          window.__connectivityChecks += 1
-          return { ok: true, latency: '1 ms' }
-        },
+        check_connectivity: async () => { window.connectivityProbes++; return success({ ok: true }) },
       } }
     })
-    await page.goto(`http://127.0.0.1:${address.port}/settings/`)
+    await page.goto(`http://127.0.0.1:${address.port}/vue.html`)
+    await page.getByRole('button', { name: '更多操作' }).click()
+    await page.getByText('设置', { exact: true }).click()
 
     await expect(page.locator('#settings-nav [data-group="base"]')).toBeVisible()
     await expect(page.locator('#s-hotkey')).toHaveValue('Ctrl+Alt+N')
-    const status = page.locator('.s-net-status.status-error')
-    await expect(status).toHaveText('● 检查失败')
-    const readChecks = () => page.evaluate(() => window.__connectivityChecks)
-    expect(await readChecks()).toBe(1)
-
-    await page.getByRole('checkbox', { name: '浏览器来源尝试获取原图' }).click()
-    await expect.poll(readChecks).toBe(2)
-    await expect(status).toHaveText('● 检查失败')
-    await expect(page.locator('#settings-nav [data-group="base"]')).toBeVisible()
+    await expect(page.getByText('复制处理', { exact: true })).toBeVisible()
+    await expect(page.getByText('图片来源', { exact: true })).toHaveCount(0)
+    await expect(page.locator('#settings-nav [data-group="plugins"], #settings-nav [data-group="network"], #settings-nav [data-group="import"]')).toHaveCount(0)
+    expect(await page.evaluate(() => window.connectivityProbes)).toBe(0)
   } finally {
     await page.close()
     server.closeAllConnections()

@@ -61,12 +61,7 @@ def routes(tmp_path):
         "values": {},
         "migration_required": [],
     }
-    host.invoke.return_value = {"value": "ok"}
-    host.start_task.return_value = {
-        "task_id": "task:1",
-        "state": "running",
-        "generation": 1,
-    }
+    host.invoke_action.return_value = {"value": "ok"}
     host.set_enabled.return_value = {"id": "new.external", "can_use": False}
     host.resolve_connection.return_value = None
     bottle = SimpleNamespace(
@@ -90,8 +85,7 @@ def test_static_list_does_not_invoke_business(routes):
     result = callbacks[("GET", "/api/extensions")]()
     assert result["status"] == "success" and result["data"]["api_version"] == 3
     assert result["data"]["plugins"][0]["id"] == "new.external"
-    host.invoke.assert_not_called()
-    host.start_task.assert_not_called()
+    host.invoke_action.assert_not_called()
     host.discover_github.assert_not_called()
 
 
@@ -125,22 +119,85 @@ def test_github_install_forwards_exact_preview(routes):
     host.install_github.assert_called_once_with(
         None, "v1", "new.external", "platform.zip", preview="a" * 64
     )
-    host.install_github.side_effect = GitHubSourceError("release_preview_changed")
-    assert install()["error"]["code"] == "release_preview_changed"
+    for code in (
+        "release_preview_changed",
+        "github_request_failed",
+        "repository_source_confirmation_required",
+        "repository_version_not_newer",
+    ):
+        host.install_github.side_effect = GitHubSourceError(code)
+        error = install()["error"]
+        assert error["code"] == code and error["retryable"] is False
+        assert bottle.response.status == 400
 
 
-@pytest.mark.parametrize(
-    "action,method", [("inspect", "invoke"), ("submit", "start_task")]
-)
-def test_execution_mode_comes_from_descriptor(routes, action, method):
+def test_repository_routes_envelope_and_strict_install_reference(routes):
+    # 路由只接收候选标识和预览指纹，错误可触发重新预览。
+    callbacks, host, bottle, _ = routes
+    prefix = "/api/extensions/repositories"
+    row = {
+        "id": "official",
+        "name": "Official",
+        "url": "https://github.com/owner/repo.git",
+        "builtin": True,
+    }
+    host.repositories.list.return_value = {"repositories": [row]}
+    assert callbacks[("GET", prefix)]()["data"] == {"repositories": [row]}
+    install = callbacks[("POST", prefix + "/install")]
+    bottle.request.json = {
+        "repository_id": "official",
+        "plugin_id": "external",
+        "version": "1.0",
+        "preview": "a" * 64,
+        "url": "https://example.invalid/asset.zip",
+    }
+    assert not install()["ok"]
+    host.repositories.install.assert_not_called()
+    del bottle.request.json["url"]
+    host.repositories.install.side_effect = GitHubSourceError(
+        "repository_preview_changed"
+    )
+    result = install()
+    host.repositories.install.assert_called_once_with(
+        "official", "external", "1.0", "a" * 64, False
+    )
+    assert bottle.response.status == 409 and result["error"]["retryable"]
+    for code, status in (
+        ("release_preview_changed", 409),
+        ("github_request_failed", 400),
+    ):
+        host.repositories.install.side_effect = GitHubSourceError(code)
+        error = install()["error"]
+        assert error["code"] == code and error["retryable"] is True
+        assert bottle.response.status == status
+
+
+@pytest.mark.parametrize("generation", [None, 0, 7])
+def test_invoke_forwards_optional_generation_to_host(routes, generation):
     # 不能通过请求随意切换同步与任务执行方式。
     callbacks, host, bottle, _ = routes
-    bottle.request.json = {"action": action, "arguments": {"custom": "value"}}
+    bottle.request.json = {"action": "inspect", "arguments": {"custom": "value"}}
+    if generation is not None:
+        bottle.request.json["expected_generation"] = generation
     result = callbacks[("POST", "/api/extensions/<plugin_id>/invoke")]("new.external")
     assert result["ok"]
-    getattr(host, method).assert_called_once_with(
-        "new.external", action, {"custom": "value"}
+    host.invoke_action.assert_called_once_with(
+        "new.external", "inspect", {"custom": "value"}, expected_generation=generation
     )
+
+
+def test_stale_or_invalid_invoke_generation_has_a_stable_error(routes):
+    callbacks, host, bottle, _ = routes
+    callback = callbacks[("POST", "/api/extensions/<plugin_id>/invoke")]
+    for invalid in (True, "7", -1, 1.5):
+        bottle.request.json = {"action": "submit", "expected_generation": invalid}
+        assert callback("new.external")["ok"] is False
+        assert bottle.response.status == 400
+    host.invoke_action.assert_not_called()
+    bottle.request.json = {"action": "submit", "expected_generation": 7}
+    host.invoke_action.side_effect = ValueError("stale_generation")
+    assert callback("new.external")["error"]["code"] == "stale_generation"
+    assert bottle.response.status == 409
 
 
 def test_bad_input_and_secret_error_do_not_escape_json_envelope(routes):
@@ -151,7 +208,7 @@ def test_bad_input_and_secret_error_do_not_escape_json_envelope(routes):
     assert callback("new.external")["ok"] is False
     assert bottle.response.status == 400
     bottle.request.json = {"action": "inspect", "arguments": {}}
-    host.invoke.side_effect = RuntimeError("private-value")
+    host.invoke_action.side_effect = RuntimeError("private-value")
     assert "private-value" not in str(callback("new.external"))
 
 
@@ -160,7 +217,7 @@ def test_busy_has_retryable_409_and_does_not_expose_details(routes):
 
     callbacks, host, bottle, _ = routes
     bottle.request.json = {"action": "inspect", "arguments": {}}
-    host.invoke.side_effect = OperationBusyError("private-group")
+    host.invoke_action.side_effect = OperationBusyError("private-group")
     result = callbacks[("POST", "/api/extensions/<plugin_id>/invoke")]("new.external")
     assert bottle.response.status == 409
     assert result["error"]["code"] == "busy" and result["error"]["retryable"] is True
@@ -382,5 +439,4 @@ def test_non_object_json_never_reaches_configuration_or_action_writes(routes, va
         assert bottle.response.status == 400
     host.settings.write.assert_not_called()
     host.resolve_connection.assert_not_called()
-    host.invoke.assert_not_called()
-    host.start_task.assert_not_called()
+    host.invoke_action.assert_not_called()

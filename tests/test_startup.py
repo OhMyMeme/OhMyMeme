@@ -112,16 +112,24 @@ def test_database_operations(tmp_path):
 
 def test_hotkey_init(monkeypatch):
     # 单元只校验注册与注销边界，不安装真实系统热键。
+    from types import SimpleNamespace
+
     keyboard = Mock()
-    monkeypatch.setitem(sys.modules, "keyboard", keyboard)
+    keyboard.Key.__members__ = {"ctrl": object(), "alt": object()}
+    keyboard.HotKey.parse.return_value = [object(), object(), "n"]
+    listener = keyboard.Listener.return_value
+    listener.is_alive.return_value = True
+    listener.stop.side_effect = lambda: setattr(listener.is_alive, "return_value", False)
+    monkeypatch.setitem(sys.modules, "pynput", SimpleNamespace(keyboard=keyboard))
     monkeypatch.setattr(sys, "platform", "win32")
     hk = GlobalHotkey()
-    monkeypatch.setattr(hk, "_start_keyboard_watchdog", lambda: None)
-    result = hk.register("Ctrl+Alt+N", lambda: None)
-    assert result
-    keyboard.add_hotkey.assert_called_once()
-    hk.unregister()
-    keyboard.remove_hotkey.assert_called_once()
+    try:
+        assert hk.register("Ctrl+Alt+N", lambda: None)
+        keyboard.HotKey.parse.assert_called_once_with("<ctrl>+<alt>+N")
+        listener.start.assert_called_once()
+    finally:
+        hk.unregister()
+    listener.stop.assert_called_once()
 
 
 def test_tray_icon():
@@ -444,13 +452,14 @@ def test_app_routes_hotkey_and_tray_to_separate_zero_argument_methods():
         def __init__(self):
             self.calls = []
 
-        def toggle_hotkey_safe(self):
+        def request_hotkey_toggle(self):
             self.calls.append("hotkey")
 
-        def toggle_safe(self):
+        def request_tray_toggle(self):
             self.calls.append("tray")
 
     app = OhMyMemeApp.__new__(OhMyMemeApp)
+    app._running = True
     app._webui = FakeWebUI()
 
     app._on_hotkey()
@@ -461,6 +470,11 @@ def test_app_routes_hotkey_and_tray_to_separate_zero_argument_methods():
     assert app._webui.calls == ["hotkey", "tray"]
     assert len(inspect.signature(app._on_hotkey).parameters) == 0
     assert len(inspect.signature(app._on_tray_show).parameters) == 0
+
+    app._running = False
+    app._on_hotkey()
+    app._on_tray_show()
+    assert app._webui.calls == ["hotkey", "tray"]
 
 
 def test_package_main_is_the_only_bootstrap_callable():
@@ -637,8 +651,11 @@ def test_vue_autobuild_uses_source_root_and_only_missing_bundle(tmp_path, monkey
     vite_build.ensure_vue_frontend()
     assert run.call_count == 1
     args, kwargs = run.call_args
-    assert args[0][1:] == ["vite", "build", "--config", "vite.settings.config.ts"]
+    assert args[0][1:] == ["vite", "build"]
     assert kwargs == {"cwd": str(tmp_path), "check": False, "timeout": 600}
+    (dist / "ohmymeme-desktop.js").touch()
+    vite_build.ensure_vue_frontend()
+    assert run.call_count == 1
     monkeypatch.setattr(sys, "frozen", True)
     vite_build.ensure_vue_frontend()
     assert run.call_count == 1
@@ -739,43 +756,28 @@ def test_webui_html_exists():
     assert HTML_DIR.exists()
     vue_html = (HTML_DIR / "vue.html").read_text(encoding="utf-8")
     assert 'id="app-mount"' in vue_html
-    assert 'src="/dist/ohmymeme.js"' in vue_html
-    settings_html = (HTML_DIR / "vue-settings.html").read_text(encoding="utf-8")
-    assert 'id="app-mount"' in settings_html
-    assert 'src="/dist/settings-vue.js"' in settings_html
-    # 两窗口页面路由只返回 Vue 入口，产物缺失返回 503，不再回退旧 index/settings
+    assert 'src="/dist/ohmymeme-desktop.js"' in vue_html
+    # 主窗口页面路由返回唯一 Vue 入口，面板由前端组件渲染。
     desktop = (
         root / "src" / "ohmymeme" / "presentation" / "desktop" / "routes" / "pages.py"
     ).read_text(encoding="utf-8")
-    assert '"vue.html"' in desktop and '"vue-settings.html"' in desktop
+    assert '"vue.html"' in desktop and '"vue-settings.html"' not in desktop
     assert '"index.html"' not in desktop
     assert '"settings.html"' not in desktop
     settings_vue = frontend / "settings-vue"
-    assert (settings_vue / "app" / "SettingsShell.vue").exists()
     assert (settings_vue / "shared" / "bridge.ts").exists()
     assert (settings_vue / "shared" / "store.ts").exists()
-    shell = (settings_vue / "app" / "SettingsShell.vue").read_text(encoding="utf-8")
-    for label in (
-        "基础设置",
-        "导入",
-        "联网",
-        "危险操作",
-        "日志",
-        "备份与恢复",
-        "插件",
-        "关于",
-    ):
-        assert label in shell
     import_group = settings_vue / "features" / "import"
     for wizard in ():
         assert (import_group / wizard).exists()
     assert (settings_vue / "features" / "network" / "NetworkGroup.vue").exists()
-    assert (settings_vue / "features" / "plugins" / "PluginsGroup.vue").exists()
-    package = (root / "package.json").read_text(encoding="utf-8")
-    assert (
-        '"build": "vite build && vite build --config vite.settings.config.ts"'
-        in package
+    workspace = (settings_vue / "app" / "WorkspacePanels.vue").read_text(
+        encoding="utf-8"
     )
+    assert "<SettingsShell" in workspace
+    assert "<ExtensionManager" in workspace
+    package = (root / "package.json").read_text(encoding="utf-8")
+    # npm 仍可单独构建测试夹具所用的独立预览页面。
     assert '"build:settings": "vite build --config vite.settings.config.ts"' in package
     assert "build_settings.mjs" not in package
 
@@ -792,14 +794,14 @@ def test_vue_main_window_feature_layout_static_contract():
 
     assert "presentation/frontend/main/app/main.ts" in vite_config
     assert "src/webui/dist" in vite_config
-    assert "entryFileNames: 'ohmymeme.js'" in vite_config
+    assert "entryFileNames: 'ohmymeme-desktop.js'" in vite_config
     assert "inlineDynamicImports: true" in vite_config
     assert "format: 'iife'" in vite_config
     assert 'id="app-mount"' in vue_html
-    assert 'src="/dist/ohmymeme.js"' in vue_html
+    assert 'src="/dist/ohmymeme-desktop.js"' in vue_html
     assert "window.focusSearch" in entry
-    assert 'v-for="c in visibleCollections"' in main_window
-    assert "c.id !== -4 || (c.count || 0) > 0" in main_window
+    assert "[fixedCollections, customCollections]" in main_window
+    assert "[-2, -3, -4].flatMap" in main_window
     assert "<MainWindow />" in app_shell
     assert "await loadInitData()" in main_window
     assert main_window.index("api('rescan_cache')") < main_window.index(
@@ -883,11 +885,13 @@ def test_sorting_visual_feedback_static_contract():
     )
     assert re.search(r"column-gap\s*:\s*10px", virtual_row)
 
-    # 排序模式卡片：缩放 + 描边
+    # 整理模式沿用普通卡片的边框宽度。
     sorting_rule = rule("#meme-grid.sort-enabled .meme-card")
     assert re.search(r"transform\s*:\s*scale\(0\.95\)", sorting_rule)
-    assert re.search(r"outline\s*:\s*3px\s+solid\s+var\(--gray-7\)", sorting_rule)
-    assert re.search(r"outline-offset\s*:\s*3px", sorting_rule)
+    assert "outline" not in sorting_rule
+    assert re.search(r"border\s*:\s*2px\s+solid", rule(".meme-card"))
+    organize_rule = rule("#meme-grid.select-enabled .meme-card:not(.skeleton)")
+    assert not re.search(r"border(?:-width)?\s*:", organize_rule)
 
     # 稳定卡晃动：排除拖拽/FLIP/入场态，用独立 rotate 属性（不得用 transform）
     shake_selector = (
@@ -910,38 +914,31 @@ def test_sorting_visual_feedback_static_contract():
     assert re.search(r"rotate\s*:\s*0\.75deg", shake_keyframes.group("body"))
 
     # reduced-motion 尊重
-    reduced_motion = re.search(
-        r"@media\s*\(prefers-reduced-motion\s*:\s*reduce\)\s*\{(?P<body>.*?)\n\}",
-        style_css,
-        re.DOTALL,
+    reduce_blocks = re.findall(
+        r"@media\s*\(prefers-reduced-motion\s*:\s*reduce\)\s*\{(.*?)\n\}",
+        style_css, re.DOTALL,
     )
-    assert reduced_motion, "sorting shake must respect reduced-motion preferences"
-    assert shake_selector in reduced_motion.group("body")
-    assert re.search(r"animation\s*:\s*none", reduced_motion.group("body"))
-    assert re.search(r"rotate\s*:\s*0deg", reduced_motion.group("body"))
+    reduced_shake = next(body for body in reduce_blocks if shake_selector in body)
+    assert re.search(r"animation\s*:\s*none", reduced_shake)
+    assert re.search(r"rotate\s*:\s*0deg", reduced_shake)
 
     # 拖拽中取消过渡
     dragging = rule("#meme-grid.sort-enabled .meme-card.dragging")
     assert re.search(r"transition\s*:\s*none", dragging)
 
-    # FLIP 让位：行级 TransitionGroup name="meme-list" + .meme-list-move 过渡
-    assert re.search(r'name="meme-list"', main_window)
-    flip = rule(".meme-list-move")
-    assert re.search(r"transition\s*:\s*transform\s+0\.2s\s+ease", flip)
-    # 行级 TransitionGroup 位于 Virtualizer 默认插槽内；#meme-grid 仍是唯一外层节点
-    assert "<Virtualizer" in main_window
-    assert main_window.index("<Virtualizer") < main_window.index('name="meme-list"')
-    assert re.search(r'<TransitionGroup\s+:key="row\.key"', main_window)
+    # 网格位移只有按 ID 匹配的 FLIP，行容器不保留退场的旧卡片。
+    assert "<TransitionGroup" not in main_window
+    assert "card.animate([" in main_window
+    assert "cubic-bezier(0.2, 0, 0, 1)" in main_window
 
-    # 拖动预览在引擎内固定 scale(0.90)；不得叠加 scale
-    assert re.search(r"scale\(0\.90\)", use_drag)
-    assert not re.search(r"scale\([^)]*\)\s+scale\(", use_drag)
+    # 拖动预览与整理卡片同尺寸，抓取点按同一缩放比例计算。
+    assert "GHOST_SCALE = 0.95" in use_drag
+    assert "scale(${drag.ghost.scale})" in main_window
 
     # 全局槽位与原点数学在纯 helper：不读 DOM、不做 DOM 卡数 clamp
     assert "slotOrigin" in grid_interaction
-    assert (
-        "slotOrigin(" in main_window
-    ), "visible-card FLIP must use the untransformed slot origin"
+    assert "captureVisibleCards()" in main_window
+    assert "GRID_MOVE_EASING" in main_window
     assert "getBoundingClientRect" not in grid_interaction
     assert "querySelectorAll" not in grid_interaction
 
@@ -1012,7 +1009,7 @@ def test_sorting_visual_feedback_static_contract():
         r"if\s*\(sortEnabled\.value\)\s*drag\.enable\(\)", toggle_sort.group("body")
     )
     assert re.search(r"if\s*\(sortEnabled\.value\)\s*return", main_window)
-    assert re.search(r"function onCardClick\(meme: Meme\)", main_window)
+    assert "function onCardClick(meme: Meme, pointer = true)" in main_window
     assert re.search(r"function toggleSelected\(id: number\)", main_window)
     # ESC 优先级：右键菜单 → 活动框选/排序手势（第一次不退出整理）→ 退出整理 → 隐藏窗口
     esc = re.search(
@@ -1021,7 +1018,10 @@ def test_sorting_visual_feedback_static_contract():
         re.DOTALL,
     )
     assert esc, "ESC ordering must remain locally inspectable"
-    esc_body = esc.group("body")
+    body = esc.group("body")
+    escape_guard = "if (e.key !== 'Escape' || e.repeat) return"
+    assert body.index("if (activePanel.value ||") < body.index(escape_guard)
+    esc_body = body.split(escape_guard, 1)[1]
     assert esc_body.index("marqueeSession") < esc_body.index("sortEnabled.value")
     assert esc_body.index("drag.dragState.active") < esc_body.index("sortEnabled.value")
 
@@ -1043,13 +1043,14 @@ def test_virtual_meme_grid_static_contract():
     assert ':data="rows"' in virtualizer
     assert ':scroll-ref="gridWrapRef' in virtualizer
     assert ':start-margin="startMargin"' in virtualizer
-    assert ':item-size="rowPitch"' in virtualizer
+    assert ':item-size="measuredRowPitch"' in virtualizer
     assert ':buffer-size="200"' in virtualizer
     assert ':shift="false"' in virtualizer
     assert ':item-props="rowItemProps"' in virtualizer
 
-    # 行外壳：单根行级 TransitionGroup，key 非行号，行起点可定位
-    assert re.search(r'<TransitionGroup\s+:key="row\.key"', virtualizer)
+    # 每行在查询内绑定全局起点，换序和分页不会重挂整行。
+    assert ':key="state.queryGen + \':\' + row.start"' in virtualizer
+    assert 'class="virtual-meme-row"' in virtualizer
     assert ':data-row-start="row.start"' in virtualizer
 
     # 未加载槽位生成同尺寸静态骨架：行内 template v-for 按「真卡 Meme.id / 骨架槽位」分键，无 img/事件/真实 id
@@ -1087,13 +1088,13 @@ def test_virtual_meme_grid_static_contract():
     assert ":cache=" not in virtualizer
     assert "selectionEpoch" not in main_window
 
-    # footer：共 N 项 + 加载/失败状态位 + aria-live（S4：失败态为可重试按钮）
-    assert 'class="grid-foot" aria-live="polite"' in main_window
+    # 面包屑右侧播报数量及加载状态，失败时提供可操作的重试按钮。
+    assert 'class="grid-foot grid-status" aria-live="polite"' in main_window
     assert "共 {{ state.total }} 项" in main_window
     assert "加载中…" in main_window
     assert "加载失败" in main_window
     assert 'role="status" aria-atomic="true"' in main_window
-    footer_start = main_window.index('class="grid-foot" aria-live="polite"')
+    footer_start = main_window.index('class="grid-foot grid-status" aria-live="polite"')
     footer = main_window[footer_start : main_window.index("</div>", footer_start)]
     # 加载分支优先，错误分支互斥且为精确文案的实际按钮（不是整块可点击 div）
     assert re.search(
@@ -1214,16 +1215,11 @@ def test_virtual_grid_experience_static_contract():
 
     # 初始化失败时跳过后台 search（否则会清掉 init 重试入口），点击重试走 loadInitData
     assert "if (initOk) await search()" in main_window
-    # 空库/加载中也显示 footer 状态：seed/init 重试期间保留“加载中…”与可重试入口
-    assert (
-        'v-if="virtualReady && (state.total > 0 || state.loadError '
-        '|| state.loading || state.rangeLoading)"' in main_window
-    )
-
-    # 按钮为 #grid-wrap 之后的兄弟：footer（grid-wrap 内最后块）结束后、#main 收尾前
+    # 总数和重试在常驻面包屑右侧，回顶按钮仍在滚动容器外。
+    assert 'class="grid-foot grid-status" aria-live="polite"' in main_window
+    assert main_window.index('id="breadcrumb"') < main_window.index('class="grid-foot grid-status"')
     back_index = main_window.index('id="back-to-top"')
-    footer_close = main_window.index("</div>", main_window.index('class="grid-foot"'))
-    assert footer_close < back_index
+    assert main_window.index('id="grid-wrap"') < main_window.index('id="organize-bar"') < back_index
     button = main_window[
         main_window.rindex("<NButton", 0, back_index) : main_window.index(
             "</NButton>", back_index
@@ -1243,22 +1239,21 @@ def test_virtual_grid_experience_static_contract():
         main_window[main_window.index("</NButton>", back_index) :],
     )
 
-    # 样式：#back-to-top 绝对定位右下（z-20），整理模式抬到底部工具栏之上；
-    # 既有布局基线保持：#main 定位上下文、底部居中工具栏不参与布局流
+    # 回顶按钮位于工具栏右侧，居中工具栏在正常布局中预留高度。
     back_rule = rule("#back-to-top")
     assert re.search(r"position\s*:\s*absolute", back_rule)
     assert re.search(r"right\s*:\s*14px", back_rule)
     assert re.search(r"bottom\s*:\s*14px", back_rule)
     assert re.search(r"z-index\s*:\s*20", back_rule)
     organize_rule = rule("#back-to-top.with-organize-bar")
-    assert re.search(r"bottom\s*:\s*80px", organize_rule)
+    assert re.search(r"bottom\s*:\s*16px", organize_rule)
     assert re.search(r"\.grid-retry\s*\{", style_css)
     main_rule = rule("#main")
     assert re.search(r"position\s*:\s*relative", main_rule)
     bar_rule = rule("#organize-bar")
-    assert re.search(r"position\s*:\s*absolute", bar_rule)
-    assert re.search(r"bottom\s*:\s*14px", bar_rule)
-    assert re.search(r"transform\s*:\s*translateX\(-50%\)", bar_rule)
+    assert re.search(r"position\s*:\s*relative", bar_rule)
+    assert re.search(r"align-self\s*:\s*center", bar_rule)
+    assert re.search(r"flex\s*:\s*0 0 auto", bar_rule)
 
 
 def test_main_window_typecheck_scope_static_contract():
@@ -1436,13 +1431,13 @@ def test_drag_autoscroll_static_contract():
     assert 'draggable="false"' in main_window
     assert "pointerSlotLoadedAfter" in main_window
 
-    # 独立固定预览、原位占位与拖拽期间禁双 FLIP
+    # 独立固定预览与等尺寸占位，源卡内容只在预览中绘制。
     ghost = re.search(r"\.drag-ghost\s*\{(?:(?!\}).)*?\}", style_css, re.DOTALL)
     assert ghost, "drag ghost styles must remain locally inspectable"
     assert re.search(r"position\s*:\s*fixed", ghost.group(0))
     assert re.search(r"pointer-events\s*:\s*none", ghost.group(0))
     assert "drag-placeholder" in style_css and "drag-placeholder" in main_window
-    assert "meme-list-move-disabled" in style_css
+    assert re.search(r"\.meme-card\.drag-placeholder > \*\s*\{\s*visibility: hidden", style_css)
     assert re.search(r"prefers-reduced-motion\s*:\s*reduce", style_css)
 
     # S2 临时适配彻底移除（无 live-card / deltaY / 可见段剪裁 / 保存标志残留）

@@ -16,7 +16,6 @@ SHAREABLE_BASE_SETTINGS = frozenset(
         "sync_threads",
         "push_delete_remote",
         "pull_remove_local",
-        "try_original_image",
         "show_sync_progress",
         "show_sync_complete",
         "show_sync_push_progress",

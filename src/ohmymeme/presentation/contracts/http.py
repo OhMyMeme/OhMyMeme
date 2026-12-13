@@ -64,6 +64,7 @@ class PluginProjection(HttpModel):
     extension_dependencies: list[ExtensionDependency] | None = None
     point_projection: PointProjection | None = None
     descriptor: dict[str, JsonValue] | None = None
+    source: dict[str, JsonValue] | None = None
 
 
 class ConnectionReference(HttpModel):
@@ -175,6 +176,57 @@ class HttpGithubDiscovery(HttpSuccess):
     candidates: list[GithubCandidate]
 
 
+class RepositoryProjection(HttpModel):
+    id: str
+    url: str
+    name: str
+    builtin: bool
+
+
+class RepositoryAsset(HttpModel):
+    tag: str
+    ref: str
+    name: str
+
+
+class RepositoryReleaseAsset(RepositoryAsset):
+    size: int
+
+
+class RepositoryPlugin(HttpModel):
+    id: str
+    name: str
+    description: str
+    version: str
+    engine: str
+    compatible: bool
+    reason: str
+    asset: RepositoryAsset | None
+
+
+class HttpRepositories(HttpModel):
+    repositories: list[RepositoryProjection]
+
+
+class HttpRepository(HttpModel):
+    repository: RepositoryProjection
+
+
+class HttpRepositoryDiscovery(HttpRepository):
+    plugins: list[RepositoryPlugin]
+
+
+class HttpRepositoryPreview(HttpRepositoryDiscovery):
+    preview: str
+
+
+class HttpRepositoryInspect(HttpRepository):
+    plugin: RepositoryPlugin
+    asset: RepositoryReleaseAsset
+    preview: str
+    requires_source_confirmation: bool
+
+
 class JsonBody(RootModel[dict[str, JsonValue]]):
     pass
 
@@ -185,6 +237,31 @@ class BinaryBody:
 
 class EmptyBody(BaseModel):
     model_config: ClassVar[ConfigDict] = ConfigDict(strict=True, extra="forbid")
+
+
+class RepositoryPreviewBody(EmptyBody):
+    url: str = Field(min_length=1, max_length=240)
+
+
+class RepositorySaveBody(RepositoryPreviewBody):
+    preview: str = Field(pattern=r"^[a-f0-9]{64}$")
+    repository_id: str | None = Field(
+        default=None, pattern=r"^(official|[a-f0-9]{32})$"
+    )
+
+
+class RepositorySelectBody(EmptyBody):
+    repository_id: str = Field(pattern=r"^(official|[a-f0-9]{32})$")
+
+
+class RepositoryInspectBody(RepositorySelectBody):
+    plugin_id: str = Field(min_length=1, max_length=128)
+    version: str = Field(min_length=1, max_length=64)
+
+
+class RepositoryInstallBody(RepositoryInspectBody):
+    preview: str = Field(pattern=r"^[a-f0-9]{64}$")
+    confirm_source: bool = False
 
 
 class SelectBody(HttpModel):
@@ -213,6 +290,7 @@ class EnabledBody(HttpModel):
 class InvokeBody(HttpModel):
     action: str
     arguments: dict[str, JsonValue] = Field(default_factory=dict)
+    expected_generation: int | None = Field(default=None, ge=0)
 
 
 # 路由通过函数名绑定该表；路径仅存在于路由装饰器，不复制第二份。
@@ -227,6 +305,13 @@ HTTP_CONTRACTS: dict[
     "discover_github": (EmptyBody, HttpGithubDiscovery),
     "inspect_github": (GithubInspectBody, HttpGithubInspect),
     "install_github": (GithubInstallBody, HttpInstall),
+    "repositories": (None, HttpRepositories),
+    "preview_repository": (RepositoryPreviewBody, HttpRepositoryPreview),
+    "save_repository": (RepositorySaveBody, HttpRepository),
+    "remove_repository": (RepositorySelectBody, HttpSuccess),
+    "discover_repository": (RepositorySelectBody, HttpRepositoryDiscovery),
+    "inspect_repository": (RepositoryInspectBody, HttpRepositoryInspect),
+    "install_repository": (RepositoryInstallBody, HttpInstall),
     "uninstall": (EmptyBody, HttpSuccess),
     "activate": (ActivateBody, HttpActivation),
     "enabled": (EnabledBody, HttpPlugin),

@@ -2,4 +2,4 @@
 
 __app_name__ = "OhMyMeme"
 __repository__ = "OhMyMeme/OhMyMeme"
-__version__ = "0.6.3"
+__version__ = "0.8.0"

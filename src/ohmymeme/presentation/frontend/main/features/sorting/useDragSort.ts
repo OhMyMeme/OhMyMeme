@@ -15,7 +15,7 @@ export type PointerSample = {
   isPrimary?: boolean
 }
 
-// 拖动源卡：绝对槽位、未变换尺寸与当前视觉矩形（抓取比例映射到 0.90 预览）
+// 拖动源卡：绝对槽位、未变换尺寸与当前视觉矩形。
 export type DragSource = {
   slot: number
   width: number
@@ -54,19 +54,24 @@ export type DragSortOptions = {
   getSortEnabled: () => boolean
   getTarget: (clientX: number, clientY: number) => number | null
   getScrollFrame: () => ScrollFrame | null
-  scrollBy: (delta: number) => number
+  scrollBy: (delta: number, clientX: number, clientY: number) => number
   ensureDragRange: (direction: DragDirection) => void
+  getSelectedIds: () => ReadonlySet<number>
+  loadSelection: (ids: ReadonlySet<number>, isCurrent: () => boolean) => Promise<boolean>
+  loadDropRange: (start: number, end: number) => Promise<boolean>
   acquireExtensionPin: () => () => void
   freezeForPersist: () => () => void
   invalidateRequests: () => void
   persistFn: (ids: number[]) => Promise<boolean>
   onPersistFail?: () => void
+  onSelectionUnavailable: () => void
 }
 
 // 激活门槛、ghost 缩放与单帧 dt 上限（后台恢复不大跳）
 const DRAG_THRESHOLD = 8
-const GHOST_SCALE = 0.9
+const GHOST_SCALE = 0.95
 const FRAME_MS = 32
+const MAX_PREVIEW_CARDS = 3
 
 type DragPhase = 'armed' | 'dragging' | 'saving'
 
@@ -78,6 +83,11 @@ type DragSession = {
   lastX: number
   lastY: number
   dragId: number
+  dragIds: ReadonlySet<number>
+  preparation: Promise<boolean> | null
+  released: boolean
+  allSelected: boolean
+  reduceMotion: boolean
   sourceSlot: number
   sourceWidth: number
   sourceHeight: number
@@ -92,6 +102,16 @@ type DragSession = {
   cancelledDuringPersist: boolean
   rafId: number
   lastFrameTs: number
+}
+
+type PreviewLayer = { meme: Meme | undefined; x: number; y: number; vx: number; vy: number }
+
+// 临界阻尼弹簧。限制追踪距离，避免快速甩动时后层远离卡堆。
+function follow(position: number, velocity: number, target: number, rate: number, dt: number) {
+  const gap = Math.max(-36, Math.min(36, position - target))
+  const decay = Math.exp(-rate * dt)
+  const drift = (velocity + rate * gap) * dt
+  return [target + (gap + drift) * decay, (velocity - rate * drift) * decay] as const
 }
 
 // 同一位置点是否描述了同一筛选/布局上下文
@@ -125,18 +145,21 @@ export function useDragSort(options: DragSortOptions) {
     getScrollFrame,
     scrollBy,
     ensureDragRange,
+    getSelectedIds,
+    loadSelection,
+    loadDropRange,
     acquireExtensionPin,
     freezeForPersist,
     invalidateRequests,
     persistFn,
+    onSelectionUnavailable,
   } = options
   const onPersistFail = options.onPersistFail
 
   const sortEnabled = ref(false)
   // 只读手势状态：active=活动拖拽，saving=保存门禁，pointerId=本会话指针（供捕获丢失判定）
-  const dragState = reactive({ active: false, memeId: null as number | null, saving: false, pointerId: null as number | null })
-  // 独立预览数据：固定未变换尺寸 + 最终 transform（translate(...) scale(0.90)），由 MainWindow 渲染
-  const ghost = reactive({ visible: false, meme: null as Meme | null, width: 0, height: 0, transform: '' })
+  const dragState = reactive({ active: false, memeId: null as number | null, ids: new Set<number>() as ReadonlySet<number>, preparing: false, saving: false, pointerId: null as number | null })
+  const ghost = reactive({ visible: false, layers: [] as PreviewLayer[], width: 0, height: 0, x: 0, y: 0, pointerX: 0, pointerY: 0, scale: GHOST_SCALE })
   // 实例私有会话：不再有跨实例共享的模块级 dragState
   let session: DragSession | null = null
 
@@ -168,12 +191,56 @@ export function useDragSort(options: DragSortOptions) {
     } catch (_) {}
   }
 
-  // ghost 固定使用未变换卡宽/高，跟随同一抓取点（滚动后仍贴指针）
+  // 顶层及计数直接跟随抓取点，后层用同一个动画帧循环跟随。
   function updateGhost(s: DragSession) {
     if (!ghost.visible) return
-    const x = Math.round((s.lastX - s.grabX) * 100) / 100
-    const y = Math.round((s.lastY - s.grabY) * 100) / 100
-    ghost.transform = `translate(${x}px, ${y}px) scale(0.90)`
+    ghost.pointerX = s.lastX
+    ghost.pointerY = s.lastY
+    ghost.x = s.lastX - s.grabX
+    ghost.y = s.lastY - s.grabY
+    for (const [depth, layer] of ghost.layers.entries()) {
+      if (depth === 0 || s.reduceMotion) {
+        layer.x = ghost.x + depth * 9
+        layer.y = ghost.y + depth * 7
+      }
+    }
+  }
+
+  function updateTrailingLayers(s: DragSession, dt: number) {
+    if (s.reduceMotion || dt <= 0) return
+    for (let depth = 1; depth < ghost.layers.length; depth++) {
+      const layer = ghost.layers[depth]
+      if (!layer) continue
+      const rate = 35 - depth * 10
+      ;[layer.x, layer.vx] = follow(layer.x, layer.vx, ghost.x + depth * 9, rate, dt / 1000)
+      ;[layer.y, layer.vy] = follow(layer.y, layer.vy, ghost.y + depth * 7, rate, dt / 1000)
+    }
+  }
+
+  function fillPreview(s: DragSession, source: Meme, records: Meme[]) {
+    const cards = [source]
+    for (const record of records) {
+      if (cards.length >= MAX_PREVIEW_CARDS) break
+      if (record.id !== s.dragId && s.dragIds.has(record.id)) cards.push(record)
+    }
+    ghost.layers = Array.from({ length: Math.min(s.dragIds.size, MAX_PREVIEW_CARDS) }, (_, depth) => ({
+      ...(ghost.layers[depth] ?? { x: ghost.x + depth * 9, y: ghost.y + depth * 7, vx: 0, vy: 0 }),
+      meme: cards[depth],
+    }))
+  }
+
+  // 组内抓取项对齐指针，只在图库边界收口。
+  function missingDropRange(s: DragSession, target: number) {
+    const base = s.baseline
+    if (!base || s.dragIds.size <= 1 || s.allSelected || target === s.sourceSlot) return null
+    let offset = 0
+    for (let index = 0; index < s.sourceSlot - base.start; index++) {
+      const item = base.items[index]
+      if (item && s.dragIds.has(item.id)) offset++
+    }
+    const start = Math.max(0, Math.min(target - offset, s.context.total - s.dragIds.size))
+    const end = start + s.dragIds.size
+    return start < base.start || end > base.start + base.items.length ? { start, end } : null
   }
 
   // 指针是否落在有效客户区（水平范围 + footer/工具栏之上的有效底边）
@@ -186,7 +253,9 @@ export function useDragSort(options: DragSortOptions) {
   // 指针样本 → 绝对槽位：越出有效客户区或暂未挂载真卡时返回 null（不沿用最后合法目标）
   function updatePointer(s: DragSession): number | null {
     updateGhost(s)
+    if (s.preparation || s.released) return null
     const target = insideFrame(s, getScrollFrame()) ? getTarget(s.lastX, s.lastY) : null
+    if (s.allSelected) return target
     if (target === null) {
       s.previewSlot = null
       return null
@@ -194,7 +263,12 @@ export function useDragSort(options: DragSortOptions) {
     if (target === s.previewSlot) return target
     const base = s.baseline
     if (!base) return null
-    const order = buildDropOrder(base, s.dragId, target)
+    const missing = missingDropRange(s, target)
+    if (missing) {
+      ensureDragRange(missing.start < base.start ? 'backward' : 'forward')
+      return target
+    }
+    const order = buildDropOrder(base, s.dragId, target, s.dragIds)
     if (!order) return null
     if (!setWindow(base.start, order)) {
       cancelSession(s, 'window-write')
@@ -221,17 +295,18 @@ export function useDragSort(options: DragSortOptions) {
         const inside = s.lastY >= frame.top && s.lastY <= frame.bottom
         const velocity = inside ? edgeScrollVelocity(s.lastY, frame.top, frame.bottom) : 0
         if (velocity !== 0 && dt > 0) {
-          const actual = scrollBy(velocity * (dt / 1000))
+          const actual = scrollBy(velocity * (dt / 1000), s.lastX, s.lastY)
           // 已到物理边界或加载前沿：暂停穿越骨架，交由单飞扩页推进
           if (actual === 0) ensureDragRange(velocity > 0 ? 'forward' : 'backward')
         }
         const target = updatePointer(s)
-        if (target === null && inside) {
+        if (target === null && inside && !s.preparation) {
           // 目标暂未挂载/未加载：按指针所在半区提前扩一页
           ensureDragRange(s.lastY < (frame.top + frame.bottom) / 2 ? 'backward' : 'forward')
         }
       }
     }
+    updateTrailingLayers(s, dt)
     // 帧内取消（窗口写失败等）后不得再排下一帧
     if (session !== s || s.phase !== 'dragging') { s.rafId = 0; return }
     s.rafId = requestAnimationFrame(next => frameStep(s, next))
@@ -255,11 +330,12 @@ export function useDragSort(options: DragSortOptions) {
     if (session === s) session = null
     dragState.active = false
     dragState.memeId = null
+    dragState.ids = new Set()
+    dragState.preparing = false
     dragState.saving = false
     dragState.pointerId = null
     ghost.visible = false
-    ghost.meme = null
-    ghost.transform = ''
+    ghost.layers = []
     releaseCapture(s)
     s.releaseExtension?.()
     s.releaseExtension = null
@@ -280,7 +356,10 @@ export function useDragSort(options: DragSortOptions) {
   // 取消会话：RPC 前可回滚基准；只清本会话资源
   function cancelSession(s: DragSession, reason?: string) {
     void reason
-    if (s.phase === 'dragging') restoreWindow(s)
+    if (s.phase === 'dragging') {
+      if (!s.preparation && !s.allSelected) restoreWindow(s)
+      if (dragState.preparing && contextValid(s)) invalidateRequests()
+    }
     clearSession(s)
   }
 
@@ -292,6 +371,10 @@ export function useDragSort(options: DragSortOptions) {
     if (!record || record.id !== s.dragId) { clearSession(s); return false }
     if (!contextValid(s)) { clearSession(s); return false }
     s.baseline = { start: win.start, items: [...win.items] }
+    const selected = getSelectedIds()
+    s.dragIds = selected.has(s.dragId) ? new Set(selected) : new Set([s.dragId])
+    s.allSelected = s.dragIds.size > 1 && s.dragIds.size === s.context.total
+    s.reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ?? false
     s.previewSlot = null
     s.phase = 'dragging'
     s.releaseExtension = acquireExtensionPin()
@@ -300,13 +383,32 @@ export function useDragSort(options: DragSortOptions) {
     const relY = rect.height > 0 ? clamp01((s.startY - rect.top) / rect.height) : 0.5
     s.grabX = relX * s.sourceWidth * GHOST_SCALE
     s.grabY = relY * s.sourceHeight * GHOST_SCALE
-    ghost.meme = record
     ghost.width = s.sourceWidth
     ghost.height = s.sourceHeight
     ghost.visible = true
     dragState.active = true
+    dragState.ids = s.dragIds
     capturePointer(s)
     updateGhost(s)
+    fillPreview(s, record, win.items)
+    if (s.dragIds.size > 1 && !s.allSelected && win.items.filter(item => s.dragIds.has(item.id)).length !== s.dragIds.size) {
+      dragState.preparing = true
+      const isCurrent = () => session === s && contextValid(s)
+      s.preparation = loadSelection(s.dragIds, isCurrent).catch(() => false).then(ok => {
+        if (!isCurrent()) return false
+        if (!ok) {
+          onSelectionUnavailable()
+          cancelSession(s, 'selection')
+          return false
+        }
+        s.baseline = getWindow()
+        s.preparation = null
+        dragState.preparing = false
+        fillPreview(s, record, s.baseline.items)
+        if (!s.released) updatePointer(s)
+        return true
+      })
+    }
     startPump(s)
     return true
   }
@@ -326,6 +428,11 @@ export function useDragSort(options: DragSortOptions) {
       lastX: e.clientX,
       lastY: e.clientY,
       dragId: memeId,
+      dragIds: new Set(),
+      preparation: null,
+      released: false,
+      allSelected: false,
+      reduceMotion: false,
       sourceSlot: source.slot,
       sourceWidth: Math.max(1, source.width),
       sourceHeight: Math.max(1, source.height),
@@ -351,7 +458,7 @@ export function useDragSort(options: DragSortOptions) {
   // 移动：armed 过门槛激活；dragging 立即重算 ghost 与目标（帧内同样重算）；只接受本会话指针
   function onPointerMove(e: PointerSample) {
     const s = session
-    if (!s || s.phase === 'saving') return
+    if (!s || s.phase === 'saving' || s.released) return
     if (e.pointerId !== s.pointerId || e.isPrimary === false) return
     if (e.buttons === 0) { cancel('buttons'); return }
     s.lastX = e.clientX
@@ -368,7 +475,7 @@ export function useDragSort(options: DragSortOptions) {
     const s = session
     if (!s) return
     if (s.phase === 'armed') { cancel('scroll'); return }
-    if (s.phase !== 'dragging') return
+    if (s.phase !== 'dragging' || s.released) return
     if (!contextValid(s)) { cancel('context'); return }
     updatePointer(s)
   }
@@ -376,7 +483,7 @@ export function useDragSort(options: DragSortOptions) {
   // 视口变化后的窗口同步：新头/尾页并入基准并重建预览；窗口被裁剪/远跳则取消
   function syncWindow() {
     const s = session
-    if (!s || s.phase !== 'dragging') return
+    if (!s || s.phase !== 'dragging' || s.preparation || s.allSelected) return
     if (!contextValid(s)) { cancel('context'); return }
     const base = s.baseline
     if (!base) return
@@ -395,11 +502,35 @@ export function useDragSort(options: DragSortOptions) {
     // 新页并入基准后按当前目标重算预览；目标暂空时保留既有排列（不压缩 offset）
     let next = [...head, ...middle, ...tail]
     if (s.previewSlot !== null) {
-      const order = buildDropOrder(s.baseline, s.dragId, s.previewSlot)
+      const order = buildDropOrder(s.baseline, s.dragId, s.previewSlot, s.dragIds)
       if (order) next = order
       else s.previewSlot = null
     }
     if (!setWindow(s.baseline.start, next)) { cancel('window-write'); return }
+  }
+
+  // 松手可以先于补页完成。固定绝对落点，并在加载后再次核验同一会话。
+  async function prepareDrop(s: DragSession, target: number): Promise<boolean> {
+    s.released = true
+    stopPump(s)
+    dragState.pointerId = null
+    releaseCapture(s)
+    ghost.visible = false
+    const isCurrent = () => session === s && contextValid(s) && getSortEnabled() && canReorder()
+    if ((s.preparation && !await s.preparation) || !isCurrent()) return false
+    const missing = missingDropRange(s, target)
+    if (!missing) return true
+    dragState.preparing = true
+    const loaded = await loadDropRange(missing.start, missing.end).catch(() => false)
+    if (!isCurrent()) return false
+    syncWindow()
+    if (session !== s) return false
+    if (!loaded || missingDropRange(s, target)) {
+      onSelectionUnavailable()
+      return false
+    }
+    dragState.preparing = false
+    return true
   }
 
   // 抬起：归属/资格/上下文复核 → 同步重算并验证目标 → 冻结 pin + 失效在途请求 → 提交完整密集扩展窗口 id → saving
@@ -407,7 +538,7 @@ export function useDragSort(options: DragSortOptions) {
     const s = session
     if (!s) return { active: false, cancelled: false, failed: false, contextLive: true }
     // 非本会话指针（其他手指/次要指针）的抬起不得结算本会话
-    if (e && (e.pointerId !== s.pointerId || e.isPrimary === false)) {
+    if (s.released || (e && (e.pointerId !== s.pointerId || e.isPrimary === false))) {
       return { active: false, cancelled: false, failed: false, contextLive: contextValid(s) }
     }
     if (e) { s.lastX = e.clientX; s.lastY = e.clientY }
@@ -430,8 +561,18 @@ export function useDragSort(options: DragSortOptions) {
       cancelSession(s, 'drop-target')
       return { active: true, cancelled: false, failed: false, contextLive: live }
     }
+    if (s.allSelected) {
+      clearSession(s)
+      return { active: true, cancelled: false, failed: false, contextLive: true }
+    }
+    if (s.preparation || missingDropRange(s, target)) {
+      if (!await prepareDrop(s, target) || session !== s || !contextValid(s)) {
+        if (session === s) cancelSession(s, 'selection-drop')
+        return { active: true, cancelled: false, failed: false, contextLive: contextValid(s) }
+      }
+    }
     if (target !== s.previewSlot) {
-      const order = s.baseline ? buildDropOrder(s.baseline, s.dragId, target) : null
+      const order = s.baseline ? buildDropOrder(s.baseline, s.dragId, target, s.dragIds) : null
       if (!s.baseline || !order || !setWindow(s.baseline.start, order)) {
         cancelSession(s, 'drop-apply')
         return { active: true, cancelled: false, failed: false, contextLive: live }
@@ -439,15 +580,16 @@ export function useDragSort(options: DragSortOptions) {
       s.previewSlot = target
     }
     const ids = getWindow().items.map(record => record.id)
-    if (!ids.includes(s.dragId)) {
+    const included = new Set(ids)
+    if ([...s.dragIds].some(id => !included.has(id))) {
       cancelSession(s, 'drop-missing')
       return { active: true, cancelled: false, failed: false, contextLive: live }
     }
     stopPump(s)
     ghost.visible = false
     // 进入 saving：主动释放捕获并结束指针归属（正常 pointerup 的自动释放捕获不得当作取消）
-    releaseCapture(s)
     dragState.pointerId = null
+    releaseCapture(s)
     s.phase = 'saving'
     dragState.active = false
     dragState.saving = true

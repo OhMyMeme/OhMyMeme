@@ -169,7 +169,7 @@ def _http_surface() -> dict[str, HttpRoute]:
             if node.name not in HTTP_CONTRACTS:
                 raise ValueError(f"route has no HTTP contract: {node.name}")
             if not any(
-                isinstance(item, ast.Name) and item.id == "reply"
+                isinstance(item, ast.Name) and item.id in {"reply", "repository_reply"}
                 for item in node.decorator_list
             ):
                 raise ValueError(f"route bypasses HTTP validation: {node.name}")

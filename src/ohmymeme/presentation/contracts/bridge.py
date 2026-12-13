@@ -258,6 +258,7 @@ class SettingsData(BridgeModel):
     sync_interval_minutes: int
     sync_delete_remote: bool
     sync_remove_local: bool
+    sync_auto_remove_local: bool = False
     sync_hide_upload_warning: bool
     sync_threads: int
     show_upload_progress: bool
@@ -271,7 +272,6 @@ class SettingsData(BridgeModel):
     window_y: int
     auto_play_gif: bool
     hover_to_play: bool
-    try_original_image: bool
     show_uncategorized: bool
     record_recent_use: bool
     show_startup_animation: bool
@@ -297,6 +297,7 @@ class SettingsPatch(BridgeModel):
     sync_interval_minutes: int | None = None
     sync_delete_remote: bool | None = None
     sync_remove_local: bool | None = None
+    sync_auto_remove_local: bool | None = None
     sync_hide_upload_warning: bool | None = None
     sync_threads: int | None = None
     show_upload_progress: bool | None = None
@@ -310,7 +311,6 @@ class SettingsPatch(BridgeModel):
     window_y: int | None = None
     auto_play_gif: bool | None = None
     hover_to_play: bool | None = None
-    try_original_image: bool | None = None
     show_uncategorized: bool | None = None
     record_recent_use: bool | None = None
     show_startup_animation: bool | None = None
@@ -437,6 +437,12 @@ class BridgeContract:
                 adapter.validate_python(value, strict=True)
                 for adapter, value in zip(spec.arguments, invocation.args, strict=True)
             )
+            if method in {"sync_push", "sync_pull"} or (
+                method == "get_remote_orphans" and checked[0] is True
+            ):
+                approval = checked[1]
+                if not isinstance(approval, str) or not approval.strip():
+                    raise ValueError("confirmed sync scope required")
         except ValueError as error:
             raise BridgeContractError(method, "input", str(error)) from error
         return cast(tuple[BridgeInput, ...], checked)
@@ -532,6 +538,7 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
     string_list_or_none: TypeAdapter[list[str] | None] = TypeAdapter(list[str] | None)
     integer_or_none: TypeAdapter[int | None] = TypeAdapter(int | None)
     boolean_or_none: TypeAdapter[bool | None] = TypeAdapter(bool | None)
+    string_or_none: TypeAdapter[str | None] = TypeAdapter(str | None)
     settings_patch = TypeAdapter(SettingsPatch)
     empty: tuple[BridgeAdapter, ...] = ()
     argument_map: dict[str, tuple[BridgeAdapter, ...]] = {
@@ -619,13 +626,16 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
             integer,
             integer,
         ),
+        "resize_main_window": (integer, integer),
+        "start_window_resize": (integer, integer, integer),
         "apply_storage_dir": (
             string,
             boolean,
         ),
-        "sync_push": (boolean_or_none,) if settings_surface else (),
-        "sync_pull": (boolean_or_none,) if settings_surface else (),
-        "get_remote_orphans": (boolean,),
+        "sync_preview": (string, boolean_or_none),
+        "sync_push": (boolean_or_none, string_or_none),
+        "sync_pull": (boolean_or_none, string_or_none),
+        "get_remote_orphans": (boolean, string_or_none),
         "backup_delete": (string,),
         "backup_restore": (string,),
         "backup_restore_listed": (string,),
@@ -648,7 +658,6 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "check_update",
         "get_download_progress",
         "download_update",
-        "check_connectivity",
         "download_original_image",
         "get_sync_progress",
         "sync_push",
@@ -663,7 +672,6 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
     }:
         specs[name] = _spec(_JSON_VALUE, None, *argument_map.get(name, empty))
     for name in {
-        "check_connectivity",
         "get_settings",
         "refresh_memes",
         "refresh_tags",
@@ -680,22 +688,24 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "get_sync_progress",
         "sync_push",
         "sync_pull",
+        "sync_preview",
         "delete_all_local",
         "delete_all_cloud",
         "get_remote_orphans",
         "check_sync_status",
     }:
         specs[name] = _spec(_JSON_OBJECT, {"ok": False}, *argument_map.get(name, empty))
-    if settings_surface:
-        for name in settings_objects:
-            specs[name] = _spec(
-                _JSON_OBJECT, {"ok": False}, *argument_map.get(name, empty)
-            )
+    for name in settings_objects:
+        specs[name] = _spec(_JSON_OBJECT, {"ok": False}, *argument_map.get(name, empty))
+    if not settings_surface:
+        for name in {"open_project_page", "resize_main_window", "start_window_resize"}:
+            specs[name] = _spec(_BOOL, False, *argument_map.get(name, empty))
     for name in {
-        "close_settings",
         "move_window",
     }:
         specs[name] = _spec(_NONE, None, *argument_map.get(name, empty))
+    if settings_surface:
+        specs["close_settings"] = _spec(_NONE)
     specs["save_settings"] = _spec(_BOOL, False, *argument_map["save_settings"])
     specs["get_tags"] = _spec(_JSON_LIST, [], *argument_map.get("get_tags", empty))
     specs["get_collections"] = _spec(

@@ -11,13 +11,16 @@ from ohmymeme_plugin_sdk import (
     localize_descriptor,
     validate_value,
 )
+from ohmymeme_plugin_sdk.descriptor import PYTHON_ENVIRONMENT
 
 from ohmymeme.application.plugin.callbacks import PluginCallbacks
 from ohmymeme.application.plugin.catalog import PluginCatalog
 from ohmymeme.application.plugin.connections import PluginConnections
+from ohmymeme.application.plugin.environments import PluginEnvironmentTasks
 from ohmymeme.application.plugin.install import PluginInstaller
 from ohmymeme.application.plugin.invoke import PluginInvoker
 from ohmymeme.application.plugin.points import point_specs
+from ohmymeme.application.plugin.repositories import PluginRepositories
 from ohmymeme.application.plugin.services.host import HostServices
 from ohmymeme.application.plugin.tasks import PluginTaskRunner
 from ohmymeme.application.plugin.transfer import ConfigurationTransfer
@@ -46,7 +49,12 @@ class _AuthorizedServiceHandle:
                 scope.descriptor,
                 scope.action.get("uses", []),
             )
-        return self.handle.call(method, params, timeout=timeout)
+        try:
+            return self.handle.call(method, params, timeout=timeout)
+        except RuntimeError as error:
+            if getattr(error, "code", None) == "channel_closed":
+                self.host._mark_worker_failed(self.scope, "worker_exited")
+            raise
 
 
 class ExtensionHost:
@@ -67,6 +75,7 @@ class ExtensionHost:
         storage_factory: PluginStorageFactory,
         workspace_factory: PluginWorkspaceFactory,
         service_files: PluginFilesPort,
+        repository_store=None,
     ):
         self.config = config
         self.coordinator = coordinator
@@ -84,8 +93,7 @@ class ExtensionHost:
             service_files=service_files,
         )
         self.services.bind_transfers(ConfigurationTransfer(config, self))
-        self.executor = executor
-        self.runtime = runtime
+        self.attach_executor(executor, runtime)
         self._disabled = frozenset(config.get("disabled_plugins", []) or [])
         self._lock = threading.RLock()
         self._changed = threading.Condition(self._lock)
@@ -93,6 +101,7 @@ class ExtensionHost:
         self._trigger_pins = set()
         self._service_owners = {}
         self._changing = set()
+        self._draining = set()
         self._generations = {}
         self._failures = {}
         self._healthy = set()
@@ -131,12 +140,13 @@ class ExtensionHost:
             self.services,
             lambda: self.executor,
             lambda scope: scope.generation != self._generations.get(scope.plugin_id, 0)
-            or scope.plugin_id in self._changing
+            or (
+                scope.plugin_id in self._changing
+                and scope.plugin_id not in self._draining
+            )
             or self._closed,
-            lambda scope: self._healthy.add((scope.plugin_id, scope.revision)),
-            lambda scope, error: self._failures.__setitem__(
-                (scope.plugin_id, scope.revision), error
-            ),
+            self._mark_worker_healthy,
+            self._mark_worker_failed,
             self._worker_features,
         )
         self.installer = PluginInstaller(
@@ -149,6 +159,21 @@ class ExtensionHost:
                 data_dir, target_tags=tags, packages=self.packages
             ),
             validate_payload,
+            coordinator,
+        )
+        self.environment_tasks = PluginEnvironmentTasks(
+            coordinator,
+            self.installer,
+            lambda: self.runtime,
+            self.packages.resolve,
+            self.change,
+            self.services.confirm,
+        )
+        self.services.bind_python_environments(self.environment_tasks)
+        self.repositories = (
+            PluginRepositories(repository_store, self.installer)
+            if repository_store is not None
+            else None
         )
         self.catalog = PluginCatalog(
             config,
@@ -175,6 +200,19 @@ class ExtensionHost:
             self.cancel_task,
         )
 
+    # 一次成功握手清除上一实例的启动或传输故障。
+    def _mark_worker_healthy(self, scope):
+        with self._lock:
+            key = scope.plugin_id, scope.revision
+            self._failures.pop(key, None)
+            self._healthy.add(key)
+
+    # 迟到的服务退出或握手失败只更新当前宿主代次。
+    def _mark_worker_failed(self, scope, reason):
+        with self._lock:
+            if self._generations.get(scope.plugin_id, 0) == scope.generation:
+                self._failures[(scope.plugin_id, scope.revision)] = reason
+
     def atomic_change(self, callback):
         # 对外提供原子执行边界，不暴露内部锁。
         with self._lock:
@@ -197,65 +235,11 @@ class ExtensionHost:
 
     # 解释器缺失不回退宿主，之后可显式装配通用执行器。
     def attach_executor(self, executor, runtime):
+        bind = getattr(runtime, "bind_environment_base", None)
+        base = getattr(self.packages, "environment_base", None)
+        if callable(bind) and callable(base):
+            bind(base)
         self.executor, self.runtime = executor, runtime
-        threading.Thread(
-            target=self._activate_startup, daemon=True, name="plugin-startup-activation"
-        ).start()
-
-    def _activate_startup(self):
-        # 仅在受控执行器装配时预热已授权插件；目录查询不启动 worker。
-        try:
-            entries = self.list_plugins()
-        except (OSError, ValueError, RuntimeError):
-            logging.getLogger(__name__).warning("插件启动预热目录不可用")
-            return
-        for entry in entries:
-            plugin_id = entry.get("id")
-            with self._lock:
-                if self._closed or entry.get("can_use") is not True:
-                    continue
-                try:
-                    spec, root, descriptor = self.descriptor(plugin_id)
-                    generation = self._generations.get(plugin_id, 0)
-                    if (
-                        descriptor.get("activation", "on_first_use") != "on_startup"
-                        or self._plugin_busy(plugin_id)
-                        or not self.permissions.approved(
-                            plugin_id, spec["active"], descriptor
-                        )
-                    ):
-                        continue
-                    grants = self.permissions.grants(
-                        plugin_id, spec["active"], descriptor
-                    )
-                    executor = self.executor
-                    features = self._worker_features()
-                except (ValueError, RuntimeError, OSError, KeyError):
-                    continue
-            try:
-                executor.start(
-                    plugin_id,
-                    root,
-                    descriptor,
-                    generation,
-                    grants=grants,
-                    points=point_specs(),
-                    features=features,
-                )
-            except Exception:
-                logging.getLogger(__name__).warning("插件启动预热失败：%s", plugin_id)
-                continue
-            with self._lock:
-                obsolete = (
-                    self._closed
-                    or executor is not self.executor
-                    or generation != self._generations.get(plugin_id, 0)
-                    or not self.permissions.approved(
-                        plugin_id, spec["active"], descriptor
-                    )
-                )
-            if obsolete:
-                executor.stop(plugin_id)
 
     def bind_event_store(self, store):
         # 注入已配置订阅者的公共持久队列；不会自行创建数据库或启动 worker。
@@ -397,9 +381,18 @@ class ExtensionHost:
             raise RuntimeError("request_cancelled")
         return result["result"]
 
-    def _worker_features(self):
+    def _worker_features(self, descriptor):
         registry = self._command_registry
         features = self.services.available_features()
+        if descriptor.get("runtime", {}).get("environment") is not None and callable(
+            getattr(self.runtime, "environments", None)
+        ):
+            try:
+                self.runtime.environments()
+            except ValueError:
+                pass
+            else:
+                features.append(PYTHON_ENVIRONMENT)
         if (
             self._event_store is not None
             and callable(getattr(self._event_store, "ack", None))
@@ -701,12 +694,58 @@ class ExtensionHost:
         return spec, root, descriptor, action
 
     # 请求型动作仍使用同一协调器作用域，避免回调游离于资源清单。
-    def invoke(self, plugin_id, action_id, arguments, timeout=None):
-        return self.invoker.invoke(plugin_id, action_id, arguments, timeout)
+    def invoke(
+        self, plugin_id, action_id, arguments, timeout=None, *, expected_generation=None
+    ):
+        return self.invoker.invoke(
+            plugin_id,
+            action_id,
+            arguments,
+            timeout,
+            expected_generation=expected_generation,
+        )
 
     # 长任务先准入和登记清理，再由协调线程启动 worker。
-    def start_task(self, plugin_id, action_id, arguments):
-        return self._start(plugin_id, action_id, arguments, "task")
+    def start_task(self, plugin_id, action_id, arguments, *, expected_generation=None):
+        return self._start(
+            plugin_id,
+            action_id,
+            arguments,
+            "task",
+            expected_generation=expected_generation,
+        )
+
+    # HTTP 入口固定判定执行方式时的代次，实际登记在 _start 内原子复核。
+    def invoke_action(
+        self, plugin_id, action_id, arguments, *, expected_generation=None
+    ):
+        with self._lock:
+            generation = self._check_action_generation(plugin_id, expected_generation)
+            _, _, descriptor = self.descriptor(plugin_id)
+            action = next(
+                (row for row in descriptor["actions"] if row["id"] == action_id), None
+            )
+            if action is None:
+                raise ValueError("action_not_declared")
+            run = self.start_task if action["execution"] == "task" else self.invoke
+            confirm_background = action.get("background") is True
+        if confirm_background:
+            return self._start(
+                plugin_id,
+                action_id,
+                arguments,
+                "task",
+                expected_generation=generation,
+                confirm_background=True,
+            )
+        return run(plugin_id, action_id, arguments, expected_generation=generation)
+
+    # 调用者持准入锁，旧调用可以省略代次。
+    def _check_action_generation(self, plugin_id, expected_generation):
+        generation = self._generations.get(plugin_id, 0)
+        if expected_generation is not None and expected_generation != generation:
+            raise ValueError("stale_generation")
+        return generation
 
     # 参数与配置校验只消费插件自己的 schema。
     def _start(
@@ -719,9 +758,12 @@ class ExtensionHost:
         *,
         pin=False,
         command_chain=None,
+        expected_generation=None,
+        confirm_background=False,
     ):
         # 原生确认等待期间不持准入锁，也不登记任务或占用资源。
         with self._lock:
+            self._check_action_generation(plugin_id, expected_generation)
             if plugin_id in self._pending_interactions:
                 raise ValueError("confirmation_pending")
             spec, _, descriptor, action = self._admit(plugin_id, action_id)
@@ -730,7 +772,7 @@ class ExtensionHost:
             if self._plugin_busy(plugin_id):
                 raise ValueError("plugin_busy")
             arguments = validate_value(copy.deepcopy(arguments), action["input_schema"])
-            if action.get("interaction", "none") == "none":
+            if action.get("interaction", "none") == "none" and not confirm_background:
                 return self._start_admitted(
                     plugin_id,
                     action_id,
@@ -827,6 +869,8 @@ class ExtensionHost:
                 callbacks=0,
                 worker_timeout=timeout,
                 deadline_timer=None,
+                cancel_timer=None,
+                process_lease=None,
             )
             scope.cancel_requested = lambda: bool(
                 scope.operation and scope.operation.cancel_requested
@@ -905,6 +949,8 @@ class ExtensionHost:
 
     # 快照只暴露声明动作的公共状态，不返回配置或工作目录。
     def get_task(self, task_id):
+        if self.environment_tasks.contains(task_id):
+            return self.environment_tasks.host_status(task_id)
         with self._lock:
             scope = self._tasks.get(task_id)
             if scope is None:
@@ -953,28 +999,55 @@ class ExtensionHost:
 
     # 取消只请求停止，实际完成仍以协调器排空结果为准。
     def cancel_task(self, task_id, force=False):
+        if self.environment_tasks.contains(task_id):
+            return self.environment_tasks.host_status(task_id, cancel=True)
         with self._lock:
             scope = self._tasks[task_id]
             if not scope.active:
                 return self.get_task(task_id)
             if not force and scope.action.get("task", {}).get("cancellable") is False:
                 raise ValueError("task_not_cancellable")
+            if scope.cancel_timer is not None:
+                return self.get_task(task_id)
             self.coordinator.cancel(task_id)
             handle = scope.handle
-        if handle is not None:
+
+            def enforce_deadline():
+                with self._lock:
+                    lease = scope.process_lease if scope.active else None
+                if lease is not None:
+                    try:
+                        lease.kill()
+                    except (OSError, RuntimeError):
+                        logging.getLogger(__name__).exception(
+                            "插件取消后进程树仍待回收"
+                        )
+
+            scope.cancel_timer = threading.Timer(5, enforce_deadline)
+            scope.cancel_timer.daemon = True
+            scope.cancel_timer.start()
+
+        def request_cancel():
             try:
                 handle.call("task.cancel", {"task_id": task_id}, timeout=5)
             except (OSError, RuntimeError):
                 pass
+
+        if handle is not None:
+            threading.Thread(target=request_cancel, daemon=True).start()
         return self.get_task(task_id)
 
     # 升级和卸载先拒绝新任务并排空旧任务，再变更活动版本。
     @contextmanager
-    def change(self, plugin_id, reason="change"):
+    def change(self, plugin_id, reason="change", *, drain=False, cancelled=None):
         with self._lock:
+            if self._closed:
+                raise RuntimeError("runtime_closed")
             if plugin_id in self._changing:
                 raise RuntimeError("plugin_changing")
             self._changing.add(plugin_id)
+            if drain:
+                self._draining.add(plugin_id)
             keys = [
                 key
                 for key, scope in self._tasks.items()
@@ -987,11 +1060,12 @@ class ExtensionHost:
             ]
         changed = False
         try:
-            for owner in owners:
-                owner.cancel()
-            for key in keys:
-                self.cancel_task(key, force=True)
-                self.coordinator.wait(key, 10)
+            if not drain:
+                for owner in owners:
+                    owner.cancel()
+                for key in keys:
+                    self.cancel_task(key, force=True)
+                    self.coordinator.wait(key, 10)
             deadline = time.monotonic() + 10
             with self._changed:
                 while any(
@@ -1001,10 +1075,17 @@ class ExtensionHost:
                     owner.plugin_id == plugin_id and owner.scope.active
                     for owner in self._service_owners.values()
                 ):
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        raise RuntimeError("plugin_busy")
-                    self._changed.wait(remaining)
+                    if self._closed or (cancelled is not None and cancelled()):
+                        raise RuntimeError("cancelled")
+                    if drain:
+                        self._changed.wait(0.25)
+                    else:
+                        remaining = deadline - time.monotonic()
+                        if remaining <= 0:
+                            raise RuntimeError("plugin_busy")
+                        self._changed.wait(remaining)
+                if self._closed or (cancelled is not None and cancelled()):
+                    raise RuntimeError("cancelled")
             if self.executor is not None:
                 self.executor.stop(plugin_id)
             changed = True
@@ -1012,6 +1093,7 @@ class ExtensionHost:
         finally:
             with self._lock:
                 self._changing.discard(plugin_id)
+                self._draining.discard(plugin_id)
                 if changed:
                     self._generations[plugin_id] = (
                         self._generations.get(plugin_id, 0) + 1
@@ -1026,13 +1108,15 @@ class ExtensionHost:
                     }
 
     # 安装数据和业务运行分离；准备失败不停止现有版本。
-    def service_owner(self, plugin_id, service_id, operation):
+    def service_owner(self, plugin_id, service_id, operation, *, migrate=True):
         from .sessions import ServiceOwner
 
-        return ServiceOwner(self, plugin_id, service_id, operation)
+        return ServiceOwner(self, plugin_id, service_id, operation, migrate=migrate)
 
     # 原子核验目录、服务与配置，并登记 owner 以阻止并发版本变更。
-    def reserve_service_scope(self, owner, plugin_id, service_id, operation, cancelled):
+    def reserve_service_scope(
+        self, owner, plugin_id, service_id, operation, cancelled, *, migrate=True
+    ):
         with self._lock:
             status = self.status(plugin_id)
             if not status["can_use"]:
@@ -1055,7 +1139,8 @@ class ExtensionHost:
             self.permissions.require(
                 plugin_id, spec["active"], descriptor, service.get("uses", [])
             )
-            self.migrate_settings(plugin_id)
+            if migrate:
+                self.migrate_settings(plugin_id)
             settings = self.settings.read(
                 plugin_id, descriptor["settings"]["schema"], include_secrets=True
             )
@@ -1106,17 +1191,13 @@ class ExtensionHost:
                     scope.plugin_id, scope.revision, scope.descriptor
                 ),
                 points=point_specs(),
-                features=self._worker_features(),
+                features=self._worker_features(scope.descriptor),
             )
         except BaseException as error:
             if not scope.cancel_requested():
-                with self._lock:
-                    self._failures[(scope.plugin_id, scope.revision)] = type(
-                        error
-                    ).__name__
+                self._mark_worker_failed(scope, type(error).__name__)
             raise
-        with self._lock:
-            self._healthy.add((scope.plugin_id, scope.revision))
+        self._mark_worker_healthy(scope)
         return _AuthorizedServiceHandle(self, scope, handle)
 
     # 拒绝新回调并等待已登记回调退出，不向调用方暴露锁。
@@ -1233,7 +1314,8 @@ class ExtensionHost:
 
     # 退出由容器先排空协调器，之后关闭通用执行器。
     def shutdown(self):
-        with self._lock:
+        with self._changed:
             self._closed = True
+            self._changed.notify_all()
         if self.executor is not None:
             self.executor.shutdown()

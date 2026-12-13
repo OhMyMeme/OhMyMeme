@@ -14,24 +14,11 @@ def ensure_vue_frontend():
     if getattr(sys, "frozen", False):
         return
     root = Path(__file__).resolve().parents[4]
-    dist_js = root / "src" / "webui" / "dist" / "ohmymeme.js"
-    settings_js = root / "src" / "webui" / "dist" / "settings-vue.js"
-    if not (root / "package.json").exists():
-        return
-    if dist_js.exists() and settings_js.exists():
+    dist_js = root / "src" / "webui" / "dist" / "ohmymeme-desktop.js"
+    if dist_js.exists() or not (root / "package.json").exists():
         return
     try:
         npx = "npx.cmd" if os.name == "nt" else "npx"
-        if not dist_js.exists():
-            subprocess.run(
-                [npx, "vite", "build"], cwd=str(root), check=False, timeout=600
-            )
-        if not settings_js.exists():
-            subprocess.run(
-                [npx, "vite", "build", "--config", "vite.settings.config.ts"],
-                cwd=str(root),
-                check=False,
-                timeout=600,
-            )
+        subprocess.run([npx, "vite", "build"], cwd=str(root), check=False, timeout=600)
     except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError):
         logger.warning("Vue 自动编译失败")

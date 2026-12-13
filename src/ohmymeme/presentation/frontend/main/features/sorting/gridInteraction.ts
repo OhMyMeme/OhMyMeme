@@ -105,16 +105,40 @@ export function edgeScrollVelocity(pointerY: number, viewportTop: number, viewpo
   return 0
 }
 
-// 落点顺序：从基准窗口移除拖动项后按绝对目标槽位插入；源缺失/目标越界返回 null 且不改入参
+// 落点顺序：按拖动项在选中组内的偏移对齐绝对目标槽位，不改基准窗口
 export function buildDropOrder<T extends DraggableItem>(
   baseline: SliceBaseline<T>,
   draggedId: number,
   targetSlot: number,
+  draggedIds?: ReadonlySet<number>,
 ): T[] | null {
   const items = baseline.items
   if (!items.length || !Number.isInteger(targetSlot)) return null
   const local = targetSlot - baseline.start
   if (local < 0 || local >= items.length) return null
+
+  if (draggedIds !== undefined) {
+    if (!Number.isInteger(local) || !draggedIds.has(draggedId)) return null
+    const missingIds = new Set(draggedIds)
+    const selected: T[] = []
+    const rest: T[] = []
+    for (const item of items) {
+      if (item === undefined) return null
+      if (draggedIds.has(item.id)) {
+        selected.push(item)
+        missingIds.delete(item.id)
+      } else {
+        rest.push(item)
+      }
+    }
+    if (missingIds.size) return null
+    if (items[local]?.id === draggedId) return items.slice()
+
+    const anchorOffset = selected.findIndex(item => item.id === draggedId)
+    const insertAt = Math.max(0, Math.min(local - anchorOffset, rest.length))
+    return [...rest.slice(0, insertAt), ...selected, ...rest.slice(insertAt)]
+  }
+
   const index = items.findIndex(item => item.id === draggedId)
   if (index < 0) return null
   const record = items[index]

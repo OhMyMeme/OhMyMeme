@@ -2,11 +2,28 @@ from typing import Protocol
 
 
 class PullCommitError(RuntimeError):
-    pass
+    def __init__(self, message, *, committed_files=None, skipped=()):
+        # 索引发布失败时仍能报告已持久化的文件与元数据。
+        super().__init__(message)
+        self.committed_files = committed_files
+        self.skipped = skipped
 
 
 class PullCommitPort(Protocol):
-    def commit(self, projection, download, cancelled=None): ...
+    def assert_ready(self): ...
+
+    def replacement_plan(self, projection): ...
+
+    def commit(
+        self,
+        projection,
+        download,
+        cancelled=None,
+        *,
+        replacements=None,
+        staged=None,
+        before_write=None,
+    ): ...
 
     def remove_local(self, database, filename): ...
 
@@ -25,4 +42,8 @@ def metadata_matches(database, record):
     if record.get("version") != 2 or not isinstance(record.get("metadata"), dict):
         return False
     matcher = getattr(database, "pull_metadata_matches", None)
-    return matcher is not None and matcher(record["metadata"])
+    if matcher is None:
+        return False
+    if any("original_name" in entry for entry in record.get("entries", [])):
+        return matcher(record["metadata"], require_spelling=True)
+    return matcher(record["metadata"])

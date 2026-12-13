@@ -2,16 +2,17 @@ import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { decode, readiness, setReadiness } from './bridge/client'
 import { BridgeError } from './bridge/errors'
 
-export interface ExtensionAction { id: string; execution: 'request' | 'task'; [key: string]: unknown }
+export interface ExtensionAction { id: string; execution: 'request' | 'task'; background?: boolean; [key: string]: unknown }
 export interface ExtensionContribution {
   id: string; point: string; label: string
   view?: { kind: 'iframe'; entry: string; assets_root: string }; actions?: string[]; action?: string
 }
-export interface ProjectedContribution extends ExtensionContribution { renderer: string }
+export interface ProjectedContribution extends ExtensionContribution { renderer: string; execution?: 'request' | 'task'; order?: number }
 export interface ExtensionPlugin {
   id: string; label?: string; version?: string; schema_version: number
   can_use: boolean; reason?: string; runtime_health?: unknown
   configured_enabled?: boolean; effective_enabled?: boolean; pending_restart?: boolean
+  source?: { kind?: string; repository_url?: string; repository_id?: string; repo?: string } | null
   active?: string; generation?: string | number; available?: boolean; environment_compatible?: boolean
   point_projection?: { points: ProjectedContribution[]; diagnostics: { id: string | null; point: string | null; reason: string }[] }
   descriptor?: { settings?: { schema: Record<string, unknown> }; actions: ExtensionAction[]; contributes: ExtensionContribution[]; services?: ExtensionService[] }
@@ -34,9 +35,10 @@ export async function decodeExtensionResponse(response: Response): Promise<Recor
   return data
 }
 
-export async function extensionRequest(path = '', body?: unknown, method?: string): Promise<Record<string, unknown>> {
+export async function extensionRequest(path = '', body?: unknown, method?: string, signal?: AbortSignal): Promise<Record<string, unknown>> {
   const response = await fetch('/api/extensions' + path, {
     credentials: 'same-origin', method: method || (body === undefined ? 'GET' : 'POST'),
+    ...(signal ? { signal } : {}),
     ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
   })
   return decodeExtensionResponse(response)
@@ -54,7 +56,9 @@ function validPlugin(value: unknown): value is ExtensionPlugin {
   if (d['services'] !== undefined && (!Array.isArray(d['services']) || !d['services'].every((service: unknown) =>
     isObject(service) && typeof service['id'] === 'string' && !!service['id']
     && typeof service['protocol'] === 'string' && Number.isInteger(service['version'])))) return false
-  if (!d['actions'].every((a: unknown) => isObject(a) && typeof a['id'] === 'string' && (a['execution'] === 'request' || a['execution'] === 'task'))) return false
+  if (!d['actions'].every((a: unknown) => isObject(a) && typeof a['id'] === 'string'
+    && (a['execution'] === 'request' || a['execution'] === 'task')
+    && (a['background'] === undefined || (a['execution'] === 'task' && typeof a['background'] === 'boolean')))) return false
   const actions = new Set(d['actions'].map((a: Record<string, unknown>) => a['id']))
   return d['contributes'].every((c: unknown) => {
     if (!isObject(c) || typeof c['id'] !== 'string' || typeof c['label'] !== 'string' || typeof c['point'] !== 'string') return false
@@ -84,6 +88,7 @@ export function createExtensionState() {
   let generation = 0
   let pending: Promise<void> | null = null
   let wakePending: (() => void) | null = null
+  const mutations = new Set<symbol>()
   // 磁盘/配置变更开始时即撤销会话，不等事务 HTTP 返回。
   function revoke() {
     ++generation
@@ -97,6 +102,7 @@ export function createExtensionState() {
     return generation
   }
   function refresh() {
+    if (mutations.size) return Promise.resolve()
     const current = ++generation
     wakePending?.()
     loading.value = true
@@ -135,12 +141,18 @@ export function createExtensionState() {
       }
     })()
   }
+  function beginMutation() {
+    const token = Symbol()
+    mutations.add(token)
+    revoke()
+    return () => mutations.delete(token) && mutations.size === 0
+  }
   // 等待最新只读刷新；被新刷新取代时继续等待，显式 revoke 无 pending 时立即返回。
   async function waitForRefresh() {
     while (pending) await pending
   }
   function canUse(plugin: ExtensionPlugin) { return readiness.extensions === 'ready' && !loading.value && !error.value && plugins.value.includes(plugin) && plugin.schema_version === 3 && plugin.can_use === true }
-  return { plugins, loading, error, revision, refresh, revoke, waitForRefresh, canUse }
+  return { plugins, loading, error, revision, refresh, revoke, beginMutation, waitForRefresh, canUse }
 }
 
 const state = createExtensionState()
@@ -169,10 +181,42 @@ export function useExtensionState() {
 // 变更成功后撤销旧会话并刷新所有同窗消费者。
 export function notifyExtensionsChanged() { window.dispatchEvent(new Event(extensionChangeEvent)) }
 
+export type ContributionSlot = 'imports' | 'settings' | 'menus'
+
+// 宿主已校验 schema 结构。仅检查 SDK3 对空对象实际应用的约束，默认值不会补入参数。
+function acceptsEmptyArguments(schema: unknown): boolean {
+  if (!isObject(schema)) return false
+  const { type, required, minProperties, enum: values } = schema
+  return (type === undefined || type === 'object' || (Array.isArray(type) && type.includes('object')))
+    && (required === undefined || (Array.isArray(required) && required.length === 0))
+    && (minProperties === undefined || minProperties === 0)
+    && (values === undefined || (Array.isArray(values) && values.some(value => isObject(value) && Object.keys(value).length === 0)))
+}
+
+export function extensionRows(state: ReturnType<typeof createExtensionState>, slot?: ContributionSlot, pluginId?: string) {
+  const points = { imports: 'import.dialog', settings: 'settings.section', menus: 'menu.item' }
+  return state.plugins.value.filter(plugin => (!pluginId || plugin.id === pluginId) && plugin.effective_enabled !== false && state.canUse(plugin)).flatMap(plugin =>
+    (Array.isArray(plugin.point_projection?.points) ? plugin.point_projection.points : []).flatMap(contribution => {
+      const renderer = contribution?.renderer as ContributionSlot
+      if (!isObject(contribution) || !Object.hasOwn(points, renderer) || (slot && renderer !== slot)
+        || contribution.point !== points[renderer] || typeof contribution.id !== 'string' || !contribution.id
+        || typeof contribution.label !== 'string' || !contribution.label.trim()) return []
+      const declared = plugin.descriptor?.contributes.find(item => item.id === contribution.id && item.point === contribution.point)
+      const action = contribution.view ? undefined : plugin.descriptor?.actions.find(item => item.id === contribution.action && item.execution === contribution.execution)
+      if (contribution.view) {
+        if (!declared?.view || contribution.view.kind !== 'iframe' || declared.view.entry !== contribution.view.entry
+          || declared.view.assets_root !== contribution.view.assets_root || !Array.isArray(contribution.actions)
+          || !contribution.actions.every(id => declared.actions?.includes(id) && plugin.descriptor?.actions.some(item => item.id === id))) return []
+      } else if (renderer !== 'menus' || declared?.view || declared?.action !== contribution.action || !action || !acceptsEmptyArguments(action['input_schema'])) return []
+      return [{ key: `extension:${JSON.stringify([plugin.id, contribution.id])}`, plugin, contribution, action }]
+    })).sort((a, b) => (a.contribution.order ?? 0) - (b.contribution.order ?? 0) || a.key.localeCompare(b.key))
+}
+
 // 管理页保留 SDK1 和 runtime 缺失的可诊断状态。
 export function extensionStatus(plugin: ExtensionPlugin): string {
   if (plugin.schema_version !== 3) return 'upgrade_required：需要升级为 SDK 3'
   if (plugin.pending_restart) return (plugin.configured_enabled ? '启用' : '禁用') + '设置已保存，重启后生效'
+  if (plugin.effective_enabled === false || plugin.reason === 'provider_disabled') return '已禁用'
   if (plugin.reason === 'runtime_missing' || plugin.runtime_health === 'runtime_missing') return 'runtime_missing：运行时未安装'
   return plugin.can_use ? '可用' : String(plugin.reason || '不可用')
 }

@@ -730,6 +730,29 @@ def test_runtime_artifact_materialization(
     spawn.assert_not_called()
 
 
+def test_managed_runtime_seals_explicit_uv_with_full_python(builder, tmp_path):
+    lock_path, artifact, sdk, lock = runtime_inputs(tmp_path)
+    with zipfile.ZipFile(artifact, "a") as archive:
+        archive.writestr("Lib/venv/__init__.py", b"# mock full interpreter")
+    lock["artifact"]["sha256"] = builder.digest(artifact)
+    uv = tmp_path / "uv.exe"
+    uv.write_bytes(b"synthetic uv")
+    lock["managed_environment"] = {
+        "offline": True,
+        "uv": {"filename": uv.name, "sha256": builder.digest(uv), **provenance(tmp_path)},
+    }
+    save(lock_path, lock)
+    out = tmp_path / "out"
+    result = builder.build_runtime(lock_path, artifact, sdk, out, uv_input=uv)
+    assert result["managed_environment"] == {
+        "python": "python/python.exe", "uv": "tools/uv.exe", "offline": True, "indexes": [],
+    }
+    inventory = json.loads((out / "inventory.json").read_text())
+    assert inventory["files"]["tools/uv.exe"] == builder.digest(uv)
+    with pytest.raises(builder.BuildRequired, match="uv lock and input"):
+        builder.build_runtime(lock_path, artifact, sdk, tmp_path / "missing")
+
+
 @pytest.mark.parametrize("archive_format", ["zip", "tar"])
 @pytest.mark.parametrize(
     "malicious",

@@ -158,6 +158,20 @@ def test_dialog_interaction_and_scheduled_tasks_are_consistent():
         normalize_descriptor(value)
 
 
+def test_iframe_background_requires_cancellable_task():
+    value = document()
+    action = value["actions"][0]
+    assert "background" not in normalize_descriptor(value)["actions"][0]
+    action["background"] = True
+    assert normalize_descriptor(value)["actions"][0]["background"] is True
+    action["task"]["cancellable"] = False
+    with pytest.raises(ValidationError, match="must be cancellable"):
+        normalize_descriptor(value)
+    action["execution"] = "request"
+    with pytest.raises(ValidationError, match="requires task execution"):
+        normalize_descriptor(value)
+
+
 def test_unknown_point_is_validated_but_does_not_imply_host_support():
     value = document()
     value["contributes"][0]["point"] = "vendor.custom"

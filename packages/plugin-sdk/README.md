@@ -22,7 +22,7 @@ bootstrap 按 runtime.json 构造封闭 `sys.path`：stdlib 路径、解释器�
 `descriptor_schema()` 返回随包 `plugin.schema.json` 的结构约束；解析器额外
 检查 schema 子集、task 条件、唯一 ID、包内路径及贡献动作引用。
 `runtime.payloads` 只描述已构建 payload，不下载/安装依赖，也不探测可运行性。
-SDK3 拒绝 `runtime.dependencies`；依赖须在构建时组成完整平台 payload，安装和运行期不物化依赖。
+SDK3 拒绝 `runtime.dependencies`。离线依赖在构建时组成完整平台 payload；声明 `runtime.environment` 的包使用独立托管环境。
 描述符 `schema_version` 为 3，`engines.host_api` 为兼容宿主 API 的范围字符串。
 入口 group 为 `ohmymeme.plugins.v3`，name 等于插件
 ID，value 为 `module:create_plugin`。所有声明路径为包内 POSIX 相对路径。
@@ -201,6 +201,58 @@ report/log 在取消后仍可用于报告清理结果；宿主必须独立复核
 `context.call("library.import@1", "import_batch", {"items": [...]})`，
 宿主校验 task staging 后接入现有导入服务。SDK 的 `ImportResult(...).as_dict()`
 只投影 imported_ids/rejected，绝不反向 import 宿主或 Pillow。
+
+## Python 托管环境
+
+描述符的 `runtime` 在 `payloads` 与 `environment` 中选择一项。托管环境的
+`code_root` 指向 ZIP 内的 Python 代码目录，并从该目录加载 `entry_point`。可在
+`requirements` 中声明 uv 需求，每个字符串是一个独立参数，例如
+`requests[socks]>=2.32` 或 `./wheels/example-1.0-py3-none-any.whl`。相对路径
+以插件包根为准，包内本地项目在本次构建专用的源码副本中构建。依赖也可以使用兼容索引、直接 URL、Git 引用或本地 Python 项目。
+源码构建取决于宿主交付的工具链和依赖来源。旧宿主无法解析此运行时模式。
+
+```json
+{
+  "entry_point": {
+    "group": "ohmymeme.plugins.v3",
+    "name": "example.demo",
+    "value": "example_plugin:create_plugin"
+  },
+  "environment": {
+    "code_root": "code",
+    "requirements": ["requests[socks]>=2.32"]
+  }
+}
+```
+
+使用项目的构建工具生成托管插件 ZIP。
+
+```sh
+mise exec -- python plugins/tools/build.py package --plugin-root "path/to/plugin" --target py3-none-any --out "dist/plugins"
+```
+
+`--target` 使用兼容的附件平台标签，`py3-none-any` 用于跨平台声明。托管模式由
+`runtime.environment` 自动选择。将 `./` 引用的本地依赖放在 `code_root` 下，或用
+`resources` 声明代码根外的 wheel 等文件。CLI 从插件包根保留这些路径，并静态检查
+入口模块与打包成员。完整离线 payload 模式另传 `--payload-root`。
+独立插件仓可以按原目录结构使用 `plugins/tools/build.py` 和
+`plugins/tools/payload/package.py`，并安装支持 `runtime.environment` 的同版 Python SDK。
+
+托管包的动作或服务声明 `uses: ["python.environment@1"]` 后，可通过 `ctx.supports()`
+检查协商结果。`ctx.install_python([...])` 经过宿主确认后返回 `task_id`。
+`ctx.python_install_status(task_id)` 查询进度和解析结果，
+`ctx.cancel_python_install(task_id)` 请求取消。现有宿主任务查询与取消入口也可消费
+此 ID。新需求追加到上次成功的需求集合，构建完成后等旧业务 worker 退出再发布。
+当前动作应在持久化检查点后返回，并由后续显式动作使用新依赖。
+`ctx.rollback_python_environment()` 异步切回上一代，返回同类任务 ID。
+解析记录包含解释器 ABI、平台、已安装版本及 PEP 610 直接来源信息。
+
+托管运行时在 `runtime.json` 的 `managed_environment` 中列出库存内的
+`python` 与 `uv` 相对路径。可配置 `indexes`，或用 `offline: true` 与包内 wheel
+执行离线安装。开发运行时也可指定库存内 `wheelhouse` 与显式 `build_path` 目录。
+锁定构建通过 `plugins/tools/build.py runtime --uv-input` 传入与
+`runtime.lock` 的 `managed_environment.uv` 证据匹配的 uv，基础解释器制品须包含
+完整标准库的 venv 模块。制品能否在冻结应用上启动及支持特定原生扩展，仍需平台验收。
 
 ## 单元测试
 

@@ -10,12 +10,13 @@
 
 ## 执行与传输边界
 
-- 宿主 `IsolatedRuntime/RuntimeSupervisor` 只使用显式 sidecar CPython、stdlib/SDK 和
-  当前插件平台 payload。解释器以 `-I -S -u -B` 等隔离参数启动，缺运行时/原生
-  launcher（目标环境要求时）/匹配 payload 明确失败，不能回退宿主 EXE、venv/site-packages 或邻插件。
+- 宿主 `IsolatedRuntime/Supervisor` 按描述符使用 sidecar CPython 和完整平台 payload，
+  或由该插件活动代次的 venv 解释器启动。两条路径都以 `-I -S -u -B` 启动。
+  托管路径先保留协议管道，再加载 venv 的 `site-packages` 和 `.pth`。
+  缺少所需运行时、环境或原生 launcher 时返回明确原因。
 - 新 worker 入口在独立 SDK，不以 `python -m ohmymeme` 或冻结宿主 EXE 解释插件。
   模块边界拒绝宿主命名空间；原生依赖须完整落盘，不能把 wheel ZIP 加 sys.path 冒充安装。
-  sys.path 由 runtime.json 固定为 stdlib、解释器目录、SDK 与当前 payload；embeddable
+  离线路径的 sys.path 由 runtime.json 固定为 stdlib、解释器目录、SDK 与当前 payload；embeddable
   布局的解释器目录（含 `_socket.pyd` 等原生标准库扩展）属 runtime 内部，一同进入模块
   来源允许根，`built-in`/`frozen` 模块放行，其下 `site-packages`/`Scripts` 不放行。
 - stdio 承载 JSON-RPC 2.0，帧为 `Content-Length: <UTF-8字节数>\r\n\r\n<JSON>`。
@@ -26,10 +27,10 @@
 
 ## 初始化、动作与任务
 
-宿主启动前已固定插件 ID、活动版本、payload 与 generation；worker 收到
+宿主启动前已固定插件 ID、活动版本、payload 或环境代次与 generation；worker 收到
 `runtime.initialize {plugin_id,generation,protocol_version:3,host:{host_api,features}}` 后重新读取包内 plugin.json，核对身份、
 API/平台与入口，加载 `module:create_plugin` 并执行显式注册/冻结。
-SDK3 不接受 `runtime.dependencies`；安装和运行期不物化依赖，须提供完整 payload。
+SDK3 使用完整 `runtime.payloads` 或 `runtime.environment`。托管环境的依赖由独立安装任务在候选代次中准备。
 成功返回协议版本 `3`、plugin_id、generation 和声明动作列表。旧 SDK 条目不能作为 SDK3 执行，
 升级前须备份并按离线迁移流程处理；不提供运行期别名。
 
@@ -46,10 +47,20 @@ request 和 task 都有受控上下文；宿主 UI 对长 task 先返回 task_id
 描述符及当前执行器仅支持 single 普通动作策略。
 
 插件通过 `ctx.host` / `ctx.supports(feature)` 查询快照，不推测宿主特性。
+托管包可协商 `python.environment@1`。声明 `uses` 后，用现有 `callback.call`
+提交安装、回滚或查询及取消所属安装任务。安装返回任务 ID，旧 worker 完成本次调用后才允许代次切换。
 `ctx.command(id,arguments)` 需协商 `x-commands`，并由宿主验证命令、权限、目标和
 `extension_dependencies` 的 `{id,version}` 版本范围。实验命令默认关闭；显式启用后重启才协商，
 运行期关闭即时拒绝新调用。命令能力仍须以实际协商和宿主接线为准。
 贡献使用 `point` 与 iframe `entry/assets_root`；`locales` 是显示文案，不授予权限。
+
+### iframe 后台任务
+
+动作可声明 `{"id":"listen","execution":"task","background":true}`。`background` 是可选布尔值，省略时默认为 `false`，仅可用于 `execution: "task"`。启用时要求 `task.cancellable: true`，并沿用已有的任务权限和资源声明。插件在用户操作启动控件后发送既有 `call` 消息，期间可以异步保存配置。该调用由宿主在任务准入前进行一次原生确认，已有 `interaction: "dialog"` 或 `"native_confirm"` 使用同一次确认流程。确认绑定本次请求、插件、动作及代次。宿主接管已准入的后台任务，即使面板在启动回执到达前关闭。关闭面板时仍请求取消该会话持有的私有任务。
+
+SDK3 `init` 带有 `background_tasks` 和 `background_starting`。握手立即发送宿主已知快照，原生确认和启动回执可随后到达。`background_starting` 是启动未决的动作 ID 数组，例如 `["listen"]`。同一插件、动作及代次的未决启动期间，重复 `call` 返回 `background_start_pending`。`background_tasks` 示例为 `[{"task_id":"task-123","plugin_id":"example.listener","action_id":"listen","generation":4,"state":"running","cancellable":true,"cancel_requested":false}]`。两组数据仅限当前插件、代次和当前贡献声明可调用的后台动作，任务数组仅含宿主已知的非终态任务。快照省略动作参数、设置、进度、结果和错误内容。
+
+快照变化时，宿主向匹配且已经握手的当前 iframe 发送完整替换消息，例如 `{"type":"background.tasks","sdk":3,"background_starting":[],"background_tasks":[]}`。启动成功时移除相应未决动作并登记任务，拒绝、关闭原生确认或请求失败时也移除未决动作。iframe 关闭不会释放仍在处理的启动，重开的 iframe 可继续显示等待。UI SDK 的 `client.onBackgroundTasks(listener)` 在握手及后续变化时传递这两组数据，并返回解除订阅函数。插件可按 `action_id` 更新启动控件，使用既有 `task.get`、`task.cancel` 及 `task_id` 查询或停止。停止回执中的 `cancel_requested` 表示已请求停止。宿主的「更多 → 扩展任务」也可以查看并停止已接管任务。
 
 宿主以 `event.deliver` 通知 `{event_id,token,topic,...}`；handler 成功后 worker 发送
 请求 `event.ack({event_id,token})`。缺 token、未知主题或处理异常不确认；重投再次执行 handler，

@@ -7,6 +7,7 @@ from pathlib import Path, PurePosixPath
 from .validation import ValidationError, validate_schema, validate_value
 
 SDK_API_VERSION = 3
+PYTHON_ENVIRONMENT = "python.environment@1"
 ENTRY_POINT_GROUP = "ohmymeme.plugins.v3"
 POINT_KINDS = {
     "import.dialog": frozenset({"view"}),
@@ -27,6 +28,7 @@ SERVICE_PERMISSIONS = {
     "config@1": None,
     "storage@1": None,
     "resource@1": None,
+    PYTHON_ENVIRONMENT: None,
     "settings.transfer@1": None,
 }
 LIBRARY_METHOD_PERMISSIONS = {
@@ -47,6 +49,23 @@ def permission_for_call(service, method):
         return None
     group, value = rule
     return value if group == "ui" else f"{group}.{value}"
+
+
+# 需求作为独立 uv 参数，拒绝选项及 CLI 无法表示的值。
+def python_requirements(values):
+    if not isinstance(values, list) or len(values) > 128:
+        raise ValidationError("environment: invalid requirements")
+    if any(
+        not isinstance(value, str)
+        or not value
+        or len(value) > 4096
+        or value != value.strip()
+        or value.startswith("-")
+        or any(ord(character) < 32 for character in value)
+        for value in values
+    ):
+        raise ValidationError("environment: invalid requirement")
+    return list(dict.fromkeys(values))
 
 
 # 版本约束仅接受明确比较项；版本的缺省分量按零补齐。
@@ -311,7 +330,14 @@ def normalize_descriptor(document, root=None):
     result.setdefault(
         "settings", deepcopy(structure["properties"]["settings"]["default"])
     )
-    payloads = result["runtime"]["payloads"]
+    runtime = result["runtime"]
+    if ("payloads" in runtime) == ("environment" in runtime):
+        raise ValidationError("descriptor: exactly one Python runtime mode required")
+    environment = runtime.get("environment")
+    if environment is not None:
+        _relative(environment["code_root"], root)
+        environment["requirements"] = python_requirements(environment.get("requirements", []))
+    payloads = runtime.get("payloads", [])
     _unique([item["tag"] for item in payloads], "payload tag")
     for item in payloads:
         _relative(item["root"], root)
@@ -342,11 +368,15 @@ def normalize_descriptor(document, root=None):
         _interaction(action)
         permissions = result.get("permissions", {})
         _uses_permissions(action["uses"], permissions)
+        if "background" in action and action["execution"] != "task":
+            raise ValidationError("descriptor: background requires task execution")
         if action["execution"] == "task":
             if permissions.get("background", {}).get("tasks", 0) < 1:
                 raise ValidationError("permission_not_declared: background")
             if "task" not in action:
                 raise ValidationError("descriptor: task action requires task policy")
+            if action.get("background") and not action["task"]["cancellable"]:
+                raise ValidationError("descriptor: background task must be cancellable")
             _unique(action["task"]["resources"], "task resource")
         elif "task" in action:
             raise ValidationError("descriptor: request action cannot declare task")

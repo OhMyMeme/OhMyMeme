@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { h, nextTick } from 'vue'
 import { mount, type VueWrapper } from '@vue/test-utils'
-import { NMessageProvider } from 'naive-ui'
+import { NDialogProvider, NMessageProvider } from 'naive-ui'
 import type { Meme } from '../../src/ohmymeme/presentation/frontend/main/shared/types'
 
 // MainWindow 虚拟网格拖拽/框选接线桩：mock virtua 行窗口；jsdom 无布局，
@@ -10,13 +10,14 @@ import type { Meme } from '../../src/ohmymeme/presentation/frontend/main/shared/
 // 覆盖：全局槽位数学（非 0 起点）、越界取消、saving 冻结、旧查询不回滚、丢捕获取消、
 // 静止指针自动滚动、加载前沿暂停与恢复、跨新页 drop、扩展窗口 drop、取消保留新页、
 // 同代次失败重同步，以及自研框选（快照 XOR/四方向/离屏保留/骨架排除/取消回滚/关闭清空/键盘替代）。
-// 覆盖边界：mock 的挂载行区间由每个用例显式给定（不随滚动动态挂载；真实 virtua 的
-// 行卸载/重挂与 overscan 行为不在此桩覆盖），滚动通过设置 scrollTop 与选择匹配的区间模拟。
+// 手势用例显式指定挂载区间。布局用例用自动区间模拟 virtua 挂载时从零起算、随后由原生 scroll 更新。
 
 const mockVirtua = vi.hoisted(() => ({
   range: [0, 0] as [number, number],
   // 桩开关：false 时不 expose 滚动方法（模拟暂时重挂/暂未就绪的 handle）
   hasHandle: true,
+  automaticRange: false,
+  mounts: 0,
   scrollToCalls: [] as number[],
   scrollToIndexCalls: [] as number[],
 }))
@@ -34,7 +35,7 @@ const GEOM_WRAP_HEIGHT = 600
 const GEOM_GAP = 10
 
 vi.mock('virtua/vue', async () => {
-  const { defineComponent, h, onMounted, onBeforeUnmount } = await import('vue')
+  const { defineComponent, h, onMounted, onBeforeUnmount, ref } = await import('vue')
   return {
     Virtualizer: defineComponent({
       name: 'Virtualizer',
@@ -52,14 +53,21 @@ vi.mock('virtua/vue', async () => {
       emits: ['scroll', 'scrollEnd', 'resize'],
       setup(props: any, { slots, expose, emit }: any) {
         // 转发滚动容器原生 scroll（真实行为：virtua 由 scrollRef 触发 @scroll）
-        const forwardScroll = () => emit('scroll')
+        const observedOffset = ref(0)
+        const forwardScroll = () => {
+          observedOffset.value = scrollElement()?.scrollTop ?? 0
+          emit('scroll')
+        }
         const scrollElement = (): HTMLElement | null => {
           const raw = props.scrollRef as unknown
           if (raw && typeof (raw as HTMLElement).addEventListener === 'function') return raw as HTMLElement
           const inner = (raw as { value?: unknown } | null)?.value
           return inner && typeof (inner as HTMLElement).addEventListener === 'function' ? (inner as HTMLElement) : null
         }
-        onMounted(() => { scrollElement()?.addEventListener('scroll', forwardScroll) })
+        onMounted(() => {
+          mockVirtua.mounts += 1
+          scrollElement()?.addEventListener('scroll', forwardScroll)
+        })
         onBeforeUnmount(() => { scrollElement()?.removeEventListener('scroll', forwardScroll) })
         // 与真实 handle 同形的读数方法始终提供；滚动方法由 hasHandle 控制，
         // scrollTo(number) 写 scrollRef 元素并发送 scroll（不做真实的行卸载/测量伪装）
@@ -97,11 +105,22 @@ vi.mock('virtua/vue', async () => {
         expose(exposed)
         return () => {
           const data = props.data as unknown[]
-          const [from, to] = mockVirtua.range
-          const rows = []
-          for (let index = from; index <= Math.min(to, data.length - 1); index++) {
-            rows.push(slots.default?.({ item: data[index], index }))
+          let [from, to] = mockVirtua.range
+          const mounted = new Set<number>()
+          if (mockVirtua.automaticRange) {
+            const relative = observedOffset.value - props.startMargin
+            from = Math.max(0, Math.floor((relative - props.bufferSize) / props.itemSize))
+            to = Math.floor((relative + GEOM_WRAP_HEIGHT + props.bufferSize) / props.itemSize)
+            for (const row of props.keepMounted ?? []) mounted.add(row)
           }
+          for (let index = from; index <= Math.min(to, data.length - 1); index++) {
+            mounted.add(index)
+          }
+          const rows = [...mounted].sort((a, b) => a - b).map(index => {
+            const args = { item: data[index], index }
+            const slot = slots.default?.(args)
+            return mockVirtua.automaticRange ? h('div', props.itemProps?.(args), slot) : slot
+          })
           return h('div', { class: 'mock-virtualizer' }, rows)
         }
       },
@@ -118,6 +137,7 @@ const CHILD_STUBS = {
   InputDialog: true,
   SyncOverlay: true,
   TagEditor: true,
+  TransitionGroup: false,
   UpdateDialog: true,
 }
 
@@ -267,6 +287,7 @@ function pointerEvent(type: string, init: Partial<MouseEventInit> & { pointerId?
 async function setupMainWindow(
   handlers: Record<string, BridgeHandler>,
   range: [number, number],
+  startupDelay = 300,
 ): Promise<{ wrapper: VueWrapper; state: any; model: any; calls: Call[] }> {
   mockVirtua.range = range
   const calls = installBridge(handlers)
@@ -274,7 +295,7 @@ async function setupMainWindow(
   const model = (await import('../../src/ohmymeme/presentation/frontend/main/features/memes/useMemes')).useMemes()
   const MainWindow = (await import('../../src/ohmymeme/presentation/frontend/main/app/MainWindow.vue')).default
   const wrapper = mount(
-    { render: () => h(NMessageProvider, null, { default: () => h(MainWindow as any) }) },
+    { render: () => h(NMessageProvider, null, { default: () => h(NDialogProvider, null, { default: () => h(MainWindow as any) }) }) },
     {
       attachTo: document.body,
       global: {
@@ -283,7 +304,7 @@ async function setupMainWindow(
     },
   )
   // 启动流程：init 数据 → 300ms 降级后台（rescan → auto_sync → search）
-  await vi.advanceTimersByTimeAsync(300)
+  await vi.advanceTimersByTimeAsync(startupDelay)
   await flush()
   return { wrapper, state: model.state, model, calls }
 }
@@ -339,6 +360,17 @@ function offsetCalls(calls: Call[], offset: number): number {
 }
 
 const wrappers: VueWrapper[] = []
+let gridWidth = GEOM_WRAP_WIDTH
+let gridTop = GEOM_TOP
+let notifyGridResize: () => void
+
+function mockGridAnimations() {
+  const animate = vi.fn(function (this: HTMLElement, _frames: Keyframe[], _options: KeyframeAnimationOptions) {
+    return { element: this, cancel: vi.fn(), onfinish: null as (() => void) | null }
+  })
+  Object.defineProperty(HTMLElement.prototype, 'animate', { configurable: true, value: animate })
+  return animate
+}
 
 describe('MainWindow 虚拟网格拖拽接线', () => {
   beforeEach(() => {
@@ -347,6 +379,8 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     document.body.innerHTML = ''
     mockVirtua.range = [0, 0]
     mockVirtua.hasHandle = true
+    mockVirtua.automaticRange = false
+    mockVirtua.mounts = 0
     mockVirtua.scrollToCalls.length = 0
     mockVirtua.scrollToIndexCalls.length = 0
     scrollState.value = 0
@@ -359,8 +393,13 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
       return id
     })
     vi.stubGlobal('cancelAnimationFrame', (id: number) => { rafQueue.callbacks.delete(id) })
+    gridWidth = GEOM_WRAP_WIDTH
+    gridTop = GEOM_TOP
     ;(globalThis as any).ResizeObserver = class {
-      observe() {}
+      constructor(private callback: () => void) {}
+      observe(element: HTMLElement) {
+        if (element.id === 'grid-wrap') notifyGridResize = this.callback
+      }
       unobserve() {}
       disconnect() {}
     }
@@ -368,7 +407,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     Object.defineProperty(HTMLElement.prototype, 'clientWidth', {
       configurable: true,
       get(this: HTMLElement) {
-        return this.id === 'grid-wrap' || this.id === 'meme-grid' ? GEOM_WRAP_WIDTH : 0
+        return this.id === 'grid-wrap' || this.id === 'meme-grid' ? gridWidth : 0
       },
     })
     Object.defineProperty(HTMLElement.prototype, 'clientHeight', {
@@ -387,7 +426,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
       configurable: true,
       value(this: HTMLElement) {
         if (this.id === 'grid-wrap') return fakeRect(0, 0, GEOM_WRAP_WIDTH, GEOM_WRAP_HEIGHT)
-        if (this.id === 'meme-grid') return fakeRect(0, GEOM_TOP - scrollState.value, GEOM_WRAP_WIDTH, 100000)
+        if (this.id === 'meme-grid') return fakeRect(0, gridTop - scrollState.value, GEOM_WRAP_WIDTH, 100000)
         // 重渲染后新建的卡：按 data-slot-index 与固定几何回放矩形（与 installGeometry 同一数学）
         if (this.classList && this.classList.contains('meme-card')) {
           const slot = Number(this.dataset['slotIndex'])
@@ -398,7 +437,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
             const pitchY = geomCard.height + GEOM_GAP
             return fakeRect(
               (slot % cols) * pitchX,
-              GEOM_TOP + Math.floor(slot / cols) * pitchY - scrollState.value,
+              gridTop + Math.floor(slot / cols) * pitchY - scrollState.value,
               geomCard.width,
               geomCard.height,
             )
@@ -429,9 +468,397 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
 
   afterEach(() => {
     for (const wrapper of wrappers.splice(0)) wrapper.unmount()
+    Reflect.deleteProperty(HTMLElement.prototype, 'animate')
     delete (globalThis as any).pywebview
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it('keeps the scrolled grid mounted while width changes and restores the same slot after reversal', async () => {
+    mockVirtua.automaticRange = true
+    const items = makeRange(1, 240)
+    const { wrapper, calls } = await setupMainWindow(baseHandlers(() => items), [0, 0])
+    wrappers.push(wrapper)
+    const grid = wrapper.get<HTMLElement>('#meme-grid').element
+    const wrap = wrapper.get<HTMLElement>('#grid-wrap').element
+    const geometry = installGeometry()
+    const originalRow = 19
+    const slot = originalRow * geometry.cols
+    wrap.scrollTop = GEOM_TOP + originalRow * geometry.rowPitch + 13
+    wrap.dispatchEvent(new Event('scroll'))
+    await stepAnimationFrame()
+    await flush()
+    expect(slotCard(slot)?.dataset['memeId']).toBe(String(slot + 1))
+    const initialTop = wrap.scrollTop
+    const initialMounts = mockVirtua.mounts
+    const initialRequests = calls.filter(call => call.method === 'search_memes').length
+    const scrollDuringResize = vi.fn()
+    wrap.addEventListener('scroll', scrollDuringResize)
+
+    for (const width of [454, 420, 390, 356]) {
+      gridWidth = width
+      notifyGridResize()
+      await stepAnimationFrame()
+      await vi.advanceTimersByTimeAsync(16)
+      expect(mockVirtua.mounts).toBe(initialMounts)
+      const livePitch = parseFloat(grid.style.getPropertyValue('--meme-card-height')) + GEOM_GAP
+      expect(livePitch).toBeLessThan(geometry.rowPitch)
+      expect(wrap.scrollTop).toBe(GEOM_TOP + originalRow * livePitch + 13)
+      expect(slotCard(slot)).toBeTruthy()
+      const outer = slotCard(slot).closest('.virtual-meme-row')?.parentElement
+      expect(outer?.style.height).toBe(`${geometry.rowPitch}px`)
+      expect(outer?.style.top).toBe(`${originalRow * livePitch}px`)
+    }
+
+    await vi.advanceTimersByTimeAsync(48)
+    await stepAnimationFrame()
+    expect(mockVirtua.mounts).toBe(initialMounts + 1)
+    const narrowedCols = Number(grid.style.getPropertyValue('--meme-cols'))
+    const narrowedPitch = parseFloat(grid.style.getPropertyValue('--meme-card-height')) + GEOM_GAP
+    expect(narrowedCols).toBe(3)
+    expect(wrap.scrollTop).toBe(GEOM_TOP + Math.floor(slot / narrowedCols) * narrowedPitch + 13)
+    expect(slotCard(slot)?.dataset['memeId']).toBe(String(slot + 1))
+    expect(slotCard(slot).closest('.virtual-meme-row')?.parentElement?.style.visibility).toBe('visible')
+    expect(slotCard(0)?.closest('.virtual-meme-row')?.parentElement?.style.visibility).toBe('hidden')
+
+    // 无过渡事件，最后一次宽度测量直接回到原布局。
+    gridWidth = GEOM_WRAP_WIDTH
+    notifyGridResize()
+    await stepAnimationFrame()
+    await vi.advanceTimersByTimeAsync(48)
+    await stepAnimationFrame()
+    expect(mockVirtua.mounts).toBe(initialMounts + 2)
+    expect(wrap.scrollTop).toBe(initialTop)
+    expect(slotCard(slot)?.dataset['memeId']).toBe(String(slot + 1))
+    expect(calls.filter(call => call.method === 'search_memes')).toHaveLength(initialRequests)
+    expect(scrollDuringResize).not.toHaveBeenCalled()
+  }, 12_000)
+
+  it('measures the latest width and keeps the new query at the top when a sidebar resize is pending', async () => {
+    mockVirtua.automaticRange = true
+    let items = makeRange(1, 300)
+    const { wrapper, model, state } = await setupMainWindow(baseHandlers(() => items), [0, 0])
+    wrappers.push(wrapper)
+    const wrap = wrapper.get<HTMLElement>('#grid-wrap').element
+    installGeometry()
+    wrap.scrollTop = GEOM_TOP + 2000
+    wrap.dispatchEvent(new Event('scroll'))
+    await stepAnimationFrame()
+    const initialGeneration = state.queryGen
+    const initialMounts = mockVirtua.mounts
+    gridWidth = 356
+    notifyGridResize()
+    await stepAnimationFrame()
+    items = makeRange(1000, 300)
+    await model.search()
+    expect(state.queryGen).toBeGreaterThan(initialGeneration)
+
+    gridWidth = 620
+    notifyGridResize()
+    await stepAnimationFrame()
+    await vi.advanceTimersByTimeAsync(48)
+    await stepAnimationFrame()
+    expect(mockVirtua.mounts).toBe(initialMounts + 1)
+    expect(wrapper.get<HTMLElement>('#meme-grid').element.style.getPropertyValue('--meme-cols')).toBe('5')
+    expect(wrap.scrollTop).toBe(0)
+    expect(slotCard(0)?.dataset['memeId']).toBe('1000')
+  })
+
+  it('moves cards shared by both column layouts with independent translate and scale', async () => {
+    const animate = mockGridAnimations()
+    const { wrapper } = await setupMainWindow(baseHandlers(() => makeRange(1, 80)), [0, 5])
+    wrappers.push(wrapper)
+    installGeometry()
+
+    gridWidth = 356
+    notifyGridResize()
+    await nextTick()
+    expect(animate).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(48)
+
+    const calls = animate.mock.results.map(({ value }, index) => ({
+      element: value.element,
+      frames: animate.mock.calls[index]?.[0],
+      options: animate.mock.calls[index]?.[1],
+    }))
+    const moved = calls.find(({ element }) => element.dataset['memeId'] === '7')
+    expect(moved).toBeDefined()
+    expect(moved?.frames?.[0]?.['translate']).toMatch(/^-?\d.*px -?\d.*px$/)
+    expect(moved?.frames?.[0]?.['translate']).not.toBe('0px 0px')
+    expect(moved?.frames?.[1]).toEqual({ translate: '0px 0px', scale: '1 1' })
+    expect(moved?.options?.easing).toBe('cubic-bezier(0.2, 0, 0, 1)')
+    expect(calls.every(({ element }) => element.matches('#meme-grid [data-meme-id]'))).toBe(true)
+  })
+
+  it('fades only a collection change and keeps the outgoing copy inert', async () => {
+    const animate = mockGridAnimations()
+    let items = makeRange(1, 40)
+    const { wrapper, model } = await setupMainWindow(baseHandlers(() => items), [0, 4])
+    wrappers.push(wrapper)
+    installGeometry()
+
+    items = makeRange(100, 40)
+    model.setActiveCollection(-4)
+    const copy = wrapper.get('.grid-fade-copy')
+    expect(copy.attributes()).toMatchObject({ 'aria-hidden': 'true', inert: '' })
+    expect(copy.find('[data-meme-id]').exists()).toBe(false)
+    await flush()
+    expect(cardOf(100)).toBeTruthy()
+    expect(animate.mock.results.map(({ value }) => value.element)).toContain(wrapper.get('#meme-grid').element)
+    animate.mock.results[0]?.value.onfinish?.()
+    expect(wrapper.find('.grid-fade-copy').exists()).toBe(false)
+
+    animate.mockClear()
+    model.setSearch('test')
+    await model.search()
+    await flush()
+    expect(animate).not.toHaveBeenCalled()
+
+    vi.stubGlobal('matchMedia', () => ({ matches: true }))
+    model.setActiveCollection(null)
+    await flush()
+    expect(animate).not.toHaveBeenCalled()
+  })
+
+  it('tracks a changing folder header while retaining the current virtualizer', async () => {
+    mockVirtua.automaticRange = true
+    gridTop = 1500
+    const { wrapper } = await setupMainWindow(baseHandlers(() => makeRange(1, 140)), [0, 0])
+    wrappers.push(wrapper)
+    const wrap = wrapper.get<HTMLElement>('#grid-wrap').element
+    const { cols, rowPitch } = installGeometry()
+    const slot = 5 * cols
+    wrap.scrollTop = gridTop + 5 * rowPitch + 13
+    wrap.dispatchEvent(new Event('scroll'))
+    await stepAnimationFrame()
+    const initialMounts = mockVirtua.mounts
+
+    gridWidth = 530
+    gridTop = 300
+    notifyGridResize()
+    await nextTick()
+
+    expect(mockVirtua.mounts).toBe(initialMounts)
+    const livePitch = parseFloat(wrapper.get<HTMLElement>('#meme-grid').element.style.getPropertyValue('--meme-card-height')) + GEOM_GAP
+    expect(livePitch).toBeGreaterThan(rowPitch)
+    expect(wrap.scrollTop).toBe(gridTop + 5 * livePitch + 13)
+    expect(slotCard(slot)?.dataset['memeId']).toBe(String(slot + 1))
+    expect(slotCard(slot).closest('.virtual-meme-row')?.parentElement?.style.visibility).toBe('visible')
+  })
+
+  it('restores the original slot on reversal after the browser clamps the scroll position', async () => {
+    mockVirtua.automaticRange = true
+    const items = makeRange(1, 100)
+    const { wrapper } = await setupMainWindow(baseHandlers(() => items), [0, 0])
+    wrappers.push(wrapper)
+    const grid = wrapper.get<HTMLElement>('#meme-grid').element
+    const wrap = wrapper.get<HTMLElement>('#grid-wrap').element
+    const { cols, rowPitch } = installGeometry()
+    const initialTop = GEOM_TOP + 21 * rowPitch + 3
+    wrap.scrollTop = initialTop
+    wrap.dispatchEvent(new Event('scroll'))
+    await stepAnimationFrame()
+    Object.defineProperty(wrap, 'scrollTop', {
+      configurable: true,
+      get: () => scrollState.value,
+      set(value: number) {
+        const activeCols = Number(grid.style.getPropertyValue('--meme-cols'))
+        const activePitch = parseFloat(grid.style.getPropertyValue('--meme-card-height')) + GEOM_GAP
+        const max = GEOM_TOP + Math.ceil(items.length / activeCols) * activePitch - GEOM_WRAP_HEIGHT
+        scrollState.value = Math.max(0, Math.min(value, max))
+      },
+    })
+
+    gridWidth = 752
+    notifyGridResize()
+    await stepAnimationFrame()
+    await vi.advanceTimersByTimeAsync(48)
+    const wideCols = Number(grid.style.getPropertyValue('--meme-cols'))
+    const widePitch = parseFloat(grid.style.getPropertyValue('--meme-card-height')) + GEOM_GAP
+    const anchorRow = Math.floor(21 * cols / wideCols)
+    expect(wrap.scrollTop).toBeLessThan(GEOM_TOP + anchorRow * widePitch + 3)
+    wrap.dispatchEvent(new Event('scroll'))
+
+    gridWidth = GEOM_WRAP_WIDTH
+    notifyGridResize()
+    await stepAnimationFrame()
+    await vi.advanceTimersByTimeAsync(48)
+    expect(wrap.scrollTop).toBe(initialTop)
+    expect(slotCard(21 * cols)?.dataset['memeId']).toBe(String(21 * cols + 1))
+  })
+
+  it('collapses only the sidebar and keeps the titlebar search interactive', async () => {
+    const handlers = baseHandlers(() => makeRange(1, 2))
+    handlers['start_window_drag'] = () => true
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    const tree = wrapper.get('#tree').element
+    const toggle = wrapper.get<HTMLButtonElement>('.sidebar-toggle')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(toggle.attributes('aria-label')).toBe('展开侧边栏')
+    expect(wrapper.get('.sidebar-viewport').attributes()).toHaveProperty('inert')
+    expect(wrapper.get('#tree').element).toBe(tree)
+
+    const search = wrapper.get<HTMLInputElement>('#titlebar #search')
+    await search.trigger('mousedown')
+    await search.setValue('meme')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(calls.some(call => call.method === 'start_window_drag')).toBe(false)
+    expect(calls.some(call => call.method === 'search_memes' && call.args[0] === 'meme')).toBe(true)
+    await wrapper.get('.search-clear').trigger('click')
+    expect(search.element.value).toBe('')
+    expect(document.activeElement).toBe(search.element)
+
+    await toggle.trigger('click')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(wrapper.get('.sidebar-viewport').attributes()).not.toHaveProperty('inert')
+    expect(wrapper.get('#tree').element).toBe(tree)
+  })
+
+  it('opens settings and plugins in the main view and dispatches the fixed project link', async () => {
+    const handlers = baseHandlers(() => makeRange(1, 2))
+    handlers['get_settings'] = () => ({ hotkey: 'Ctrl+Alt+N' })
+    handlers['open_project_page'] = () => true
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    const { NDropdown } = await import('naive-ui')
+    const menu = wrapper.findComponent(NDropdown)
+    expect(menu.props('options')?.slice(-2).map(option => option.key)).toEqual(['plugins', 'settings'])
+    await wrapper.get('.logo').trigger('dblclick')
+    expect(calls.filter(call => call.method === 'open_project_page')).toEqual([{ method: 'open_project_page', args: [] }])
+    window.openSettingsPanel?.()
+    await flush()
+    expect(document.querySelector('.workspace-panel h1')?.textContent).toBe('设置')
+    expect(document.querySelector('#settings-nav [data-group="network"]')).toBeNull()
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))
+    await flush()
+    expect(calls.some(call => call.method === 'hide_window')).toBe(false)
+    menu.vm.$emit('select', 'plugins')
+    await flush()
+    expect(document.querySelector('.workspace-panel h1')?.textContent).toBe('插件')
+    const headerButtons = document.querySelectorAll('.workspace-panel header button')
+    expect(Array.from(headerButtons, button => button.getAttribute('aria-label'))).toEqual(['刷新插件来源', '关闭插件'])
+    expect(calls.every(call => call.method !== 'open_settings')).toBe(true)
+  })
+
+  it('dispatches same-named extension menu actions and views using their active plugin identity', async () => {
+    const action = { id: 'run', execution: 'request', input_schema: { type: 'object', additionalProperties: false } }
+    const required = { id: 'needs-input', execution: 'request', input_schema: { type: 'object', properties: { name: { type: 'string', default: 'example' } }, required: ['name'] } }
+    const command = { id: 'tool', point: 'menu.item', label: '同名工具', action: action.id }
+    const notEligible = { id: 'required', point: 'menu.item', label: '需要输入参数', action: required.id }
+    const view = { id: 'tool', point: 'menu.item', label: '同名工具', view: { kind: 'iframe', entry: 'ui/index.html', assets_root: 'ui' }, actions: [] }
+    const first = { id: 'first.tool', schema_version: 3, version: '1', can_use: true, effective_enabled: true,
+      descriptor: { actions: [action, required], contributes: [command, notEligible] }, point_projection: { points: [command, notEligible].map(row => ({ ...row, renderer: 'menus', execution: 'request' })) } }
+    const second = { id: 'second.tool', schema_version: 3, version: '1', can_use: true, effective_enabled: true, generation: 1,
+      descriptor: { actions: [], contributes: [view] }, point_projection: { points: [{ ...view, renderer: 'menus' }] } }
+    let plugins = [first, second]
+    const fetcher = vi.fn(async (url: string, _options?: RequestInit) => {
+      const data = url === '/api/extensions' ? { api_version: 3, plugins }
+        : url.endsWith('/settings') ? { values: {}, migration_required: [] }
+          : url.endsWith('/invoke') ? { result: 'ok' } : { selected: {}, connections: [] }
+      return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) }
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const { wrapper, calls } = await setupMainWindow(baseHandlers(() => makeRange(1, 2)), [0, 0])
+    wrappers.push(wrapper)
+    const { NDropdown } = await import('naive-ui')
+    const menu = wrapper.findComponent(NDropdown)
+    const tools = () => menu.props('options')?.find(option => option.key === 'extension-tools')?.['children'] as { label: string; key: string }[] | undefined
+    expect(tools()?.map(row => row.label)).toEqual(['同名工具（first.tool）', '同名工具（second.tool）'])
+    await enableSortMode(wrapper)
+    const more = wrapper.get('#title-more')
+    const pressKey = (target: EventTarget, key: string, repeat = false) => target.dispatchEvent(new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true }))
+    const escapeFromMenu = async (navigate: boolean) => {
+      await more.trigger('click')
+      await flush()
+      expect(more.attributes('aria-expanded')).toBe('true')
+      const submenuEntry = [...document.querySelectorAll('.n-dropdown-option-body')].find(el => el.textContent?.trim() === '扩展工具')
+      expect(submenuEntry).toBeTruthy()
+      if (navigate) {
+        pressKey(more.element, 'ArrowDown')
+        pressKey(more.element, 'ArrowDown')
+        await flush()
+        expect(submenuEntry!.classList.contains('n-dropdown-option-body--pending')).toBe(true)
+      }
+      // 从实际传送到 body 的下拉节点发送原生事件，覆盖 document 捕获与冒泡顺序。
+      pressKey(submenuEntry!, 'Escape')
+      await flush()
+      expect(more.attributes('aria-expanded')).toBe('false')
+      expect(document.activeElement).toBe(more.element)
+      pressKey(more.element, 'Escape', true)
+    }
+    await escapeFromMenu(true)
+    expect(wrapper.get('button[title="整理模式"]').attributes('aria-pressed')).toBe('true')
+    pressKey(more.element, 'Escape')
+    await flush()
+    expect(wrapper.get('button[title="整理模式"]').attributes('aria-pressed')).toBe('false')
+    await escapeFromMenu(false)
+    expect(calls.some(call => call.method === 'hide_window')).toBe(false)
+
+    const [firstTool, secondTool] = tools()!
+    menu.vm.$emit('select', firstTool!.key)
+    await flush()
+    expect(fetcher.mock.calls.find(([url]) => url === '/api/extensions/first.tool/invoke')?.[1]?.body).toBe(JSON.stringify({ action: 'run', arguments: {} }))
+    menu.vm.$emit('select', secondTool!.key)
+    await flush()
+    expect(document.querySelector('iframe[title="同名工具"]')?.getAttribute('src')).toBe('/api/extensions/second.tool/ui/ui/index.html')
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))
+    await flush()
+    expect(calls.some(call => call.method === 'hide_window')).toBe(false)
+    expect(document.querySelector('iframe[title="同名工具"]')).toBeNull()
+    menu.vm.$emit('select', secondTool!.key)
+    await flush()
+    expect(document.querySelector('iframe[title="同名工具"]')).toBeTruthy()
+    plugins = [{ ...first, version: '2', descriptor: { actions: [], contributes: [] }, point_projection: { points: [] } }]
+    window.dispatchEvent(new Event('ohmymeme:extensions-changed'))
+    await flush()
+    expect(tools()).toBeUndefined()
+    expect(document.querySelector('iframe[title="同名工具"]')).toBeNull()
+    menu.vm.$emit('select', firstTool!.key)
+    await flush()
+    expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/invoke'))).toHaveLength(1)
+  })
+
+  it('coalesces the latest window size while a fallback resize is in flight', async () => {
+    const firstResize = deferred<boolean>()
+    const handlers = baseHandlers(() => makeRange(1, 2))
+    handlers['start_window_resize'] = () => false
+    handlers['resize_main_window'] = () => firstResize.promise
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    const grip = wrapper.get('.window-resize-grip').element
+    const width = window.innerWidth
+    const height = window.innerHeight
+    grip.dispatchEvent(pointerEvent('pointerdown', { screenX: 200, screenY: 200 }))
+    await flush()
+    grip.dispatchEvent(pointerEvent('pointermove', { screenX: 210, screenY: 225 }))
+    grip.dispatchEvent(pointerEvent('pointermove', { screenX: 215, screenY: 235 }))
+    grip.dispatchEvent(pointerEvent('pointermove', { screenX: 230, screenY: 240 }))
+    grip.dispatchEvent(pointerEvent('pointerup', { screenX: 230, screenY: 240 }))
+    expect(calls.filter(call => call.method === 'resize_main_window').map(call => call.args)).toEqual([[width + 10, height + 25]])
+    firstResize.resolve(true)
+    await flush()
+    expect(calls.filter(call => call.method === 'resize_main_window').map(call => call.args)).toEqual([[width + 10, height + 25], [width + 30, height + 40]])
+  })
+
+  it('applies a completed resize gesture after native resize reports unavailable', async () => {
+    const nativeResize = deferred<boolean>()
+    const handlers = baseHandlers(() => makeRange(1, 2))
+    handlers['start_window_resize'] = () => nativeResize.promise
+    handlers['resize_main_window'] = () => true
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    const grip = wrapper.get('.window-resize-grip').element
+    grip.dispatchEvent(pointerEvent('pointerdown', { screenX: 200, screenY: 200 }))
+    grip.dispatchEvent(pointerEvent('pointerup', { screenX: 230, screenY: 240 }))
+    grip.dispatchEvent(pointerEvent('lostpointercapture', {}))
+    expect(calls.some(call => call.method === 'resize_main_window')).toBe(false)
+    nativeResize.resolve(false)
+    await flush()
+    expect(calls.filter(call => call.method === 'resize_main_window').map(call => call.args)).toEqual([[window.innerWidth + 30, window.innerHeight + 40]])
   })
 
   // 切到整理模式（可排视图）后才能发起拖拽
@@ -441,6 +868,298 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     await button.trigger('click')
     await nextTick()
   }
+
+  function moveByKey(wrapper: VueWrapper, key: 'ArrowUp' | 'ArrowDown') {
+    wrapper.get('#grid-wrap').element.dispatchEvent(new KeyboardEvent('keydown', {
+      key, altKey: true, bubbles: true, cancelable: true,
+    }))
+  }
+
+  function stubUsableSync() {
+    const reference = { plugin_id: 'arbitrary.remote', service_id: 'objects', arguments: {} }
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const data = url.endsWith('/connections/migrate') ? { selected: reference }
+        : url.endsWith('/connections') ? { selected: reference, connections: [{ ...reference, label: 'Opaque store', can_use: true, reason: '' }] }
+          : { api_version: 3, plugins: [{ id: reference.plugin_id, schema_version: 3, can_use: true, descriptor: { actions: [], contributes: [], services: [{ id: reference.service_id, protocol: 'object-store', version: 1 }] } }] }
+      return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) }
+    }))
+  }
+
+  it.each(['manual first', 'startup first'])('shares the delayed rescan with %s', async (first) => {
+    stubUsableSync()
+    const pending = deferred<boolean>()
+    const handlers = baseHandlers(() => makeRange(1, 12))
+    handlers['rescan_cache'] = () => pending.promise
+    handlers['run_auto_sync'] = () => ({ fetched: false, synced: false, error: '' })
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 1], first === 'manual first' ? 0 : 300)
+    wrappers.push(wrapper)
+    const { NDropdown } = await import('naive-ui')
+    const menu = wrapper.findComponent(NDropdown)
+    expect(calls.filter(call => call.method === 'rescan_cache')).toHaveLength(first === 'manual first' ? 0 : 1)
+    menu.vm.$emit('select', 'rescan')
+    menu.vm.$emit('select', 'rescan')
+    await vi.advanceTimersByTimeAsync(300)
+    expect(calls.filter(call => call.method === 'rescan_cache')).toHaveLength(1)
+    expect(calls.some(call => ['run_auto_sync', 'search_memes', 'get_tags', 'get_collections'].includes(call.method))).toBe(false)
+    pending.resolve(true)
+    await flush()
+    expect(calls.filter(call => call.method === 'run_auto_sync')).toHaveLength(1)
+    expect(calls.filter(call => call.method === 'search_memes')).toHaveLength(2)
+    menu.vm.$emit('select', 'rescan')
+    await flush()
+    expect(calls.filter(call => call.method === 'rescan_cache')).toHaveLength(2)
+  })
+
+  it.each([false, 'throw'] as const)('skips startup sync after rescan returns %s and keeps local search available', async (failure) => {
+    stubUsableSync()
+    const handlers = baseHandlers(() => makeRange(1, 12))
+    handlers['rescan_cache'] = () => {
+      if (failure === 'throw') throw new Error('scan failed')
+      return failure
+    }
+    const { wrapper, calls, state } = await setupMainWindow(handlers, [0, 1])
+    wrappers.push(wrapper)
+    const { NDropdown } = await import('naive-ui')
+    expect((wrapper.findComponent(NDropdown).props('options') as { key?: string }[]).some(option => option.key === 'sync_upload')).toBe(true)
+    expect(calls.some(call => call.method === 'run_auto_sync')).toBe(false)
+    expect(calls.map(call => call.method)).toEqual(expect.arrayContaining(['rescan_cache', 'search_memes', 'get_tags', 'get_collections']))
+    expect(state.total).toBe(12)
+    expect(state.loading).toBe(false)
+  })
+
+  it.each([false, 'throw'] as const)('retries manual rescan after %s without refreshing before success', async (failure) => {
+    const pending = deferred<boolean>()
+    let scanCount = 0
+    const handlers = baseHandlers(() => makeRange(1, 12))
+    handlers['rescan_cache'] = () => {
+      scanCount += 1
+      if (scanCount === 1) return true
+      if (scanCount === 2) {
+        if (failure === 'throw') throw new Error('scan failed')
+        return failure
+      }
+      return pending.promise
+    }
+    const { wrapper, model, calls } = await setupMainWindow(handlers, [0, 1])
+    wrappers.push(wrapper)
+    model.setActiveCollection(7)
+    await flush()
+    const { NDropdown } = await import('naive-ui')
+    const menu = wrapper.findComponent(NDropdown)
+    const scanOption = () => (menu.props('options') as { key?: string; disabled?: boolean }[]).find(option => option.key === 'rescan')
+    const start = calls.length
+    menu.vm.$emit('select', 'rescan')
+    await flush()
+    expect(calls.slice(start).map(call => call.method)).toEqual(['rescan_cache'])
+    expect(document.body.textContent).toContain('重新扫描失败，请重试')
+    expect(scanOption()?.disabled).toBe(false)
+
+    menu.vm.$emit('select', 'rescan')
+    menu.vm.$emit('select', 'rescan')
+    await nextTick()
+    expect(scanOption()?.disabled).toBe(true)
+    expect(calls.slice(start).map(call => call.method)).toEqual(['rescan_cache', 'rescan_cache'])
+    pending.resolve(true)
+    await flush()
+    const refreshes = calls.slice(start + 2).map(call => call.method)
+    expect(refreshes).toEqual(['count_memes', 'search_memes', 'get_collections', 'get_tags'])
+    expect(calls[start + 3]?.args[2]).toBe(7)
+    expect(document.body.textContent).toContain('重新扫描完成')
+    expect(scanOption()?.disabled).toBe(false)
+  })
+
+  it('ignores successful manual rescan after unmount', async () => {
+    const pending = deferred<boolean>()
+    const handlers = baseHandlers(() => makeRange(1, 12))
+    let startup = true
+    handlers['rescan_cache'] = () => {
+      if (!startup) return pending.promise
+      startup = false
+      return true
+    }
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 1])
+    const { NDropdown } = await import('naive-ui')
+    const start = calls.length
+    wrapper.findComponent(NDropdown).vm.$emit('select', 'rescan')
+    wrapper.unmount()
+    pending.resolve(true)
+    await flush()
+    expect(calls.slice(start).map(call => call.method)).toEqual(['rescan_cache'])
+    expect(document.body.textContent).not.toContain('重新扫描完成')
+  })
+
+  it.each(['query', 'rescan'])('shows a usable grid retry when the active %s count throws', async (entry) => {
+    let failCount = false
+    const handlers = baseHandlers(() => makeRange(1, 12))
+    handlers['count_memes'] = () => {
+      if (failCount) throw new Error('count failed')
+      return 12
+    }
+    const { wrapper, model, state, calls } = await setupMainWindow(handlers, [0, 1])
+    wrappers.push(wrapper)
+    failCount = true
+    if (entry === 'rescan') {
+      const { NDropdown } = await import('naive-ui')
+      wrapper.findComponent(NDropdown).vm.$emit('select', 'rescan')
+    } else {
+      model.setActiveCollection(7)
+    }
+    await flush()
+    expect(state.loading).toBe(false)
+    expect(state.loadError).toBe(true)
+    const retry = wrapper.find<HTMLButtonElement>('#grid-retry')
+    expect(retry.element.disabled).toBe(false)
+    if (entry === 'rescan') expect(document.body.textContent).toContain('扫描已完成，图库刷新失败，请重试')
+
+    failCount = false
+    const gen = state.queryGen
+    const start = calls.length
+    await retry.trigger('click')
+    await flush()
+    expect(calls.slice(start).map(call => call.method)).toEqual(['count_memes', 'search_memes'])
+    expect(state.queryGen).toBe(gen)
+    expect(state.loadError).toBe(false)
+    expect(state.loading).toBe(false)
+    expect(state.total).toBe(12)
+  })
+
+  it('moves one selected meme across the unloaded frontier with keyboard shortcuts', async () => {
+    const pending = deferred<boolean>()
+    let first = true
+    const handlers = baseHandlers(() => makeRange(1, 240), () => {
+      if (!first) return true
+      first = false
+      return pending.promise
+    })
+    const { wrapper, state, calls } = await setupMainWindow(handlers, [49, 49])
+    wrappers.push(wrapper)
+    expect(state.hi).toBe(200)
+    expect(cardOf(201)).toBeNull()
+    await enableSortMode(wrapper)
+    cardOf(200).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }))
+    await nextTick()
+    expect(wrapper.get('#organize-bar').findAll('button').map(button => button.text())).toEqual(['全选', '取消选择', '批量删除'])
+    const start = calls.length
+    cardOf(200).focus()
+    moveByKey(wrapper, 'ArrowDown')
+    await flush()
+    expect(calls.slice(start).map(call => [call.method, call.method === 'search_memes' ? call.args[3] : call.args])).toEqual([
+      ['search_memes', 200], ['reorder_memes', [[201, 200]]],
+    ])
+    expect(state.slots[199].id).toBe(200)
+    moveByKey(wrapper, 'ArrowUp')
+    moveByKey(wrapper, 'ArrowDown')
+    expect(calls.filter(call => call.method === 'reorder_memes')).toHaveLength(1)
+
+    pending.resolve(true)
+    await flush()
+    expect(document.activeElement).toBe(wrapper.get('#grid-wrap').element)
+    expect(state.slots[200].id).toBe(200)
+    expect([...state.selectedIds]).toEqual([200])
+    expect(wrapper.find('.sort-announcement').text()).toContain('后移到第 201 位')
+    moveByKey(wrapper, 'ArrowDown')
+    await flush()
+    moveByKey(wrapper, 'ArrowUp')
+    await flush()
+    expect(calls.filter(call => call.method === 'reorder_memes').map(call => call.args)).toEqual([
+      [[201, 200]], [[202, 200]], [[200, 202]],
+    ])
+    expect(state.slots[200].id).toBe(200)
+    expect(wrapper.find('.sort-announcement').text()).toContain('前移到第 201 位')
+  })
+
+  it.each([false, true])('persists the adjacent pair in a group and ignores late result %s in another scope', async (saved) => {
+    const pending = deferred<boolean>()
+    const handlers = baseHandlers(() => makeRange(1, 12))
+    handlers['reorder_collection_members'] = () => pending.promise
+    const { wrapper, state, model, calls } = await setupMainWindow(handlers, [0, 2])
+    wrappers.push(wrapper)
+    model.setActiveCollection(7)
+    await flush()
+    await enableSortMode(wrapper)
+    cardOf(1).click()
+    await nextTick()
+    moveByKey(wrapper, 'ArrowUp')
+    expect(calls.some(call => call.method.startsWith('reorder_'))).toBe(false)
+    cardOf(2).click()
+    await nextTick()
+    moveByKey(wrapper, 'ArrowDown')
+    expect(calls.some(call => call.method.startsWith('reorder_'))).toBe(false)
+    cardOf(2).click()
+    await nextTick()
+    moveByKey(wrapper, 'ArrowDown')
+    await flush()
+    expect(calls.filter(call => call.method.startsWith('reorder_'))).toEqual([
+      { method: 'reorder_collection_members', args: [7, [2, 1]] },
+    ])
+    model.setActiveCollection(-2)
+    await flush()
+    expect(cardOf(1).hasAttribute('aria-keyshortcuts')).toBe(false)
+    const afterSwitch = calls.length
+    pending.resolve(saved)
+    await flush()
+    expect(calls.slice(afterSwitch)).toEqual([])
+    expect(state.slots[0].id).toBe(1)
+    expect(document.body.textContent).not.toContain('无法确认顺序已保存')
+  })
+
+  it.each([
+    [7, 7, 'success'],
+    [null, -4, 'throw'],
+    [null, -2, 'success'],
+  ] as const)('re-reads scope %s after returning to view %s before a late %s', async (from, back, outcome) => {
+    const pending = deferred<boolean>()
+    const oldItems = makeRange(1, 12)
+    let items = oldItems
+    const persist = async () => {
+      await pending.promise
+      const [first, second, ...rest] = oldItems
+      items = [second!, first!, ...rest]
+      if (outcome === 'throw') throw new Error('response lost after commit')
+      return true
+    }
+    const handlers = baseHandlers(() => items, persist)
+    handlers['reorder_collection_members'] = persist
+    const { wrapper, state, model, calls } = await setupMainWindow(handlers, [0, 2])
+    wrappers.push(wrapper)
+    if (from !== null) {
+      model.setActiveCollection(from)
+      await flush()
+    }
+    await enableSortMode(wrapper)
+    cardOf(1).click()
+    await nextTick()
+    moveByKey(wrapper, 'ArrowDown')
+    await flush()
+    model.setActiveCollection(8)
+    await flush()
+    model.setSearch('meme')
+    model.setActiveCollection(back)
+    await flush()
+    expect(state.slots[0].id).toBe(1)
+    const beforeSettle = calls.length
+    pending.resolve(true)
+    await flush()
+    expect(calls.slice(beforeSettle).map(call => [call.method, call.args.slice(0, 3)])).toEqual([
+      ['count_memes', ['meme', [], back]], ['search_memes', ['meme', [], back]],
+    ])
+    expect(calls.filter(call => call.method.startsWith('reorder_'))).toHaveLength(1)
+    expect(state.slots[0].id).toBe(2)
+  })
+
+  it('keeps the old order and re-reads the current query when saving a move fails', async () => {
+    const { wrapper, state, calls } = await setupMainWindow(baseHandlers(() => makeRange(1, 12), () => false), [0, 2])
+    wrappers.push(wrapper)
+    await enableSortMode(wrapper)
+    cardOf(2).click()
+    await nextTick()
+    const start = calls.length
+    moveByKey(wrapper, 'ArrowUp')
+    await flush()
+    expect(calls.slice(start).map(call => call.method)).toEqual(['reorder_memes', 'count_memes', 'search_memes'])
+    expect(state.slots.slice(0, 3).map((item: Meme) => item.id)).toEqual([1, 2, 3])
+    expect(document.body.textContent).toContain('无法确认顺序已保存')
+  })
 
   it.each([[false, true], [true, true], [true, false]])('gates remote menu and startup by plugin=%s and declared service=%s', async (usable, declared) => {
     const reference = { plugin_id: 'arbitrary.remote', service_id: 'objects', arguments: {} }
@@ -472,6 +1191,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
   })
 
   it('moves a mounted card to an absolute slot and persists the full window', async () => {
+    const animate = mockGridAnimations()
     const items = () => makeRange(1, 40)
     const reorderCalls: number[][] = []
     const handlers = baseHandlers(items, (args) => {
@@ -485,6 +1205,8 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     await enableSortMode(wrapper)
     const geometry = installGeometry()
     const dragged = cardOf(5)
+    const sourceRow = dragged.closest('.virtual-meme-row')
+    const nextRow = cardOf(9).closest('.virtual-meme-row')
     expect(dragged.dataset['slotIndex']).toBe('4')
     dragged.dispatchEvent(pointerEvent('pointerdown', { clientX: 56, clientY: geometry.rowTop(1) + 30, buttons: 1 }))
     // 目标 = 行 2 列 3 = 全局槽位 11（非局部偏移）
@@ -499,6 +1221,14 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(state.slots[10]?.id).toBe(12)
     expect(state.slots[11]?.id).toBe(5)
     expect(state.slots[12]?.id).toBe(13)
+    expect(Array.from(sourceRow?.children ?? [], card => (card as HTMLElement).dataset['memeId'])).toEqual(['6', '7', '8', '9'])
+    expect(Array.from(nextRow?.children ?? [], card => (card as HTMLElement).dataset['memeId'])).toEqual(['10', '11', '12', '5'])
+    const movingIds = animate.mock.results.map(({ value }) => value.element.dataset['memeId'])
+    expect(movingIds).toContain('6')
+    expect(movingIds.filter(id => id === '9')).toHaveLength(1)
+    expect(movingIds).not.toContain('5')
+    expect(animate.mock.calls[0]?.[1].easing).toBe('cubic-bezier(0.2, 0, 0, 1)')
+    expect(animate.mock.calls[0]?.[0][1]).toEqual({ translate: '0px 0px' })
     // 源卡原位占位；预览 ghost 是独立固定层且不带 id/按钮/tabindex
     expect(document.querySelector<HTMLElement>('#meme-grid .meme-card.drag-placeholder')?.dataset['memeId']).toBe('5')
     expect(document.querySelectorAll('#meme-grid .meme-card.dragging').length).toBe(0)
@@ -506,7 +1236,8 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(ghost?.getAttribute('aria-hidden')).toBe('true')
     expect(ghost?.hasAttribute('data-meme-id')).toBe(false)
     expect(ghost?.querySelectorAll('button, [tabindex]').length).toBe(0)
-    expect(ghost?.style.transform).toContain('scale(0.90)')
+    expect(ghost?.style.transform).toContain('scale(0.95)')
+    expect(document.querySelector('.drag-count')).toBeNull()
     document.dispatchEvent(pointerEvent('pointerup', {
       clientX: geometry.colLeft(3) + 20,
       clientY: geometry.rowTop(2) + geometry.rowPitch / 2,
@@ -521,6 +1252,134 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(submitted[12]).toBe(13)
     expect(document.querySelector('.drag-ghost')).toBeNull()
     expect(document.querySelector('#meme-grid .meme-card.drag-placeholder')).toBeNull()
+    expect(cardOf(9).closest('.virtual-meme-row')).toBe(sourceRow)
+    expect(cardOf(5).closest('.virtual-meme-row')).toBe(nextRow)
+  })
+
+  it.each([false, true])('moves the selected cards as an ordered block (reduced motion: %s)', async reducedMotion => {
+    vi.stubGlobal('matchMedia', () => ({ matches: reducedMotion }))
+    const items = makeRange(1, 40)
+    const { wrapper, state, calls } = await setupMainWindow(baseHandlers(() => items), [1, 3])
+    wrappers.push(wrapper)
+    await enableSortMode(wrapper)
+    state.selectedIds = new Set([14, 10, 7, 5])
+    await nextTick()
+    const geometry = installGeometry()
+    const rowY = geometry.rowTop(1) + 30
+    const targetY = geometry.rowTop(2) + 30
+    cardOf(7).dispatchEvent(pointerEvent('pointerdown', { clientX: geometry.colLeft(2) + 20, clientY: rowY, buttons: 1 }))
+    document.dispatchEvent(pointerEvent('pointermove', { clientX: geometry.colLeft(1) + 20, clientY: targetY, buttons: 1 }))
+    await nextTick()
+    await stepAnimationFrame()
+
+    const previews = () => [...document.querySelectorAll<HTMLElement>('.drag-ghost')]
+    expect(previews().map(card => card.querySelector('.meme-name')?.textContent)).toEqual([items[6]?.name, items[4]?.name, items[9]?.name])
+    expect(previews()[0]?.querySelector('.select-badge')).toBeTruthy()
+    expect(document.querySelector('.drag-count')?.textContent).toBe('4 张')
+    expect(wrapper.findAll('[data-meme-id].drag-placeholder')).toHaveLength(4)
+    const position = (card: HTMLElement | undefined) => Number(card?.style.transform.match(/translate\(([-.\d]+)px/)?.[1])
+    const initial = previews().map(position)
+    const x = geometry.colLeft(3) + 20
+    document.dispatchEvent(pointerEvent('pointermove', { clientX: x, clientY: targetY, buttons: 1 }))
+    await nextTick()
+    await stepAnimationFrame()
+    const [lead, near, far] = previews().map((card, i) => position(card) - (initial[i] ?? 0))
+    if (reducedMotion) {
+      expect(lead).toBeCloseTo(near!)
+      expect(lead).toBeCloseTo(far!)
+    } else {
+      expect(lead).toBeGreaterThan(near!)
+      expect(near).toBeGreaterThan(far!)
+    }
+
+    document.dispatchEvent(pointerEvent('pointerup', { clientX: x, clientY: targetY, buttons: 0 }))
+    await flush(8)
+    const ordered = calls.find(call => call.method === 'reorder_memes')?.args[0] as number[]
+    expect(ordered.slice(8, 15)).toEqual([12, 13, 5, 7, 10, 14, 15])
+    expect(state.selectedIds).toEqual(new Set([5, 7, 10, 14]))
+    expect(previews()).toHaveLength(0)
+    expect(document.querySelector('.drag-count')).toBeNull()
+  })
+
+  it.each(['drop', 'cancel', 'cancel after release'])('handles an offscreen selection on batch %s', async action => {
+    const items = makeRange(1, 430)
+    const page = deferred<Meme[]>()
+    const handlers = baseHandlers(() => items)
+    const originalSearch = handlers['search_memes']!
+    handlers['search_memes'] = args => args[3] === 200 ? page.promise : originalSearch(args)
+    const { wrapper, state, calls } = await setupMainWindow(handlers, [0, 3])
+    wrappers.push(wrapper)
+    expect(state.hi).toBe(200)
+    await enableSortMode(wrapper)
+    const geometry = installGeometry()
+    const source = { clientX: 20, clientY: geometry.rowTop(1) + 30 }
+    if (action === 'drop') {
+      cardOf(5).dispatchEvent(pointerEvent('pointerdown', { ...source, buttons: 1 }))
+      document.dispatchEvent(pointerEvent('pointermove', { clientX: 20, clientY: 20, buttons: 1 }))
+      document.dispatchEvent(pointerEvent('pointerup', { clientX: 20, clientY: 20 }))
+      await flush()
+    }
+    state.selectedIds = new Set([5, 205])
+    await nextTick()
+    const x = geometry.colLeft(2) + 20
+    cardOf(5).dispatchEvent(pointerEvent('pointerdown', { ...source, buttons: 1 }))
+    if (action === 'drop') {
+      document.dispatchEvent(pointerEvent('pointermove', { clientX: x, clientY: 590, buttons: 1 }))
+      await stepAnimationFrame()
+      await stepAnimationFrame()
+      expect(wrapper.get<HTMLElement>('#grid-wrap').element.scrollTop).toBeGreaterThan(0)
+    }
+    const y = geometry.rowTop(2) + 30
+    document.dispatchEvent(pointerEvent('pointermove', { clientX: x, clientY: y, buttons: 1 }))
+    await nextTick()
+    expect(document.querySelector('.drag-count')?.textContent).toBe('2 张')
+    expect(document.querySelectorAll('.drag-ghost')).toHaveLength(2)
+    expect(document.querySelector('.drag-ghost-missing')).toBeTruthy()
+    document.dispatchEvent(pointerEvent('pointercancel', { pointerId: 2 }))
+    await nextTick()
+    expect(document.querySelector('.drag-count')?.textContent).toBe('2 张')
+    document.dispatchEvent(pointerEvent(action === 'cancel' ? 'pointercancel' : 'pointerup', { clientX: x, clientY: y, buttons: 0 }))
+    if (action === 'cancel after release') {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    }
+    expect(calls.some(call => call.method === 'reorder_memes')).toBe(false)
+    cardOf(5).click()
+    expect(state.selectedIds).toEqual(new Set([5, 205]))
+    page.resolve(items.slice(200, 400))
+    await flush(8)
+    const ordered = calls.find(call => call.method === 'reorder_memes')?.args[0] as number[] | undefined
+    if (action === 'drop') expect(ordered?.slice(9, 13)).toEqual([11, 5, 205, 12])
+    else expect(ordered).toBeUndefined()
+    expect(document.querySelector('.drag-ghost')).toBeNull()
+    expect(document.querySelector('.drag-count')).toBeNull()
+    cardOf(5).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    expect(state.selectedIds).toEqual(new Set([205]))
+  })
+
+  it('extends the cached edge to keep the anchor on the requested batch drop slot', async () => {
+    const items = makeRange(1, 430)
+    const page = deferred<Meme[]>()
+    const handlers = baseHandlers(() => items)
+    const originalSearch = handlers['search_memes']!
+    handlers['search_memes'] = args => args[3] === 200 ? page.promise : originalSearch(args)
+    const { wrapper, state, calls } = await setupMainWindow(handlers, [48, 49])
+    wrappers.push(wrapper)
+    await enableSortMode(wrapper)
+    state.selectedIds = new Set([193, 195])
+    await nextTick()
+    const geometry = installGeometry()
+    wrapper.get<HTMLElement>('#grid-wrap').element.scrollTop = geometry.rowTop(47)
+    const target = { clientX: geometry.colLeft(3) + 20, clientY: geometry.rowTop(49) + 30 }
+    cardOf(193).dispatchEvent(pointerEvent('pointerdown', { clientX: 20, clientY: geometry.rowTop(48) + 30, buttons: 1 }))
+    document.dispatchEvent(pointerEvent('pointermove', { ...target, buttons: 1 }))
+    await nextTick()
+    expect(state.slots[199]?.id).toBe(200)
+    document.dispatchEvent(pointerEvent('pointerup', target))
+    expect(calls.some(call => call.method === 'reorder_memes')).toBe(false)
+    page.resolve(items.slice(200, 400))
+    await flush(8)
+    const ordered = calls.find(call => call.method === 'reorder_memes')?.args[0] as number[] | undefined
+    expect(ordered?.slice(198, 202)).toEqual([201, 193, 195, 202])
   })
 
   it('cancels without persisting when the pointer up leaves the grid frame', async () => {

@@ -17,16 +17,15 @@ from ohmymeme.presentation.desktop.api.facades import JsApi, SettingsApi
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_disable_auto_hide_round_trips_through_settings_bridge(monkeypatch, tmp_path):
+def test_disable_auto_hide_round_trips_through_settings_bridge(tmp_path):
     from ohmymeme.adapters.config_store import Config
     from ohmymeme.application.settings import Settings
     from ohmymeme.composition.container import Container
 
     container = Container(tmp_path)
     ui = container.create_webui()
-    monkeypatch.setattr(ui, "_on_hotkey_change", lambda _hotkey: None)
     settings = Settings(container.config, lambda: False, lambda _enabled: None)
-    api = SettingsApi(ui, settings)
+    api = JsApi(ui, container.catalog, settings)
 
     assert api.get_settings()["data"]["disable_auto_hide"] is False
     assert api.save_settings({"disable_auto_hide": True})["ok"] is True
@@ -36,6 +35,7 @@ def test_disable_auto_hide_round_trips_through_settings_bridge(monkeypatch, tmp_
 
     assert api.reset_settings()["data"]["disable_auto_hide"] is False
     assert Config(config_path).get("disable_auto_hide") is False
+    container.close()
 
 
 def test_connection_dto_keeps_none_empty_and_opaque_reference_distinct():
@@ -119,11 +119,11 @@ MAIN_METHODS = (
     "get_download_progress",
     "run_downloaded_installer",
     "download_update",
-    "check_connectivity",
     "download_original_image",
     "get_sync_progress",
     "sync_push",
     "sync_pull",
+    "sync_preview",
     "run_auto_sync",
     "sync_test",
     "import_memes",
@@ -136,10 +136,32 @@ MAIN_METHODS = (
     "move_window",
     "start_window_drag",
     "hide_window",
+    "open_project_page",
+    "resize_main_window",
+    "start_window_resize",
+    "get_current_version",
+    "refresh_memes",
+    "refresh_tags",
+    "refresh_collections",
+    "export_logs",
+    "get_storage_info",
+    "pick_storage_dir",
+    "apply_storage_dir",
+    "delete_all_local",
+    "delete_all_cloud",
+    "get_remote_orphans",
+    "check_sync_status",
+    "backup_get_info",
+    "backup_pick_dir",
+    "backup_delete",
+    "backup_create",
+    "backup_pick_zip",
+    "backup_restore",
+    "backup_restore_listed",
+    "backup_progress",
 ) + PLUGIN_METHODS
 
 SETTINGS_METHODS = (
-    "check_connectivity",
     "get_settings",
     "refresh_memes",
     "refresh_tags",
@@ -163,6 +185,7 @@ SETTINGS_METHODS = (
     "get_sync_progress",
     "sync_push",
     "sync_pull",
+    "sync_preview",
     "sync_test",
     "delete_all_local",
     "delete_all_cloud",
@@ -179,23 +202,12 @@ SETTINGS_METHODS = (
 ) + PLUGIN_METHODS
 
 
-def test_backup_methods_stay_on_settings_surface():
-    # 备份只属于设置窗口，主窗口不应通过契约拿到这些方法。
-    backup = {
-        "backup_get_info",
-        "backup_pick_dir",
-        "backup_delete",
-        "backup_create",
-        "backup_pick_zip",
-        "backup_restore",
-        "backup_restore_listed",
-        "backup_progress",
-    }
-    assert backup <= set(SETTINGS_METHODS)
-    assert backup <= set(SETTINGS_BRIDGE_CONTRACT.methods)
-    assert not {
-        name for name in MAIN_BRIDGE_CONTRACT.methods if name.startswith("backup_")
-    }
+def test_main_surface_covers_embedded_settings_actions():
+    # 面板复用设置能力，页面自身管理关闭。
+    assert set(SETTINGS_METHODS) - {"close_settings"} <= set(MAIN_METHODS)
+    assert "close_settings" not in MAIN_BRIDGE_CONTRACT.methods
+    assert set(MAIN_METHODS) <= set(MAIN_BRIDGE_CONTRACT.methods)
+    assert set(SETTINGS_METHODS) <= set(SETTINGS_BRIDGE_CONTRACT.methods)
 
 
 def test_bridge_baseline_freezes_public_method_names_and_defaults():
@@ -463,6 +475,21 @@ def test_method_specific_boolean_and_void_results_preserve_legacy_semantics():
     assert BRIDGE_CONTRACT.validate_output("refresh_memes", None) is None
 
 
+def test_main_window_actions_require_exact_arguments_and_boolean_results():
+    contract = MAIN_BRIDGE_CONTRACT
+    assert contract.validate_input("open_project_page", ()) == ()
+    assert contract.validate_input("resize_main_window", (960, 640)) == (960, 640)
+    assert contract.validate_input("start_window_resize", (1, -40, 80)) == (1, -40, 80)
+    for name, invalid in (
+        ("open_project_page", ("https://example.com/",)),
+        ("resize_main_window", (True, 640)),
+        ("start_window_resize", (1, 40.5, 80)),
+    ):
+        with pytest.raises(BridgeContractError):
+            contract.validate_input(name, invalid)
+        assert contract.validate_output(name, False) is False
+
+
 def test_facade_maps_expected_runtime_error_to_legacy_sync_envelope():
     from types import SimpleNamespace
     from unittest.mock import Mock
@@ -487,9 +514,9 @@ def test_facade_maps_expected_runtime_error_to_legacy_sync_envelope():
     )
     owner = SimpleNamespace(_cfg=Mock(), _container=container, schedule_hide=Mock())
     facade = MainBridgeFacade(owner, Mock(), Mock())
-    result = facade.sync_push()
-    assert result["error"]["code"] == "operation_failed"
-    assert "transport down" not in repr(result)
+    result = facade.sync_push(False, "approved")
+    assert result["data"]["outcome"] == "failed"
+    assert result["data"]["error"] == "transport down"
 
 
 def test_facade_projects_typed_settings_patch_and_rejects_unknown_fields():
@@ -499,11 +526,11 @@ def test_facade_projects_typed_settings_patch_and_rejects_unknown_fields():
     from ohmymeme.presentation.desktop.api.controllers.settings import (
         SettingsController,
     )
-    from ohmymeme.presentation.desktop.api.settings_facade import SettingsBridgeFacade
 
     settings = Mock()
     settings.save_settings.return_value = None
-    controller = SettingsController(settings, Mock(), Mock(), Mock(), Mock())
+    change_hotkey = Mock()
+    controller = SettingsController(settings, change_hotkey, Mock(), Mock(), Mock())
     container = SimpleNamespace(
         sync=None,
         create_media_controller=Mock(),
@@ -513,11 +540,11 @@ def test_facade_projects_typed_settings_patch_and_rejects_unknown_fields():
         create_system_controller=Mock(),
         create_window_controller=Mock(),
     )
-    facade = SettingsBridgeFacade(
-        SimpleNamespace(_cfg=Mock(), _library=Mock(), _container=container), settings
+    facade = JsApi(
+        SimpleNamespace(_cfg=Mock(), _container=container), Mock(), settings
     )
     assert facade.save_settings({"hotkey": "Ctrl+Shift+X"})["data"] is True
-    settings.save_settings.assert_called_once_with({"hotkey": "Ctrl+Shift+X"})
+    settings.save_settings.assert_called_once_with({"hotkey": "Ctrl+Shift+X"}, change_hotkey)
     assert (
         facade.save_settings({"unknown": True})["error"]["code"] == "contract_violation"
     )
@@ -542,14 +569,12 @@ def test_frontend_bridge_calls_are_declared_and_backed_by_contract():
     frontend = repo_root / "src" / "ohmymeme" / "presentation" / "frontend"
     literal_call = re.compile(r"""api\(\s*(['"])([A-Za-z_][A-Za-z0-9_]*)\1\s*[,)]""")
     any_call = re.compile(r"api\(")
-    windows = (("main", MAIN_METHODS), ("settings-vue", SETTINGS_METHODS))
+    windows = (("main", MAIN_METHODS), ("settings-vue", MAIN_METHODS))
     dynamic_allowlist = {
         # 动态方法名必须在此登记后才可新增。
         "main/shared/bridge.ts",
         "settings-vue/shared/bridge.ts",
-        "main/features/sync/useSyncOverlay.ts",
         "settings-vue/features/danger/DangerGroup.vue",
-        "settings-vue/features/network/NetworkGroup.vue",
     }
 
     unknown = []

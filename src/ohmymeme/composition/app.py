@@ -71,28 +71,33 @@ class OhMyMemeApp:
             self.shutdown()
 
     def _register_hotkey(self):
-        self._hotkey = self._factory.create_hotkey()
+        # 先登记唯一监听资源，随后启动后台监听。
         try:
+            with self._lifecycle_lock:
+                if not self._running or self._hotkey is not None:
+                    return
+                self._hotkey = self._factory.create_hotkey()
             self._hotkey.register(self._hotkey_str, self._on_hotkey)
         except Exception:
             logger.warning("快捷键注册失败")
 
     def _on_hotkey(self):
-        if self._webui:
-            self._webui.toggle_hotkey_safe()
+        if self._running and self._webui:
+            self._webui.request_hotkey_toggle()
 
     def _on_tray_show(self):
-        if self._webui:
-            self._webui.toggle_safe()
+        if self._running and self._webui:
+            self._webui.request_tray_toggle()
 
-    def _on_hotkey_change(self, new_hotkey):
-        self._hotkey_str = new_hotkey
-        if self._hotkey:
-            try:
-                self._hotkey.unregister()
-            except Exception:
-                pass
-        self._register_hotkey()
+    def _on_hotkey_change(self, new_hotkey, persist):
+        # 只更新由生命周期持有的实例。
+        if not self._running or self._hotkey is None or self._webui is None:
+            return False
+        return self._hotkey.change(
+            new_hotkey,
+            persist,
+            on_commit=self._webui.discard_pending_hotkey_toggle,
+        )
 
     def _on_quit(self):
         self.shutdown()

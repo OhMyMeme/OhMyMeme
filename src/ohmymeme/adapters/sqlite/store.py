@@ -1145,9 +1145,9 @@ class MemeDB:
                         meme_id = rows[0][0]
                         conn.execute(
                             "UPDATE memes SET file_hash=?, original_name=?, "
-                            "file_size=?, rel_path=?, sort_order=?, "
+                            "file_size=?, rel_path=?, sort_order=?, filename=?, "
                             "updated_at=datetime('now','localtime') WHERE id=?",
-                            (*values, meme_id),
+                            (*values, meme["filename"], meme_id),
                         )
                     else:
                         cursor = conn.execute(
@@ -1205,7 +1205,7 @@ class MemeDB:
             )
         return groups, members
 
-    def pull_metadata_matches(self, remote_data):
+    def pull_metadata_matches(self, remote_data, *, require_spelling=False):
         # 在同一只读快照中核验期望状态；这是状态证据而非精确事务 receipt
         groups, members = self._pull_metadata_plan(remote_data)
         with self._lock:
@@ -1227,7 +1227,7 @@ class MemeDB:
                 for order, meme in enumerate(remote_data.get("memes", [])):
                     rows = conn.execute(
                         "SELECT id, file_hash, rel_path, sort_order, original_name, "
-                        "file_size FROM memes WHERE filename=? "
+                        "file_size, filename FROM memes WHERE filename=? "
                         "COLLATE PORTABLE_IDENTITY",
                         (meme["filename"],),
                     ).fetchall()
@@ -1238,7 +1238,9 @@ class MemeDB:
                         meme["name"],
                         meme["file_size"],
                     )
-                    if len(rows) != 1 or tuple(rows[0])[1:] != expected:
+                    if len(rows) != 1 or tuple(rows[0])[1:-1] != expected:
+                        return False
+                    if require_spelling and rows[0][-1] != meme["filename"]:
                         return False
                     path, member_order = members[meme["filename"]]
                     actual = conn.execute(

@@ -6,7 +6,7 @@
 
 **当前重构状态**：六层架构、SDK3 和十个独立插件已完成源码迁移。Windows x64 已完成本机构建，跨平台交付、安装升级及设备验收仍待完成。见 [合并前收尾计划](docs/architecture-redesign-2026-11.md#26-合并前收尾计划2026-12-12)。
 
-[纯标准库 SDK3](packages/plugin-sdk/README.md) 配合独立 sidecar CPython 和每插件完整平台 payload，不回退宿主 Python/依赖。缺 runtime 或匹配 payload 时插件不可用，基础图库仍可独立使用；运行期和安装期均不 pip。`plugins/tools/build.py` 是构建期 runtime、wheel payload、平台 ZIP、库存及隔离 QA 的唯一 CLI，详见[构建](#构建)。
+[纯标准库 SDK3](packages/plugin-sdk/README.md) 使用独立 sidecar CPython。插件可以交付完整平台 payload，或在宿主提供完整 CPython 和 uv 时声明每插件独立环境。基础图库可独立使用。`plugins/tools/build.py` 负责构建期 runtime、wheel payload、平台 ZIP、库存及隔离 QA，详见[构建](#构建)。
 
 本轮 Windows 本地验证使用隔离数据、原生 launcher 和独立 CPython。安装包编译成功不代表安装、升级和卸载已验收。未发布，报告保持 `release_verified: false`。
 
@@ -18,20 +18,22 @@
 
 - **系统托盘运行** — 最小化资源占用，后台常驻
 - **单实例运行** — 重复启动时自动检测已有实例（Windows 命名 mutex / POSIX 锁文件），Windows 弹窗提示后退出、其他平台静默退出，避免多开引起的数据冲突
-- **全局快捷键** — 默认 `Ctrl+Alt+N` 呼出或隐藏主面板。Windows 可选在鼠标所在屏幕显示窗口，并按该屏缩放比例定位。守护线程检查监听线程是否存活，并根据系统输入活动和键盘事件刷新钩子。热键注册、异常和恢复事件记录在 `data_dir/hotkey.log`。
+- **全局快捷键** — 默认 `Ctrl+Alt+N` 呼出或隐藏主面板，长按只触发一次，快速连按时最多保留一次待处理切换。Windows 可选在鼠标所在屏幕显示窗口，并按该屏缩放比例定位。macOS 需要系统授权，Linux 支持 X11，Wayland 下仅能接收 XWayland 应用的部分输入事件。热键注册、异常和恢复事件记录在 `data_dir/hotkey.log`。
 - **表情管理** — 导入/搜索/标签分类/收藏/自定义分组
 - **分页虚拟网格** — 按每页 200 项加载与复用连续缓存窗口，视口外卡片不挂载（需要 ResizeObserver 与元素滚动方法）；未加载处显示等尺寸骨架，可直接跳到远处加载；底部显示查询总数或加载状态，失败时可点击「加载失败，点击重试」重新加载；滚动超过两屏后显示「回到顶部」，返回包含子分组文件夹的网格顶部；框选、排序手势及保存期间禁用这两项操作
 - **一键复制** — 点击表情包可复制到剪贴板并保留 GIF 动画。用全局快捷键呼出的主窗口默认在复制成功后隐藏，可在设置中关闭自动隐藏。Windows 还可选择粘贴回原窗口。
-- **整理模式** — 单开关合并点选、自研框选与拖拽换位：单击/回车勾选、当前挂载真卡的空白框选（重复框选反选，空白点击不清空）；可排序视图支持卡片拖拽与上下边缘自动滚动、按需加载目标页；底部悬浮工具栏支持全选（按当前筛选结果全量选择）/ 取消选择 / 批量删除；此模式下点击不复制、不显示快捷收藏
+- **整理模式** — 单击或回车勾选，也可在空白处框选。在可排序视图拖动已选卡片，可将整组选中项按原相对顺序移到落点。卡片完整跟随鼠标，多选时层叠显示，张数标在鼠标左上方。选中一枚表情后也可用「前移一位」「后移一位」调整顺序。底部工具栏提供全选、取消选择和批量删除。
+- **手动重新扫描** — 主窗口「更多 → 重新扫描」扫描本地缓存目录，完成后刷新表情、分组和标签。
 - **原生文件拖拽** — 关闭整理模式后可将表情拖到外部应用。用全局快捷键呼出的主窗口在拖拽成功后遵循同一自动隐藏设置。
 - **复制处理** — 设置页四种模式（不处理 / WebP 缩放 / 转 GIF / 转 GIF 隐写原图）：复制超限尺寸（>200px）的静态图时按所选模式处理，WebP 模式缩放到小尺寸，转 GIF 的两种模式保持原分辨率；隐写模式可无损还原原图；导入含隐写的 GIF 会自动解码并只入库还原后的原图（网格显示原图并标记「隐写导入」，载体 GIF 不入库，此行为不受模式影响）
 - 图片导入用例位于 `ohmymeme.application.imports.service`；媒体验证、文件与恢复日志 I/O、SQLite 事务由对应适配器注入。GIF 隐写编解码及命令行入口位于 `ohmymeme.adapters.media.gif_stego`。
 - 桌面媒体定位和隐写解码使用组合根注入的能力，切换存储目录后继续跟随共享资产路径。
-- **拖放导入** — 直接拖拽图片到窗口即可导入
+- **拖放导入** — 直接拖拽图片到窗口即可导入。浏览器提供图片链接时，应用直接尝试从该地址获取图片并导入。
 - **文件夹导入** — 一键导入整个文件夹的图片，可选自动创建同名分组
 - **右键菜单** — 重命名/收藏/打标签/添加分组/加入分组（任意视图可用，子菜单列出全部分组树，可搜索）/从分组移除/删除；表情卡悬停显示快捷收藏按钮，侧边栏分组悬停显示「⋯」快速操作入口
 - **设置界面** — 宿主表单改动未保存时关闭会提示确认；存储位置等立即生效项有明确标注，插件配置和任务流程由其 iframe 提供
-- **标签** — 右键表情打开标签编辑器：点选已有标签、搜索过滤、或输入新建，点击标签按多标签交集筛选；搜索框关键词同时匹配文件名与标签名
+- **搜索与分组** — 搜索框在标题栏内相对窗口居中，同时匹配文件名与标签名。侧边栏开关居中贴合分隔线，分组树在同层预留统一的展开箭头列。右键侧边栏空白处可新建分组。面包屑显示当前位置和结果数。表情卡片内的图片和动图保持原比例完整显示。
+- **标签** — 右键表情打开标签编辑器，可选择已有标签或输入新标签。点击多个标签时筛选同时匹配的表情。
 - **GIF 动图** — 网格内自动播放，可在设置中关闭
 - **分组筛选** — 按收藏夹或自定义分组过滤，点击标签+分组叠加搜索；分组名未手动排序时按自然顺序展示（数字按数值 1,2,10，中文按拼音）
 - **目录即分组** — 分组就是表情包图片目录（`cache_dir`）下的子文件夹，可直接在资源管理器里新建/改名/移动目录整理，应用会自动跟上（磁盘改名表现为新建同名组、旧组保留但清空）；应用内加入分组 = 把文件移动到该分组目录，改名分组 = 重命名目录，双向一致
@@ -41,7 +43,7 @@
 - **缓存扫描** — 启动时自动扫描缓存目录（含各分组子目录），已有文件无需重复导入；按相对路径 + SHA-256 双重去重
 - **导入限制** — 拒绝接收超过 2K 分辨率（最长边 2560px）或超过 20MB 的表情，跳过并提示
 - **自定义存储位置** — 设置页可更换表情包图片存放目录，切换时可选迁移原图与合法空目录；先停止并排空目录监控，再发布共享资产路径的新根，跨卷复制校验哈希。未完成变更按持久阶段在启动时恢复，不承诺任意失败均自动前滚
-- **同步进度条** — 上传/下载实时显示进度、速度、当前文件，支持后台运行
+- **同步进度与结果** — 上传或下载时显示进度、速度和当前文件。后台运行后可从发起窗口重新查看进度和最近一次结果。
 - **本地备份与恢复** — 在设置页导出全量备份 ZIP，保留原图、标签、收藏、分组和排序。在备份列表点对应文件的「恢复」，确认文件名即可恢复到空图库；其他位置的 ZIP 仍可通过文件选择器打开。备份保留分组目录结构，兼容旧版扁平备份包。任务由 `application/backup.py` 协调，ZIP 与目录 I/O 由 `adapters/filesystem/backup_archive.py` 实现，恢复与其他图库写入共用写门。
 - **远程同步扩展** — 可选 FTP/FTPS、S3、R2、WebDAV 插件；需独立安装及可用 runtime/payload
 - **局域网扩展** — LAN v1 配对、发现、加密和命令均由插件实现，旧宿主专属实现已移除；不代表真实设备已验收
@@ -74,11 +76,11 @@ request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/i
 | `sync.webdav` | [WebDAV README](plugins/sync.webdav/README.md) |
 | `transport.lan` | [LAN v1 README](plugins/transport.lan/README.md) |
 
-在「设置 → 插件」点「查找官方插件」，从[独立插件仓库](https://github.com/OhMyMeme/OhMyMeme-Plugins/releases)的最新稳定版选择适合当前平台的安装包。只有预发布时，客户端会提示无法读取官方 Release。测试版请手动下载 ZIP，对照同一版本的 `SHA256SUMS.txt` 后用「安装本地 ZIP」打开。
+在主窗口「更多 → 插件」选择带有索引的仓库，查看适用于当前版本和平台的插件。可在「仓库管理」添加其他来源，或点「查找官方插件」直接查看[独立插件仓库](https://github.com/OhMyMeme/OhMyMeme-Plugins/releases)的最新稳定版附件。如果仓库还没有发布索引和稳定版，可手动下载预发布 ZIP，核对同一版本的 `SHA256SUMS.txt` 后用「安装本地 ZIP」打开。
 
-安装后，在「设置 → 导入」选择表情来源，在「设置 → 插件」顶部打开连接设置或局域网互联。已安装列表显示版本和可用状态，展开「高级设置」可查看诊断和编辑配置。禁用和卸载需要再次确认。
+在已安装列表中选择插件，可查看版本、可用状态和功能入口。禁用和卸载需要再次确认。
 
-打开插件界面超过 10 秒时，可以继续等待或点「重新加载」。超过 2 分钟仍未完成初始化，弹窗会提示超时，点「重试」即可重新加载。重新加载会丢弃未保存的输入，并请求取消当前界面中仍在运行的可取消任务。
+打开插件界面超过 10 秒时，可以继续等待或点「重新加载」。超过 2 分钟仍未完成初始化，弹窗会提示超时，点「重试」即可重新加载。重新加载会丢弃未保存的输入，并请求取消当前界面的私有可取消任务。宿主接管的后台任务可在重新打开插件后查看和停止。
 
 - **宿主**拥有图库 SQLite、图片持久提交、缩略图、manifest、同步 diff/hash/排序/pull commit、备份/恢复，以及原生窗口、剪贴板、拖拽和通用原生对话框。`ExtensionHost` 管安装身份/状态/动作，`HostServices` 只开放受控公共 callback；不把 DB、完整 Config、WebUI 或持久缓存目录交给插件。
 - worker 回调的身份及授权复核、排空计数、进度与有界日志由 `application/plugin/callbacks.py` 管理；原始插件日志不保证脱敏。
@@ -88,20 +90,25 @@ request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/i
 - 插件交互动作需经宿主原生确认；通知仅在支持通知的托盘就绪后开放，文本剪贴板仅在桌面窗口及可用后端就绪后开放，关闭时撤销这些能力。具体桌面平台行为尚未进行真实设备验收。
 - **插件**拥有专属算法、字段及校验、依赖/工具、复杂 iframe、来源协议和 LAN 网络/加密/审批/命令。通过 context 的窄 `settings`、临时 `workspace` 和声明的 `uses` 调公共服务；图片相对产物最终经宿主 sink 校验、去重、入库和维护 manifest。
 - **UI**来自描述符 `contributes[].point` 的稳定扩展点投影；显式打开后在 `sandbox="allow-scripts"` iframe 内运行。统一 `ready/init/call/task.get/task.cancel`，绑定当前 frame、request_id、任务和 generation；未知或 proposed 点不渲染，不直连 pywebview、不向宿主 DOM 注入脚本。
+- **后台任务**由可取消动作声明 `background: true`，经用户启动后可在关闭扩展面板时继续运行。重新打开原扩展面板或选择「更多 → 扩展任务」可查看和停止。关闭面板仍会请求取消该面板的私有任务。
 - **配置**在 `plugin-data/<id>` 按 schema 存储；`x-secret` 密钥用显式 set/clear/keep 操作，通用 UI 不回显。瞬时密码/Cookie 只作为本次动作参数。旧字段及服务选择分别由 `legacy-flat-config-v1`、`legacy-service-selection-v1` 描述；SDK 只解析数据，宿主通用迁移保留旧原始字节，未知/卸载别名不乱选，已有连接不覆盖，冲突明确失败。
-- **运行环境**为独立 sidecar CPython + 纯 stdlib SDK + 当前插件完整平台 payload，缺失即 `runtime_missing/payload_missing` 等不可用状态，不能借宿主 venv/site-packages、冻结 EXE 或邻插件依赖。源码存在或 editable 工厂能 import 都不证明依赖交付。
+- **运行环境**按描述符选择离线 payload 或托管 venv。托管模式使用宿主库存中提供的 uv，候选环境在独立任务和源码副本中构建。首代环境与包修订一起提交，后续环境在旧 worker 排空后切换。重启后回收已确认排空的候选现场。
 - **资格与生命周期**由 `/api/extensions` 与 `extension-state.ts` 消费声明。`can_use` 不等于正在运行或远端已连通；有效启用与保存意图分别显示，状态查询不启动 worker/不联网。任务取消不是排空，回调、连接与进程退出后才释放 workspace/lease；关闭失败不能伪装完成。
-- **分发**消费独立完整平台 ZIP，不随宿主启动种子，安装期与运行期均不 pip。旧源码导入、SDK1 canonical ZIP 或工厂探针不证明 SDK3 payload；SDK2 包需升级。没有 marketplace、签名背书或不受信任 Python 沙箱，iframe 隔离不等于 OS 权限隔离。
+- **分发**支持完整离线平台 ZIP 和本地托管环境 ZIP。应用仅在实际动作、服务或已配置的触发器需要时启动业务 worker。旧 SDK 包需升级。
 
 完整公共 API 见 [SDK 文档](packages/plugin-sdk/README.md) 与 [worker 协议](docs/plugin-worker-protocol.md)；各插件条件及未经验证的限制以包内说明为准。
 
 ### 安装插件
 
-在设置窗口选择与当前运行环境匹配的官方 Release 附件，或选择可信的本地 SDK3 平台 ZIP。插件作者须在构建时打包全部依赖。出现 `payload_build_required` 时，请获取完整平台包；出现 `runtime_missing` 时，请使用包含独立插件运行环境的宿主版本。
+离线插件须包含完整依赖，托管插件需要宿主提供完整 CPython 和 uv。出现 `payload_build_required` 时，请获取完整平台包。出现 `runtime_missing` 时，请使用包含独立插件运行环境的宿主版本。
 
 ### 下载
 
 从 [Releases](https://github.com/OhMyMeme/OhMyMeme/releases/latest) 下载对应系统的安装包或可执行文件，直接运行。
+
+插件发行方可通过公开 GitHub 仓库的根索引声明插件版本和平台 ZIP。索引格式、示例与管理接口见[插件仓库索引](docs/plugin-repositories.md)。
+
+插件可使用 [OpenUI UI SDK](packages/plugin-ui-sdk/README.md) 构建 SDK3 iframe 面板。SDK 提供 Naive UI 组件清单、主题快照、动作与任务客户端，以及两份离线构建示例。
 
 ### 从源码运行
 
@@ -154,12 +161,14 @@ mise run setup
 mise run run
 ```
 
-主窗口与设置窗口都是 **Vue 3 + Naive UI**：主窗口源码在 `src/ohmymeme/presentation/frontend/main/`（按 app、features 与 shared 组织），设置窗口源码在 `src/ohmymeme/presentation/frontend/settings-vue/`，两者共用 `frontend/shared/` 的 Naive 主题与设计 token。每个窗口都是独立 webview，分别由 `vite.config.ts` 与 `vite.settings.config.ts` 构建为 IIFE 单文件 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`。`src/ohmymeme` 是唯一宿主 Python 业务包，SDK 和各插件独立成包；不能使用已移除的 `src.*` 模块路径导入。**源码运行**时若任一产物缺失会自动执行对应构建；手动构建方式：
+OhMyMeme 在一个 WebView 中运行 **Vue 3 + Naive UI**。主窗口源码位于 `src/ohmymeme/presentation/frontend/main/`，设置与插件弹层组件位于 `frontend/settings-vue/`，共用 `frontend/shared/` 的主题与设计 token。`vite.config.ts` 将桌面入口构建为 `src/webui/dist/ohmymeme-desktop.js`，源码启动时若缺少它会自动构建。独立设置入口仅供前端预览测试。`src/ohmymeme` 是唯一宿主 Python 业务包，SDK 和插件独立成包。
 
 ```bash
 mise exec -- npm ci       # 按 package-lock.json 安装前端依赖
-mise run build-frontend   # 依次构建两个窗口 → src/webui/dist/{ohmymeme,settings-vue}.js
+mise exec -- npm exec -- vite build   # 构建桌面入口 → src/webui/dist/ohmymeme-desktop.js
 ```
+
+根目录的 `.npmrc` 为 `@openuidev/lang-core` 的安装脚本设置其上游遥测退出变量。直接在仓库内运行 `npm ci`、`mise run setup`、CI 和打包补装都使用这份配置，并继续执行其他依赖的安装脚本。
 
 `src/webui` 与 `src/resources` 是宿主静态资源，不是 Python 包；对应产物缺失时页面返回 503 构建提示。冻结构建的宿主目标为 `ohmymeme/webui` 与 `ohmymeme/resources`；来源工具、偏移与 UI 归插件，不能恢复宿主专属工具打包输入。官方发行索引不编入宿主，运行时只读安装描述符。
 
@@ -239,7 +248,7 @@ manifest 构建协调位于 `application/library/manifest.py`，组合根注入�
 
 插件 iframe 的构建期 HTML 校验和宿主样式 CSP 摘要共用 SDK 的 `ui_policy.validate_ui_html`，不放宽 sandbox；浏览器和原生 WebView 验证不在当前单元测试范围内。
 
-主窗口启动时播放 `src/resources/OhMyMeme.mp4` 启动动画（全屏遮罩，视频结束或 6s 兜底后淡出），仅启动时播放一次，快捷键/托盘呼出不重播。设置页「显示启动动画」开关（配置 `show_startup_animation`，默认开）可关闭动画：关闭时不播放视频，降级为 300ms 延时后加载后续内容；开启时动画播放期间即并行加载（无 300ms 延时，动画天然覆盖桥接稳定时间）。
+主窗口启动时播放 `src/resources/OhMyMeme.mp4`。点击全屏遮罩会立即跳过，视频自然结束或达到 6s 兜底时淡出。快捷键或托盘呼出不会重播。设置页「显示启动动画」开关（配置 `show_startup_animation`，默认开）关闭时，后续内容延时 300ms 加载。开启时，后续内容在播放期间并行加载。
 
 可用调试参数：
 
@@ -279,7 +288,7 @@ python -m ohmymeme
 
 ### 设置
 
-点击标题栏⚙按钮打开设置窗口：
+在标题栏「更多」菜单中打开「设置」或「插件」。两者都在主窗口内打开，点击右上角关闭按钮返回。拖动主窗口右下角可调整窗口大小，双击标题栏的 OhMyMeme 标志会在浏览器中打开 GitHub 项目页。
 
 | 选项 | 说明 |
 |------|------|
@@ -288,15 +297,10 @@ python -m ohmymeme
 | **开机自启** | 系统登录时自动启动，可选静默启动（仅托盘） |
 | **GIF 动画** | 关闭后网格中仅显示 GIF 首帧 |
 | **复制处理** | 复制超限静态图时的处理模式：不处理 / WebP 缩放（默认，唯一缩放原图）/ 转 GIF（原分辨率）/ 转 GIF 隐写原图（原分辨率，可无损还原）；导入含隐写的 GIF 始终自动解码，只入库还原后的原图 |
-| **上传进度条** | 上传时显示实时进度弹窗 |
-| **上传完毕提示** | 上传完成后弹窗告知结果 |
-| **下载进度条** | 下载时显示实时进度弹窗 |
-| **下载完毕提示** | 下载完成后弹窗告知结果 |
-| **来源扩展** | 只展示有效安装包声明的 imports 贡献；账号、工具、参数和向导由各包 iframe 提供，见上方插件 README |
 | **危险操作** | 一键清空本地/云端全部表情包（需输入 confirm 双重确认） |
-| **LAN 扩展** | 完整协议和 UI 归插件；需可用运行环境，真实设备验收待授权 |
-| **远程同步** | 选择一个已声明 object-store 服务，后端设置在其插件命名空间（见下） |
 | **关于** | 版本号与检查更新、项目贡献者名单（`contributor.starsfire.top` 徽章） |
+
+来源扩展在「更多 → 导入表情包」中显示。对象存储连接选择、各后端配置和 LAN 扩展在「更多 → 插件」中管理。
 
 ### 远程同步
 
@@ -311,7 +315,9 @@ SDK/宿主不靠旧类型名推断连接，不能把安全协议选择静默降�
 
 同步索引 `meme-index.json` 当前写 version 5、读取 version 4/5，拒绝 version 2/3；v5 每个表情必须携带相对目录 `dir` 与唯一 `sort_order`。下载时按目录落回本地分组子目录（同一文件名出现在多个分组时只落在层级最深的分组），分组结构随同步分发到其他设备。
 
-> ⚠️ 若设置中开启了「同步时删除远程文件」，上传操作会删除远程端已不存在的文件。
+在主窗口「更多」菜单中发起手动上传和下载。启用删除或发现已知覆盖时，确认窗口会显示目标连接和受影响数量。执行时重新核对范围，变化后需要重新预览。启动自动下载默认保留本地独有文件。
+
+> ⚠️ 如果其他客户端同时修改远端，现有对象存储协议无法保证范围复核和写入是一次原子操作。
 >
 > ⚠️ 旧客户端不保证能读取 version 5 索引，请在同步的两端使用同版本软件。升级前备份；远端已写入新格式后，只回退代码不能恢复旧格式数据。源码定向测试不代表发布或真实远端验收通过。
 
@@ -348,7 +354,7 @@ SDK/宿主不靠旧类型名推断连接，不能把安全协议选择静默降�
 
 ## 构建
 
-依赖 PyInstaller 6.0+。构建脚本使用 `src/ohmymeme/__main__.py` 作为包入口，不能依赖已移除的 `src.*` 入口。构建前请确认两个前端产物已生成：`src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`，源码运行时缺失会自动构建。
+依赖 PyInstaller 6.0+。构建脚本使用 `src/ohmymeme/__main__.py` 作为包入口。桌面前端产物为 `src/webui/dist/ohmymeme-desktop.js`，构建和源码运行时缺失会自动生成。
 
 > **⚠️ 注意**: PyInstaller **不支持交叉编译**。`--windows` 参数只能在 Windows 系统上使用，`--linux` 参数只能在 Linux 系统上使用，`--macos` 参数只能在 macOS 上使用。
 > 其他平台须在对应构建环境执行，参见仓库 [workflow 定义](.github/workflows/)；R7 输入/任务接线共享更新中，定义存在不证明该平台制品已验收。
@@ -411,12 +417,21 @@ SDK 的 `runtime_bundle.validate_runtime_bundle` 静态验证锁、目标和完�
 仍可用，但插件不可运行。Windows 冻结版需随 runtime 提供匹配的原生 launcher。
 使用 `uv sync --locked --group build --python 3.12` 安装宿主打包依赖。Inno Setup 缺少简体中文语言包时，构建脚本从上游固定提交下载并校验 SHA-256，后续可离线复用 `cache/inno/`；校验失败时移走损坏的缓存再重试，无需向编译器安装目录写入文件。
 
-`plugins/tools/build.py package --plugin-root --payload-root --target --out`
-按描述符、schema/UI 资源及完整 payload 组装 SDK3 平台 ZIP；不得用旧 SDK1 canonical
-打包器或源码 factory import 替代。运行期不安装 Python 依赖；所有当前报告
-`release_verified: false`，库存检查和 ZIP 生成不是许可证/发布批准。
-payload 构建可经构建机 mise 管理的 `pip --no-index` 正确展开离线 wheels；
-这不是运行期 pip，也不是从宿主 venv 拷贝专属依赖。
+`package` 按 `plugin.json` 的运行时声明选择打包方式。托管环境包使用以下命令。
+
+```sh
+mise exec -- python plugins/tools/build.py package --plugin-root "path/to/plugin" --target py3-none-any --out "dist/plugins"
+```
+
+CLI 收集 `runtime.environment.code_root` 下的代码与包内数据、描述符声明的资源和 UI，
+并保留相对路径。用于离线安装的本地 wheel 放在代码根内，或用 `resources` 声明代码根外的
+wheel 文件。`requirements` 中 `./` 路径相对于插件包根。
+打包只生成 ZIP，宿主公共安装器在用户安装时用 uv 准备托管环境。
+
+完整 payload 模式还须传 `--payload-root "path/to/materialized-payload"`，且 `--target`
+须与 `runtime.payloads` 的目标匹配。此模式校验已物化的离线库存。两种模式都生成
+`OhMyMeme-extension-<id>-v<version>-<target>.zip`，输出 ZIP 路径及 SHA-256，报告保持
+`release_verified: false`。
 
 `scripts/nuitka/build.py` 对携 runtime 的 onefile/macOS app 明确拒绝，不能漏装原生文件后
 声称支持；standalone 的库存接线也不等于真实产物验收。输出仍位于 `dist/`，宿主静态
@@ -487,7 +502,7 @@ mise run package-smoke
 └─────────────┘     └──────────────────┘
 ```
 
-两个窗口前端基于 **Vue 3 + Naive UI**：主窗口（`frontend/main/`）通过 `shared/bridge.ts` 调用后端 `JsApi`，设置窗口（`frontend/settings-vue/`）通过自身受控桥接调用 `SettingsApi`，分别构建为 `src/webui/dist/ohmymeme.js` 与 `src/webui/dist/settings-vue.js`。这些是静态资源路径，不是可导入的 `src.*` 模块路径。
+主窗口、设置和插件弹层基于 **Vue 3 + Naive UI**，都使用主 WebView 上的显式 `JsApi` 契约。`frontend/main/` 负责图库和窗口，`frontend/settings-vue/` 负责弹层组件，生产构建统一输出 `src/webui/dist/ohmymeme-desktop.js`。
 
 扩展不进入该宿主进程执行专属算法：
 
@@ -526,7 +541,7 @@ Windows 上 GIF 复制同时写入三个剪贴板格式：`CF_DIB`（首帧 BMP�
 构建 `meme-index.json` 时，空叶子手工分组在发布成功后从 DB 删除；空派生分组不从 DB 删除，但无成员也无子项时仍跳过序列化。因此本地存储迁移保留空目录，不代表空目录已随远端 manifest 同步。
 
 ### 整理模式反馈
-整理模式（标题栏单开关）同时承担点选、框选与拖拽换位：单击/回车勾选、当前挂载真卡的空白框选、已加载卡片拖拽调整顺序、点击不复制；底部悬浮工具栏提供全选（按当前筛选全量选择）/ 取消选择 / 批量删除与退出。`canReorder()` 仅在未搜索、未按标签筛选，当前为全部/未分类/普通分组（含子分组），且已开启整理模式时允许排序。虚拟网格卡片保持等宽等高，行距由卡高和 10px 间隙确定；框选限当前挂载已加载区域，滚动取消；拖拽通过边缘自动滚动到新挂载真卡，提交扩展连续窗口的完整顺序。选择 id 不随缓存淘汰丢失；长拖期间受保护缓存可临时超过常规 2000 项，结束后回收。此时普通表情卡最终为 `scale(0.95)`，带 3px `var(--gray-7)` 描边和 3px 偏移，并以独立 `rotate` 属性作轻微快速晃动；正在拖拽、FLIP 让位、列表加载入场和文件夹卡均不晃动，系统减少动态效果偏好会禁用该动画。独立拖动预览使用最终 `translate(...) scale(0.90)`，真实槽位保持等尺寸占位，保留现有透明度、阴影和 FLIP 效果，变换不得叠加。开启工具栏整理开关时沿用现有入场反馈；仅明确关闭该开关时保留当前卡片，以动画退场。搜索、标签筛选、切换分组或进入虚拟分组导致的资格变化均按普通刷新处理，不播放退场动画。不支持跨视口连续框选、修饰键选择语义或键盘拖拽；已有 Enter/Space 勾选与全选按钮可作为键盘替代。部分已加载表情的排序采用位置保持的置换语义：只交换传入表情原先占用的槽位，未传入项的位置不变；后端以单事务规范化整个全局或分组作用域的排序编号。
+整理模式（标题栏单开关）同时承担点选、框选与拖拽换位：单击/回车勾选、当前挂载真卡的空白框选、已加载卡片拖拽调整顺序、点击不复制；底部悬浮工具栏提供全选（按当前筛选全量选择）/ 取消选择 / 批量删除与退出。`canReorder()` 仅在未搜索、未按标签筛选，当前为全部/未分类/普通分组（含子分组），且已开启整理模式时允许排序。虚拟网格卡片保持等宽等高，行距由卡高和 10px 间隙确定；框选限当前挂载已加载区域，滚动取消；拖拽通过边缘自动滚动到新挂载真卡，提交扩展连续窗口的完整顺序。选择 id 不随缓存淘汰丢失；长拖期间受保护缓存可临时超过常规 2000 项，结束后回收。此时普通表情卡为 `scale(0.95)`，沿用浏览时的 2px 边框，并以独立 `rotate` 属性作轻微快速晃动；正在拖拽、FLIP 让位、列表加载入场和文件夹卡均不晃动，系统减少动态效果偏好会禁用该动画。拖动预览保留整张卡片与 `scale(0.95)` 的尺寸，真实槽位保持等尺寸占位。多选预览最多叠三层，鼠标旁显示完整数量。所选卡片跨出缓存时按需补页，加载完成后整组按原相对顺序提交。开启工具栏整理开关时沿用现有入场反馈；仅明确关闭该开关时保留当前卡片，以动画退场。搜索、标签筛选、切换分组或进入虚拟分组导致的资格变化均按普通刷新处理，不播放退场动画。不支持跨视口连续框选、修饰键选择语义或键盘拖拽；已有 Enter/Space 勾选与全选按钮可作为键盘替代。部分已加载表情的排序采用位置保持的置换语义：只交换传入表情原先占用的槽位，未传入项的位置不变；后端以单事务规范化整个全局或分组作用域的排序编号。
 
 ## 技术栈
 
@@ -534,7 +549,7 @@ Windows 上 GIF 复制同时写入三个剪贴板格式：`CF_DIB`（首帧 BMP�
 |------|------|------|
 | UI | PyWebView (v6) + Bottle + Vue 3 + Naive UI + Lucide | 原生 WebView 渲染，Vue 3 + Naive UI 组件化前端（Vite 构建，图标用 Lucide） |
 | 托盘 | pystray | 最轻跨平台托盘库 |
-| 热键 | keyboard → pynput → 轮询回退 | 三级降级保障 |
+| 热键 | pynput | 支持 Windows、macOS 和 Linux X11 的全局组合键，长按只触发一次 |
 | 图片 | Pillow | 业界标准 |
 | 剪贴板 | ctypes (Win32 API) | 零外部依赖，GIF 动画原始字节 |
 | 数据库 | SQLite3 (WAL) | 内置，线程安全 |

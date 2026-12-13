@@ -205,6 +205,26 @@ def validate_runtime_bundle(source, target):
             and _digest(launcher) == expected,
             "launcher digest mismatch",
         )
+    managed = document.get("managed_environment")
+    managed_lock = lock.get("managed_environment")
+    _require((managed is None) == (managed_lock is None), "managed runtime lock mismatch")
+    if managed is not None:
+        _require(
+            isinstance(managed, dict) and isinstance(managed_lock, dict)
+            and isinstance(managed_lock.get("uv"), dict)
+            and managed.get("python") == document["executable"]
+            and managed.get("offline") == managed_lock.get("offline", False)
+            and managed.get("indexes") == managed_lock.get("indexes", [])
+            and any((_inside(root, name) / "venv/__init__.py").is_file() for name in stdlib),
+            "managed runtime requires locked full CPython and uv",
+        )
+        uv_name = "uv.exe" if target == "Windows" else "uv"
+        _require(managed.get("uv") == "tools/" + uv_name, "managed uv path mismatch")
+        uv = _inside(root, managed["uv"])
+        _require(
+            uv.is_file() and _digest(uv) == managed_lock["uv"].get("sha256"),
+            "managed uv digest mismatch",
+        )
     return root
 
 

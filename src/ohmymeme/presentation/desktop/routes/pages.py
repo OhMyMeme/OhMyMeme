@@ -32,34 +32,18 @@ def static_mime_type(filepath: str) -> str | None:
 
 
 def register_page_routes(owner: PageOwner, app: RouteApp, bottle: Bottle) -> None:
-    # 注册两个固定页面入口，产物缺失时保留原有 503 提示
+    # 注册主窗口入口，产物缺失时返回 503。
     @app.route("/")
     def index() -> StaticResponse | str:
         # 主窗口仅使用已构建的 Vue 页面
         html_dir = owner.__getattribute__("_html_dir")
         vue_html = html_dir / "vue.html"
-        if vue_html.exists() and (html_dir / "dist" / "ohmymeme.js").exists():
+        if vue_html.exists() and (html_dir / "dist" / "ohmymeme-desktop.js").exists():
             return bottle.static_file("vue.html", root=str(html_dir))
         bottle.response.status = 503
-        return (
-            "主窗口前端产物缺失：请先构建两个窗口"
-            + "（vite build 与 vite build --config vite.settings.config.ts）"
-        )
+        return "主窗口前端产物缺失：请先运行 vite build"
 
-    @app.route("/settings/")
-    def settings_page() -> StaticResponse | str:
-        # 设置窗口不回退到旧页面
-        html_dir = owner.__getattribute__("_html_dir")
-        vue_settings = html_dir / "vue-settings.html"
-        if vue_settings.exists() and (html_dir / "dist" / "settings-vue.js").exists():
-            return bottle.static_file("vue-settings.html", root=str(html_dir))
-        bottle.response.status = 503
-        return (
-            "设置窗口前端产物缺失：请先构建两个窗口"
-            + "（vite build 与 vite build --config vite.settings.config.ts）"
-        )
-
-    _ = (index, settings_page)
+    _ = index
 
 
 def register_static_routes(owner: PageOwner, app: RouteApp, bottle: Bottle) -> None:

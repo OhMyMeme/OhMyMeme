@@ -25,8 +25,16 @@
       }
     },
     "runtime": {
-      "type": "object", "additionalProperties": false, "required": ["entry_point", "payloads"],
+      "type": "object", "additionalProperties": false, "required": ["entry_point"],
+      "minProperties": 2, "maxProperties": 2,
       "properties": {
+        "environment": {
+          "type": "object", "additionalProperties": false, "required": ["code_root"],
+          "properties": {
+            "code_root": {"type": "string", "minLength": 1},
+            "requirements": {"type": "array", "maxItems": 128, "items": {"type": "string", "minLength": 1, "maxLength": 4096}}
+          }
+        },
         "entry_point": {
           "type": "object", "additionalProperties": false, "required": ["group", "name", "value"],
           "properties": {
@@ -64,6 +72,7 @@
         "properties": {
           "id": {"type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-z][a-z0-9_.-]*$"},
           "execution": {"type": "string", "enum": ["request", "task"]},
+          "background": {"type": "boolean"},
           "input_schema": {"type": ["object", "string"]},
           "result_schema": {"type": ["object", "string"]},
           "uses": {"type": "array", "items": {"type": "string", "minLength": 1}},

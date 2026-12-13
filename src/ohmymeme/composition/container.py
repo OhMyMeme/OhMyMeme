@@ -24,7 +24,6 @@ from ohmymeme.adapters.filesystem.media_locator import WebPAnimation
 from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
 from ohmymeme.adapters.filesystem.storage_recovery import StorageRecovery
 from ohmymeme.adapters.media.import_decoder import ImportDecoder, decode_stego
-from ohmymeme.adapters.network.connectivity import check_connectivity
 from ohmymeme.adapters.network.fetch_policy import FetchPolicy
 from ohmymeme.adapters.platform.hotkey import GlobalHotkey
 from ohmymeme.adapters.platform.system import is_auto_start_enabled, set_auto_start
@@ -38,6 +37,7 @@ from ohmymeme.adapters.plugins.isolated_runtime import (
 from ohmymeme.adapters.plugins.package_store import PackageStore
 from ohmymeme.adapters.plugins.path_grants import PathGrantStore
 from ohmymeme.adapters.plugins.permissions import PermissionStore
+from ohmymeme.adapters.plugins.repository_store import PluginRepositoryStore
 from ohmymeme.adapters.plugins.settings_store import PluginSettingsStore
 from ohmymeme.adapters.plugins.storage import StorageService
 from ohmymeme.adapters.sqlite.events import EventStore
@@ -80,7 +80,7 @@ class Container:
             _webview_adapter(webui),
             role,
             lambda: webui.open_settings(),
-            lambda: webui.close_settings(),
+            lambda: None,
             lambda: webui.hide(),
         )
 
@@ -109,7 +109,7 @@ class Container:
             # 文件选择与内存日志快照由对应能力提供。
             return export_logs(
                 lambda: _webview_adapter(webui).file_dialog(
-                    "settings",
+                    "main",
                     "save",
                     file_types=("文本文件 (*.txt)",),
                     save_filename="OhMyMeme-logs.txt",
@@ -125,7 +125,6 @@ class Container:
         )
         return SystemController(
             actions,
-            lambda: check_connectivity(self.fetch_policy),
             log,
             save_logs,
             lambda: webui.rescan_cache(),
@@ -187,11 +186,11 @@ class Container:
 
         return SettingsController(
             settings,
-            lambda hotkey: webui._on_hotkey_change(hotkey),
+            lambda hotkey, persist: webui._on_hotkey_change(hotkey, persist),
             storage,
             lambda: self.backups,
             lambda kind, **options: _webview_adapter(webui).file_dialog(
-                "settings", kind, **options
+                "main", kind, **options
             ),
         )
 
@@ -219,8 +218,6 @@ class Container:
                 clipboard_import_source,
                 local_image_path,
                 lambda url: downloaded_image(self.fetch_policy.fetch_bytes, url),
-                self.config,
-                lambda: check_connectivity(self.fetch_policy),
             ),
             lambda kind, **options: _webview_adapter(webui).file_dialog(
                 surface, kind, **options
@@ -332,11 +329,9 @@ class Container:
             self.assets,
             self._apply_pull_projection,
             self._write_manifest_projection,
-            self.build_manifest,
+            self._rebuild_pull_manifest,
             self._pull_metadata_committed,
-            previous_location=lambda filename: (
-                self.db.get_by_filename(filename) or {}
-            ).get("rel_path"),
+            previous_location=self.db.get_by_filename,
         )
         self.pull_commit.recover()
         self.resource_locator = ResourceLocator.for_runtime(self.config.data_dir)
@@ -397,6 +392,7 @@ class Container:
             self.operations,
             self.create_import_sink,
             github_source_factory=GithubSource,
+            repository_store=PluginRepositoryStore(self.config.data_dir),
             validate_payload=payload_digest,
             packages=PackageStore(self.config.data_dir),
             settings=PluginSettingsStore(self.config.data_dir),
@@ -425,9 +421,12 @@ class Container:
             self._extension_describe,
         )
         runtime = IsolatedRuntime(
-            self._worker_runtime_root
-            if self._worker_runtime_root is not None
-            else self.resource_locator.worker_runtime_dir
+            (
+                self._worker_runtime_root
+                if self._worker_runtime_root is not None
+                else self.resource_locator.worker_runtime_dir
+            ),
+            self.config.data_dir / "plugin-environments",
         )
 
         def extension_request(plugin_id, generation, method, params):
@@ -448,6 +447,7 @@ class Container:
             on_notification=extension_notification,
         )
         self.extensions.attach_executor(executor, runtime)
+        runtime.recover_environments()
         self.sync.bind_extensions(self.extensions)
         self.sync.bind_events(self.events)
         from ohmymeme.adapters.sqlite.triggers import TriggerState
@@ -606,17 +606,26 @@ class Container:
         self.remote_mutations.validate_lease(lease)
         self.assets.rebind_cache(self.config.cache_dir)
 
-    def build_manifest(self) -> None:
+    def build_manifest(self, *, prune_empty=True) -> None:
         # 串行化本实例的数据库投影与发布，保持导入和恢复立即提交
         with self._manifest_lock:
             assets = AssetPaths(self.config.data_dir, self.config.cache_dir)
-            manifest.build(self.db, ManifestFiles(assets, atomic_json_write))
+            manifest.build(
+                self.db,
+                ManifestFiles(assets, atomic_json_write),
+                prune_empty=prune_empty,
+            )
 
     def _apply_pull_projection(self, projection):
         self.db.apply_remote_pull_metadata(projection.to_data())
 
-    def _write_manifest_projection(self, projection):
-        self._write_manifest_data(projection.to_data())
+    def _write_manifest_projection(self, _projection):
+        # 拉取只更新远端覆盖的记录，本地保留项同样进入索引。
+        self._rebuild_pull_manifest()
+
+    def _rebuild_pull_manifest(self):
+        # 发布索引时避免引入第二次数据库写事务。
+        self.build_manifest(prune_empty=False)
 
     def _write_manifest_data(self, data: dict) -> None:
         # 与重建共用可重入发布锁，不重进远端变更协调器

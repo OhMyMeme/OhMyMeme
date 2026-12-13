@@ -9,7 +9,7 @@ from types import MappingProxyType
 
 from .context import PluginContext
 from .contracts import TaskCancelled
-from .descriptor import host_api_matches, permission_for_call
+from .descriptor import PYTHON_ENVIRONMENT, host_api_matches, permission_for_call
 from .object_store import ObjectStoreSessions, workspace
 from .registry import Registrar
 from .rpc import RpcChannel, RpcError
@@ -118,10 +118,12 @@ class ImportBoundary(importlib.abc.MetaPathFinder):
 
 class PluginWorker:
     # 工作者只认识描述符动作和公共上下文。
-    def __init__(self, plugin_id, package_root, payload_root, generation):
+    def __init__(self, plugin_id, package_root, payload_root, generation,
+                 environment_root=None):
         self.plugin_id = plugin_id
         self.package_root = Path(package_root).resolve(strict=True)
-        self.payload_root = Path(payload_root).resolve(strict=True)
+        self.payload_root = Path(payload_root).resolve(strict=True) if payload_root else None
+        self.environment_root = environment_root
         self.generation = str(generation)
         self.channel = None
         self._registrar = None
@@ -201,12 +203,19 @@ class PluginWorker:
                 for action in descriptor["actions"]
             ):
                 raise RpcError("parallel_not_supported", "single worker only")
-            roots = [
-                (self.package_root / row["root"]).resolve()
-                for row in descriptor["runtime"]["payloads"]
-            ]
-            if self.payload_root not in roots:
-                raise RpcError("identity_mismatch", "payload not declared by plugin")
+            runtime = descriptor["runtime"]
+            environment = runtime.get("environment")
+            if self.environment_root and environment:
+                code_root = (self.package_root / environment["code_root"]).resolve()
+                sys.path.insert(0, str(code_root))
+            else:
+                roots = [
+                    (self.package_root / row["root"]).resolve()
+                    for row in runtime.get("payloads", [])
+                ]
+                if self.payload_root not in roots:
+                    raise RpcError("identity_mismatch", "payload not declared by plugin")
+                code_root = self.payload_root / "site-packages"
             module_name, _, attribute = (
                 descriptor["runtime"]["entry_point"]["value"].partition(":")
             )
@@ -216,7 +225,7 @@ class PluginWorker:
                 raise RpcError("invalid_entry", "invalid plugin entry")
             module = importlib.import_module(module_name)
             origin = Path(module.__file__).resolve()
-            if not origin.is_relative_to(self.payload_root / "site-packages"):
+            if not origin.is_relative_to(code_root):
                 raise RpcError(
                     "environment_contaminated", "entry outside plugin payload"
                 )
@@ -236,6 +245,8 @@ class PluginWorker:
             self._registrar = registrar
             self._descriptor = descriptor
             self._host = copy.deepcopy(host)
+            if environment is None and PYTHON_ENVIRONMENT in self._host["features"]:
+                self._host["features"].remove(PYTHON_ENVIRONMENT)
             return {
                 "protocol_version": 3, "plugin_id": self.plugin_id,
                 "generation": self.generation,
@@ -394,7 +405,8 @@ class PluginWorker:
 # 执行通道生命周期，宿主在 shutdown 响应后负责整树排空。
 def run(arguments, reader, writer):
     worker = PluginWorker(arguments.plugin_id, arguments.package_root,
-                          arguments.payload_root, arguments.generation)
+                          arguments.payload_root, arguments.generation,
+                          getattr(arguments, "environment_root", None))
 
     def disconnected(_reason):
         # EOF/传输失败与显式 shutdown 使用相同的取消和资源归属。

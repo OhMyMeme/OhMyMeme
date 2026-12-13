@@ -42,7 +42,11 @@ def launcher_runtime(tmp_path, monkeypatch):
         "version": "1.0.0",
         "runtime": {"payloads": [{"tag": "py3-none-any", "root": "payload"}]},
     }
-    monkeypatch.setattr(isolated, "os", SimpleNamespace(name="nt", environ=os.environ))
+    monkeypatch.setattr(
+        isolated,
+        "os",
+        SimpleNamespace(name="nt", environ=os.environ, scandir=os.scandir),
+    )
     monkeypatch.setattr(isolated.platform, "machine", lambda: "AMD64")
     monkeypatch.setattr(isolated.sys, "frozen", False, raising=False)
     monkeypatch.setattr(
@@ -138,7 +142,7 @@ def test_mutated_launcher(launcher_runtime):
 
 
 @pytest.mark.parametrize("registered", [False, True])
-# mock 证明 Job 未登记不放行，成功标记在 JSONRPC 通道创建之前发送。
+# Job 和进程租约登记后才放行，首个 RPC 必须晚于放行标记。
 def test_supervisor_launcher_gate(launcher_runtime, monkeypatch, registered):
     runtime, package, descriptor, _ = launcher_runtime
     spec = resolve(launcher_runtime)
@@ -152,23 +156,38 @@ def test_supervisor_launcher_gate(launcher_runtime, monkeypatch, registered):
     )
     if registered:
         process._ohmymeme_job_handle = 0x123456789
-    kill = Mock()
+
+    # 模拟进程树回收完成。
+    def terminate(child):
+        child.poll.return_value = 0
+
+    kill = Mock(side_effect=terminate)
     monkeypatch.setattr(isolated.process_tree, "kill_tree", kill)
     spawn = Mock(return_value=process)
-    observed = Mock()
+    lease_registered = Mock()
+    channel = Mock()
+    channel.is_closed.return_value = False
 
-    # 截住后续通道，避免创建线程或执行真实 RPC。
-    def channel_factory(*_args, **_kwargs):
+    # 登记时 launcher 仍应等待。
+    def register_process(lease):
+        assert stream.getvalue() == b""
+        lease_registered(lease)
+
+    # 在通道启动时截住后续 RPC。
+    def start_channel():
+        lease_registered.assert_called_once()
         assert stream.getvalue() == b"OHMYMEME-LAUNCHER-1\n"
-        observed()
         raise RuntimeError("mock channel boundary")
 
+    channel.start.side_effect = start_channel
     supervisor = isolated.Supervisor(
-        runtime, spawn=spawn, channel_factory=channel_factory
+        runtime, spawn=spawn, channel_factory=Mock(return_value=channel)
     )
     expected = "mock channel boundary" if registered else "worker_job_required"
     with pytest.raises((RuntimeError, isolated.IsolatedRuntimeError), match=expected):
-        supervisor.start("unknown.demo", package, descriptor, "generation-1")
+        supervisor.start(
+            "unknown.demo", package, descriptor, "generation-1", register_process
+        )
     spawn.assert_called_once_with(
         [
             *spec.pythonargv,
@@ -180,7 +199,8 @@ def test_supervisor_launcher_gate(launcher_runtime, monkeypatch, registered):
         spec.env,
         cwd=str(spec.cwd),
     )
-    assert observed.call_count == int(registered)
+    assert lease_registered.call_count == channel.start.call_count == int(registered)
+    channel.call.assert_not_called()
     if not registered:
         assert stream.getvalue() == b""
     kill.assert_called_once_with(process)

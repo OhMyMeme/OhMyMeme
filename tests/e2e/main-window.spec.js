@@ -12,10 +12,10 @@ const staticAssets = new Map([
     ],
   ],
   [
-    '/dist/ohmymeme.js',
+    '/dist/ohmymeme-desktop.js',
     [
       fileURLToPath(
-        new URL('../../src/webui/dist/ohmymeme.js', import.meta.url),
+        new URL('../../src/webui/dist/ohmymeme-desktop.js', import.meta.url),
       ),
       'text/javascript; charset=utf-8',
     ],

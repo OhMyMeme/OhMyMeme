@@ -14,20 +14,19 @@ class SettingsController:
         return self._settings.get_settings()
 
     def save_settings(self, settings):
-        # 持久化后通知快捷键注册器。
+        # 持久化由设置用例协调，失败沿用 Bridge 的布尔结果。
         try:
-            hotkey = self._settings.save_settings(settings)
+            self._settings.save_settings(settings, self._hotkey_changed)
         except ValueError:
             return False
-        if hotkey:
-            self._hotkey_changed(hotkey)
         return True
 
     def reset_settings(self):
-        # 重置后重新注册快捷键。
-        result = self._settings.reset_settings()
-        self._hotkey_changed(result["hotkey"])
-        return result
+        # 重置复用同一快捷键提交回调。
+        try:
+            return self._settings.reset_settings(self._hotkey_changed)
+        except ValueError:
+            return {"ok": False}
 
     def get_storage_info(self):
         # 文件统计属于存储用例。

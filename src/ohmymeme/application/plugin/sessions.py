@@ -1,4 +1,5 @@
 import copy
+import logging
 import threading
 
 from ohmymeme_plugin_sdk import validate_value
@@ -6,13 +7,14 @@ from ohmymeme_plugin_sdk import validate_value
 
 class ServiceOwner:
     # 同一宿主操作共享 worker 租约，不同后端连接仍拥有独立会话。
-    def __init__(self, host, plugin_id, service_id, operation):
+    def __init__(self, host, plugin_id, service_id, operation, *, migrate=True):
         self.host = host
         self.plugin_id = plugin_id
         self.service_id = service_id
         self.operation = operation
         self._cancel = threading.Event()
         self._lock = threading.RLock()
+        self._close_lock = threading.Lock()
         self._sessions = set()
         self._lease = None
         self._handle = None
@@ -20,7 +22,7 @@ class ServiceOwner:
         self._closed = False
         self._closing = False
         self.scope = host.reserve_service_scope(
-            self, plugin_id, service_id, operation, self._cancel.is_set
+            self, plugin_id, service_id, operation, self._cancel.is_set, migrate=migrate
         )
         try:
             self._workspace = host.workspace_factory.create("service")
@@ -34,6 +36,9 @@ class ServiceOwner:
                 self._lease = lease
                 operation.register_process(lease)
                 operation.register_temp(lease.release)
+                if self.scope.cancel_requested():
+                    lease.kill()
+                    raise RuntimeError("service_cancelled")
 
             self._handle = host.start_service_worker(self.scope, register)
         except BaseException:
@@ -70,8 +75,11 @@ class ServiceOwner:
 
     # 变更先请求停止；是否排空仍由真实操作和会话退出决定。
     def cancel(self):
+        if self._cancel.is_set():
+            return
         self._cancel.set()
-        if self._handle is not None:
+
+        def request_cancel():
             try:
                 self._handle.call(
                     "task.cancel", {"task_id": self.scope.task_id}, timeout=5
@@ -79,8 +87,25 @@ class ServiceOwner:
             except (OSError, RuntimeError):
                 pass
 
+        def enforce_deadline():
+            try:
+                self._lease.kill()
+            except (OSError, RuntimeError):
+                logging.getLogger(__name__).exception("服务取消后进程树仍待回收")
+
+        if self._lease is not None:
+            timer = threading.Timer(5, enforce_deadline)
+            timer.daemon = True
+            timer.start()
+        if self._handle is not None:
+            threading.Thread(target=request_cancel, daemon=True).start()
+
     # 回收失败时保留 owner 供上层报告忙碌，不提前解开版本变更门禁。
     def close(self):
+        with self._close_lock:
+            self._close()
+
+    def _close(self):
         with self._lock:
             if self._closed:
                 return

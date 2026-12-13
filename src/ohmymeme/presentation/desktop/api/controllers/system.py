@@ -1,10 +1,9 @@
 class SystemController:
-    """更新、连接与日志的桌面 Bridge。"""
+    """更新、日志与目录扫描的桌面 Bridge。"""
 
-    def __init__(self, updates, connectivity, log, export_logs, rescan):
+    def __init__(self, updates, log, export_logs, rescan):
         # 所有应用和平台能力由组合根注入。
         self._updates = updates
-        self._connectivity = connectivity
         self._log = log
         self._export_logs = export_logs
         self._rescan = rescan
@@ -32,10 +31,6 @@ class SystemController:
     def download_update(self, url):
         # 同步下载入口。
         return self._updates.download_and_install(url)
-
-    def check_connectivity(self):
-        # 探测受控连接能力。
-        return self._connectivity()
 
     def log(self, msg, level="info"):
         # 转交日志端口。

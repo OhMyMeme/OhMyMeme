@@ -1,3 +1,5 @@
+import base64
+import binascii
 import hashlib
 import json
 import re
@@ -10,6 +12,11 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ohmymeme.domain.errors import GitHubSourceError
+from ohmymeme.domain.plugin_repository import (
+    repository_slug,
+    repository_url,
+    validate_repository_index,
+)
 
 from .isolated_runtime import payload_digest
 
@@ -105,7 +112,7 @@ def _json(raw):
 
     try:
         return json.loads(raw, object_pairs_hook=unique, parse_constant=invalid)
-    except (ValueError, UnicodeError) as error:
+    except (ValueError, UnicodeError, RecursionError) as error:
         raise GitHubSourceError("invalid_github_metadata") from error
 
 
@@ -125,6 +132,51 @@ class GithubSource:
         self.data_dir = Path(data_dir).resolve()
         self._opener = opener
         self._packages = packages
+
+    def read_index(self, address):
+        # 仅从所选仓库默认分支读取根索引，沿用 GitHub API 主机边界。
+        address = repository_url(address)
+        url = (
+            "https://api.github.com/repos/"
+            + repository_slug(address)
+            + "/contents/index.json"
+        )
+        try:
+            with self._open(url, metadata=True) as response:
+                document = _json(
+                    b"".join(
+                        self._chunks(response, url, MAX_METADATA_BYTES, metadata=True)
+                    )
+                )
+        except urllib.error.HTTPError as error:
+            reason = (
+                "repository_index_missing"
+                if error.code == 404
+                else "github_request_failed"
+            )
+            raise GitHubSourceError(reason) from error
+        except OSError as error:
+            raise GitHubSourceError("github_request_failed") from error
+        if (
+            not isinstance(document, dict)
+            or document.get("type") != "file"
+            or document.get("path") != "index.json"
+            or document.get("encoding") != "base64"
+            or not isinstance(document.get("content"), str)
+        ):
+            raise GitHubSourceError("invalid_repository_index")
+        try:
+            raw = base64.b64decode(
+                "".join(document["content"].splitlines()), validate=True
+            )
+            return validate_repository_index(_json(raw), address)
+        except (binascii.Error, ValueError) as error:
+            if (
+                isinstance(error, GitHubSourceError)
+                and error.reason == "repository_identity_mismatch"
+            ):
+                raise
+            raise GitHubSourceError("invalid_repository_index") from error
 
     # 注入网络只用于测试；默认 opener 的重定向同样受到逐跳校验。
     def _open(self, url, metadata=False):
@@ -265,8 +317,7 @@ class GithubSource:
             result.update(
                 error="payload_build_required",
                 message=(
-                    "没有当前平台的完整 SDK3 Release ZIP；需要先构建并发布 payload，"
-                    "不会使用源码归档代替或在用户端安装依赖"
+                    "没有当前平台的 SDK3 Release ZIP；请发布离线载荷或托管环境安装包"
                 ),
             )
         return result
@@ -303,7 +354,14 @@ class GithubSource:
         _verify_url(url)
         path = urllib.parse.unquote(urllib.parse.urlsplit(url).path)
         expected = "/" + repo + "/releases/download/" + ref + "/" + name
-        if urllib.parse.urlsplit(url).hostname != "github.com" or path != expected:
+        expected_repo, expected_asset = expected.split("/releases/download/", 1)
+        actual_repo, separator, actual_asset = path.partition("/releases/download/")
+        if (
+            urllib.parse.urlsplit(url).hostname != "github.com"
+            or not separator
+            or actual_repo.casefold() != expected_repo.casefold()
+            or actual_asset != expected_asset
+        ):
             raise GitHubSourceError("asset_source_mismatch")
         size = asset.get("size")
         if type(size) is not int or not 0 < size <= MAX_DOWNLOAD_BYTES:
@@ -329,13 +387,21 @@ class GithubSource:
             "updated_at": asset.get("updated_at"),
         }
 
-    # 复用通用静态库存校验，源码目录或空壳 payload 不能被当作完整依赖 ZIP。
+    # 核对附件身份及交付模式，实际托管能力由公共安装器验证。
     def _validate_package(self, prepared, plugin_id, asset):
         if prepared.plugin_id != plugin_id or prepared.version != asset["version"]:
             raise GitHubSourceError("package_identity_mismatch")
+        if asset["target_tag"] not in self._target_tags:
+            raise GitHubSourceError("payload_build_required")
+        runtime = prepared.descriptor["runtime"]
+        managed = runtime.get("environment")
+        if managed is not None:
+            if not (prepared.package_dir / managed["code_root"]).is_dir():
+                raise GitHubSourceError("environment_code_missing")
+            return
         rows = [
             row
-            for row in prepared.descriptor["runtime"]["payloads"]
+            for row in runtime.get("payloads", [])
             if row["tag"] == asset["target_tag"]
         ]
         if len(rows) != 1:
@@ -358,11 +424,7 @@ class GithubSource:
                 or not isinstance(environment.get("dll_dirs", []), list)
             ):
                 raise ValueError("payload environment invalid")
-            module = (
-                prepared.descriptor["runtime"]["entry_point"]["value"]
-                .split(":")[0]
-                .replace(".", "/")
-            )
+            module = runtime["entry_point"]["value"].split(":")[0].replace(".", "/")
             site = payload / "site-packages"
             candidates = [site / (module + ".py"), site / module / "__init__.py"]
             parent, name = (site / module).parent, (site / module).name
@@ -376,7 +438,9 @@ class GithubSource:
             ) from error
 
     @contextmanager
-    def fetch(self, repo, ref, plugin_id, asset_name, *, preview=None):
+    def fetch(
+        self, repo, ref, plugin_id, asset_name, *, preview=None, expected_sha256=None
+    ):
         # 安装前重新读取 Release，不信任 inspect 旧列表或前端传来的地址。
         if ref is None:
             raise GitHubSourceError("invalid_ref")
@@ -409,6 +473,8 @@ class GithubSource:
                     raise GitHubSourceError("asset_size_mismatch")
                 if asset["digest"] and observed != asset["digest"][7:].lower():
                     raise GitHubSourceError("asset_digest_mismatch")
+                if expected_sha256 is not None and observed != expected_sha256:
+                    raise GitHubSourceError("asset_digest_mismatch")
                 try:
                     with self._packages.prepare_zip(package) as prepared:
                         self._validate_package(prepared, plugin_id, asset)
@@ -427,7 +493,7 @@ class GithubSource:
                     if isinstance(error, GitHubSourceError):
                         raise
                     raise GitHubSourceError(
-                        "payload_build_required", "不是完整 SDK3 平台 ZIP"
+                        "payload_build_required", "不是有效的 SDK3 平台 ZIP"
                     ) from error
             except OSError as error:
                 raise GitHubSourceError("github_download_failed") from error

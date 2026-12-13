@@ -9,9 +9,9 @@ from ohmymeme.adapters.plugins.path_grants import PathGrantStore
 from ohmymeme.adapters.plugins.permissions import PermissionStore
 from ohmymeme.adapters.plugins.service_files import PluginFiles
 from ohmymeme.adapters.plugins.storage import StorageService
-from ohmymeme.application.plugin.host import ExtensionHost, _AuthorizedServiceHandle
 from ohmymeme.application.plugin.callbacks import PluginCallbacks
 from ohmymeme.application.plugin.commands import CommandRegistry
+from ohmymeme.application.plugin.host import ExtensionHost, _AuthorizedServiceHandle
 from ohmymeme.application.plugin.install import PluginInstaller
 from ohmymeme.application.plugin.services.host import HostServices as _HostServices
 
@@ -462,11 +462,23 @@ def test_features_require_actual_bindings():
     host._event_store = None
     host.services = SimpleNamespace(available_features=lambda: [])
     host.executor = SimpleNamespace(notify_event=lambda *_: True)
-    assert host._worker_features() == []
+    offline = {"runtime": {"payloads": []}}
+    managed = {"runtime": {"environment": {}}}
+    host.runtime = SimpleNamespace(environments=lambda: object())
+    assert host._worker_features(offline) == []
+    assert host._worker_features(managed) == ["python.environment@1"]
+    host.runtime = None
+    assert host._worker_features(managed) == []
+
+    def unavailable():
+        raise ValueError("environment_runtime_missing")
+
+    host.runtime = SimpleNamespace(environments=unavailable)
+    assert host._worker_features(managed) == []
     host._event_store = SimpleNamespace(ack=lambda *_: True)
-    assert host._worker_features() == ["events@1"]
+    assert host._worker_features(offline) == ["events@1"]
     host.executor = None
-    assert host._worker_features() == []
+    assert host._worker_features(offline) == []
 
 
 def test_worker_logs_are_bounded_and_isolated():
