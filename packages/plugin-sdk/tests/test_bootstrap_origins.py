@@ -1,5 +1,6 @@
 import json
 import sys
+from importlib.machinery import EXTENSION_SUFFIXES
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -125,11 +126,11 @@ def test_origins_reject_outside_runtime(tmp_path, monkeypatch):
         )
 
 
-# 解释器目录进入 sys.path 后，ImportBoundary 接受其中 .pyd 的来源路径。
+# 用当前解释器识别的原生扩展后缀验证来源，不加载占位文件。
 def test_import_boundary_accepts_native_extension_origin(tmp_path, monkeypatch):
     python = tmp_path / "python"
     python.mkdir()
-    native = python / "native_stub.pyd"
+    native = python / ("native_stub" + EXTENSION_SUFFIXES[0])
     native.write_bytes(b"")
     monkeypatch.syspath_prepend(str(python))
     boundary = ImportBoundary([python])
