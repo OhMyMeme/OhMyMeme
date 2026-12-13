@@ -1,17 +1,19 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
-import { NButton, NEmpty, NInput, NModal, NSelect, NTag } from 'naive-ui'
+import { NButton, NEmpty, NInput, NModal, NSelect, NSwitch, NTag } from 'naive-ui'
 import { ArrowLeft, Boxes, Cable, FileArchive, Puzzle, Settings, Store } from '@lucide/vue'
 import ExtensionSlot from './ExtensionSlot.vue'
 import { installFailureText } from './installFailure'
 import { BridgeError } from '../../../shared/bridge/errors'
-import { decodeExtensionResponse, extensionPath, extensionRequest, extensionRows, extensionStatus, isObject, notifyExtensionsChanged, useExtensionState } from '../../../shared/extension-state'
+import { decodeExtensionResponse, extensionPath, extensionRequest, extensionRows, extensionStatus, isObject, notifyExtensionsChanged, useConnectionState, useExtensionState } from '../../../shared/extension-state'
 import NetworkGroup from '../network/NetworkGroup.vue'
 import * as repositoryApi from './repositoryApi'
 import type { ExtensionPlugin } from '../../../shared/extension-state'
 import type { GithubCandidate } from '../../../main/shared/generated/bridge'
 
 const state = useExtensionState()
+const connections = useConnectionState()
+const syncServices = computed(() => connections.connections.value.filter(row => row.plugin_id === selected.value))
 const { plugins, loading, error } = state
 const source = ref('')
 const selected = ref('')
@@ -622,7 +624,7 @@ defineExpose({ refresh })
         </template>
 
         <template v-else-if="showConnections">
-          <h2 ref="detailHeading" tabindex="-1">公共同步连接</h2>
+          <h2 ref="detailHeading" tabindex="-1">同步连接</h2>
           <NetworkGroup connection-only />
         </template>
         <template v-else-if="current">
@@ -631,6 +633,20 @@ defineExpose({ refresh })
             <NTag v-if="installed" size="small" :bordered="false" :type="installed.can_use ? 'success' : 'warning'">{{ status }}</NTag>
           </div>
           <p class="metadata">{{ current.id }}</p>
+          <template v-if="installed?.schema_version === 3">
+            <div class="plugin-switch">
+              <span>启用插件 <small class="metadata">重启后生效</small></span>
+              <NSwitch size="small" aria-label="启用插件" :value="installed.configured_enabled !== false" :disabled="locked"
+                @update:value="enabled => enabled ? changeInstalled('enable') : requestChange('disable')" />
+            </div>
+            <div v-for="service in syncServices" :key="service.service_id" class="plugin-switch">
+              <span>参与图库同步<template v-if="syncServices.length > 1"> · {{ service.service_id }}</template></span>
+              <NSwitch size="small" :aria-label="`${service.label} 参与图库同步`" :value="service.enabled"
+                :disabled="locked || !connections.ready.value || (!service.enabled && !connections.canUseCandidate(service))"
+                @update:value="enabled => connections.toggle(service, enabled)" />
+            </div>
+            <NButton v-if="connections.error.value && installed.descriptor?.services?.some(item => item.protocol === 'object-store')" size="small" @click="connections.refreshAll">同步状态读取失败，重试</NButton>
+          </template>
           <p v-if="candidate">{{ candidate.description }}</p>
           <div v-if="installed" :class="{ 'plugin-contributions': contributions.length }">
             <h3 v-if="contributions.length">插件入口</h3>
@@ -653,10 +669,6 @@ defineExpose({ refresh })
             <NButton v-if="candidate && !unavailable" size="small" type="primary" :disabled="locked || catalogLoading || !!catalogError || !!installPreview" @click="inspect">{{ installed ? '预览升级' : '预览安装' }}</NButton>
             <template v-if="installed">
               <NButton v-if="installed.schema_version === 3" size="small" :aria-expanded="advanced" :disabled="locked" @click="advanced = !advanced"><template #icon><Settings :size="14" /></template>高级设置</NButton>
-              <template v-if="installed.schema_version === 3">
-                <NButton v-if="installed.configured_enabled === false" size="small" :disabled="locked" @click="changeInstalled('enable')">启用（重启后生效）</NButton>
-                <NButton v-else size="small" :disabled="locked" aria-haspopup="dialog" @click="requestChange('disable')">禁用（重启后生效）</NButton>
-              </template>
               <NButton size="small" type="error" secondary :disabled="locked" aria-haspopup="dialog" @click="requestChange('uninstall')">卸载</NButton>
             </template>
           </div>
@@ -712,6 +724,7 @@ defineExpose({ refresh })
 </template>
 
 <style scoped>
+.plugin-switch { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 32px; overflow-wrap: anywhere; }
 .extension-manager { height: 100%; display: flex; flex-direction: column; container-type: inline-size; font-size: 13px; font-weight: 400; overflow: auto; }
 .plugin-tools { box-sizing: border-box; flex: none; min-height: var(--panel-bar-height, 44px); display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--gray-6); }
 .source-picker { flex: 1; min-width: 0; max-width: 204px; }

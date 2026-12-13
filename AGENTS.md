@@ -196,7 +196,7 @@ tests/
 - 长寿命服务的 `library.transaction` 表示公共回调内的短事务准入，不得在整个监听/网络等待期间持有 `library.write` 或数据库写锁；通用图库/SQLite 端口归 `ports`，不能为某个来源或 LAN 复制一套私有宿主 API。
 - `application/plugin/transfer.py::ConfigurationTransfer` 只分享公共基础设置和描述符声明的投影。默认不含密钥；secret export/apply 必须由宿主原生确认授予当前作用域，不接受插件传 `approved` 绕过，不承诺多配置文件全局事务。LAN wire 名称、认证/审批、加密和命令归 LAN 插件，宿主只消费公共图库、受控配置和原生对话框回调。
 - settings 的 secret 由 `x-secret` 标注，持久修改显式 `operation: set/clear/keep`，通用 UI 不回显；瞬时密码/Cookie 仅是动作 `x-secret` 参数，不保存到设置或日志。迁移先保留旧原始字节；`legacy-flat-config-v1` 声明字段映射，`legacy-service-selection-v1` 声明旧值精确别名及非 secret partial patch。按 `from` 分流，不对后一类型读取 `rules`；不得在宿主认识品牌或猜旧字段含义。
-- 普通同步保存 `sync_connection = {plugin_id, service_id, arguments}`，选择已声明的 `object-store` v1 精确服务，不从插件 ID/顺序猜后端，不在宿主保存后端专属设置。未知、卸载、禁用的旧选择不能静默换成其他连接；已存在的新选择不能被旧归档覆盖，迁移冲突明确失败。
+- `sync_targets` 保存已开启的 `object-store` v1 服务引用列表，`sync_connection` 保存默认引用。引用为 `{plugin_id, service_id, arguments}`。`domain/sync_targets.py` 在列表为 null 时读取旧单选，显式空列表不回退。两项一起保存。插件详情的启停开关重启生效，同步目标开关立即生效。首次开启自动选为默认，关闭默认不改选。上传多选逐个预览确认，下载单选，手动操作按插件和服务定位并复核，自动下载和维护使用默认。未知、卸载、禁用的选择不能静默换成其他连接，旧归档不能覆盖新选择。
 - `ServiceOwner` 持有同一宿主操作的 worker 租约及 workspace，多个 `ServiceSession` 为独立远端连接；SDK `object_store.py` 固定分派 `service.open/call/close`，每连接串行、不同连接可并行，不接受任意实例方法或 socket/LAN 专用 RPC。宿主 `ObjectStoreBackend` 保留 staging、真实布尔检查、列表过滤；diff/hash/排序/pull commit 仍归宿主同步算法。
 - 取消只请求停止，不能当作已排空。先登记 worker/临时资源，再允许阻塞；任务、工厂、会话、回调和子进程退出后才释放 lease/workspace。关闭失败保留可回收记录，超时由通用进程树 deadline 兜底，不能清理仍被使用的目录。
 - `can_use` 为已安装、有效启用、兼容且 runtime/payload 完整的静态资格，不等于 worker 已启动或网络已通过；`configured_enabled/effective_enabled/pending_restart` 区分意图与本进程状态，`runtime_health` 单列实际启动健康。查询不 import 插件、不启动 worker、不访问远端；前端初始/失败不放行，重试与聚焦/可见刷新通过 `extension-state.ts`，不做状态高频轮询。

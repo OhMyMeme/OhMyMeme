@@ -34,6 +34,7 @@ function fixture(installed: (typeof legacy & { configured_enabled?: boolean; sou
     const body = options?.body ? JSON.parse(String(options.body)) : {}
     const repository = sources.find(row => row.id === body.repository_id) ?? official
     if (url === '/api/extensions') return response({ api_version: 3, plugins: installed })
+    if (url === '/api/extensions/connections') return response({ ok: true, connections: [], selected: null })
     if (url === `/api/extensions/${id}/enabled`) {
       installed = installed.map(plugin => plugin.id === id ? { ...plugin, configured_enabled: body.enabled } : plugin)
       return response({ ok: true })
@@ -114,21 +115,21 @@ it('browses the built-in repository only after clicking its empty-state action',
 })
 
 it('requires confirmation to disable or uninstall and reloads the installed state', async () => {
-  const { wrapper, fetcher, click, button } = fixture([{ ...legacy, schema_version: 3, configured_enabled: true }])
+  const { wrapper, fetcher, click } = fixture([{ ...legacy, schema_version: 3, configured_enabled: true }])
   await flushPromises()
   const mutations = () => fetcher.mock.calls.filter(([url]) => url.endsWith('/enabled') || url.endsWith('/uninstall'))
 
-  await click('禁用（重启后生效）')
+  await wrapper.get('[aria-label="启用插件"]').trigger('click')
   expect(wrapper.get('[role="dialog"]').text()).toContain(legacy.label)
   expect(mutations()).toEqual([])
   await click('取消')
   expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
   expect(mutations()).toEqual([])
 
-  await click('禁用（重启后生效）')
+  await wrapper.get('[aria-label="启用插件"]').trigger('click')
   await click('确认禁用')
   expect(mutations()).toEqual([[`/api/extensions/${id}/enabled`, expect.objectContaining({ method: 'POST', body: '{"enabled":false}' })]])
-  expect(button('启用（重启后生效）')).toBeDefined()
+  expect(wrapper.get('[aria-label="启用插件"]').attributes('aria-checked')).toBe('false')
 
   await click('卸载')
   expect(wrapper.get('[role="dialog"]').text()).toContain(legacy.label)
@@ -136,6 +137,35 @@ it('requires confirmation to disable or uninstall and reloads the installed stat
   await click('确认卸载')
   expect(mutations()[1]).toEqual([`/api/extensions/${id}/uninstall`, expect.objectContaining({ method: 'POST', body: '{}' })])
   expect(wrapper.text()).toContain('尚未安装插件')
+})
+
+it('toggles only the selected service in plugin details and reads the saved switch back', async () => {
+  const descriptor = { actions: [], contributes: [], services: [{ id: 'store', protocol: 'object-store', version: 1 }] }
+  const plugin = { ...legacy, schema_version: 3, configured_enabled: true, can_use: true, descriptor }
+  const { wrapper, fetcher } = fixture([plugin])
+  await flushPromises()
+  const service = { plugin_id: id, service_id: 'store' }
+  const saved = { ...service, arguments: {} }
+  let enabled = false
+  const original = fetcher.getMockImplementation()!
+  fetcher.mockImplementation(async (url, options) => {
+    if (url === '/api/extensions/connections/toggle') {
+      enabled = JSON.parse(String(options?.body)).enabled
+      return response({ ok: true, selected: saved })
+    }
+    if (url === '/api/extensions/connections') return response({ ok: true, selected: enabled ? saved : null,
+      connections: [{ ...service, label: '远端', can_use: true, reason: '', enabled }] })
+    return original(url, options)
+  })
+  window.dispatchEvent(new Event('focus'))
+  await flushPromises()
+  const selector = '[aria-label="远端 参与图库同步"]'
+  expect(wrapper.get(selector).attributes('aria-checked')).toBe('false')
+  await wrapper.get(selector).trigger('click')
+  await flushPromises()
+  expect(wrapper.get(selector).attributes('aria-checked')).toBe('true')
+  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/enabled'))).toBe(false)
+  expect(fetcher).toHaveBeenCalledWith('/api/extensions/connections/toggle', expect.objectContaining({ body: JSON.stringify({ ...service, enabled: true }) }))
 })
 
 it('dismisses uninstall confirmation if a refresh replaces the installed revision', async () => {
@@ -153,16 +183,16 @@ it('dismisses uninstall confirmation if a refresh replaces the installed revisio
 
 it('rechecks the enabled intent when the installed revision stays the same', async () => {
   const plugin = { ...legacy, schema_version: 3, configured_enabled: true }
-  const { wrapper, fetcher, click, button } = fixture([plugin])
+  const { wrapper, fetcher, click } = fixture([plugin])
   await flushPromises()
-  await click('禁用（重启后生效）')
+  await wrapper.get('[aria-label="启用插件"]').trigger('click')
   fetcher.mockImplementationOnce(async () => response({ api_version: 3, plugins: [{ ...plugin, configured_enabled: false }] }))
   window.dispatchEvent(new Event('focus'))
   await flushPromises()
   expect(wrapper.find('[role="dialog"]').exists()).toBe(true)
   await click('确认禁用')
   expect(wrapper.find('[role="dialog"]').exists()).toBe(false)
-  expect(button('启用（重启后生效）')).toBeDefined()
+  expect(wrapper.get('[aria-label="启用插件"]').attributes('aria-checked')).toBe('false')
   expect(fetcher.mock.calls.some(([url]) => url.endsWith('/enabled'))).toBe(false)
 })
 

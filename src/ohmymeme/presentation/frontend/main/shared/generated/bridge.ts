@@ -105,6 +105,7 @@ export type Width1 = number | null;
  */
 export type CollectionMemberList = CollectionMember[];
 export type CanUse = boolean;
+export type Enabled = boolean;
 export type Label = string;
 export type PluginId = string;
 export type Reason = string;
@@ -113,7 +114,7 @@ export type PluginId1 = string;
 export type ServiceId1 = string;
 export type Ok3 = boolean;
 export type Status3 = "copied" | "copy_failed";
-export type Enabled = boolean;
+export type Enabled1 = boolean;
 export type ActualVersion = string | null;
 export type Id4 = string;
 export type Reason1 = string;
@@ -385,6 +386,7 @@ export type SyncDeleteRemote = boolean;
 export type SyncHideUploadWarning = boolean;
 export type SyncIntervalMinutes = number;
 export type SyncRemoveLocal = boolean;
+export type SyncTargets = SyncConnection1[] | null;
 export type SyncThreads = number;
 export type Theme = string;
 export type ThumbnailSize = number;
@@ -434,6 +436,9 @@ export type WindowY1 = number | null;
 export type StringList = string[];
 export type Count1 = number;
 export type Name11 = string;
+export type Enabled2 = boolean;
+export type PluginId10 = string;
+export type ServiceId3 = string;
 
 export interface OhMyMemeBridgePayload {
   [k: string]: JsonValue;
@@ -584,6 +589,7 @@ export interface CollectionMember {
  */
 export interface ConnectionCandidate {
   can_use: CanUse;
+  enabled: Enabled;
   label: Label;
   plugin_id: PluginId;
   reason: Reason;
@@ -628,7 +634,7 @@ export interface EmptyConnection {}
  * via the `definition` "EnabledBody".
  */
 export interface EnabledBody {
-  enabled: Enabled;
+  enabled: Enabled1;
   [k: string]: unknown;
 }
 /**
@@ -1257,6 +1263,7 @@ export interface SettingsData {
   sync_hide_upload_warning: SyncHideUploadWarning;
   sync_interval_minutes: SyncIntervalMinutes;
   sync_remove_local: SyncRemoveLocal;
+  sync_targets?: SyncTargets;
   sync_threads: SyncThreads;
   theme: Theme;
   thumbnail_size: ThumbnailSize;
@@ -1329,6 +1336,15 @@ export interface SettingsPatch {
 export interface Tag2 {
   count: Count1;
   name: Name11;
+}
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "ToggleConnectionBody".
+ */
+export interface ToggleConnectionBody {
+  enabled: Enabled2;
+  plugin_id: PluginId10;
+  service_id: ServiceId3;
 }
 
 export type BridgeResult<T> = { ok: true; status: 'success'; data: T; failures: [] } | { ok: true; status: 'partial'; data: T; failures: [JsonValue, ...JsonValue[]] } | { ok: false; status: 'error'; error: BridgeError };
@@ -1424,9 +1440,9 @@ export interface MainBridgeApi {
   start_native_drag(meme_id: number): Promise<BridgeResult<boolean>>;
   start_window_drag(button: number, root_x: number, root_y: number): Promise<BridgeResult<boolean>>;
   start_window_resize(button: number, root_x: number, root_y: number): Promise<BridgeResult<boolean>>;
-  sync_preview(direction: string, option?: boolean | null): Promise<BridgeResult<JsonObjectModel>>;
-  sync_pull(remove_local?: boolean | null, approval?: string | null): Promise<BridgeResult<JsonObjectModel>>;
-  sync_push(delete_remote?: boolean | null, approval?: string | null): Promise<BridgeResult<JsonObjectModel>>;
+  sync_preview(direction: string, option?: boolean | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
+  sync_pull(remove_local?: boolean | null, approval?: string | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
+  sync_push(delete_remote?: boolean | null, approval?: string | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   sync_test(): Promise<BridgeResult<string>>;
   toggle_favorite(meme_id: number): Promise<BridgeResult<boolean>>;
 }
@@ -1471,9 +1487,9 @@ export interface SettingsBridgeApi {
   save_settings(settings: SettingsPatch): Promise<BridgeResult<boolean>>;
   start_download(url: string): Promise<BridgeResult<boolean>>;
   start_window_drag(button: number, root_x: number, root_y: number): Promise<BridgeResult<boolean>>;
-  sync_preview(direction: string, option?: boolean | null): Promise<BridgeResult<JsonObjectModel>>;
-  sync_pull(remove_local?: boolean | null, approval?: string | null): Promise<BridgeResult<JsonObjectModel>>;
-  sync_push(delete_remote?: boolean | null, approval?: string | null): Promise<BridgeResult<JsonObjectModel>>;
+  sync_preview(direction: string, option?: boolean | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
+  sync_pull(remove_local?: boolean | null, approval?: string | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
+  sync_push(delete_remote?: boolean | null, approval?: string | null, target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   sync_test(): Promise<BridgeResult<string>>;
 }
 export interface ExtensionHttpRoutes {
@@ -1490,6 +1506,7 @@ export interface ExtensionHttpRoutes {
   "POST /api/extensions/<plugin_id>/uninstall": BridgeResult<HttpSuccess>;
   "POST /api/extensions/connections": BridgeResult<HttpSelected>;
   "POST /api/extensions/connections/migrate": BridgeResult<HttpSelected>;
+  "POST /api/extensions/connections/toggle": BridgeResult<HttpSelected>;
   "POST /api/extensions/github/discover": BridgeResult<HttpGithubDiscovery>;
   "POST /api/extensions/github/inspect": BridgeResult<HttpGithubInspect>;
   "POST /api/extensions/github/install": BridgeResult<HttpInstall>;
@@ -1516,6 +1533,7 @@ export interface ExtensionHttpRequests {
   "POST /api/extensions/<plugin_id>/uninstall": { "plugin_id": string; body: EmptyBody; };
   "POST /api/extensions/connections": { body: SelectBody; };
   "POST /api/extensions/connections/migrate": { body: EmptyBody; };
+  "POST /api/extensions/connections/toggle": { body: ToggleConnectionBody; };
   "POST /api/extensions/github/discover": { body: EmptyBody; };
   "POST /api/extensions/github/inspect": { body: GithubInspectBody; };
   "POST /api/extensions/github/install": { body: GithubInstallBody; };
