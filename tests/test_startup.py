@@ -535,6 +535,30 @@ def test_bootstrap_preserves_unknown_arguments(monkeypatch, tmp_path):
     assert len(created) == 1
 
 
+@pytest.mark.parametrize("with_stdout", (True, False))
+def test_bootstrap_version_exits_before_desktop_startup(
+    monkeypatch, capsys, with_stdout
+):
+    from ohmymeme import __version__
+    from ohmymeme.composition import cli as bootstrap
+
+    def unexpected_startup(*args):
+        pytest.fail("--version entered desktop startup")
+
+    monkeypatch.setattr(bootstrap, "acquire_single_instance", unexpected_startup)
+    monkeypatch.setattr(bootstrap, "compose_app", unexpected_startup)
+    monkeypatch.setattr(sys, "argv", ["ohmymeme", "--version"])
+
+    with monkeypatch.context() as context:
+        if not with_stdout:
+            context.setattr(sys, "stdout", None)
+        with pytest.raises(SystemExit) as raised:
+            bootstrap.main()
+
+    assert raised.value.code == 0
+    assert capsys.readouterr().out == (f"{__version__}\n" if with_stdout else "")
+
+
 def test_bootstrap_exits_when_another_instance_is_running(monkeypatch):
     # 已有实例时不创建桌面对象图，直接以 0 退出
     from ohmymeme.composition import cli as bootstrap

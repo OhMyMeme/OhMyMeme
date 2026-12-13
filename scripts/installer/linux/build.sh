@@ -54,7 +54,7 @@ build_appimage() {
     # 复制 PyInstaller 输出
     cp -r "$DIST_DIR/OhMyMeme/_internal" "$appdir/usr/bin/"
     cp "$DIST_DIR/OhMyMeme/OhMyMeme" "$appdir/usr/bin/"
-    ln -sf "$appdir/usr/bin/OhMyMeme" "$appdir/AppRun"
+    ln -sf usr/bin/OhMyMeme "$appdir/AppRun"
 
     # .desktop 文件
     cat > "$appdir/usr/share/applications/com.ohmymeme.desktop" << 'DESKTOP'

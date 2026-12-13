@@ -47,6 +47,124 @@ jobs:
         run: uv run --no-sync --locked --group build python scripts/build.py --installer-only
       - name: Package contract smoke
         run: python -m scripts.package_smoke --contract-only --target windows-x64
+      - name: Verify Windows installer lifecycle
+        if: ${{ github.event_name == 'workflow_dispatch' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 20
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
+            throw 'Expected a Windows x64 runner'
+          }
+          $version = python -c "import runpy; print(runpy.run_path('src/ohmymeme/__init__.py')['__version__'])"
+          if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+(\.\d+)+$') { throw 'Invalid build version' }
+          $setup = (Get-Item -LiteralPath "dist/OhMyMeme-$version-setup.exe").FullName
+          $builtExe = (Get-Item -LiteralPath 'dist/OhMyMeme/OhMyMeme.exe').FullName
+          $newHash = (Get-FileHash -LiteralPath $builtExe).Hash
+          $root = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "ohmymeme-$([guid]::NewGuid())")).FullName
+          $dir = Join-Path $root 'install'
+          $exe = Join-Path $dir 'OhMyMeme.exe'
+          $oldSetup = Join-Path $root 'OhMyMeme-0.7.2-setup.exe'
+          $key = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\{B8F4A3D2-1C5E-4A7B-9D6F-8E2C3A1B5D7F}_is1'
+          if (Test-Path -LiteralPath $key) { throw 'Unexpected existing installation on the runner' }
+          Invoke-WebRequest -Uri 'https://github.com/OhMyMeme/OhMyMeme/releases/download/0.7.2/OhMyMeme-0.7.2-setup.exe' -OutFile $oldSetup -TimeoutSec 180
+          if ((Get-FileHash -LiteralPath $oldSetup).Hash -ne '2e65a9959f00abd0637b43193948222730af400594381454bb4692355bb2836b') {
+            throw 'Official 0.7.2 installer SHA-256 mismatch'
+          }
+          $env:APPDATA = (New-Item -ItemType Directory -Path (Join-Path $root 'roaming')).FullName
+          $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path (Join-Path $root 'local')).FullName
+          $env:TEMP = (New-Item -ItemType Directory -Path (Join-Path $root 'temp')).FullName
+          $env:TMP = $env:TEMP
+          $silent = '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART'
+
+          function Stop-ProbeApp {
+            # The old Setup may auto-launch even when silent.
+            foreach ($app in Get-Process -Name 'OhMyMeme' -ErrorAction SilentlyContinue) {
+              if ($app.Path -eq $exe -and -not $app.HasExited) {
+                Stop-Process -InputObject $app -Force
+                if (-not $app.WaitForExit(15000)) { throw 'Probe application did not stop' }
+              }
+            }
+          }
+          function Invoke-ProbeProcess($file, $arguments, $milliseconds, [switch]$WaitForChildren) {
+            Write-Host "Running $file $arguments"
+            if ($WaitForChildren) {
+              # Inno's uninstaller can delegate to a temporary copy of itself.
+              $process = Start-Process -FilePath $file -ArgumentList $arguments -WorkingDirectory $root -PassThru -Wait
+            } else {
+              $process = Start-Process -FilePath $file -ArgumentList $arguments -WorkingDirectory $root -PassThru
+              if (-not $process.WaitForExit($milliseconds)) {
+                Stop-Process -InputObject $process -Force
+                throw "Timed out running $file"
+              }
+            }
+            if ($process.ExitCode -ne 0) { throw "$file exited with $($process.ExitCode)" }
+          }
+          function Install-Probe($installer, $phase) {
+            Invoke-ProbeProcess $installer "$silent /NOCLOSEAPPLICATIONS /NORESTARTAPPLICATIONS /RESTARTEXITCODE=42 /TASKS= /DIR=`"$dir`" /LOG=`"$root\$phase.log`"" 180000
+            Stop-ProbeApp
+          }
+          function Assert-ProbeInstall($expectedVersion) {
+            $record = Get-ItemProperty -LiteralPath $key
+            if ($record.DisplayVersion -ne $expectedVersion -or $record.InstallLocation.TrimEnd('\') -ne $dir) {
+              throw "Unexpected version or path in uninstall record for $expectedVersion"
+            }
+            foreach ($path in @($dir, $exe)) {
+              if ((Get-Item -LiteralPath $path).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                throw "Unexpected reparse point at $path"
+              }
+            }
+            $reader = [IO.BinaryReader]::new([IO.File]::OpenRead($exe))
+            try {
+              if ($reader.ReadUInt16() -ne 0x5a4d) { throw 'Invalid DOS header' }
+              $reader.BaseStream.Position = 0x3c
+              $reader.BaseStream.Position = $reader.ReadInt32()
+              if ($reader.ReadUInt32() -ne 0x4550 -or $reader.ReadUInt16() -ne 0x8664) {
+                throw "Expected an x64 PE at $exe"
+              }
+            } finally { $reader.Dispose() }
+            return (Get-FileHash -LiteralPath $exe).Hash
+          }
+          function Uninstall-Probe($phase) {
+            $command = (Get-ItemProperty -LiteralPath $key).UninstallString
+            if ($command -notmatch '^"([^"]+\\unins\d+\.exe)"$') { throw 'Unexpected uninstall command' }
+            $uninstaller = Get-Item -LiteralPath $Matches[1]
+            if ($uninstaller.DirectoryName -ne $dir -or ($uninstaller.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+              throw 'Uninstaller must resolve to a regular file in the probe directory'
+            }
+            Invoke-ProbeProcess $uninstaller.FullName "$silent /LOG=`"$root\$phase.log`"" -WaitForChildren
+            if ((Test-Path -LiteralPath $key) -or (Test-Path -LiteralPath $dir)) {
+              throw 'Uninstall left the application directory or uninstall key'
+            }
+          }
+
+          try {
+            Install-Probe $oldSetup 'install-old'
+            $oldHash = Assert-ProbeInstall '0.7.2'
+            if ($oldHash -eq $newHash) { throw 'Old and new executables must differ' }
+            Install-Probe $setup 'upgrade'
+            if ((Assert-ProbeInstall $version) -ne $newHash) { throw 'Upgrade executable SHA-256 mismatch' }
+            Invoke-ProbeProcess $exe '--version' 30000
+            Install-Probe $oldSetup 'rollback'
+            if ((Assert-ProbeInstall '0.7.2') -ne $oldHash) { throw 'Rollback executable SHA-256 mismatch' }
+            Uninstall-Probe 'uninstall-rollback'
+            $dir = Join-Path $root 'fresh'
+            $exe = Join-Path $dir 'OhMyMeme.exe'
+            $env:APPDATA = (New-Item -ItemType Directory -Path (Join-Path $root 'fresh-roaming')).FullName
+            $env:LOCALAPPDATA = (New-Item -ItemType Directory -Path (Join-Path $root 'fresh-local')).FullName
+            Install-Probe $setup 'install-fresh'
+            if ((Assert-ProbeInstall $version) -ne $newHash) { throw 'Fresh executable SHA-256 mismatch' }
+            Invoke-ProbeProcess $exe '--version' 30000
+            Uninstall-Probe 'uninstall-fresh'
+          } catch {
+            Get-ChildItem -LiteralPath $root -Filter '*.log' | ForEach-Object {
+              Write-Host $_.Name
+              Get-Content -LiteralPath $_.FullName -Tail 30
+            }
+            throw
+          } finally {
+            Stop-ProbeApp
+          }
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -95,6 +213,74 @@ jobs:
         run: uv run --no-sync --locked --group build python scripts/build.py --linux --arch ${{ matrix.arch }}
       - name: Package contract smoke
         run: python -m scripts.package_smoke --contract-only
+      - name: Verify Linux packages
+        if: ${{ github.event_name == 'workflow_dispatch' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 10
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+          DEB_ARCH: ${{ matrix.deb_arch }}
+        run: |
+          export LC_ALL=C
+          version=$(python -c "import runpy; print(runpy.run_path('src/ohmymeme/__init__.py')['__version__'])")
+          [[ $(uname -m) == "$EXPECTED_ARCH" ]]
+          case "$EXPECTED_ARCH" in
+            x86_64) machine='Advanced Micro Devices X86-64' ;;
+            aarch64) machine='AArch64' ;;
+            *) exit 1 ;;
+          esac
+          stem="$(realpath -e "$GITHUB_WORKSPACE")/dist/OhMyMeme-v$version"
+          appimage="$stem-$EXPECTED_ARCH.AppImage"
+          deb="$stem-$DEB_ARCH.deb"
+          rpm="$stem-$EXPECTED_ARCH.rpm"
+          for package in "$appimage" "$deb" "$rpm"; do
+            [[ $(realpath -e "$package") == "$package" && -f "$package" ]]
+          done
+
+          probe=$(mktemp -d "$(realpath -e "$RUNNER_TEMP")/ohmymeme-linux.XXXXXXXX")
+          trap 'rm -rf -- "$probe"' EXIT
+          export HOME="$probe/home" TMPDIR="$probe/tmp"
+          export XDG_CONFIG_HOME="$HOME/config" XDG_DATA_HOME="$HOME/data" XDG_CACHE_HOME="$HOME/cache"
+          mkdir -p "$HOME" "$TMPDIR" "$probe/rpm"
+          cd "$probe"
+
+          check_elf() {
+            local headers
+            headers=$(readelf -h "$1")
+            grep -Eq 'Class:[[:space:]]+ELF64$' <<< "$headers"
+            grep -Eq "Machine:[[:space:]]+$machine$" <<< "$headers"
+          }
+          check_version() {
+            echo "Checking $*"
+            local reported
+            reported=$(timeout 120s "$@" --version)
+            [[ $reported == "$version" ]] || { echo "Expected $version, got $reported" >&2; return 1; }
+          }
+          check_payload() {
+            local executable="$1/usr/bin/OhMyMeme"
+            [[ $(realpath -e "$executable") == "$executable" && -f "$executable" && -x "$executable" ]]
+            check_elf "$executable"
+          }
+
+          [[ $(dpkg-deb -f "$deb" Version) == "$version" ]]
+          [[ $(dpkg-deb -f "$deb" Architecture) == "$DEB_ARCH" ]]
+          dpkg-deb -x "$deb" "$probe/deb"
+          check_payload "$probe/deb"
+          check_version "$probe/deb/usr/bin/OhMyMeme"
+
+          [[ $(rpm -qp --queryformat '%{VERSION} %{ARCH}' "$rpm") == "$version $EXPECTED_ARCH" ]]
+          (cd "$probe/rpm" && rpm2cpio "$rpm" | cpio --quiet -id --no-absolute-filenames)
+          check_payload "$probe/rpm"
+          check_version "$probe/rpm/usr/bin/OhMyMeme"
+
+          check_elf "$appimage"
+          timeout 120s "$appimage" --appimage-extract > /dev/null
+          check_payload "$probe/squashfs-root"
+          if [[ $(realpath -e "$probe/squashfs-root/AppRun") != "$probe/squashfs-root/usr/bin/OhMyMeme" ]]; then
+            echo 'AppImage AppRun must resolve to the packaged executable' >&2
+            exit 1
+          fi
+          check_version "$appimage" --appimage-extract-and-run
       - name: Upload artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -140,6 +326,47 @@ jobs:
         run: uv run --no-sync --locked --group build python scripts/build.py --macos --arch ${{ matrix.arch }}
       - name: Package contract smoke
         run: python -m scripts.package_smoke --contract-only --target macos-${{ matrix.arch }}
+      - name: Verify macOS disk image
+        if: ${{ github.event_name == 'workflow_dispatch' && runner.environment == 'github-hosted' }}
+        timeout-minutes: 10
+        shell: bash
+        env:
+          EXPECTED_ARCH: ${{ matrix.arch }}
+        run: |
+          version=$(python -c "import runpy; print(runpy.run_path('src/ohmymeme/__init__.py')['__version__'])")
+          [[ $(uname -m) == "$EXPECTED_ARCH" ]]
+          dmg="$(pwd -P)/dist/OhMyMeme-v$version-$EXPECTED_ARCH.dmg"
+          [[ $(realpath "$dmg") == "$dmg" && -f "$dmg" ]]
+          probe=$(mktemp -d "$(realpath "$RUNNER_TEMP")/ohmymeme-macos.XXXXXXXX")
+          volume="$probe/volume"
+          mkdir -p "$volume" "$probe/home" "$probe/tmp"
+          cleanup() {
+            local status=$?
+            if [[ -n ${mounted:-} ]]; then
+              hdiutil detach "$volume" || return 1
+            fi
+            rm -rf -- "$probe" || return 1
+            return "$status"
+          }
+          trap cleanup EXIT
+          hdiutil attach "$dmg" -readonly -nobrowse -mountpoint "$volume"
+          mounted=1
+          executable="$volume/OhMyMeme.app/Contents/MacOS/OhMyMeme"
+          [[ $(realpath "$executable") == "$executable" && -f "$executable" && -x "$executable" ]]
+          [[ $(lipo -archs "$executable") == "$EXPECTED_ARCH" ]]
+          cd "$probe"
+          HOME="$probe/home" TMPDIR="$probe/tmp" python - "$executable" "$version" <<'PY'
+          import subprocess
+          import sys
+
+          executable, version = sys.argv[1:]
+          result = subprocess.run([executable, "--version"], capture_output=True, text=True, check=True, timeout=60)
+          if result.stdout.strip() != version:
+              raise SystemExit(f"Expected {version}, got {result.stdout!r}")
+          PY
+          hdiutil detach "$volume"
+          mounted=
+          [[ ! -e "$executable" ]]
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

@@ -6,7 +6,7 @@ import os
 import signal
 import sys
 
-from ohmymeme import __app_name__
+from ohmymeme import __app_name__, __version__
 from ohmymeme.adapters.config_store import _get_data_dir
 from ohmymeme.adapters.platform.single_instance import acquire_single_instance
 from ohmymeme.adapters.platform.system import (
@@ -78,11 +78,18 @@ def _upgrade_library_if_needed(data_dir):
 def main():
     """保留既有 CLI flags 的包入口。"""
     parser = argparse.ArgumentParser(description="OhMyMeme")
+    parser.add_argument(
+        "--version", action="store_true", help="show the version and exit"
+    )
     parser.add_argument("--debug-update", action="store_true", dest="update_debug")
     parser.add_argument("--silent", action="store_true", dest="silent")
     parser.add_argument("--debug-startup", action="store_true", dest="startup_debug")
     parser.add_argument("--debug", action="store_true", dest="debug")
     args, _ = parser.parse_known_args()
+    if args.version:
+        if sys.stdout is not None:
+            print(__version__)
+        sys.exit(0)
     root = logging.getLogger()
     root.setLevel(logging.DEBUG)
     console = logging.StreamHandler()

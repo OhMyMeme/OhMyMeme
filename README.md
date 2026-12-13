@@ -104,6 +104,8 @@ request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/i
 
 ### 下载
 
+命令行参数 `--version` 在初始化桌面和图库前退出。有标准输出时会打印版本号。手动触发 GitHub Actions 的 Build 工作流会在托管运行器上验证 Windows 新装、从 0.7.2 升级、回滚和卸载，并检查 Linux 包与 macOS 磁盘映像中的程序架构和版本。Windows 静默安装后需自行启动应用。
+
 从 [Releases](https://github.com/OhMyMeme/OhMyMeme/releases/latest) 下载对应系统的安装包或可执行文件，直接运行。
 
 插件发行方可通过公开 GitHub 仓库的根索引声明插件版本和平台 ZIP。索引格式、示例与管理接口见[插件仓库索引](docs/plugin-repositories.md)。

@@ -480,6 +480,8 @@ tests/
 - 运行宿主的专属所有权才是零专属判据。公共剪贴板/原生拖拽中 QQ、微信等应用兼容说明不是插件专属算法，不得机械删掉 CF_HDROP 等必要兼容逻辑。
 
 ## 构建 & 测试
+
+`--version` 在创建应用前退出。手动触发的 Build 在 GitHub 托管运行器内执行 Windows 0.7.2 升级、回滚、新装和卸载测试，Linux 解包和 AppImage 启动检查，以及 macOS DMG 挂载启动检查。只用 `--version` 检查打包入口，桌面交互和用户数据迁移另行验收。Windows 静默安装跳过自动启动，AppImage 的 `AppRun` 使用包内相对链接。
 ```bash
 mise install python uv node npm --locked
 mise run setup
