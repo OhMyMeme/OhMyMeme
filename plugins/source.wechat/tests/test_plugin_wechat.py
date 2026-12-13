@@ -424,10 +424,18 @@ def test_download_checks_decryption_md5_and_image(monkeypatch):
 
 
 @pytest.mark.parametrize("key", ["01" * 16, "not-hex"])
-def test_download_keeps_plain_image_even_with_aes_metadata(tmp_path, monkeypatch, key):
-    path = tmp_path / "plain.png"
-    Image.new("RGBA", (9, 9), (20, 60, 100, 255)).save(path)
-    data = path.read_bytes()
+def test_download_keeps_plain_image_even_with_aes_metadata(monkeypatch, key):
+    # PNG 压缩结果随平台变化，用未压缩文本块补齐 AES 块长度。
+    from PIL.PngImagePlugin import PngInfo
+
+    image = Image.new("RGBA", (9, 9), (20, 60, 100, 255))
+    output = io.BytesIO()
+    image.save(output, "PNG")
+    info = PngInfo()
+    info.add_text("pad", "x" * (-output.tell() % 16))
+    output = io.BytesIO()
+    image.save(output, "PNG", pnginfo=info)
+    data = output.getvalue()
     assert len(data) % 16 == 0
     monkeypatch.setattr(wx._FETCH_POLICY, "fetch_bytes", Mock(return_value=data))
 

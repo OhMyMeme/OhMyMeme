@@ -59,7 +59,7 @@ def _target_tags(document):
 # 拒绝符号链接和 Windows 重解析点。
 def _reject_redirect(path, metadata):
     if stat.S_ISLNK(metadata.st_mode) or (
-        os.name == "nt"
+        sys.platform == "win32"
         and metadata.st_file_attributes & stat.FILE_ATTRIBUTE_REPARSE_POINT
     ):
         raise IsolatedRuntimeError("unsafe_path", str(path))
@@ -112,7 +112,7 @@ def _payload_files(root):
                     or "\\" in entry.name
                     or ":" in entry.name
                     or (
-                        os.name == "nt"
+                        sys.platform == "win32"
                         and entry.stat(follow_symlinks=False).st_file_attributes
                         & stat.FILE_ATTRIBUTE_REPARSE_POINT
                     )
