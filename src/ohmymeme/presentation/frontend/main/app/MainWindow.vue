@@ -53,7 +53,8 @@ const extensionMenu = ref<InstanceType<typeof ExtensionSlot> | null>(null)
 const extensionTools = computed(() => extensionRows(extensions, 'menus'))
 const extensionToolOpen = computed(() => extensionMenu.value?.opened === true)
 const titleMenuOpen = ref(false)
-const canSync = connectionState.canUse
+const canAutoSync = connectionState.canUse
+const canSyncManually = computed(() => connectionState.targets.value.length > 0)
 const activePanel = ref<'settings' | 'plugins' | null>(null)
 const dragCountBadge = ref<HTMLElement | null>(null)
 const dragCountWidth = ref(0)
@@ -1379,13 +1380,11 @@ function onImportDone() {
 const syncRun = useSyncOverlay(onSyncDone)
 
 function syncUpload() {
-  if (!canSync.value) return
-  void syncRun.start('push')
+  void syncRun.start('push', connectionState.targets.value)
 }
 
 function syncDownload() {
-  if (!canSync.value) return
-  void syncRun.start('pull')
+  void syncRun.start('pull', connectionState.targets.value)
 }
 
 function onSyncDone() {
@@ -1432,12 +1431,12 @@ const titleMenuOptions = computed<DropdownMixedOption[]>(() => [
     })),
   }] : []),
   ...(menuTasks.size ? [{ label: '扩展任务', key: 'extension-tasks' }] : []),
-  ...(canSync.value ? [
+  ...(canSyncManually.value ? [
   { label: '上传到远端', key: 'sync_upload', disabled: syncRun.busy.value, icon: () => h(CloudUpload, { size: 16 }) },
   { label: '从远端下载', key: 'sync_download', disabled: syncRun.busy.value, icon: () => h(CloudDownload, { size: 16 }) },
   ] : []),
   ...(syncRun.busy.value || syncRun.view.doneTitle ? [{ label: '查看同步进度或结果', key: 'sync_reopen' }] : []),
-  ...(canSync.value || syncRun.busy.value || syncRun.view.doneTitle ? [{ type: 'divider' as const, key: 'menu-divider-sync' }] : []),
+  ...(canSyncManually.value || syncRun.busy.value || syncRun.view.doneTitle ? [{ type: 'divider' as const, key: 'menu-divider-sync' }] : []),
   ...(connectionState.failure.value ? [{ label: '连接状态加载失败，重试', key: 'plugins_retry', icon: () => h(RefreshCw, { size: 16 }) }] : []),
   { label: rescanPending.value ? '正在扫描…' : '重新扫描', key: 'rescan', disabled: rescanPending.value, icon: () => h(RefreshCw, { size: 16 }) },
   { type: 'divider', key: 'menu-divider-rescan' },
@@ -2147,7 +2146,7 @@ function logBridgeIssue(method: string, detail = '') {
     if (!scanned) logBridgeIssue('rescan_cache')
     await connectionState.migrate()
     if (windowUnmounted) return
-    const autoSync = scanned && canSync.value ? await api('run_auto_sync') : null
+    const autoSync = scanned && canAutoSync.value ? await api('run_auto_sync') : null
     if (windowUnmounted) return
     if (autoSync && typeof autoSync === 'object' && !Array.isArray(autoSync)) {
       const error = (autoSync as Record<string, unknown>)['error']
@@ -2488,7 +2487,7 @@ watch(folderCards, () => {
   <CollectionBuilder />
   <ImportMenu v-model:make-group="importMakeGroup" :visible="importVisible" :pending="importPending" @close="closeImport" @local="importLocal" @folder="importFolder" @clipboard="importClipboard" />
   <ExtensionSlot ref="extensionMenu" slot="menus" menu-only @feedback="showToast" />
-  <SyncOverlay v-bind="syncRun.view" @hide-progress="syncRun.hideProgress" @hide-done="syncRun.view.doneVisible = false" @cancel-warning="syncRun.confirm(false)" @confirm-warning="syncRun.confirm(true)" />
+  <SyncOverlay v-bind="syncRun.view" @hide-progress="syncRun.hideProgress" @hide-done="syncRun.view.doneVisible = false" @cancel-warning="syncRun.confirm(false)" @confirm-warning="syncRun.confirm(true)" @cancel-targets="syncRun.cancelTargets" @confirm-targets="syncRun.confirmTargets" />
   <TagEditor ref="tagEditor" />
   <UpdateDialog ref="updateDialog" />
   <InputDialog ref="inputDialog" />

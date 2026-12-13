@@ -878,7 +878,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
   function stubUsableSync() {
     const reference = { plugin_id: 'arbitrary.remote', service_id: 'objects', arguments: {} }
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
-      const data = url.endsWith('/connections/migrate') ? { selected: reference }
+      const data = url.endsWith('/connections/migrate') ? { ok: true, selected: reference }
         : url.endsWith('/connections') ? { selected: reference, connections: [{ ...reference, label: 'Opaque store', can_use: true, reason: '' }] }
           : { api_version: 3, plugins: [{ id: reference.plugin_id, schema_version: 3, can_use: true, descriptor: { actions: [], contributes: [], services: [{ id: reference.service_id, protocol: 'object-store', version: 1 }] } }] }
       return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) }
@@ -1188,6 +1188,33 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(keys.includes('sync_download')).toBe(usable && declared)
     expect(calls.some(call => call.method === 'run_auto_sync')).toBe(usable && declared)
     expect(calls.some(call => call.method === 'rescan_cache')).toBe(true)
+  })
+
+  it('binds manual upload to the enabled target even without a startup default', async () => {
+    const target = { plugin_id: 'manual.remote', service_id: 'objects', label: 'Manual store', enabled: true, can_use: true, reason: '' }
+    vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+      const data = url.endsWith('/connections/migrate') ? { ok: true, selected: {} }
+        : url.endsWith('/connections') ? { selected: {}, connections: [target] }
+          : { api_version: 3, plugins: [{ id: target.plugin_id, schema_version: 3, can_use: true, descriptor: { actions: [], contributes: [], services: [{ id: target.service_id, protocol: 'object-store', version: 1 }] } }] }
+      return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) }
+    }))
+    const handlers = baseHandlers(() => [])
+    handlers['get_settings'] = () => ({ show_upload_progress: false })
+    handlers['sync_preview'] = () => ({ direction: 'push', approval: 'bound', replace_count: 0 })
+    handlers['sync_push'] = () => ({ outcome: 'completed', uploaded: 1 })
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    const { NDropdown } = await import('naive-ui')
+    const menu = wrapper.findComponent(NDropdown)
+    expect((menu.props('options') as { key?: string }[]).some(option => option.key === 'sync_upload')).toBe(true)
+    expect(calls.some(call => call.method === 'run_auto_sync')).toBe(false)
+
+    menu.vm.$emit('select', 'sync_upload')
+    await flush()
+    const key = JSON.stringify([target.plugin_id, target.service_id])
+    expect(calls.filter(call => call.method.startsWith('sync_'))).toEqual([
+      { method: 'sync_preview', args: ['push', false, key] }, { method: 'sync_push', args: [false, 'bound', key] },
+    ])
   })
 
   it('moves a mounted card to an absolute slot and persists the full window', async () => {

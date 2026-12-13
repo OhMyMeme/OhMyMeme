@@ -6,6 +6,12 @@ vi.mock('naive-ui', () => ({ useMessage: () => ({ info: mocks.info }) }))
 
 import { useImportMenu } from '../../src/ohmymeme/presentation/frontend/main/features/imports/useImportMenu'
 import { useSyncOverlay } from '../../src/ohmymeme/presentation/frontend/main/features/sync/useSyncOverlay'
+import { connectionKey } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
+
+const targets = ['甲', '乙', '丙'].map((label, index) => ({
+  plugin_id: `store.${index}`, service_id: 'objects', label, can_use: true, reason: '',
+}))
+const keys = targets.map(connectionKey)
 
 beforeEach(() => { mocks.api.mockReset(); mocks.info.mockReset() })
 
@@ -98,5 +104,111 @@ describe('presentation feature flows', () => {
     finishTransfer({ outcome: 'completed' })
     await run
     expect(sync.view.progressVisible).toBe(false)
+  })
+
+  it('binds each queued upload to a fresh preview and records failures and skipped targets', async () => {
+    let finishFirst!: (value: unknown) => void
+    mocks.api.mockImplementation(async (method: string, direction: unknown, option: unknown, key: unknown) => {
+      if (method === 'get_settings') return { show_upload_progress: false, show_upload_done: false }
+      if (method === 'sync_preview') return { direction, approval: `approval:${key}`, replace_count: 1 }
+      if (method === 'sync_push' && key === keys[0]) return new Promise(resolve => { finishFirst = resolve })
+      if (method === 'sync_push') return { outcome: 'completed', uploaded: 2, committed: true }
+      throw new Error(`Unexpected ${method} ${option}`)
+    })
+    const committed = vi.fn()
+    const sync = useSyncOverlay(committed)
+    const run = sync.start('push', targets)
+    expect(sync.view.targetPicker?.options.map(option => option.value)).toEqual(keys)
+    expect(mocks.api).not.toHaveBeenCalled()
+    sync.confirmTargets([...keys].reverse())
+    await vi.waitFor(() => expect(sync.view.preview?.label).toBe('甲'))
+    sync.confirm(true)
+    await vi.waitFor(() => expect(finishFirst).toBeTypeOf('function'))
+    expect(mocks.api.mock.calls).toEqual([
+      ['get_settings'], ['sync_preview', 'push', false, keys[0]], ['sync_push', false, `approval:${keys[0]}`, keys[0]],
+    ])
+    finishFirst({ error: '预览已过期' })
+    await vi.waitFor(() => expect(sync.view.preview?.label).toBe('乙'))
+    sync.confirm(false)
+    await vi.waitFor(() => expect(sync.view.preview?.label).toBe('丙'))
+    sync.confirm(true)
+    await run
+    expect(mocks.api.mock.calls.slice(3)).toEqual([
+      ['sync_preview', 'push', false, keys[1]], ['sync_preview', 'push', false, keys[2]], ['sync_push', false, `approval:${keys[2]}`, keys[2]],
+    ])
+    expect(sync.view.doneVisible).toBe(true)
+    expect(sync.view.doneDetail).toMatch(/甲 · 失败[\s\S]*预览已过期[\s\S]*乙 · 已取消[\s\S]*丙 · 完成[\s\S]*上传 2 个/)
+    expect(committed).toHaveBeenCalledOnce()
+  })
+
+  it('allows only one download, closes the picker without starting, and passes a lone target directly', async () => {
+    mocks.api.mockImplementation(async (method: string) => {
+      if (method === 'get_settings') return { show_download_progress: false }
+      if (method === 'sync_preview') return { direction: 'pull', approval: 'approved', replace_count: 0 }
+      return { outcome: 'completed', downloaded: 2 }
+    })
+    const sync = useSyncOverlay(vi.fn())
+    const cancelled = sync.start('pull', targets)
+    sync.confirmTargets(keys)
+    expect(sync.view.targetPicker?.direction).toBe('pull')
+    sync.cancelTargets()
+    await cancelled
+    expect(mocks.api).not.toHaveBeenCalled()
+
+    const selected = sync.start('pull', targets)
+    sync.confirmTargets(keys.slice(1, 2))
+    await selected
+    expect(mocks.api.mock.calls.slice(1)).toEqual([
+      ['sync_preview', 'pull', false, keys[1]], ['sync_pull', false, 'approved', keys[1]],
+    ])
+    mocks.api.mockClear()
+    const single = sync.start('pull', targets.slice(0, 1))
+    expect(sync.view.targetPicker).toBeNull()
+    await single
+    expect(mocks.api.mock.calls.slice(1)).toEqual([
+      ['sync_preview', 'pull', false, keys[0]], ['sync_pull', false, 'approved', keys[0]],
+    ])
+  })
+
+  it('uploads to multiple selected targets without a confirmation when their previews have no deletion or replacement', async () => {
+    mocks.api.mockImplementation(async (method: string, _direction: string, _remove: boolean, key: string) => {
+      if (method === 'get_settings') return { show_upload_progress: false, sync_delete_remote: true }
+      if (method === 'sync_preview') return { direction: 'push', approval: `approval:${key}`, delete_count: 0, replace_count: 0 }
+      return { outcome: 'completed', uploaded: 1 }
+    })
+    const sync = useSyncOverlay(vi.fn())
+    const run = sync.start('push', targets)
+    sync.confirmTargets(keys.slice(0, 2))
+    await vi.waitFor(() => expect(sync.busy.value).toBe(false))
+    await run
+    expect(sync.view.preview).toBeNull()
+    expect(mocks.api.mock.calls.slice(1)).toEqual([
+      ['sync_preview', 'push', true, keys[0]], ['sync_push', true, `approval:${keys[0]}`, keys[0]],
+      ['sync_preview', 'push', true, keys[1]], ['sync_push', true, `approval:${keys[1]}`, keys[1]],
+    ])
+  })
+
+  it('drops the rest of the queue and ignores a late completion after disposal', async () => {
+    let finishTransfer!: (value: unknown) => void
+    mocks.api.mockImplementation(async (method: string) => {
+      if (method === 'get_settings') return {}
+      if (method === 'sync_preview') return { direction: 'push', approval: 'bound', replace_count: 0 }
+      return new Promise(resolve => { finishTransfer = resolve })
+    })
+    const committed = vi.fn()
+    const sync = useSyncOverlay(committed)
+    const run = sync.start('push', targets)
+    sync.confirmTargets(keys)
+    await vi.waitFor(() => expect(finishTransfer).toBeTypeOf('function'))
+    sync.dispose()
+    finishTransfer({ outcome: 'completed', committed: true })
+    await run
+    expect(mocks.api.mock.calls.filter(([method]) => method === 'sync_preview')).toEqual([
+      ['sync_preview', 'push', false, keys[0]],
+    ])
+    expect(committed).not.toHaveBeenCalled()
+    expect(sync.view.progressVisible).toBe(false)
+    expect(sync.view.doneVisible).toBe(false)
+    expect(sync.busy.value).toBe(false)
   })
 })

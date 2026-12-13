@@ -14,7 +14,7 @@ vi.mock('../../src/ohmymeme/presentation/frontend/shared/extension-state', () =>
   connectionKey: (row: { plugin_id: string }) => row.plugin_id,
   useConnectionState: () => ({
     canUse: ref(true), loading: ref(false), failure: ref(false), reason: ref(''),
-    selected: ref({}), reference: networkConnection, connections: ref([]),
+    selected: ref({}), reference: networkConnection, connections: ref([]), targets: ref([]), ready: ref(true), refreshing: ref(false),
   }),
 }))
 vi.mock('naive-ui', async (importOriginal) => ({
@@ -69,6 +69,39 @@ describe('presentation block contracts', () => {
     expect(preview.text()).toContain('test.store')
     await preview.trigger('keydown.esc')
     expect(wrapper.emitted('cancelWarning')).toHaveLength(1)
+  })
+
+  it('offers select all for uploads and resets the choice when switching to a download', async () => {
+    const options = [{ value: 'one', label: '目标一' }, { value: 'two', label: '目标二' }]
+    const wrapper = shallowMount(SyncOverlay, {
+      props: {
+        progressVisible: false, progressTitle: '', progressFile: '', progressValue: 0, progressSpeed: '',
+        doneVisible: false, doneTitle: '', doneDetail: '', preview: null, targetPicker: { direction: 'push', options },
+      },
+      global: { renderStubDefaultSlot: true, stubs: { Modal: { template: '<div><slot /></div>' } } },
+    })
+    const picker = () => wrapper.get('[aria-labelledby="sync-target-title"]')
+    const button = (text: string) => picker().findAllComponents({ name: 'Button' }).find((node: { text(): string }) => node.text() === text)!
+    try {
+      expect(button('继续上传').props('disabled')).toBe(true)
+      button('全选').vm.$emit('click')
+      await flushPromises()
+      expect(picker().getComponent({ name: 'CheckboxGroup' }).props('value')).toEqual(['one', 'two'])
+      button('继续上传').vm.$emit('click')
+      expect(wrapper.emitted('confirmTargets')).toEqual([[['one', 'two']]])
+
+      await wrapper.setProps({ targetPicker: { direction: 'pull', options } })
+      expect(button('全选')).toBeUndefined()
+      expect(button('继续下载').props('disabled')).toBe(true)
+      picker().getComponent({ name: 'RadioGroup' }).vm.$emit('update:value', 'two')
+      await flushPromises()
+      button('继续下载').vm.$emit('click')
+      expect(wrapper.emitted('confirmTargets')).toEqual([[['one', 'two']], [['two']]])
+      await picker().trigger('keydown.esc')
+      expect(wrapper.emitted('cancelTargets')).toHaveLength(1)
+    } finally {
+      wrapper.unmount()
+    }
   })
 
   it('checks filenames without saving settings and invalidates an orphan scan when the target changes', async () => {
