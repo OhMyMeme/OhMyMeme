@@ -1,4 +1,4 @@
-root = Page("S3 / OSS 连接参数", "settings.js", [Form([storage, auth, upload, footer])])
+root = Page("S3 / OSS 同步", "settings.js", [Form([storage, auth, upload, footer]), SyncControls("store")])
 storage = Group("存储位置", [endpoint, bucket, region, path])
 endpoint = Setting("endpoint", "Endpoint", "string", "", {full: true, hint: "使用 HTTP 或 HTTPS，请勿嵌入账号或查询串。", hintId: "endpoint-hint"})
 bucket = Setting("bucket", "存储桶", "string", "")

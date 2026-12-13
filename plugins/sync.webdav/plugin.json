@@ -12,7 +12,7 @@
     {"id": "save-settings", "execution": "request", "uses": ["config@1"], "input_schema": "src/ohmymeme_plugin_sync_webdav/patch.schema.json", "result_schema": {"type": "object"}},
     {"id": "test", "execution": "request", "uses": [], "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "result_schema": {"type": "object", "additionalProperties": false, "required": ["ok", "error"], "properties": {"ok": {"type": "boolean"}, "error": {"type": "string"}}}}
   ],
-  "contributes": [{"id": "connection", "point": "settings.section", "label": "WebDAV 连接", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_sync_webdav/ui/index.html", "assets_root": "src/ohmymeme_plugin_sync_webdav/ui"}, "actions": ["save-settings", "test"]}],
+  "contributes": [{"id": "connection", "point": "settings.section", "label": "WebDAV 同步", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_sync_webdav/ui/index.html", "assets_root": "src/ohmymeme_plugin_sync_webdav/ui"}, "actions": ["save-settings", "test"]}],
   "migrations": [{"id": "webdav-settings-v1", "from": "legacy-flat-config-v1", "rules": [
     {"source": "webdav_url", "target": "url", "secret": false},
     {"source": "webdav_user", "target": "user", "secret": false},

@@ -1,4 +1,4 @@
-root = Page("WebDAV 连接参数", "settings.js", [intro, Form([server, auth, certificate, footer])])
+root = Page("WebDAV 同步", "settings.js", [intro, Form([server, auth, certificate, footer]), SyncControls("store")])
 intro = Note("使用 HTTP Basic 认证，建议使用 HTTPS。远端根目录会按路径段自动编码。")
 server = Group("服务器", [url, path, timeout])
 url = Setting("url", "WebDAV URL", "string", "", {full: true, hint: "使用 HTTP 或 HTTPS，URL 路径保留编码，请勿嵌入账号或查询串。", hintId: "url-hint"})

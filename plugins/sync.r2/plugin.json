@@ -17,7 +17,7 @@
     {"id": "save-settings", "execution": "request", "uses": ["config@1"], "input_schema": "src/ohmymeme_plugin_sync_r2/patch.schema.json", "result_schema": {"type": "object"}},
     {"id": "test", "execution": "request", "uses": [], "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "result_schema": {"type": "object", "additionalProperties": false, "required": ["ok", "error"], "properties": {"ok": {"type": "boolean"}, "error": {"type": "string"}}}}
   ],
-  "contributes": [{"id": "connection", "point": "settings.section", "label": "R2 连接", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_sync_r2/ui/index.html", "assets_root": "src/ohmymeme_plugin_sync_r2/ui"}, "actions": ["save-settings", "test"]}],
+  "contributes": [{"id": "connection", "point": "settings.section", "label": "R2 同步", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_sync_r2/ui/index.html", "assets_root": "src/ohmymeme_plugin_sync_r2/ui"}, "actions": ["save-settings", "test"]}],
   "migrations": [{"id": "r2-settings-v1", "from": "legacy-flat-config-v1", "rules": [
     {"source": "r2_account_id", "target": "account_id", "secret": false},
     {"source": "r2_bucket", "target": "bucket", "secret": false},

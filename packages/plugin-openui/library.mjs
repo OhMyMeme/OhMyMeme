@@ -125,6 +125,36 @@ function saveBar({ save, test }) {
 <p id="status" role="status" aria-live="polite">等待宿主初始化。</p></div>`
 }
 
+// 同步页只声明当前服务的控件，执行和确认由宿主接管。
+function syncControls({ service }) {
+  const action = (operation, label, props) => button({ id: `sync-${operation}`, label, ...props })
+  const check = (key, label) => `<label class="check"><input type="checkbox" id="${key}">${escape(label)}</label>`
+  const threads = Array.from({ length: 8 }, (_, index) => [index + 1, index + 1])
+  return `<section id="sync-panel" data-service="${service}" aria-labelledby="sync-title" hidden>
+<h2 id="sync-title">同步操作</h2>
+<p class="note">同步和维护操作使用已保存的连接与策略。修改后请先保存。</p>
+<fieldset id="sync-controls" disabled>
+<div class="row">${action('push', '手动上传')}
+${action('pull', '手动下载')}</div>
+<fieldset class="group"><legend>同步策略</legend>
+<div class="stack">
+${check('sync_auto_fetch_index', '启动时获取远端索引')}
+${check('sync_auto_sync', '启动时自动下载')}
+${check('sync_auto_remove_local', '自动下载时删除本地独有文件')}
+<p class="note">启用多个自动下载目标时，保留本地独有文件，跳过会覆盖本地文件的冲突项。</p>
+<label class="sync-threads">传输并发数<select id="sync_threads">${options(threads)}</select></label>
+${check('sync_delete_remote', '手动上传时删除远端独有文件')}
+${check('sync_remove_local', '手动下载时删除本地独有文件')}
+<div class="row">${action('save', '保存同步策略', { primary: true })}</div>
+</div></fieldset>
+<fieldset class="group"><legend>维护</legend><div class="row">${action('compare', '比较文件名')}
+${action('cleanup', '扫描与清理孤儿文件')}</div></fieldset>
+</fieldset>
+<div class="row"><p id="sync-status" role="status"></p>${action('read', '重试', { hidden: true })}</div>
+<p id="sync-error" role="alert"></p>
+</section>`
+}
+
 const inputOptions = z.strictObject({
   type: z.enum(['text', 'password', 'url', 'number']).optional(), placeholder: text.optional(),
   readonly: flag, disabled: flag, autocomplete: text.optional(), spellcheck: flag, describedBy: text.optional(),
@@ -165,6 +195,7 @@ export const library = createLibrary({
     component('Choice', { key: id, label: text, initial: text, items: choices, full: flag }, p => `<label${p.full ? ' class="full"' : ''}>${escape(p.label)}<select ${binding(p.key, 'string', p.initial)}>${options(p.items)}</select></label>`),
     component('Secret', { key: id, label: text, next: text }, secret),
     component('SaveBar', { save: text, test: text, note: text }, saveBar),
+    component('SyncControls', { service: id }, syncControls),
   ],
 })
 
@@ -186,5 +217,12 @@ export function compilePage(source) {
   const html = render(root)
   const ids = [...html.matchAll(/<[^>]*?\sid="([^"]+)"/g)].map(match => match[1])
   if (new Set(ids).size !== ids.length) throw new Error('Duplicate control ID')
-  return { html, script: root.props.script }
+  const sync = root.props.children.at(-1)
+  if (ids.includes('sync-panel') &&
+      (sync?.typeName !== 'SyncControls' || root.props.children.at(-2)?.typeName !== 'Form')) {
+    throw new Error('SyncControls must follow the connection form at the end of the page')
+  }
+  return sync?.typeName === 'SyncControls'
+    ? { html, script: root.props.script, syncService: sync.props.service }
+    : { html, script: root.props.script }
 }

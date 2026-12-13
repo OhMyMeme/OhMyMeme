@@ -4,7 +4,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>S3 / OSS 连接参数</title>
+  <title>S3 / OSS 同步</title>
   <link rel="stylesheet" href="style.css">
   <script src="theme.js" defer></script>
   <script src="settings.js" defer></script>
@@ -27,5 +27,28 @@
 <div><label>分片上传阈值（字节）<input data-setting="multipart_threshold" data-type="integer" data-default='8388608' type="number" min="1"></label></div>
 <div><label>分片大小（字节）<input data-setting="multipart_part_size" data-type="integer" data-default='5242880' type="number" min="1" aria-describedby="part-hint"></label><small id="part-hint">实际下限为 5 MiB。</small></div></div></fieldset><p class="note">连接测试只检查存储桶访问。分片失败时会中止未完成的上传。</p></div><div class="save-bar"><div class="row"><button id="save" type="button">保存设置</button><button id="test" type="button">保存并测试连接</button></div>
 <p id="status" role="status" aria-live="polite">等待宿主初始化。</p></div></fieldset></form>
+<section id="sync-panel" data-service="store" aria-labelledby="sync-title" hidden>
+<h2 id="sync-title">同步操作</h2>
+<p class="note">同步和维护操作使用已保存的连接与策略。修改后请先保存。</p>
+<fieldset id="sync-controls" disabled>
+<div class="row"><button id="sync-push" type="button">手动上传</button>
+<button id="sync-pull" type="button">手动下载</button></div>
+<fieldset class="group"><legend>同步策略</legend>
+<div class="stack">
+<label class="check"><input type="checkbox" id="sync_auto_fetch_index">启动时获取远端索引</label>
+<label class="check"><input type="checkbox" id="sync_auto_sync">启动时自动下载</label>
+<label class="check"><input type="checkbox" id="sync_auto_remove_local">自动下载时删除本地独有文件</label>
+<p class="note">启用多个自动下载目标时，保留本地独有文件，跳过会覆盖本地文件的冲突项。</p>
+<label class="sync-threads">传输并发数<select id="sync_threads"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="6">6</option><option value="7">7</option><option value="8">8</option></select></label>
+<label class="check"><input type="checkbox" id="sync_delete_remote">手动上传时删除远端独有文件</label>
+<label class="check"><input type="checkbox" id="sync_remove_local">手动下载时删除本地独有文件</label>
+<div class="row"><button id="sync-save" type="button" class="primary">保存同步策略</button></div>
+</div></fieldset>
+<fieldset class="group"><legend>维护</legend><div class="row"><button id="sync-compare" type="button">比较文件名</button>
+<button id="sync-cleanup" type="button">扫描与清理孤儿文件</button></div></fieldset>
+</fieldset>
+<div class="row"><p id="sync-status" role="status"></p><button id="sync-read" type="button" hidden>重试</button></div>
+<p id="sync-error" role="alert"></p>
+</section>
 </body>
 </html>

@@ -67,3 +67,122 @@ test('an older init without colors keeps defaults and reports only changed body 
   window.receive({ source: parent, data: { type: 'init', sdk: 3, theme: { colorScheme: 'dark' } } })
   assert.deepEqual(heights, [217, 398, 217].map(height => ['ui.resize', 3, height]))
 })
+
+test('sync controls follow a separate connection form and start hidden', () => {
+  const form = 'Form([SaveBar("保存", "测试", "连接说明")])'
+  const { html, syncService } = compilePage(`root = Page("同步", "settings.js", [${form}, SyncControls("store")])`)
+  assert.equal(syncService, 'store')
+  assert.match(html, /<\/form>\s*<section id="sync-panel" data-service="store" aria-labelledby="sync-title" hidden>/)
+  assert.match(html, /<fieldset id="sync-controls" disabled>/)
+  assert.deepEqual([...html.matchAll(/<option value="(\d+)">/g)].map(match => Number(match[1])), [1, 2, 3, 4, 5, 6, 7, 8])
+  assert.throws(() => compilePage(`root = Page("同步", "settings.js", [SyncControls("store"), ${form}])`), /must follow/)
+})
+
+const policy = {
+  sync_threads: 3,
+  sync_delete_remote: false,
+  sync_remove_local: false,
+  sync_auto_fetch_index: true,
+  sync_auto_sync: false,
+  sync_auto_remove_local: true,
+}
+
+function syncFixture() {
+  const messages = []
+  const elements = new Map()
+  const timers = new Map()
+  let timer = 0
+  const parent = { postMessage(message) { messages.push(JSON.parse(JSON.stringify(message))) } }
+  const window = { addEventListener(_, callback) { this.receive = callback } }
+  function element(id) {
+    if (!elements.has(id)) {
+      elements.set(id, {
+        id,
+        dataset: { service: 'store' },
+        hidden: true,
+        disabled: true,
+        addEventListener(_, callback) { this.click = callback },
+      })
+    }
+    return elements.get(id)
+  }
+  runInNewContext(readFileSync(new URL('sync.js', import.meta.url), 'utf8'), {
+    document: { getElementById: element }, window, parent,
+    setTimeout(callback) { timers.set(++timer, callback); return timer },
+    clearTimeout(id) { timers.delete(id) },
+  })
+  return {
+    element, messages,
+    init(sync_services) { window.receive({ source: parent, data: { type: 'init', sdk: 3, sync_services } }) },
+    reply(data, fromParent = true) { window.receive({ source: fromParent ? parent : {}, data }) },
+    expire() { timers.values().next().value() },
+  }
+}
+
+test('older hosts and unrelated services leave the sync block hidden', () => {
+  for (const services of [undefined, [], [{ service_id: 'other', policy }]]) {
+    const fixture = syncFixture()
+    fixture.init(services)
+    fixture.element('sync-read').click()
+    fixture.element('sync-push').click()
+    assert.equal(fixture.element('sync-panel').hidden, true)
+    assert.deepEqual(fixture.messages, [])
+  }
+})
+
+test('only saving sends all six policy fields and requests are matched to the parent and ID', () => {
+  const { element, init, messages, reply } = syncFixture()
+  init([{ service_id: 'other', policy: {} }, { service_id: 'store', policy }])
+  assert.equal(element('sync-panel').hidden, false)
+  assert.equal(element('sync-controls').disabled, false)
+  assert.equal(element('sync_threads').value, '3')
+  assert.equal(element('sync_auto_fetch_index').checked, true)
+  assert.equal(element('sync_auto_sync').checked, false)
+  assert.equal(element('sync_auto_remove_local').checked, true)
+
+  element('sync_threads').value = '9'
+  element('sync-save').click()
+  assert.deepEqual(messages, [])
+  element('sync_threads').value = '8'
+  element('sync-save').click()
+  element('sync-push').click()
+  assert.deepEqual(messages, [{ type: 'sync.request', request_id: 'sync-1', service_id: 'store', operation: 'save', policy: { ...policy, sync_threads: 8 } }])
+
+  const result = { type: 'result', request_id: 'sync-1', result: { policy: { ...policy, sync_threads: 7 }, message: '已保存' } }
+  reply(result, false)
+  reply({ ...result, request_id: '1' })
+  assert.equal(element('sync-controls').disabled, true)
+  reply(result)
+  assert.equal(element('sync_threads').value, '7')
+  assert.equal(element('sync-status').textContent, '已保存')
+  assert.equal(element('sync-controls').disabled, false)
+
+  for (const [index, operation] of ['push', 'pull', 'compare', 'cleanup'].entries()) {
+    const request_id = `sync-${index + 2}`
+    element(`sync-${operation}`).click()
+    assert.deepEqual(messages.at(-1), { type: 'sync.request', request_id, service_id: 'store', operation })
+    reply({ type: 'result', request_id, result: {} })
+  }
+})
+
+test('missing policy triggers a read and timeout, errors and malformed results permit a retry', () => {
+  const { element, init, messages, reply, expire } = syncFixture()
+  init([{ service_id: 'store' }])
+  assert.deepEqual(messages, [{ type: 'sync.request', request_id: 'sync-1', service_id: 'store', operation: 'read' }])
+  expire()
+  assert.equal(element('sync-read').hidden, false)
+  assert.equal(element('sync-controls').disabled, true)
+  element('sync-read').click()
+  reply({ type: 'result', request_id: 'sync-1', result: { policy } })
+  assert.equal(element('sync-controls').disabled, true)
+  reply({ type: 'error', request_id: 'sync-2', error: '暂时不可用' })
+  assert.equal(element('sync-error').textContent, '暂时不可用')
+  element('sync-read').click()
+  reply({ type: 'result', request_id: 'sync-3', result: { policy: { ...policy, sync_auto_remove_local: 1 } } })
+  assert.equal(element('sync-read').hidden, false)
+  element('sync-read').click()
+  reply({ type: 'result', request_id: 'sync-4', result: { policy } })
+  assert.equal(element('sync-read').hidden, true)
+  assert.equal(element('sync-controls').disabled, false)
+  assert.equal(element('sync-error').textContent, '')
+})

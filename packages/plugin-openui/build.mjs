@@ -13,8 +13,7 @@ function read(path) {
 }
 
 // 只带上本套组件使用的宿主色阶，包内无需访问宿主资源。
-function defaultTheme() {
-  const styles = read(join(here, 'theme.css'))
+function defaultTheme(styles) {
   const common = read(resolve(here, '../../src/ohmymeme/presentation/frontend/shared/theme.css'))
   const declarations = [...new Set(styles.match(/--[\w-]+/g))].sort().map(name => {
     const value = pluginColors[name] ?? common.match(new RegExp(`^\\s*${name}: ([^;]+);`, 'm'))?.[1]
@@ -25,8 +24,11 @@ function defaultTheme() {
 }
 
 // 只处理显式提供 ui.openui 的包，入口必须是该包已声明的单一 UI。
-const styles = defaultTheme()
+const themeStyles = read(join(here, 'theme.css'))
+const styles = defaultTheme(themeStyles)
+const syncStyles = defaultTheme(themeStyles + read(join(here, 'sync.css')))
 const script = read(join(here, 'theme.js'))
+const syncScript = script + read(join(here, 'sync.js'))
 const inputs = globSync('*/ui.openui', { cwd: root }).sort()
 if (!inputs.length) throw new Error('No OpenUI pages found')
 for (const input of inputs) {
@@ -35,11 +37,20 @@ for (const input of inputs) {
   const entries = descriptor.contributes.filter(c => c.view?.kind === 'iframe').map(c => c.view.entry)
   if (entries.length !== 1 || !/^src\/[\w-]+\/ui\/index\.html$/.test(entries[0])) throw new Error(`Invalid UI entry: ${input}`)
   const target = dirname(join(base, entries[0]))
-  const { html, script: scriptName } = compilePage(read(join(root, input)))
+  const { html, script: scriptName, syncService } = compilePage(read(join(root, input)))
+  if (syncService && !descriptor.services?.some(service =>
+    service.id === syncService && service.protocol === 'object-store' && service.version === 1)) {
+    throw new Error(`SyncControls requires a declared object-store v1 service: ${input}`)
+  }
   if (scriptName === 'theme.js' || !read(join(target, scriptName)).trim()) {
     throw new Error(`Missing plugin script: ${input}`)
   }
-  for (const [name, data] of Object.entries({ 'index.html': html, 'style.css': styles, 'theme.js': script })) {
+  const assets = {
+    'index.html': html,
+    'style.css': syncService ? syncStyles : styles,
+    'theme.js': syncService ? syncScript : script,
+  }
+  for (const [name, data] of Object.entries(assets)) {
     const file = join(target, name)
     if (!check) writeFileSync(file, data)
     else if (read(file) !== data) throw new Error(`Stale OpenUI asset: ${file}`)

@@ -1,0 +1,12 @@
+
+.sync-threads { width: min(100%, 180px); }
+
+@media (min-height: 221px) {
+  body:has(#sync-panel:not([hidden])) {
+    height: auto;
+    grid-template-rows: none;
+    gap: 12px;
+  }
+  body:has(#sync-panel:not([hidden])) :is(form, #fields) { height: auto; }
+  body:has(#sync-panel:not([hidden])) .form-body { overflow: visible; }
+}

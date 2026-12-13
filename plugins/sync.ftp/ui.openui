@@ -1,4 +1,4 @@
-root = Page("FTP / FTPS 连接参数", "settings.js", [intro, Form([server, auth, tls, footer])])
+root = Page("FTP / FTPS 同步", "settings.js", [intro, Form([server, auth, tls, footer]), SyncControls("store")])
 intro = Note("FTP 明文传输不适合不可信网络。显式 FTPS 校验证书，CA 留空时使用系统信任库。")
 server = Group("服务器", [host, port, path])
 host = Setting("host", "主机", "string", "", {autocomplete: "off"})

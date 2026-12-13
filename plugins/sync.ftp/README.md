@@ -11,4 +11,6 @@
 
 源码声明的 `payloads/py3-none-any` 需要完整构建产物；没有 inventory 和 SDK3 runtime 时不可运行。源码工厂单元测试不是发布、真实服务或冻结验收证据。测试仅使用 fake ftplib/socket，不访问网络。
 
-表单保存与连接测试使用按钮事件并保留原生约束校验，不依赖 iframe 表单提交。运行 `mise exec -- node --test plugins/sync.ftp/tests/test_ui.cjs` 检查内存 DOM 逻辑；这不是实际 WebView 或服务验收。
+「FTP / FTPS 同步」提供连接保存与测试。操作区使用已保存的连接和同步策略，提供手动上传、下载、文件名比较及孤儿文件扫描与清理。可分别设置启动获取索引、自动下载、自动下载时清理本地独有文件、1–8 路传输并发和手动上传、下载的删除策略。启用多个自动下载目标时会保留本地独有文件，并跳过覆盖冲突。确认、扫描列表和进度由宿主显示。旧宿主仅显示连接表单。
+
+表单保存与连接测试使用按钮事件并保留原生约束校验。运行 `mise exec -- node --test plugins/sync.ftp/tests/test_ui.cjs` 检查表单逻辑。同步区的合成测试在 [共享组件库](../../packages/plugin-openui/README.md)。

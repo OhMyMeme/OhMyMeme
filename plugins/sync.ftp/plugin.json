@@ -12,7 +12,7 @@
     {"id": "save-settings", "execution": "request", "uses": ["config@1"], "input_schema": "src/ohmymeme_plugin_sync_ftp/patch.schema.json", "result_schema": {"type": "object"}},
     {"id": "test", "execution": "request", "uses": [], "input_schema": {"type": "object", "properties": {}, "additionalProperties": false}, "result_schema": {"type": "object", "additionalProperties": false, "required": ["ok", "error"], "properties": {"ok": {"type": "boolean"}, "error": {"type": "string"}}}}
   ],
-  "contributes": [{"id": "connection", "point": "settings.section", "label": "FTP / FTPS 连接", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_sync_ftp/ui/index.html", "assets_root": "src/ohmymeme_plugin_sync_ftp/ui"}, "actions": ["save-settings", "test"]}],
+  "contributes": [{"id": "connection", "point": "settings.section", "label": "FTP / FTPS 同步", "view": {"kind": "iframe", "entry": "src/ohmymeme_plugin_sync_ftp/ui/index.html", "assets_root": "src/ohmymeme_plugin_sync_ftp/ui"}, "actions": ["save-settings", "test"]}],
   "migrations": [{"id": "ftp-settings-v1", "from": "legacy-flat-config-v1", "rules": [
     {"source": "ftp_host", "target": "host", "secret": false},
     {"source": "ftp_port", "target": "port", "secret": false},

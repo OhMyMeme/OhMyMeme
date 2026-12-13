@@ -1,4 +1,4 @@
-root = Page("Cloudflare R2 连接参数", "settings.js", [Form([storage, auth, upload, footer])])
+root = Page("R2 同步", "settings.js", [Form([storage, auth, upload, footer]), SyncControls("store")])
 storage = Group("存储位置", [accountId, bucket, path, region, endpoint])
 accountId = Setting("account_id", "Cloudflare 账号 ID", "string", "")
 bucket = Setting("bucket", "存储桶", "string", "")
