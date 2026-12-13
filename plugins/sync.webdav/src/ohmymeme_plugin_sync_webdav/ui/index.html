@@ -11,16 +11,14 @@
 </head>
 <body>
 <p class="note">使用 HTTP Basic 认证，建议使用 HTTPS。远端根目录会按路径段自动编码。</p>
-<form id="form"><fieldset id="fields" disabled><fieldset class="group"><legend>服务器</legend><div class="grid"><div class="full"><label>WebDAV URL<input data-setting="url" data-type="string" data-default='""' aria-describedby="url-hint"></label><small id="url-hint">使用 HTTP 或 HTTPS，URL 路径保留编码，请勿嵌入账号或查询串。</small></div>
+<form id="form"><fieldset id="fields" disabled><div class="form-body"><fieldset class="group"><legend>服务器</legend><div class="grid"><div class="full"><label>WebDAV URL<input data-setting="url" data-type="string" data-default='""' aria-describedby="url-hint"></label><small id="url-hint">使用 HTTP 或 HTTPS，URL 路径保留编码，请勿嵌入账号或查询串。</small></div>
 <div><label>远端根目录<input data-setting="path" data-type="string" data-default='""'></label></div>
 <div><label>超时（秒）<input data-setting="timeout" data-type="integer" data-default='30' type="number" min="1"></label></div></div></fieldset>
 <fieldset class="group"><legend>登录凭据</legend><div class="grid"><div class="full"><label>用户名<input data-setting="user" data-type="string" data-default='""' autocomplete="off"></label></div>
 <div><label>密码操作<select data-secret-op="password" aria-describedby="secret-state-password"><option value="keep">保持不变</option><option value="set">设置新值</option><option value="clear">清除</option></select></label>
 <small id="secret-state-password"></small></div>
 <label>新密码<input data-setting="password" data-type="secret" type="password" autocomplete="new-password" disabled></label></div></fieldset>
-<fieldset class="group"><legend>证书</legend><div class="grid"><div class="full"><label>CA 文件<input data-setting="ca_file" data-type="string" data-default='""' aria-describedby="ca-hint"></label><small id="ca-hint">填写运行时可访问的路径，留空时使用系统信任库。</small></div></div></fieldset>
-<p class="note">连接测试使用 PROPFIND，不上传文件。缺失的目录会在首次上传时创建。</p>
-<div class="save-bar"><div class="row"><button id="save" type="button">保存设置</button><button id="test" type="button">保存并测试连接</button></div>
+<fieldset class="group"><legend>证书</legend><div class="grid"><div class="full"><label>CA 文件<input data-setting="ca_file" data-type="string" data-default='""' aria-describedby="ca-hint"></label><small id="ca-hint">填写运行时可访问的路径，留空时使用系统信任库。</small></div></div></fieldset><p class="note">连接测试使用 PROPFIND，不上传文件。缺失的目录会在首次上传时创建。</p></div><div class="save-bar"><div class="row"><button id="save" type="button">保存设置</button><button id="test" type="button">保存并测试连接</button></div>
 <p id="status" role="status" aria-live="polite">等待宿主初始化。</p></div></fieldset></form>
 </body>
 </html>

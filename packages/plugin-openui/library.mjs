@@ -120,9 +120,8 @@ function secret({ key, label, next }) {
 }
 
 // 保存操作始终可见，反馈状态与表单一起保留。
-function saveBar({ save, test, note }) {
-  return `<p class="note">${escape(note)}</p>
-<div class="save-bar"><div class="row">${button({ id: 'save', label: save })}${button({ id: 'test', label: test })}</div>
+function saveBar({ save, test }) {
+  return `<div class="save-bar"><div class="row">${button({ id: 'save', label: save })}${button({ id: 'test', label: test })}</div>
 <p id="status" role="status" aria-live="polite">等待宿主初始化。</p></div>`
 }
 
@@ -141,7 +140,11 @@ export const library = createLibrary({
   components: [
     component('Page', { title: text, script: text.regex(/^[\w-]+\.js$/), children, strictCsp: flag }, page),
     component('Config', { children }, p => `<fieldset id="config" disabled>${content(p.children)}</fieldset>`),
-    component('Form', { children }, p => `<form id="form"><fieldset id="fields" disabled>${content(p.children)}</fieldset></form>`),
+    component('Form', { children }, p => {
+      const footer = p.children.at(-1)
+      if (footer?.typeName !== 'SaveBar') throw new Error('Form must end with SaveBar')
+      return `<form id="form"><fieldset id="fields" disabled><div class="form-body">${content(p.children.slice(0, -1))}<p class="note">${escape(footer.props.note)}</p></div>${render(footer)}</fieldset></form>`
+    }),
     component('Group', { title: text, children }, p => `<fieldset class="group"><legend>${escape(p.title)}</legend><div class="grid">${content(p.children)}</div></fieldset>`),
     component('Section', { id, title: text, children }, p => `<section aria-labelledby="${p.id}"><h2 id="${p.id}">${escape(p.title)}</h2>${content(p.children)}</section>`),
     component('List', { id, title: text }, p => `<div><h3>${escape(p.title)}</h3><ul id="${p.id}" aria-label="${escape(p.title)}"></ul></div>`),

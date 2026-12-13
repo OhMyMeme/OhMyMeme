@@ -3,7 +3,7 @@ window.addEventListener('message', function applyTheme(event) {
   if (event.source !== parent || event.data?.type !== 'init' || event.data.sdk !== 3) return
   window.removeEventListener('message', applyTheme)
   // 只测量正文，避免视口高度阻止短表单收缩。
-  if (typeof ResizeObserver === 'function') {
+  if (typeof ResizeObserver === 'function' && !document.body.querySelector('.form-body')) {
     let lastHeight = 0
     new ResizeObserver(() => {
       const height = Math.ceil(document.body.getBoundingClientRect().height)

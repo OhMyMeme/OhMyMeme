@@ -90,11 +90,25 @@ progress { appearance: none; width: 100%; height: 5px; border: 0; border-radius:
 progress::-webkit-progress-bar { background: var(--gray-5); }
 progress::-webkit-progress-value { background: var(--blue-9); }
 progress::-moz-progress-bar { background: var(--blue-9); }
-:root:has(.save-bar) { scroll-padding-bottom: 84px; }
-.save-bar { position: sticky; bottom: 0; padding: 9px 0; border-top: 1px solid var(--gray-6); background: var(--gray-2); }
+.save-bar { padding: 8px 0 0; border-top: 1px solid var(--gray-6); }
 .save-bar p { flex: 1 1 100px; }
+.form-body { display: grid; gap: 10px; min-width: 0; }
+@media (min-height: 221px) {
+  body:has(.save-bar) { height: 100vh; grid-template-rows: minmax(0, 1fr); padding-bottom: 6px; gap: 8px; }
+  body:has(.save-bar) > .note { grid-row: 1; }
+  body:has(.save-bar):has(> .note) { grid-template-rows: auto minmax(0, 1fr); }
+  form, #fields { min-height: 0; height: 100%; }
+  #fields { grid-template-rows: minmax(0, 1fr) auto; gap: 6px; }
+  .form-body { overflow: auto; scrollbar-width: thin; scrollbar-color: var(--gray-7) transparent; margin-inline: -5px; padding: 5px; scroll-padding: 5px; }
+}
+@media (min-width: 441px) {
+  .form-body .group { gap: 5px; padding-top: 4px; }
+  .form-body { gap: 8px; }
+  .form-body legend { margin-bottom: 4px; }
+  .form-body .grid { row-gap: 5px; }
+  .form-body label { gap: 3px; }
+}
 @media (max-width: 440px) { .grid, .columns { grid-template-columns: minmax(0, 1fr); } }
-@media (max-height: 220px) { .save-bar { position: static; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none; } }
 @media (prefers-contrast: more) {
   button.primary, .save-bar button:first-child { background: var(--blue-7); }

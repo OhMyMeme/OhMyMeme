@@ -10,7 +10,7 @@
   <script src="settings.js" defer></script>
 </head>
 <body>
-<form id="form"><fieldset id="fields" disabled><fieldset class="group"><legend>存储位置</legend><div class="grid"><div><label>Cloudflare 账号 ID<input data-setting="account_id" data-type="string" data-default='""'></label></div>
+<form id="form"><fieldset id="fields" disabled><div class="form-body"><fieldset class="group"><legend>存储位置</legend><div class="grid"><div><label>Cloudflare 账号 ID<input data-setting="account_id" data-type="string" data-default='""'></label></div>
 <div><label>存储桶<input data-setting="bucket" data-type="string" data-default='""'></label></div>
 <div><label>对象前缀<input data-setting="path" data-type="string" data-default='""'></label></div>
 <div><label>区域<input data-setting="region" data-type="string" data-default='"auto"'></label></div>
@@ -24,9 +24,7 @@
 <p class="note">R2 固定使用 SigV4，凭据独立保存。</p></div></fieldset>
 <fieldset class="group"><legend>寻址与上传</legend><div class="grid"><label class="full">寻址风格<select data-setting="addressing_style" data-type="string" data-default='"virtual"'><option value="virtual">virtual（子域名）</option><option value="path">path（路径）</option></select></label>
 <div><label>分片上传阈值（字节）<input data-setting="multipart_threshold" data-type="integer" data-default='8388608' type="number" min="1"></label></div>
-<div><label>分片大小（字节）<input data-setting="multipart_part_size" data-type="integer" data-default='5242880' type="number" min="1" aria-describedby="part-hint"></label><small id="part-hint">实际下限为 5 MiB。</small></div></div></fieldset>
-<p class="note">连接测试只检查存储桶访问。</p>
-<div class="save-bar"><div class="row"><button id="save" type="button">保存设置</button><button id="test" type="button">保存并测试连接</button></div>
+<div><label>分片大小（字节）<input data-setting="multipart_part_size" data-type="integer" data-default='5242880' type="number" min="1" aria-describedby="part-hint"></label><small id="part-hint">实际下限为 5 MiB。</small></div></div></fieldset><p class="note">连接测试只检查存储桶访问。</p></div><div class="save-bar"><div class="row"><button id="save" type="button">保存设置</button><button id="test" type="button">保存并测试连接</button></div>
 <p id="status" role="status" aria-live="polite">等待宿主初始化。</p></div></fieldset></form>
 </body>
 </html>

@@ -27,7 +27,7 @@ task = Task("导入进度", "取消任务", "重新连接")
 | --- | --- |
 | 布局 | `Row` 自动换行，`Stack` 纵排，`Columns` 在 440px 及以下切成单列。`Group`、`Section`、`List` 负责分组。`Details` 初始隐藏，业务脚本设置 `hidden = false` 后用户才能展开。 |
 | 输入 | `Field` 用 ID 关联标签。`Input`、`Select`、`Check`、`Button` 保留原生控件语义。`Config` 默认禁用，初始化完成后由插件启用。 |
-| 设置 | `Form` 内用 `Setting`、`Choice`、`Secret` 和 `SaveBar`。`Secret` 默认保留旧值，切换时由插件清空新值。保存和 Enter 事件由包内脚本处理。参见 [FTP](../../plugins/sync.ftp/ui.openui)。 |
+| 设置 | `Form` 内用 `Setting`、`Choice`、`Secret`，最后一个子组件须为 `SaveBar`。高度超过 220px 时字段区独立滚动。`Secret` 默认保留旧值，切换时由插件清空新值。保存和 Enter 事件由包内脚本处理。参见 [FTP](../../plugins/sync.ftp/ui.openui)。 |
 | 反馈 | `Note`、`Status`、`Alert`、`Instructions`、`Suggestions` 展示说明和反馈。`Task` 放在 `Config` 外，避免任务期间取消按钮一起禁用。 |
 
 `build.mjs` 从宿主 `tokens.ts` 和 `theme.css` 生成默认深色主题。`theme.js` 仅接收父窗口第一次 SDK3 初始化中的灰、蓝、红、绿 1–12 档六位十六进制颜色。缺少色板时保留本地值。正文高度变化通过可选的 `ui.resize` 通知宿主。主按钮沿用宿主蓝色 9 档配白字，普通模式对比度约 3.26:1，偏好较高对比度时使用 7、8 档。

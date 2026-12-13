@@ -54,7 +54,7 @@ test('an older init without colors keeps defaults and reports only changed body 
   const heights = []
   const parent = { postMessage(data) { heights.push([data.type, data.sdk, data.height]) } }
   const window = { addEventListener(_, fn) { this.receive = fn }, removeEventListener() {} }
-  const document = { body: { getBoundingClientRect: () => ({ height: document.body.height }) } }
+  const document = { body: { querySelector: () => null, getBoundingClientRect: () => ({ height: document.body.height }) } }
   class ResizeObserver {
     constructor(callback) { this.notify = callback }
     observe(target) {
