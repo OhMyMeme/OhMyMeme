@@ -179,13 +179,53 @@ def heartbeat_data(local, remote_memes, confirmed, *, remote_collections=()):
     known = {entry["filename"] for entry in entries}
 
     collections = _merge_collections(
-        remote_collections, local.get("collections", []), known, confirmed_local
+        _complete_groups(remote_collections, remote_memes.values()),
+        _complete_groups(local.get("collections", []), local["memes"]),
+        known,
+        confirmed_local,
     )
     return (
         ManifestService()
         .parse_data({"version": 5, "memes": entries, "collections": collections})
         .to_data()
     )
+
+
+def _complete_groups(collections, entries):
+    # v5 允许只声明 dir，缺失的成员按下拉时的全局位置补齐。
+    groups = {}
+    roots = []
+
+    def copy_groups(items, parent, target):
+        # 为显式成员保留组内位置，不修改原清单。
+        for item in items:
+            path = (*parent, identity_key(item["name"]))
+            group = {"name": item["name"], "filenames": [], "children": []}
+            target.append(group)
+            order = {name: i for i, name in enumerate(item.get("filenames", []))}
+            groups[path] = group, order
+            copy_groups(item.get("children", []), path, group["children"])
+
+    copy_groups(collections, (), roots)
+    for index, entry in enumerate(entries):
+        if not entry.get("dir"):
+            continue
+        path = ()
+        target = roots
+        for part in entry["dir"].split("/"):
+            path = (*path, identity_key(part))
+            if path not in groups:
+                group = {"name": part, "filenames": [], "children": []}
+                groups[path] = group, {}
+                target.append(group)
+            group, order = groups[path]
+            target = group["children"]
+        name = entry["filename"]
+        group["filenames"].append(name)
+        order.setdefault(name, index)
+    for group, order in groups.values():
+        group["filenames"].sort(key=order.__getitem__)
+    return roots
 
 
 # 以远端组树为起点，只应用已确认条目的本地归属和已确认的删除。

@@ -1151,6 +1151,21 @@ class TestSyncPush(unittest.TestCase):
         assert entries[1]["sha256"] == local["memes"][0]["sha256"]
         assert entries[0]["sha256"] == remote["b.png"]["sha256"]
 
+    def test_heartbeat_keeps_implicit_remote_members_before_new_upload(self):
+        remote = {
+            name: dict(_entry(name, sort_order=i), dir="parent/album")
+            for i, name in enumerate(("a.png", "b.png"))
+        }
+        local = {
+            "memes": [dict(_entry("new.png"), dir="parent/album")],
+            "collections": [{"name": "parent", "filenames": [], "children": [
+                {"name": "album", "filenames": ["new.png"]}
+            ]}],
+        }
+        snapshot = transfer.heartbeat_data(local, remote, ["new.png"])
+        album = snapshot["collections"][0]["children"][0]
+        assert album["filenames"] == ["a.png", "b.png", "new.png"]
+
     def test_cancelled_push_keeps_remote_nested_collection_order(self):
         self._set_local_memes([_entry(name) for name in ("new.png", "b.png", "a.png")])
         local = {
