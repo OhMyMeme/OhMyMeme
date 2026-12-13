@@ -57,11 +57,12 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
     planning = ctx.token.phase(PLAN_TIMEOUT)
     planning.check()
     cfg = ctx.config
+    policy = getattr(ctx, "policy", None) or cfg
     if delete_remote is None:
-        delete_remote = cfg.get("sync_delete_remote", False)
+        delete_remote = policy.get("sync_delete_remote", False)
     root = plan._remote_root(cfg)
     remote_index = root.rstrip("/") + "/" + plan.REMOTE_INDEX
-    workers = max(1, min(8, int(cfg.get("sync_threads", 3))))
+    workers = max(1, min(8, int(policy.get("sync_threads", 3))))
     if preview or approval is not None:
         try:
             ctx.pull_commit.assert_ready()

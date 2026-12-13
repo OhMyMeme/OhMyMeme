@@ -1,4 +1,5 @@
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -8,6 +9,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock
 
 import pytest
+from PIL import Image
 
 from ohmymeme.adapters.filesystem.assets import AssetPaths
 from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
@@ -16,7 +18,7 @@ from ohmymeme.application.library.transactions import LibraryWriteGate
 from ohmymeme.application.operations.coordinator import OperationCoordinator
 from ohmymeme.application.plugin.host import ExtensionHost, _AuthorizedServiceHandle
 from ohmymeme.application.plugin.sessions import ServiceSession
-from ohmymeme.application.sync import plan, pull, service
+from ohmymeme.application.sync import plan, service
 from ohmymeme.application.sync.backends import (
     ObjectStoreBackend,
     SyncError,
@@ -24,6 +26,7 @@ from ohmymeme.application.sync.backends import (
     get_backend,
 )
 from ohmymeme.domain import TaskKind, TaskState
+from ohmymeme.domain.sync_targets import sync_policy
 from ohmymeme.ports.pull_commit import PullCommitError, metadata_matches
 
 
@@ -49,6 +52,7 @@ class FakeSession:
     # 假会话只读写临时字节，不创建 socket 或进程。
     def __init__(self, owner):
         self.owner = owner
+        self.remote = getattr(owner, "remote", owner.host.remote)
         self.closed = False
         self.calls = []
 
@@ -71,23 +75,23 @@ class FakeSession:
             data = staged.read_bytes()
             host.staged.append((arguments["path"], data))
             with host.lock:
-                host.remote[arguments["key"]] = data
+                self.remote[arguments["key"]] = data
             return True
         if method == "download_file":
             with host.lock:
-                data = host.remote.get(arguments["key"])
+                data = self.remote.get(arguments["key"])
             if data is None:
                 return False
             (self.owner.scope.workspace / arguments["path"]).write_bytes(data)
             return True
         if method == "file_exists":
-            return arguments["key"] in host.remote
+            return arguments["key"] in self.remote
         if method == "delete_file":
             with host.lock:
-                return host.remote.pop(arguments["key"], None) is not None
+                return self.remote.pop(arguments["key"], None) is not None
         if method == "list_files":
             prefix = arguments["prefix"].rstrip("/") + "/"
-            return [key[len(prefix) :] for key in host.remote if key.startswith(prefix)]
+            return [key[len(prefix) :] for key in self.remote if key.startswith(prefix)]
         assert method in (
             "connect",
             "test_connection",
@@ -109,6 +113,7 @@ class FakeOwner:
     # 假进程租约真实登记到 OperationContext，但没有 OS 进程。
     def __init__(self, host, operation):
         self.host = host
+        self.remote = host.remote
         self.operation = operation
         self.sessions = []
         self.closed = False
@@ -158,6 +163,7 @@ class FakeHost:
         self.calls = []
         self.staged = []
         self.remote = {}
+        self.remotes = {}
         self.on_call = None
         self.barrier = None
         self.lock = threading.Lock()
@@ -175,6 +181,17 @@ class FakeHost:
             },
         }
 
+    def object_stores(self):
+        # 故意按逆序投影，验证启动次序独立于目录枚举。
+        return [
+            {
+                "plugin_id": plugin_id,
+                "service_id": "arbitrary.store",
+                "can_use": plugin_id in self.enabled,
+            }
+            for plugin_id in sorted(self.enabled | {"disabled.plugin"}, reverse=True)
+        ]
+
     # 每个网络操作建立一个 owner；传输线程不得再向协调器准入。
     def resolve_connection(self):
         # 未配置的合成测试没有可迁移旧档，不回退其他服务。
@@ -185,6 +202,7 @@ class FakeHost:
         self.references.append((plugin_id, service_id))
         assert service_id == "arbitrary.store"
         owner = FakeOwner(self, operation)
+        owner.remote = self.remotes.get(plugin_id, self.remote)
         self.owners.append(owner)
         return owner
 
@@ -367,10 +385,26 @@ def test_explicit_target_rechecked_after_owner_is_acquired(harness, monkeypatch,
     assert_drained(harness)
 
 
-def test_automatic_index_and_pull_share_one_default_owner(harness):
+def set_policy(harness, plugin_id, **overrides):
+    # 使用与生产策略读取一致的服务配置结构。
+    policy = sync_policy({}, plugin_id, "arbitrary.store") | overrides
+    harness.values.setdefault("sync_policies", {}).setdefault(plugin_id, {})[
+        "arbitrary.store"
+    ] = policy
+    return policy
+
+
+def test_automatic_index_and_pull_share_one_selected_owner(harness):
     original = harness.values["sync_connection"]
-    other = {**original, "plugin_id": "another.plugin", "arguments": {"opaque": "other"}}
+    other = {
+        **original,
+        "plugin_id": "another.plugin",
+        "arguments": {"opaque": "other"},
+    }
     harness.values["sync_targets"] = [original, other]
+    set_policy(
+        harness, "unknown.vendor", sync_auto_fetch_index=True, sync_auto_sync=True
+    )
     harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(
         manifest({"cloud.png": b"one"})
     ).encode()
@@ -385,10 +419,23 @@ def test_automatic_index_and_pull_share_one_default_owner(harness):
         return NotImplemented
 
     harness.host.on_call = change_default
-    outcome = harness.sync.automatic(fetch=True, sync=True, remove=False)
-    assert outcome == {"fetched": True, "synced": True, "error": ""}
+    outcome = harness.sync.automatic()
+    assert outcome == {
+        "fetched": True,
+        "synced": True,
+        "error": "",
+        "results": [
+            {
+                "plugin_id": "unknown.vendor",
+                "service_id": "arbitrary.store",
+                "fetched": True,
+                "synced": True,
+                "error": "",
+            }
+        ],
+    }
     assert harness.host.references == [("unknown.vendor", "arbitrary.store")]
-    assert len(harness.host.owners[0].sessions) == 3
+    assert len(harness.host.owners[0].sessions) == 2
     assert all(
         session.arguments == original["arguments"]
         for session in harness.host.owners[0].sessions
@@ -407,8 +454,168 @@ def test_manual_sync_needs_only_enabled_plugin_and_no_default(harness):
     assert preview["target"] == "another.plugin / arbitrary.store"
     assert harness.host.owners[0].sessions[0].arguments == {}
     assert harness.values["sync_connection"] == {}
-    assert not harness.sync.automatic(True, True, False)["synced"]
+    assert harness.sync.automatic()["results"] == []
     assert len(harness.host.owners) == 1
+
+
+def test_manual_push_uses_target_policy_and_rechecks_it(harness):
+    target = '["another.plugin","arbitrary.store"]'
+    policy = set_policy(
+        harness, "another.plugin", sync_threads=1, sync_delete_remote=True
+    )
+    local_files(harness, {"one.png": b"one", "two.png": b"two"})
+    host = harness.host
+    host.remote["/memes/obsolete.png"] = b"old"
+    host.remote["/" + plan.REMOTE_INDEX] = json.dumps(
+        manifest({"obsolete.png": b"old"})
+    ).encode()
+
+    preview = harness.sync.preview("push", target=target)
+    assert preview["delete_count"] == 1
+    policy["sync_threads"] = 2
+    rejected = harness.sync.push(approval=preview["approval"], target=target)
+    assert "重新预览" in rejected["error"]
+    assert "/memes/obsolete.png" in host.remote
+    assert not host.staged
+
+    policy["sync_threads"] = 1
+    result = harness.sync.push(approval=preview["approval"], target=target)
+    assert (result["uploaded"], result["deleted"]) == (2, 1)
+    assert len(host.owners[-1].sessions) == 2
+    assert_drained(harness)
+
+
+def test_maintenance_target_binds_orphan_approval_and_remote(harness):
+    target = '["another.plugin","arbitrary.store"]'
+    index = json.dumps(manifest({})).encode()
+    harness.host.remote.update(
+        {"/" + plan.REMOTE_INDEX: index, "/memes/stray.png": b"default"}
+    )
+    other = harness.host.remotes["another.plugin"] = dict(harness.host.remote)
+    scan = harness.sync.cleanup_remote_orphans(target=target)
+    assert scan["orphans"] == ["stray.png"]
+    assert not harness.sync.cleanup_remote_orphans(True, scan["approval"])["ok"]
+    assert harness.sync.download_index(read_only=True, target=target) == manifest({})
+    assert harness.sync.sync_test(target=target) == "ok"
+    assert (
+        harness.sync.cleanup_remote_orphans(True, scan["approval"], target)["removed"]
+        == 1
+    )
+    assert harness.sync.delete_all_remote(target=target)["ok"]
+    assert not other
+    assert harness.host.remote["/memes/stray.png"] == b"default"
+    assert_drained(harness)
+
+
+def set_remote(harness, plugin_id, files):
+    # 给每个服务独立的索引和对象。
+    remote = {f"/memes/{name}": data for name, data in files.items()}
+    remote["/" + plan.REMOTE_INDEX] = json.dumps(manifest(files)).encode()
+    harness.host.remotes[plugin_id] = remote
+
+
+def png(color):
+    # 经过真实提交适配器的测试用最小有效图片。
+    with io.BytesIO() as output:
+        Image.new("RGB", (2, 2), color).save(output, "PNG")
+        return output.getvalue()
+
+
+@pytest.mark.parametrize("conflict", ["indexed", "unindexed", "appears_during_staging"])
+def test_automatic_serial_downloads_isolate_conflicts_and_keep_local_files(
+    harness, conflict
+):
+    first, second, last = "another.plugin", "middle.plugin", "unknown.vendor"
+    harness.host.enabled.add(second)
+    harness.values["sync_connection"] = {}
+    for plugin_id in (first, second, last, "disabled.plugin"):
+        set_policy(harness, plugin_id, sync_auto_sync=True, sync_auto_remove_local=True)
+    local = {"local.png": png("orange"), "same.png": png("black")}
+    local_files(harness, local)
+    first_image = png("red")
+    set_remote(
+        harness, first, {"shared.png": first_image, "same.png": local["same.png"]}
+    )
+    conflict_name = "shared.png" if conflict == "indexed" else "unindexed.png"
+    conflicting_image = png("blue")
+    set_remote(
+        harness,
+        second,
+        {"skip.png": conflicting_image, conflict_name: conflicting_image},
+    )
+    set_remote(harness, last, {"last.png": png("green")})
+    cache = harness.cfg.cache_dir
+    existing = cache / conflict_name
+    if conflict == "unindexed":
+        existing.write_bytes(first_image)
+
+    # 模拟真实发布对所有已提交条目重建索引，测试提交服务实际写入的图片。
+    def publish(projection):
+        local.update(
+            {
+                meme.filename: (cache / meme.filename).read_bytes()
+                for meme in projection.memes
+            }
+        )
+        harness.write(manifest(local))
+
+    def on_call(session, method, arguments):
+        if conflict == "appears_during_staging" and (
+            session.owner.remote is harness.host.remotes[second]
+            and method == "download_file"
+            and arguments["key"] == "/memes/skip.png"
+        ):
+            existing.write_bytes(first_image)
+        return NotImplemented
+
+    harness.host.on_call = on_call
+    harness.sync._pull_commit = PullCommitService(
+        AssetPaths(harness.cfg.data_dir, cache), Mock(), publish, Mock()
+    )
+    outcome = harness.sync.automatic()
+    assert [row["plugin_id"] for row in outcome["results"]] == [first, second, last]
+    assert [row["synced"] for row in outcome["results"]] == [True, False, True]
+    assert outcome["synced"] and not outcome["fetched"]
+    expected = {
+        "indexed": "同名文件内容不同",
+        "unindexed": "会覆盖已有文件",
+        "appears_during_staging": "下载目标已变化",
+    }[conflict]
+    assert expected in outcome["results"][1]["error"]
+    assert second in outcome["error"]
+    assert existing.read_bytes() == first_image
+    assert (cache / "shared.png").read_bytes() == first_image
+    assert (cache / "same.png").read_bytes() == local["same.png"]
+    assert (cache / "local.png").read_bytes() == local["local.png"]
+    assert (cache / "last.png").read_bytes() == local["last.png"]
+    assert not (cache / "skip.png").exists()
+    assert not list(cache.glob(".pull-stage-*"))
+    assert_drained(harness)
+
+
+@pytest.mark.parametrize("auto_remove", [False, True])
+def test_only_single_automatic_download_may_remove_local(harness, auto_remove):
+    set_policy(harness, "another.plugin", sync_auto_fetch_index=True)
+    set_policy(
+        harness,
+        "unknown.vendor",
+        sync_auto_sync=True,
+        sync_auto_remove_local=auto_remove,
+        sync_remove_local=True,
+    )
+    local_files(harness, {"old.png": b"local"})
+    set_remote(harness, "another.plugin", {})
+    set_remote(harness, "unknown.vendor", {})
+    commit = harness.sync._pull_commit
+    commit.commit.return_value = {"skipped": [], "cleanup_pending": False}
+    commit.remove_local.return_value = True
+    outcome = harness.sync.automatic()
+    assert outcome["fetched"] and not outcome["error"]
+    assert outcome["results"][0]["fetched"]
+    assert bool(commit.remove_local.call_count) is auto_remove
+    if auto_remove:
+        commit.remove_local.assert_called_once_with(harness.db, "old.png", expected={})
+    assert_drained(harness)
 
 
 @pytest.mark.parametrize(

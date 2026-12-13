@@ -1,8 +1,10 @@
 """远端清单的暂存与可恢复提交。"""
 
+import hashlib
 import time
 from pathlib import Path
 
+from ohmymeme.domain.collation import identity_key
 from ohmymeme.domain.manifest import ManifestService, ManifestValidationError
 from ohmymeme.ports.pull_commit import PullCommitError, PullRemovalChanged
 
@@ -13,12 +15,23 @@ PLAN_TIMEOUT = 300
 COMMIT_TIMEOUT = 300
 
 
-def pull(ctx, remove_local=None, cancelled=None, *, preview=False, approval=None):
+def pull(
+    ctx,
+    remove_local=None,
+    cancelled=None,
+    *,
+    preview=False,
+    approval=None,
+    automatic=False,
+    remote_index=None,
+):
     # 上层负责 lease 和 operation；提交完成后取消只停止额外删除。
     try:
         if not preview:
             ctx.status.reset("download", 0, 0)
-        return _pull_with_commit(ctx, remove_local, cancelled, preview, approval)
+        return _pull_with_commit(
+            ctx, remove_local, cancelled, preview, approval, automatic, remote_index
+        )
     except Exception as error:
         if not preview:
             ctx.status.update(
@@ -27,11 +40,45 @@ def pull(ctx, remove_local=None, cancelled=None, *, preview=False, approval=None
         raise
 
 
-def _pull_with_commit(ctx, remove_local, cancelled=None, preview=False, approval=None):
+def _check_automatic_conflicts(ctx, local, projection, replacements):
+    # 替换计划记录已有源和目标的实际拼写；同内容仍可同步元数据和目录。
+    local_by_name = {
+        identity_key(name): entry["sha256"]
+        for name, entry in plan.index_memes(local).items()
+    }
+    cache_root = Path(ctx.config.cache_dir).resolve()
+    for meme in projection.memes:
+        local_hash = local_by_name.get(identity_key(meme.filename))
+        if local_hash and local_hash != meme.sha256:
+            raise SyncError(f"自动下载跳过：同名文件内容不同（{meme.filename}）")
+        for existing in replacements.get(meme.filename, ()):
+            if existing is None:
+                continue
+            filename, directory, _stamp = existing
+            path = cache_root / directory / filename
+            try:
+                ctx.token.check()
+                if path.is_symlink() or not path.resolve().is_relative_to(cache_root):
+                    raise OSError("unsafe path")
+                with path.open("rb") as original:
+                    digest = hashlib.file_digest(original, "sha256").hexdigest()
+            except OSError:
+                raise SyncError(
+                    f"自动下载跳过：无法复核已有文件（{meme.filename}）"
+                ) from None
+            if digest != meme.sha256:
+                raise SyncError(f"自动下载跳过：会覆盖已有文件（{meme.filename}）")
+
+
+def _pull_with_commit(
+    ctx, remove_local, cancelled, preview, approval, automatic, remote_index
+):
     # 下载阶段可取消，提交服务跨越持久提交边界后不再检查 token。
     cfg = ctx.config
     if remove_local is None:
-        remove_local = cfg.get("sync_remove_local", False)
+        remove_local = (getattr(ctx, "policy", None) or cfg).get(
+            "sync_remove_local", False
+        )
     planning = ctx.token.phase(PLAN_TIMEOUT)
     planning.check()
     root = plan._remote_root(cfg)
@@ -39,15 +86,22 @@ def _pull_with_commit(ctx, remove_local, cancelled=None, preview=False, approval
     commit_service = ctx.pull_commit
     if commit_service is None:
         raise SyncError("pull_commit_port_required")
-    if preview or approval is not None:
+    scoped = preview or approval is not None or automatic
+    if scoped:
         try:
             commit_service.assert_ready()
         except PullCommitError as error:
             raise SyncError(str(error)) from error
     local_data = ctx.load_manifest()
-    remote_data = transfer.download_index(ctx, planning)
+    remote_data = (
+        remote_index
+        if remote_index is not None
+        else transfer.download_index(ctx, planning)
+    )
     if remote_data is None:
-        raise SyncError("no remote manifest available")
+        raise SyncError(
+            "无法获取远端索引" if automatic else "no remote manifest available"
+        )
     planning.check()
     try:
         projection = ManifestService().parse_data(remote_data, strict_hash=True)
@@ -57,9 +111,11 @@ def _pull_with_commit(ctx, remove_local, cancelled=None, preview=False, approval
     to_delete = plan.pull_deletions(local_data, remote_data, remove_local)
     options = {}
     try:
-        removals = commit_service.removal_plan(database, to_delete) if to_delete else {}
-        if preview or approval is not None:
+        if scoped:
             replacements = commit_service.replacement_plan(projection)
+        if automatic:
+            _check_automatic_conflicts(ctx, local_data, projection, replacements)
+        removals = commit_service.removal_plan(database, to_delete) if to_delete else {}
     except (OSError, PullCommitError) as error:
         raise SyncError(str(error)) from error
     if preview or approval is not None:
@@ -75,7 +131,15 @@ def _pull_with_commit(ctx, remove_local, cancelled=None, preview=False, approval
         if preview:
             return scope
         plan.validate_scope(approval, scope["approval"], "下载范围已变化，请重新预览")
-        options.update(replacements=replacements, before_write=ctx.begin_write)
+    if scoped:
+
+        def before_write():
+            # 暂存后、持久化回执登记前复核已有文件的实际字节。
+            if automatic:
+                _check_automatic_conflicts(ctx, local_data, projection, replacements)
+            ctx.begin_write()
+
+        options.update(replacements=replacements, before_write=before_write)
     total = len(projection.memes)
     size = sum(meme.file_size for meme in projection.memes)
     ctx.status.reset("download", total, size)

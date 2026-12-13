@@ -1,5 +1,6 @@
 """同步用例准入、运行上下文与资源排空。"""
 
+import json
 import logging
 import uuid
 from contextlib import ExitStack, contextmanager
@@ -21,6 +22,7 @@ from ohmymeme.application.operations.contracts import (
     ResourceKind,
 )
 from ohmymeme.domain.manifest import INDEX_FILENAME, ManifestService
+from ohmymeme.domain.sync_targets import sync_policy
 from ohmymeme.ports.pull_commit import PullCommitPort
 
 from . import plan, pull, push, transfer
@@ -51,6 +53,7 @@ class _SyncRuntime:
     target: object
     target_label: str
     begin_write: object
+    policy: object
 
 
 _SYNC_RUNTIME = ContextVar("ohmymeme_sync_runtime", default=None)
@@ -166,6 +169,20 @@ class SyncService:
                         raise SyncError("对象存储连接已变化，请重新预览或扫描")
                     scope = None
                     label = ""
+                    policy = None
+                    direction = kind.removeprefix("preview.")
+                    if target is not None and direction in ("push", "pull"):
+                        selected = sync_policy(
+                            self._config,
+                            reference["plugin_id"],
+                            reference["service_id"],
+                        )
+                        keys = (
+                            ("sync_threads", "sync_delete_remote")
+                            if direction == "push"
+                            else ("sync_remove_local",)
+                        )
+                        policy = {key: selected[key] for key in keys}
                     if scoped:
                         scope = plan.scope_digest(
                             self._scope_key,
@@ -173,6 +190,7 @@ class SyncService:
                             owner.scope.revision,
                             owner.scope.generation,
                             owner.scope.settings,
+                            policy,
                         )
                         label = reference["plugin_id"] + " / " + reference["service_id"]
 
@@ -181,7 +199,13 @@ class SyncService:
                         return ObjectStoreBackend(owner, reference["arguments"])
 
                     with self._bind(
-                        lease, backend_factory, operation, scope, label, begin_write
+                        lease,
+                        backend_factory,
+                        operation,
+                        scope,
+                        label,
+                        begin_write,
+                        policy,
                     ):
                         result = callback()
                         results.append(result)
@@ -333,47 +357,116 @@ class SyncService:
             target=target,
         )
 
-    def automatic(self, fetch, sync, remove):
-        # 索引检查和拉取共用默认连接的同一个 owner 和设置快照。
-        result = {"fetched": False, "synced": False, "error": ""}
-        if not self._config.get("sync_connection") or not (fetch or sync):
-            return result
+    def automatic(self):
+        # 固定本轮可用目标和策略，按服务身份串行排空每个操作。
+        aggregate = {"fetched": False, "synced": False, "error": "", "results": []}
+        if self._extensions is None:
+            return {**aggregate, "error": "对象存储服务未绑定"}
+        try:
+            identities = sorted(
+                {
+                    (row["plugin_id"], row["service_id"])
+                    for row in self._extensions.object_stores()
+                    if row["can_use"]
+                }
+            )
+        except Exception:
+            return {**aggregate, "error": "无法读取可用同步目标"}
+        targets = []
+        for plugin_id, service_id in identities:
+            result = {
+                "plugin_id": plugin_id,
+                "service_id": service_id,
+                "fetched": False,
+                "synced": False,
+                "error": "",
+            }
+            try:
+                policy = sync_policy(self._config, plugin_id, service_id)
+            except Exception:
+                result["error"] = "同步策略无效"
+                policy = None
+            if (
+                policy is None
+                or policy["sync_auto_fetch_index"]
+                or policy["sync_auto_sync"]
+            ):
+                targets.append((result, policy))
+        allow_removal = all(policy is not None for _, policy in targets) and (
+            sum(policy["sync_auto_sync"] for _, policy in targets) == 1
+        )
+        for result, policy in targets:
+            if policy is not None:
+                self._automatic_target(result, policy, allow_removal)
+            aggregate["results"].append(result)
+        aggregate["fetched"] = any(row["fetched"] for row in aggregate["results"])
+        aggregate["synced"] = any(row["synced"] for row in aggregate["results"])
+        aggregate["error"] = "\n".join(
+            f'{row["plugin_id"]} / {row["service_id"]}：{row["error"]}'
+            for row in aggregate["results"]
+            if row["error"]
+        )
+        return aggregate
+
+    def _automatic_target(self, result, policy, allow_removal):
+        # 同一目标的索引检查和下载共享 owner 与设置快照。
+        target = json.dumps([result["plugin_id"], result["service_id"]])
+        fetch = policy["sync_auto_fetch_index"] is True
+        sync = policy["sync_auto_sync"] is True
+        remove = allow_removal and policy["sync_auto_remove_local"] is True
 
         def run():
             ctx = self._context()
+            manifest = None
             if fetch:
                 manifest = transfer.download_index(
                     ctx, ctx.token.phase(push.PLAN_TIMEOUT)
                 )
-                result["fetched"] = manifest is not None
+                if manifest is None:
+                    raise SyncError("无法获取远端索引")
+                result["fetched"] = True
             if sync:
-                outcome = pull.pull(ctx, remove)
-                result["synced"] = outcome.get("downloaded", 0) > 0
-                return outcome
+                return pull.pull(ctx, remove, automatic=True, remote_index=manifest)
 
         try:
-            self._sync_operation(
-                "pull" if sync else "download_index", run, sync, migrate=False
+            outcome = (
+                self._sync_operation(
+                    "pull" if sync else "download_index",
+                    run,
+                    sync,
+                    commit=lambda value: bool(value.get("committed")),
+                    scoped=True,
+                    target=target,
+                )
+                or {}
             )
+            result["synced"] = outcome.get("downloaded", 0) > 0
+            if outcome.get("error"):
+                result["error"] = outcome["error"]
+            elif outcome.get("cancelled"):
+                result["error"] = "同步已取消"
+            elif outcome.get("errors") or outcome.get("partial"):
+                failures = outcome.get("failed_files", [])
+                result["error"] = failures[0]["error"] if failures else "下载未完成"
         except Exception as error:
             result["error"] = str(error)
-        return result
 
     def upload_index(self):
         # 单独发布索引同样受写租约保护。
         return self._sync_operation("upload_index", _upload_index_impl, True, bool)
 
-    def delete_all_remote(self):
+    def delete_all_remote(self, target=None):
         # 仅确认成功后推进代次。
         return self._sync_operation(
             "delete_all",
             _delete_all_remote_impl,
             True,
             lambda result: bool(result.get("ok")),
+            target=target,
             migrate=False,
         )
 
-    def cleanup_remote_orphans(self, delete=False, approval=None):
+    def cleanup_remote_orphans(self, delete=False, approval=None, target=None):
         # 扫描不申请写租约，删除申请一次写租约。
         if delete and (not isinstance(approval, str) or not approval.strip()):
             return {"ok": False, "error": "请先扫描并确认云端孤儿文件"}
@@ -383,9 +476,10 @@ class SyncService:
             delete,
             lambda result: bool(result.get("ok") or result.get("removed")),
             scoped=True,
+            target=target,
         )
 
-    def download_index(self, *, read_only=False):
+    def download_index(self, *, read_only=False, target=None):
         # 只读索引使用有预算的独立连接。
         return self._sync_operation(
             "download_index",
@@ -393,12 +487,13 @@ class SyncService:
                 self._context(), self._context().token.phase(push.PLAN_TIMEOUT)
             ),
             scoped=read_only,
+            target=target,
         )
 
-    def sync_test(self):
+    def sync_test(self, target=None):
         # 保持现有 Bridge 的结果字符串形状。
         try:
-            return self._sync_operation("test", _sync_test)
+            return self._sync_operation("test", _sync_test, target=target)
         except (SyncError, OperationBusyError, OperationClosedError) as error:
             return str(error)
 
@@ -446,6 +541,7 @@ class SyncService:
         target=None,
         label="",
         begin_write=None,
+        policy=None,
     ):
         # ContextVar 只传递所属实例，传输线程直接接收同一个对象。
         cancellation = CancellationToken(operation).phase(OPERATION_TIMEOUT)
@@ -468,6 +564,7 @@ class SyncService:
                 target,
                 label,
                 begin_write,
+                policy,
             )
         )
         previous = self._status.operation
