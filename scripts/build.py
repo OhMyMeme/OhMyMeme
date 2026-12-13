@@ -525,8 +525,11 @@ if __name__ == "__main__":
                         help="Only build installer (assumes PyInstaller already ran)")
     parser.add_argument("--build-only", action="store_true",
                         help="Only run PyInstaller, skip installer")
-    parser.add_argument("--worker-runtime", default=None,
-                        help="Explicit locked runtime directory; omitted = base library only")
+    runtime_options = parser.add_mutually_exclusive_group()
+    runtime_options.add_argument("--worker-runtime", default=None,
+                                 help="Override the default locked worker runtime")
+    runtime_options.add_argument("--base-only", action="store_true",
+                                 help="Build the library without a worker runtime")
     parser.add_argument("--package", choices=["all", "appimage", "deb", "rpm"], default="all",
                         help="Linux package type to build (default: all)")
     parser.add_argument("--arch", choices=["arm64", "x86_64", "aarch64"], default=None,
@@ -540,6 +543,11 @@ if __name__ == "__main__":
                               help="Build for macOS (.app + .dmg)")
     parser.set_defaults(target_windows=False, target_linux=False, target_macos=False)
     args = parser.parse_args()
+    if args.base_only and (
+        args.installer_only or os.environ.get("OHMYMEME_WORKER_RUNTIME_URL")
+        or os.environ.get("OHMYMEME_WORKER_RUNTIME_SHA256")
+    ):
+        parser.error("--base-only conflicts with --installer-only or configured worker runtime")
     if args.installer_only and args.worker_runtime is not None:
         parser.error("--worker-runtime requires a host build, not --installer-only")
 
@@ -592,7 +600,7 @@ if __name__ == "__main__":
                 print(L("installer_only_unsupported", target))
                 sys.exit(1)
         else:
-            with configured_runtime(args.worker_runtime) as runtime:
+            with configured_runtime(args.worker_runtime, automatic=not args.base_only) as runtime:
                 version = build_pyinstaller(
                     target=target, worker_runtime=runtime, arch=args.arch
                 )

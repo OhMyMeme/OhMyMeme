@@ -71,6 +71,11 @@ class ResourceLocator:
     @property
     def worker_runtime_dir(self):
         bundle_root = self.package_root.parent
+        if not self.frozen_layout:
+            custom = bundle_root / "worker-runtime"
+            if custom.exists():
+                return custom
+            return bundle_root.parent / "cache/worker-runtime"
         if (
             self.frozen_layout
             and bundle_root.name == "Frameworks"

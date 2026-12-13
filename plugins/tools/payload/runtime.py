@@ -73,7 +73,7 @@ def materialize_archive_links(destination, entries, links, total):
 
 
 # 两阶段解包：只写普通文件，再把合法内部文件链接物化为副本。
-def extract_runtime(archive_path, destination):
+def extract_runtime(archive_path, destination, *, omit_terminfo=False):
     seen = set()
     entries = {}
     links = {}
@@ -94,6 +94,9 @@ def extract_runtime(archive_path, destination):
     with archive:
         require(len(members) <= 100000, "runtime archive member limit")
         for name, directory, size, info in members:
+            # 独立 CPython 的终端数据库含仅大小写不同的别名，桌面 worker 不使用它。
+            if omit_terminfo and name.startswith("python/share/terminfo/"):
+                continue
             target = inside(destination, name.rstrip("/"))
             key = name.rstrip("/").casefold()
             require(key not in seen, "duplicate runtime archive path")
@@ -204,20 +207,25 @@ def build_runtime(
     evidence(lock_path.parent, artifact)
     launcher = launcher_artifact(lock, lock_path, launcher_input)
     managed = lock.get("managed_environment")
-    require((managed is None) == (uv_input is None), "uv lock and input required together")
+    require(
+        (managed is None) == (uv_input is None), "uv lock and input required together"
+    )
     uv = None
     if managed is not None:
         require(
-            isinstance(managed, dict) and set(managed) <= {"uv", "indexes", "offline"}
+            isinstance(managed, dict)
+            and set(managed) <= {"uv", "indexes", "offline"}
             and isinstance(managed.get("uv"), dict),
             "invalid managed environment lock",
         )
         indexes = managed.get("indexes", [])
         require(
-            isinstance(indexes, list) and all(
+            isinstance(indexes, list)
+            and all(
                 isinstance(url, str) and url.startswith(("https://", "http://"))
                 for url in indexes
-            ) and type(managed.get("offline", False)) is bool,
+            )
+            and type(managed.get("offline", False)) is bool,
             "invalid managed environment indexes",
         )
         uv_row = managed["uv"]
@@ -256,7 +264,11 @@ def build_runtime(
         verified = Path(temporary) / artifact_path.name
         shutil.copyfile(artifact_path, verified)
         require(digest(verified) == artifact["sha256"], "runtime artifact changed")
-        links = extract_runtime(verified, staging / "python")
+        links = extract_runtime(
+            verified,
+            staging / "python",
+            omit_terminfo=lock.get("omit_terminfo") is True,
+        )
         require(
             inside(staging / "python", lock.get("executable")).is_file(),
             "runtime executable missing",
@@ -312,10 +324,14 @@ def build_runtime(
             target.parent.mkdir()
             shutil.copyfile(uv, target)
             target.chmod(0o755)
-            require(digest(target) == managed["uv"]["sha256"], "uv changed during build")
+            require(
+                digest(target) == managed["uv"]["sha256"], "uv changed during build"
+            )
             document["managed_environment"] = {
-                "python": document["executable"], "uv": relative,
-                "indexes": indexes, "offline": managed.get("offline", False),
+                "python": document["executable"],
+                "uv": relative,
+                "indexes": indexes,
+                "offline": managed.get("offline", False),
             }
         write_json(staging / "runtime.json", document)
         seal(staging, document["provenance"], links)

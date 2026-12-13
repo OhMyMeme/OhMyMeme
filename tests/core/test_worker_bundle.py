@@ -265,7 +265,7 @@ def call_build(kind, module, **kwargs):
     return function(target="Windows", **kwargs)
 
 
-# 默认构建不猜测 venv，不附带插件运行环境，仍能走既有入口。
+# 底层冻结函数在基础版模式下仍可省略运行时。
 def test_existing_build_without_runtime(build_script):
     kind, module = build_script
     assert call_build(kind, module) == "0.0.0"
@@ -441,6 +441,83 @@ def test_configured_runtime_without_archive_keeps_existing_build_input(
     with worker_runtime_input.configured_runtime(tmp_path) as directory:
         assert directory == tmp_path
     opener.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "system, machine, suffix",
+    [
+        ("Windows", "AMD64", "win_amd64"),
+        ("Linux", "x86_64", "linux_x86_64"),
+        ("Linux", "aarch64", "linux_aarch64"),
+        ("Darwin", "arm64", "macosx_aarch64"),
+        ("Darwin", "x86_64", "macosx_x86_64"),
+    ],
+)
+def test_locked_runtime_matches_distribution(system, machine, suffix):
+    # 直接核对仓库工具锁能覆盖每个发行架构。
+    lock, url = worker_runtime_input.runtime_input(system, machine)
+    assert lock["target_tag"] == "cp312-cp312-" + suffix
+    assert url.endswith("/" + lock["artifact"]["filename"])
+    assert len(bytes.fromhex(lock["artifact"]["sha256"])) == 32
+    assert ("aarch64" if suffix.endswith("aarch64") else "x86_64") in url
+
+
+def test_auto_runtime_is_temporary_and_explicit_path_wins(monkeypatch, tmp_path):
+    # 预制目录优先，自动运行时只在冻结期间存在。
+    for key in ("URL", "SHA256"):
+        monkeypatch.delenv("OHMYMEME_WORKER_RUNTIME_" + key, raising=False)
+    builder = Mock(side_effect=lambda work, *_: work)
+    monkeypatch.setattr(worker_runtime_input, "assemble_runtime", builder)
+    with worker_runtime_input.configured_runtime(tmp_path, automatic=True) as root:
+        assert root == tmp_path
+    builder.assert_not_called()
+    with worker_runtime_input.configured_runtime(None, automatic=True) as root:
+        assert root.is_dir() and builder.call_args.args[-1] is True
+    assert not root.exists()
+
+
+def test_source_runtime_reuses_only_complete_current_cache(monkeypatch, tmp_path):
+    # 模拟首次启动、断网复用、库存损坏、SDK 更新和构建异常。
+    def assemble(work, lock, url, frozen):
+        root = work / "runtime"
+        root.mkdir()
+        write_json(root / "runtime.lock", lock)
+        write_json(root / "runtime.json", {"target_tag": lock["target_tag"]})
+        write_json(
+            root / "inventory.json",
+            {"files": {p.name: worker_runtime_input._sha(p) for p in root.iterdir()}},
+        )
+        return root
+
+    (tmp_path / "src").mkdir()
+    sdk = tmp_path / "sdk"
+    sdk.mkdir()
+    shutil.copy(worker_runtime_input.ROOT / "mise.lock", tmp_path)
+    monkeypatch.setattr(worker_runtime_input, "ROOT", tmp_path)
+    monkeypatch.setattr(worker_runtime_input, "SDK", sdk)
+    builder = Mock(side_effect=assemble)
+    monkeypatch.setattr(worker_runtime_input, "assemble_runtime", builder)
+    prepare = worker_runtime_input.prepare_source_runtime
+    root = prepare()
+    assert prepare() == root and builder.call_count == 1
+    (root / "inventory.json").write_bytes(b"{")
+    prepare()
+    assert builder.call_count == 2
+    (sdk / "bootstrap.py").write_bytes(b"updated")
+    builder.side_effect = OSError("offline")
+    with pytest.raises(OSError, match="offline"):
+        prepare()
+    assert worker_runtime_input._cache_matches(root)
+    builder.side_effect = assemble
+    prepare()
+    assert builder.call_count == 4
+    (root / "runtime.lock").unlink()
+    prepare()
+    assert builder.call_count == 5
+    custom = tmp_path / "src/worker-runtime"
+    custom.mkdir()
+    write_json(custom / "runtime.json", {"revision": "manual"})
+    assert prepare() == custom and builder.call_count == 5
 
 
 def test_runtime_https_redirect_rejects_downgrade():

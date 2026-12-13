@@ -419,8 +419,9 @@ mise exec -- python scripts/build.py --linux --installer-only --package appimage
 | `payload` | `--lock --wheelhouse --out`，可选 `--payload-root` | 当前插件与依赖的完整落盘 site-packages/native payload，不借本机库存 |
 
 SDK 的 `runtime_bundle.validate_runtime_bundle` 静态验证锁、目标和完整库存。
-宿主构建可额外传 `--worker-runtime "PATH_TO_LOCKED_RUNTIME"`；没有该输入时基础图库
-仍可用，但插件不可运行。Windows 冻结版需随 runtime 提供匹配的原生 launcher。
+`mise run run` 启动前执行 `mise run prepare-runtime`。首次使用从 `mise.lock` 指定的地址下载独立 CPython，校验 SHA-256 后缓存到 `cache/`，与当前 SDK 一起组装到 `cache/worker-runtime/`。以后复用库存，SDK 或锁定解释器变更时重建。手动放置的 `src/worker-runtime/` 优先使用，由你维护。只想离线启动基础图库时可直接运行 `mise exec -- uv run --locked python -m ohmymeme`，跳过准备步骤。
+
+`scripts/build.py` 默认独立组装并打包运行时，Windows 需要 CMake 和 Visual Studio C++ 构建工具编译原生启动器。可传 `--worker-runtime "PATH_TO_LOCKED_RUNTIME"` 指定预制目录，或在未配置运行时变量时传 `--base-only` 仅构建基础图库。默认运行时支持携带完整依赖的插件 ZIP。需要托管环境的插件还需选择含 uv 的预制运行时。
 使用 `uv sync --locked --group build --python 3.12` 安装宿主打包依赖。Inno Setup 缺少简体中文语言包时，构建脚本从上游固定提交下载并校验 SHA-256，后续可离线复用 `cache/inno/`；校验失败时移走损坏的缓存再重试，无需向编译器安装目录写入文件。
 
 `package` 按 `plugin.json` 的运行时声明选择打包方式。托管环境包使用以下命令。
@@ -445,7 +446,7 @@ wheel 文件。`requirements` 中 `./` 路径相对于插件包根。
 
 ### CI 输入与交付
 
-宿主 `build.yml` 与 `nightly.yml` 按平台读取 `WORKER_RUNTIME_<平台>_URL` 和 `WORKER_RUNTIME_<平台>_SHA256`。平台键为 `WINDOWS_X64`、`LINUX_X86_64`、`LINUX_AARCH64`、`MACOS_ARM64`、`MACOS_X86_64`。两个变量都留空时仅构建基础图库；启用时提供 HTTPS ZIP 和独立 SHA-256。ZIP 根目录直接包含 `runtime.json` 及其完整库存，Unix 解释器需保留可执行位。宿主可构建的平台不代表每个插件都有对应原生包。
+宿主 `build.yml` 与 `nightly.yml` 按平台读取 `WORKER_RUNTIME_<平台>_URL` 和 `WORKER_RUNTIME_<平台>_SHA256`。平台键为 `WINDOWS_X64`、`LINUX_X86_64`、`LINUX_AARCH64`、`MACOS_ARM64`、`MACOS_X86_64`。两个变量都留空时按 `mise.lock` 自动组装，覆盖默认值需同时提供 HTTPS ZIP 和独立 SHA-256。ZIP 根目录直接包含 `runtime.json` 及其完整库存，Unix 解释器需保留可执行位。宿主可构建的平台不代表每个插件都有对应原生包。
 
 插件 `plugins.yml` 使用 `PLUGIN_INPUT_URL` 和 `PLUGIN_INPUT_SHA256`，nightly 使用 `NIGHTLY_PLUGIN_INPUT_URL` 和 `NIGHTLY_PLUGIN_INPUT_SHA256`。提供 HTTPS 离线归档与小写 SHA-256。归档根的 `revision` 文本须为工作流检出提交的完整 SHA。按每个 `plugin.json` 声明的目标准备 `<插件 ID>/<tag>/payload.lock.json`、同级 `wheelhouse/`（含插件本身的 wheel 与依赖闭包）及锁引用的许可证文件。锁中项目、版本、SDK 版本和目标必须匹配检出内容。`py3-none-any` 仅供不依赖平台和解释器版本分支的纯 Python 闭包。
 

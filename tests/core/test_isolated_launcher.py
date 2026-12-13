@@ -252,6 +252,10 @@ def test_repository_tags_require_runtime_files_and_use_sidecar_abi(launcher_runt
     tags = runtime.repository_target_tags()
     assert tags == runtime.target_tags()
     assert tags[0].startswith("cp314-cp314-")
+    manifest.write_text(json.dumps({**document, "target_tag": "cp314-cp314-win32"}))
+    with pytest.raises(isolated.IsolatedRuntimeError, match="runtime target mismatch"):
+        runtime.repository_target_tags()
+    manifest.write_text(json.dumps(document), encoding="utf-8")
     (runtime.root / document["executable"]).unlink()
     with pytest.raises(isolated.IsolatedRuntimeError, match="runtime_missing"):
         runtime.repository_target_tags()

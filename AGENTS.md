@@ -216,7 +216,7 @@ tests/
 - 算法、字段/校验、工具/资源、iframe 和专属回归均在各插件。详细实现与依赖见各包 README： [QQNT](plugins/source.qqnt/README.md)、[手机版 QQ](plugins/source.qq-mobile/README.md)、[Telegram](plugins/source.telegram/README.md)、[抖音](plugins/source.douyin/README.md)、[微信](plugins/source.wechat/README.md)、[FTP](plugins/sync.ftp/README.md)、[S3](plugins/sync.s3/README.md)、[R2](plugins/sync.r2/README.md)、[WebDAV](plugins/sync.webdav/README.md)、[LAN](plugins/transport.lan/README.md)。不得在根指南维护第二份专属算法或来源参数矩阵。
 - 基础图库可独立运行。离线 worker 以 `-I -S -u -B` 启动，加载 sidecar stdlib、SDK 与当前包 payload。托管 worker 用活动 venv 的解释器，以同一组隔离参数启动，在准备好协议管道后初始化该环境的 `site-packages`。缺必要库存明确失败。激活声明、列表和静态 UI 都不预热业务 worker。
 - `plugins/tools/build.py` 消费显式锁、离线 wheelhouse、runtime artifact 和 SDK 输入，在构建期生成库存与平台 ZIP。托管运行时可在锁中追加 uv 证据，再通过 `--uv-input` 纳入库存。SDK 的 `runtime_bundle.py` 在宿主构建前校验库存，报告保持 `release_verified: false`。
-- `--worker-runtime` 是宿主构建的可选显式输入；缺省不包含可执行扩展环境，但基础图库可用。Nuitka 携 runtime 的 onefile/macOS app 未实现，必须明确拒绝。Windows x64 原生 launcher 已在本机编译；库存/ZIP 报告不是发布批准。
+- `mise run run` 依赖 `prepare-runtime`，按 `mise.lock` 下载并校验独立 CPython，复用插件侧构建器组装 SDK 和 `cache/worker-runtime/`。显式放置的 `src/worker-runtime/` 优先使用，只由用户维护。PyInstaller CLI 默认重新组装，Windows 冻结时用 CMake 编译原生 launcher。`--worker-runtime` 指定预制目录，`--base-only` 仅构建基础图库。Nuitka 携 runtime 的 onefile/macOS app 未实现，必须明确拒绝。库存/ZIP 报告不是发布批准。
 - 设置页安装仓库附件前复核发行身份及预览指纹。托管 venv 按插件、包修订和代次放入 `data_dir/plugin-environments`。首代引用与包修订一起提交，后续切换持有同一首代标识并先排空 worker 和回调。候选在独立副本构建包内源码依赖。重启回收已确认排空的候选现场，未确认的现场保留。托管 worker 通过 SDK 的 `python.environment@1` 提交按需安装任务。
 - SDK3 描述符拒绝旧 `runtime.dependencies`。离线 wheel 校验与闭包物化归构建工作区。托管模式使用显式配置的 uv 和索引，安装与 PEP 517 构建只在受监管的候选环境任务中运行。
 - 第三方许可矩阵与 NOTICE 打包工具链已移除，仅保留项目根 `LICENSE`（GPL-3.0）。缺失 payload/runtime 仍须 fail-closed，不得以历史证据冒充新发布批准。微信插件内 C++/CMake/offsets 源码不证明外部 helper EXE 可复现。
@@ -487,7 +487,7 @@ mise install python uv node npm --locked
 mise run setup
 mise run run
 mise run check
-mise exec -- python scripts/build.py  # 文档示例：不携 sidecar 时只提供基础图库
+mise exec -- python scripts/build.py  # 默认携带独立插件运行时
 mise exec -- python scripts/build.py --worker-runtime "PATH_TO_LOCKED_RUNTIME"
 ```
 - `mise run package-smoke -- --contract-only` 只校验 Windows x64、AppImage、deb、rpm、macOS arm64/x86_64 的构建/安装/启动/升级/回滚/卸载定义，不执行产物生命周期。
@@ -505,7 +505,7 @@ mise exec -- python scripts/build.py --worker-runtime "PATH_TO_LOCKED_RUNTIME"
 - 宿主门禁不安装官方插件 editable；专属单元/fixture/QA extra 归包内，CI 动态枚举并为每包创建独立派生环境。ZIP 输入来自完整物化 payload，缺 staging 明确失败，不复用旧固定清单或工厂探针充当交付。`plugins-test` 默认只计划，显式 `--execute` 才安装并运行。
 - **check.yml**: Ubuntu，统一运行 lint、类型、单元/契约/浏览器测试、前端构建和发布契约 smoke，push 和 PR 到任意分支均触发；不含插件任务
 - **plugins.yml**: `inventory` 动态枚举，`checks qa` 按插件创建独立 venv；`checks pack` 校验归档摘要、检出提交、项目/SDK/平台锁后从离线 wheelhouse 生成新 staging 和独立 ZIP。`py3-none-any` 只用于纯 Python 闭包，不能作为解释器目标。CI 输入与回退见 [README](README.md#ci-输入与交付)。
-- 宿主 `build.yml`、`nightly.yml` 的 runtime URL 和 SHA-256 需同时配置；均缺省时仅基础图库。PyInstaller 冻结后原样复制并复核库存，macOS 应用内为 `Contents/Resources/worker-runtime`；携运行时的 RPM 打包后须比对包内实际字节。
+- 宿主 `build.yml`、`nightly.yml` 的 runtime URL 和 SHA-256 需同时配置，均缺省时按项目锁自动组装。PyInstaller 冻结后原样复制并复核库存，macOS 应用内为 `Contents/Resources/worker-runtime`；携运行时的 RPM 打包后须比对包内实际字节。
 - **build.yml**: Windows + Linux + macOS 三平台，仅在 `check` 通过 main 分支后自动触发，也支持 `workflow_dispatch` 手动触发
   - `build-windows`: InnoSetup 安装包 `dist/OhMyMeme-*-setup.exe`
   - `build-linux`: AppImage/deb/rpm（`--linux`）

@@ -22,7 +22,12 @@ run = [
   'npm ci',
 ]
 
+[tasks.prepare-runtime]
+description = 'Prepare the isolated plugin runtime for source runs'
+run = 'uv run --locked python scripts/worker_runtime_input.py'
+
 [tasks.run]
+depends = ['prepare-runtime']
 description = 'Run OhMyMeme from source'
 tools = { python = '3.12' }
 run = 'uv run --locked python -m ohmymeme'

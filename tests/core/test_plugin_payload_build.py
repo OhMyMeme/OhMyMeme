@@ -709,6 +709,28 @@ def runtime_inputs(tmp_path, archive_format="zip", malicious=None):
     return lock_path, artifact, sdk, lock
 
 
+# 终端别名只在锁明确要求时跳过，其他目录仍拒绝大小写冲突。
+@pytest.mark.parametrize("directory", ["share/terminfo", "lib"])
+def test_runtime_terminal_aliases(builder, tmp_path, directory):
+    path, artifact, sdk, lock = runtime_inputs(tmp_path)
+    with zipfile.ZipFile(artifact, "a") as archive:
+        for name in ("E/Eterm", "e/eterm"):
+            archive.writestr(f"python/{directory}/{name}", b"alias")
+    lock["artifact"]["sha256"] = builder.digest(artifact)
+    save(path, lock)
+    out = tmp_path / "out"
+    with pytest.raises(builder.BuildRequired, match="duplicate runtime archive path"):
+        builder.build_runtime(path, artifact, sdk, out)
+    lock["omit_terminfo"] = True
+    save(path, lock)
+    if directory == "lib":
+        with pytest.raises(builder.BuildRequired, match="duplicate runtime archive path"):
+            builder.build_runtime(path, artifact, sdk, out)
+    else:
+        builder.build_runtime(path, artifact, sdk, out)
+        assert not (out / "python/python/share/terminfo").exists()
+
+
 @pytest.mark.parametrize("archive_format", ["zip", "tar"])
 # SDK 和解释器标准布局纳入库存，但没有真实运行或发布验收。
 def test_runtime_artifact_materialization(

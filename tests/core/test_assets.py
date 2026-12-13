@@ -47,11 +47,11 @@ def test_runtime_locator_selects_frozen_sidecar_without_executing_it(
 
 def test_source_runtime_locator_keeps_checkout_sidecar_root(tmp_path):
     # 源码不会回退当前解释器目录寻找插件环境。
-    locator = ResourceLocator.for_runtime(tmp_path / "data")
-    assert (
-        locator.worker_runtime_dir
-        == Path(__file__).resolve().parents[2] / "src/worker-runtime"
-    )
+    locator = ResourceLocator(tmp_path / "src/ohmymeme", tmp_path / "data", False)
+    assert locator.worker_runtime_dir == tmp_path / "cache/worker-runtime"
+    custom = tmp_path / "src/worker-runtime"
+    custom.mkdir(parents=True)
+    assert locator.worker_runtime_dir == custom
 
 
 def test_macos_app_locator_uses_resources_for_unmodified_sidecar(tmp_path, monkeypatch):

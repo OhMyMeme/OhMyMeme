@@ -42,7 +42,10 @@ def _target_tags(document):
     if target is None:
         raise IsolatedRuntimeError("runtime_platform_unsupported")
     abi = version.replace(".", "")
-    return (f"cp{abi}-cp{abi}-{target}", "py3-none-any")
+    tag = f"cp{abi}-cp{abi}-{target}"
+    if document.get("target_tag", tag) != tag:
+        raise IsolatedRuntimeError("runtime_invalid", "runtime target mismatch")
+    return (tag, "py3-none-any")
 
 
 # 拒绝符号链接和 Windows 重解析点。
