@@ -226,6 +226,98 @@ describe('通用连接与公共同步面板', () => {
 })
 
 describe('基础设置不依赖固定投影或扩展状态', () => {
+  const tokenPath = '/api/extensions/github/token'
+  const tokenResponse = data => ({ ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) })
+
+  it('saves, replaces and clears the token independently of the settings draft', async () => {
+    const { store } = await loadFresh()
+    const calls = bridgeStub()
+    const BaseGroup = (await import('../../src/ohmymeme/presentation/frontend/settings-vue/features/base/BaseGroup.vue')).default
+    const fixture = 'synthetic-token-for-test'
+    const replacement = 'synthetic-replacement-for-test'
+    const serverOnlyValue = 'synthetic-unexpected-response-field'
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(tokenResponse({ ok: true, configured: false }))
+      .mockResolvedValueOnce(tokenResponse({ ok: true, configured: true, token: serverOnlyValue }))
+      .mockResolvedValueOnce(tokenResponse({ ok: true, configured: true }))
+      .mockResolvedValueOnce(tokenResponse({ ok: true, configured: false }))
+    globalThis.fetch = fetcher
+    const wrapper = mountTracked(BaseGroup)
+    await flushPromises()
+    const input = wrapper.get('#s-github-token')
+    expect(input.attributes('type')).toBe('password')
+    expect(input.element.value).toBe('')
+    expect(wrapper.text()).toContain('未配置')
+
+    await input.setValue(` ${fixture} `)
+    expect(fetcher).toHaveBeenCalledTimes(1)
+    await clickButton(wrapper, '保存 Token')
+    expect(wrapper.text()).toContain('已配置')
+    expect(input.element.value).toBe('')
+    expect(wrapper.html()).not.toContain(serverOnlyValue)
+
+    await input.setValue(replacement)
+    await clickButton(wrapper, '替换 Token')
+    expect(input.element.value).toBe('')
+    await clickButton(wrapper, '清除 Token')
+    expect(wrapper.text()).toContain('未配置')
+    expect(wrapper.findAll('button').some(button => button.text() === '清除 Token')).toBe(false)
+    expect(fetcher.mock.calls.map(([url, options]) => [url, options.method, options.body && JSON.parse(options.body)])).toEqual([
+      [tokenPath, 'GET', undefined],
+      [tokenPath, 'POST', { operation: 'set', token: fixture }],
+      [tokenPath, 'POST', { operation: 'set', token: replacement }],
+      [tokenPath, 'POST', { operation: 'clear' }],
+    ])
+    expect(store.dirty.value).toBe(false)
+    expect(calls.map(row => row.method)).toEqual(['get_storage_info'])
+  })
+
+  it('waits for a pending write across reopen and keeps error details out of the UI', async () => {
+    await loadFresh()
+    bridgeStub()
+    const BaseGroup = (await import('../../src/ohmymeme/presentation/frontend/settings-vue/features/base/BaseGroup.vue')).default
+    const fixture = 'synthetic-token-for-error-path'
+    let rejectWrite
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce(tokenResponse({ ok: true, configured: true }))
+      .mockImplementationOnce(() => new Promise((_, reject) => { rejectWrite = reject }))
+      .mockResolvedValueOnce(tokenResponse({ ok: true, configured: 'true', token: fixture }))
+      .mockResolvedValueOnce(tokenResponse({ ok: true, configured: true }))
+      .mockRejectedValueOnce(new Error(fixture))
+    globalThis.fetch = fetcher
+    const open = ref(true)
+    const wrapper = mountTracked({ render: () => open.value ? h(BaseGroup) : null })
+    await flushPromises()
+    const input = wrapper.get('#s-github-token')
+    expect(input.element.value).toBe('')
+    await input.setValue(fixture)
+    const save = wrapper.findAll('button').find(button => button.text() === '替换 Token')
+    save.element.click()
+    save.element.click()
+    wrapper.findAll('button').find(button => button.text() === '清除 Token').element.click()
+    await nextTick()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    expect(input.element.value).toBe('')
+    expect(input.element.disabled).toBe(true)
+
+    open.value = false
+    await nextTick()
+    open.value = true
+    await flushPromises()
+    expect(fetcher).toHaveBeenCalledTimes(2)
+    rejectWrite(new Error(fixture))
+    await flushPromises()
+    expect(wrapper.get('[role=alert]').text()).toBe('无法读取 GitHub Token 配置状态。')
+    expect(wrapper.html()).not.toContain(fixture)
+    await clickButton(wrapper, '重试读取状态')
+    expect(wrapper.text()).toContain('已配置')
+
+    await clickButton(wrapper, '清除 Token')
+    expect(wrapper.get('[role=alert]').text()).toBe('清除 GitHub Token 失败，请重新读取配置状态。')
+    expect(wrapper.html()).not.toContain(fixture)
+    expect(wrapper.get('#s-github-token').element.disabled).toBe(true)
+  })
+
   it('keeps settings edits when reset is rejected', async () => {
     const { store } = await loadFresh()
     const reset = vi.fn().mockRejectedValueOnce(new Error('reset failed'))
@@ -286,6 +378,8 @@ describe('基础设置不依赖固定投影或扩展状态', () => {
   it('uses independent masked panels and routes settings close through the dirty confirmation', async () => {
     const { store } = await loadFresh()
     const calls = bridgeStub()
+    const fetcher = globalThis.fetch
+    const tokenRequests = () => fetcher.mock.calls.filter(([url]) => url === tokenPath)
     const WorkspacePanels = (await import('../../src/ohmymeme/presentation/frontend/settings-vue/app/WorkspacePanels.vue')).default
     const panel = ref(null)
     const close = vi.fn(() => { panel.value = null })
@@ -293,12 +387,14 @@ describe('基础设置不依赖固定投影或扩展状态', () => {
       h('button', { onClick: () => { panel.value = 'settings' } }, '打开设置'),
       h(WorkspacePanels, { panel: panel.value, onClose: close }),
     ])) }, { attachTo: document.body, global: { stubs: { Transition: false } } })
+    expect(tokenRequests()).toHaveLength(0)
     const trigger = wrapper.get('button').element
     trigger.focus()
     trigger.click()
     await flushPromises()
 
     const settings = document.querySelector('.workspace-panel')
+    expect(tokenRequests()).toHaveLength(1)
     expect(settings.getAttribute('aria-modal')).toBe('true')
     expect(document.getElementById(settings.getAttribute('aria-labelledby')).textContent).toBe('设置')
     expect(document.activeElement).toBe(settings.querySelector('[aria-label="关闭设置"]'))
@@ -342,6 +438,7 @@ describe('基础设置不依赖固定投影或扩展状态', () => {
     expect(document.getElementById(plugins.getAttribute('aria-labelledby')).textContent).toBe('插件')
     expect(plugins.textContent).toContain('安装本地 ZIP')
     expect(plugins.querySelector('#settings-nav')).toBeNull()
+    expect(tokenRequests()).toHaveLength(1)
     expect(calls.filter(row => row.method === 'get_settings')).toHaveLength(1)
     expect(store.dirty.value).toBe(false)
     plugins.querySelector('[aria-label="关闭插件"]').click()

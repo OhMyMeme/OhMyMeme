@@ -1,6 +1,12 @@
+<script lang="ts">
+// 写入可在设置关闭后完成，重开时等待写入结束再读取状态。
+let pendingGithubTokenUpdate: Promise<Record<string, unknown>> | null = null
+</script>
+
 <script setup lang="ts">
 import { ref, onMounted, onUnmounted } from 'vue'
 import { NCheckbox, NSelect, NInput, NButton } from 'naive-ui'
+import { extensionRequest } from '../../../shared/extension-state'
 import { api } from '../../shared/bridge'
 import { settings, markDirty, showToast } from '../../shared/store'
 
@@ -103,8 +109,56 @@ async function applyStorageDir() {
   }
 }
 
-onMounted(loadStorageInfo)
+const githubTokenDraft = ref('')
+const githubTokenConfigured = ref<boolean | null>(null)
+const githubTokenBusy = ref(false)
+const githubTokenError = ref('')
+let unmounted = false
+
+// 仅保留服务端返回的配置状态，错误提示也不使用响应内容。
+async function requestGithubToken(operation?: 'set' | 'clear') {
+  if (githubTokenBusy.value || unmounted) return
+  if (operation && (pendingGithubTokenUpdate || githubTokenConfigured.value === null)) return
+  const body = operation === 'set' ? { operation, token: githubTokenDraft.value.trim() }
+    : operation === 'clear' ? { operation } : undefined
+  if (body?.operation === 'set' && !body.token) return
+
+  githubTokenBusy.value = true
+  githubTokenError.value = ''
+  if (body) githubTokenDraft.value = ''
+  try {
+    if (!body && pendingGithubTokenUpdate) {
+      await pendingGithubTokenUpdate.catch(() => {})
+      if (unmounted) return
+    }
+    const request = extensionRequest('/github/token', body)
+    if (body) pendingGithubTokenUpdate = request
+    const result = await request
+    if (unmounted) return
+    const configured = result['configured']
+    if (result['ok'] !== true || typeof configured !== 'boolean' || (body && configured !== (operation === 'set'))) {
+      throw new Error('Invalid GitHub Token status')
+    }
+    githubTokenConfigured.value = configured
+    if (body) showToast(configured ? 'GitHub Token 已保存' : 'GitHub Token 已清除')
+  } catch {
+    if (unmounted) return
+    githubTokenConfigured.value = null
+    githubTokenError.value = operation === 'set' ? '保存 GitHub Token 失败，请重新读取配置状态。'
+      : operation === 'clear' ? '清除 GitHub Token 失败，请重新读取配置状态。' : '无法读取 GitHub Token 配置状态。'
+  } finally {
+    if (body) pendingGithubTokenUpdate = null
+    if (!unmounted) githubTokenBusy.value = false
+  }
+}
+
+onMounted(() => {
+  void loadStorageInfo()
+  void requestGithubToken()
+})
 onUnmounted(() => {
+  unmounted = true
+  githubTokenDraft.value = ''
   if (hotkeyHandler) document.removeEventListener('keydown', hotkeyHandler, true)
 })
 </script>
@@ -221,4 +275,46 @@ onUnmounted(() => {
     </div>
     <div v-if="storageStatus" style="font-size:11.5px;color:var(--gray-11);margin-top:6px;line-height:1.6">{{ storageStatus }}</div>
   </div>
+
+  <div class="section">
+    <div class="form-group">
+      <label for="s-github-token">GitHub Token（可选）</label>
+      <NInput
+        v-model:value="githubTokenDraft"
+        type="password"
+        :disabled="githubTokenBusy || githubTokenConfigured === null"
+        :input-props="{ id: 's-github-token', autocomplete: 'off', spellcheck: false, 'aria-describedby': 's-github-token-description' }"
+      />
+    </div>
+    <p id="s-github-token-description" class="github-token-note">用于插件仓库的 GitHub API。访问公开仓库无需写权限，配置后请求额度通常从每小时 60 次提高到 5000 次。Token 密文保存，不回显。</p>
+    <p v-if="githubTokenError" class="github-token-note" role="alert">{{ githubTokenError }}</p>
+    <p v-else class="github-token-note" role="status">
+      {{ githubTokenBusy ? '正在处理…' : (githubTokenConfigured ? '已配置' : '未配置') }}
+    </p>
+    <div class="github-token-actions">
+      <NButton
+        size="small"
+        :disabled="githubTokenBusy || githubTokenConfigured === null || !githubTokenDraft.trim()"
+        @click="requestGithubToken('set')"
+      >{{ githubTokenConfigured ? '替换 Token' : '保存 Token' }}</NButton>
+      <NButton v-if="githubTokenConfigured" size="small" :disabled="githubTokenBusy" @click="requestGithubToken('clear')">清除 Token</NButton>
+      <NButton v-if="githubTokenError" size="small" @click="requestGithubToken()">重试读取状态</NButton>
+    </div>
+    <p class="github-token-note">保存、替换或清除后立即生效。</p>
+  </div>
 </template>
+
+<style scoped>
+.github-token-note {
+  margin: 6px 0;
+  color: var(--gray-11);
+  font-size: 11.5px;
+  line-height: 1.6;
+}
+
+.github-token-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+</style>
