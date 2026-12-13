@@ -1,46 +1,30 @@
 <!doctype html>
+<!-- Generated from ui.openui by @ohmymeme/plugin-openui -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>手机版 QQ 导出</title>
   <link rel="stylesheet" href="style.css">
+  <script src="theme.js" defer></script>
+  <script src="index.js" defer></script>
 </head>
 <body>
-  <p>通过 ADB 从手机导出 QQ 收藏表情，保存为 ZIP。导出结束后会停止插件独立的 ADB 服务。</p>
-  <fieldset id="config" disabled>
-    <div class="field">
-      <label for="adb">ADB 工具文件</label>
-      <div class="row">
-        <input id="adb" type="text" readonly placeholder="尚未选择">
-        <button id="tool" type="button">选择 ADB</button>
-        <button id="inspect" type="button">检查文件</button>
-      </div>
-    </div>
-    <div class="field">
-      <label class="check">
-        <input id="download" type="checkbox" aria-describedby="download-help">
-        <span>开始导出时，允许在缺少 ADB 的情况下下载工具</span>
-      </label>
-      <p id="download-help">工具来自 googledownloads.cn 的 Android Platform Tools。下载时核对已有的摘要，缺少摘要时仍可下载。检查文件时不会下载。</p>
-    </div>
-    <div class="row">
-      <button id="export" class="primary" type="button">选择位置并导出 ZIP</button>
-      <button id="help" type="button">USB 调试帮助</button>
-    </div>
-  </fieldset>
-  <pre id="instructions"></pre>
-  <div class="task">
-    <div class="feedback">
-      <p id="status" role="status">等待宿主初始化</p>
-      <progress id="progress" max="100" value="0" aria-label="导出进度"></progress>
-      <p id="error" role="alert"></p>
-    </div>
-    <div class="row">
-      <button id="cancel" type="button" disabled>取消并回收 ADB</button>
-      <button id="reconnect" type="button" hidden>重试进度连接</button>
-    </div>
-  </div>
-  <script src="index.js"></script>
+<p class="note">通过 ADB 从手机导出 QQ 收藏表情，保存为 ZIP。导出结束后会停止插件独立的 ADB 服务。</p>
+<fieldset id="config" disabled><div class="field"><label for="adb">ADB 工具文件</label>
+<div class="row"><input id="adb" type="text" placeholder="尚未选择" readonly>
+<button id="tool" type="button">选择 ADB</button>
+<button id="inspect" type="button">检查文件</button></div></div>
+<div class="stack"><label class="check"><input type="checkbox" id="download" aria-describedby="download-help"><span>开始导出时，允许在缺少 ADB 的情况下下载工具<small></small></span></label>
+<p class="note" id="download-help">工具来自 googledownloads.cn 的 Android Platform Tools。下载时核对已有的摘要，缺少摘要时仍可下载。检查文件时不会下载。</p></div>
+<div class="row"><button id="export" type="button" class="primary">选择位置并导出 ZIP</button>
+<button id="help" type="button">USB 调试帮助</button></div></fieldset>
+<pre id="instructions"></pre>
+<div class="task">
+<div class="feedback"><p id="status" role="status">等待宿主初始化</p>
+<progress id="progress" max="100" value="0" aria-label="导出进度"></progress>
+<p id="error" role="alert"></p></div>
+<div class="row"><button id="cancel" type="button" disabled>取消并回收 ADB</button>
+<button id="reconnect" type="button" hidden>重试进度连接</button></div></div>
 </body>
 </html>

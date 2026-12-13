@@ -1,58 +1,35 @@
 <!doctype html>
+<!-- Generated from ui.openui by @ohmymeme/plugin-openui -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>QQNT 提取</title>
   <link rel="stylesheet" href="style.css">
+  <script src="theme.js" defer></script>
+  <script src="index.js" defer></script>
 </head>
 <body>
-  <fieldset id="config" disabled>
-    <div class="field">
-      <label for="userdata">QQ 用户数据目录</label>
-      <div class="row">
-        <input id="userdata" type="text" readonly placeholder="尚未授权">
-        <button id="pick-userdata" type="button">选择目录</button>
-        <button id="inspect" type="button">重新检测</button>
-      </div>
-    </div>
-    <div class="columns">
-      <div class="field">
-        <label for="account">账号</label>
-        <div class="row">
-          <select id="account"><option value="">请先检测环境</option></select>
-          <button id="nicknames" type="button">联网查昵称</button>
-        </div>
-      </div>
-      <div class="field">
-        <label for="ini">配置 INI（可选）</label>
-        <div class="row">
-          <input id="ini" type="text" readonly placeholder="尚未选择" aria-describedby="candidate">
-          <button id="pick-ini" type="button">选择 INI</button>
-        </div>
-      </div>
-    </div>
-    <p id="candidate" role="status" hidden></p>
-    <div class="field">
-      <label class="check"><input id="images" type="checkbox">仅提取可识别的图片</label>
-      <label class="check danger"><input id="overwrite" type="checkbox">导出时清空已有的同名目录（不可恢复）</label>
-    </div>
-    <div class="row">
-      <button id="import" class="primary" type="button">导入图库</button>
-      <button id="export" type="button">选择父目录并导出</button>
-    </div>
-  </fieldset>
-  <div class="task">
-    <div class="feedback">
-      <p id="status" role="status">等待宿主初始化</p>
-      <progress id="progress" max="100" value="0" aria-label="提取进度"></progress>
-      <p id="error" role="alert"></p>
-    </div>
-    <div class="row">
-      <button id="cancel" type="button" disabled>取消任务</button>
-      <button id="reconnect" type="button" hidden>重试进度连接</button>
-    </div>
-  </div>
-  <script src="index.js"></script>
+<fieldset id="config" disabled><div class="field"><label for="userdata">QQ 用户数据目录</label>
+<div class="row"><input id="userdata" type="text" placeholder="尚未授权" readonly>
+<button id="pick-userdata" type="button">选择目录</button>
+<button id="inspect" type="button">重新检测</button></div></div>
+<div class="columns"><div class="field"><label for="account">账号</label>
+<div class="row"><select id="account"><option value="">请先检测环境</option></select>
+<button id="nicknames" type="button">联网查昵称</button></div></div>
+<div class="field"><label for="ini">配置 INI（可选）</label>
+<div class="row"><input id="ini" type="text" placeholder="尚未选择" readonly aria-describedby="candidate">
+<button id="pick-ini" type="button">选择 INI</button></div></div></div>
+<p role="status" id="candidate" hidden></p>
+<div class="stack"><label class="check"><input type="checkbox" id="images"><span>仅提取可识别的图片<small></small></span></label>
+<label class="check danger"><input type="checkbox" id="overwrite"><span>导出时清空已有的同名目录（不可恢复）<small></small></span></label></div>
+<div class="row"><button id="import" type="button" class="primary">导入图库</button>
+<button id="export" type="button">选择父目录并导出</button></div></fieldset>
+<div class="task">
+<div class="feedback"><p id="status" role="status">等待宿主初始化</p>
+<progress id="progress" max="100" value="0" aria-label="提取进度"></progress>
+<p id="error" role="alert"></p></div>
+<div class="row"><button id="cancel" type="button" disabled>取消任务</button>
+<button id="reconnect" type="button" hidden>重试进度连接</button></div></div>
 </body>
 </html>

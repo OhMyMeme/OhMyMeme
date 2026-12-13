@@ -1,43 +1,37 @@
 <!doctype html>
+<!-- Generated from ui.openui by @ohmymeme/plugin-openui -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>局域网互联</title>
   <link rel="stylesheet" href="style.css">
+  <script src="theme.js" defer></script>
+  <script src="index.js" defer></script>
 </head>
 <body>
-  <p class="note">仅在可信局域网开放服务。每台设备连接时都需在本机确认。</p>
-  <fieldset id="config" disabled>
-    <legend>连接设置</legend>
-    <div class="grid">
-      <label>广播设备名<input id="hostname" placeholder="留空使用系统名称" maxlength="128"></label>
-      <label>监听端口<input id="port" type="number" min="0" max="65535" value="17852"></label>
-      <div>
-        <label>共享密钥操作<select id="secret-operation" aria-describedby="secret-state"><option value="keep">保留原密钥</option><option value="set">设置新密钥</option><option value="clear">清除密钥</option></select></label>
-        <p id="secret-state" class="note"></p>
-      </div>
-      <label>新共享密钥<input id="secret" type="password" autocomplete="off" disabled></label>
-      <label class="toggle full"><input id="transfer" type="checkbox" aria-describedby="transfer-hint">本次允许读写配置密钥</label>
-      <p id="transfer-hint" class="note full">每次导出或写入密钥都需在本机确认。更改授权需停止后重新启动服务。</p>
-    </div>
-    <div class="actions"><button id="inspect" type="button">检查可用性</button><button id="save" type="button">保存配置</button><button id="start" type="button">启动服务</button></div>
-  </fieldset>
-  <section aria-labelledby="service-heading">
-    <h2 id="service-heading">服务状态</h2>
-    <p id="status" role="status" aria-live="polite">等待宿主初始化</p>
-    <p id="address" class="note"></p>
-    <p id="error" role="alert"></p>
-    <div class="actions"><button id="stop" type="button" disabled>停止服务</button><button id="reconnect" type="button" hidden>重新连接状态</button></div>
-    <p class="note">停止或关闭本页会请求取消，并等待会话退出。</p>
-  </section>
-  <section aria-labelledby="devices-heading">
-    <h2 id="devices-heading">设备</h2>
-    <div class="grid">
-      <div><h3>待审批设备</h3><ul id="pending" aria-label="待审批设备"></ul></div>
-      <div><h3>已批准设备</h3><ul id="peers" aria-label="已批准设备"></ul></div>
-    </div>
-  </section>
-  <script src="index.js"></script>
+<p class="note">仅在可信局域网开放服务。每台设备连接时都需在本机确认。</p>
+<fieldset id="config" disabled><fieldset class="group"><legend>连接设置</legend><div class="grid"><div class="field"><label for="hostname">广播设备名</label>
+<input id="hostname" placeholder="留空使用系统名称" maxlength="128"></div>
+<div class="field"><label for="port">监听端口</label>
+<input id="port" type="number" min="0" max="65535" value="17852"></div>
+<div class="field"><label for="secret-operation">共享密钥操作</label>
+<select id="secret-operation" aria-describedby="secret-state"><option value="keep">保留原密钥</option><option value="set">设置新密钥</option><option value="clear">清除密钥</option></select>
+<p class="note" id="secret-state"></p></div>
+<div class="field"><label for="secret">新共享密钥</label>
+<input id="secret" type="password" disabled autocomplete="off"></div>
+<label class="check"><input type="checkbox" id="transfer" aria-describedby="transfer-hint"><span>本次允许读写配置密钥<small></small></span></label>
+<p class="note" id="transfer-hint">每次导出或写入密钥都需在本机确认。更改授权需停止后重新启动服务。</p></div></fieldset>
+<div class="row"><button id="inspect" type="button">检查可用性</button>
+<button id="save" type="button">保存配置</button>
+<button id="start" type="button" class="primary">启动服务</button></div></fieldset>
+<section aria-labelledby="service-heading"><h2 id="service-heading">服务状态</h2><p role="status" id="status">等待宿主初始化</p>
+<p class="note" id="address"></p>
+<p id="error" role="alert"></p>
+<div class="row"><button id="stop" type="button" disabled>停止服务</button>
+<button id="reconnect" type="button" hidden>重新连接状态</button></div>
+<p class="note">停止或关闭本页会请求取消，并等待会话退出。</p></section>
+<section aria-labelledby="devices-heading"><h2 id="devices-heading">设备</h2><div class="columns"><div><h3>待审批设备</h3><ul id="pending" aria-label="待审批设备"></ul></div>
+<div><h3>已批准设备</h3><ul id="peers" aria-label="已批准设备"></ul></div></div></section>
 </body>
 </html>

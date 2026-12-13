@@ -1,74 +1,26 @@
 <!doctype html>
+<!-- Generated from ui.openui by @ohmymeme/plugin-openui -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>WebDAV 连接参数</title>
-  <style>
-    :root { color-scheme: dark; font: 14px/1.5 "Segoe UI", "Microsoft YaHei", sans-serif; color: #eee; background: #191919; }
-    body { margin: 0; padding: 12px 16px; }
-    fieldset { min-inline-size: 0; margin: 0; padding: 0; border: 0; }
-    .group { padding-top: 8px; margin-bottom: 12px; border-top: 1px solid #484848; }
-    legend { padding: 0 8px 0 0; font-weight: 600; }
-    .grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 12px; }
-    .full { grid-column: 1 / -1; }
-    label { display: grid; align-content: start; gap: 4px; min-width: 0; }
-    input, select, button {
-      box-sizing: border-box; min-height: 34px; min-width: 0; padding: 4px 8px;
-      border: 1px solid #484848; border-radius: 6px; font: inherit; color: inherit; background: #222;
-    }
-    input, select { width: 100%; }
-    button { padding-inline: 12px; cursor: pointer; }
-    button:hover:not(:disabled) { background: #313131; }
-    #save { background: #0090ff; border-color: #0090ff; color: #111; font-weight: 600; }
-    #save:hover:not(:disabled) { background: #3b9eff; }
-    :disabled { opacity: .55; cursor: default; }
-    fieldset:disabled { opacity: 1; }
-    :focus-visible { outline: 2px solid #70b8ff; outline-offset: 2px; }
-    .note { margin: 0 0 8px; }
-    .note, small { color: #b4b4b4; font-size: 13px; }
-    .actions { display: flex; flex-wrap: wrap; gap: 8px; }
-    #status { margin: 8px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
-    [hidden] { display: none !important; }
-    @media (max-width: 420px) { body { padding-inline: 12px; } .grid { grid-template-columns: minmax(0, 1fr); } }
-  </style>
+  <link rel="stylesheet" href="style.css">
+  <script src="theme.js" defer></script>
+  <script src="settings.js" defer></script>
 </head>
 <body>
-  <p class="note">使用 HTTP Basic 认证，建议使用 HTTPS。远端根目录会按路径段自动编码。</p>
-  <form id="form">
-    <fieldset id="fields" disabled>
-      <fieldset class="group">
-        <legend>服务器</legend>
-        <div class="grid">
-          <div class="full">
-            <label>WebDAV URL<input data-setting="url" data-type="string" data-default='""' aria-describedby="url-hint"></label>
-            <small id="url-hint">使用 HTTP 或 HTTPS，URL 路径保留编码，请勿嵌入账号或查询串。</small>
-          </div>
-          <label>远端根目录<input data-setting="path" data-type="string" data-default='""'></label>
-          <label>超时（秒）<input data-setting="timeout" data-type="integer" data-default="30" type="number" min="1"></label>
-        </div>
-      </fieldset>
-      <fieldset class="group">
-        <legend>登录凭据</legend>
-        <div class="grid">
-          <label class="full">用户名<input data-setting="user" data-type="string" data-default='""' autocomplete="off"></label>
-          <div>
-            <label>密码操作<select data-secret-op="password" aria-describedby="secret-state-password"><option value="keep">保持不变</option><option value="set">设置新值</option><option value="clear">清除</option></select></label>
-            <small id="secret-state-password"></small>
-          </div>
-          <label>新密码<input data-setting="password" data-type="secret" type="password" autocomplete="new-password" disabled></label>
-        </div>
-      </fieldset>
-      <fieldset class="group">
-        <legend>证书</legend>
-        <label>CA 文件<input data-setting="ca_file" data-type="string" data-default='""' aria-describedby="ca-hint"></label>
-        <small id="ca-hint">填写运行时可访问的路径，留空时使用系统信任库。</small>
-      </fieldset>
-      <div class="actions"><button id="save" type="button">保存设置</button><button id="test" type="button">保存并测试连接</button></div>
-    </fieldset>
-  </form>
-  <p id="status" role="status" aria-live="polite">等待宿主初始化。</p>
-  <p class="note">连接测试使用 PROPFIND，不上传文件。缺失的目录会在首次上传时创建。</p>
-  <script src="settings.js"></script>
+<p class="note">使用 HTTP Basic 认证，建议使用 HTTPS。远端根目录会按路径段自动编码。</p>
+<form id="form"><fieldset id="fields" disabled><fieldset class="group"><legend>服务器</legend><div class="grid"><div class="full"><label>WebDAV URL<input data-setting="url" data-type="string" data-default='""' aria-describedby="url-hint"></label><small id="url-hint">使用 HTTP 或 HTTPS，URL 路径保留编码，请勿嵌入账号或查询串。</small></div>
+<div><label>远端根目录<input data-setting="path" data-type="string" data-default='""'></label></div>
+<div><label>超时（秒）<input data-setting="timeout" data-type="integer" data-default='30' type="number" min="1"></label></div></div></fieldset>
+<fieldset class="group"><legend>登录凭据</legend><div class="grid"><div class="full"><label>用户名<input data-setting="user" data-type="string" data-default='""' autocomplete="off"></label></div>
+<div><label>密码操作<select data-secret-op="password" aria-describedby="secret-state-password"><option value="keep">保持不变</option><option value="set">设置新值</option><option value="clear">清除</option></select></label>
+<small id="secret-state-password"></small></div>
+<label>新密码<input data-setting="password" data-type="secret" type="password" autocomplete="new-password" disabled></label></div></fieldset>
+<fieldset class="group"><legend>证书</legend><div class="grid"><div class="full"><label>CA 文件<input data-setting="ca_file" data-type="string" data-default='""' aria-describedby="ca-hint"></label><small id="ca-hint">填写运行时可访问的路径，留空时使用系统信任库。</small></div></div></fieldset>
+<p class="note">连接测试使用 PROPFIND，不上传文件。缺失的目录会在首次上传时创建。</p>
+<div class="save-bar"><div class="row"><button id="save" type="button">保存设置</button><button id="test" type="button">保存并测试连接</button></div>
+<p id="status" role="status" aria-live="polite">等待宿主初始化。</p></div></fieldset></form>
 </body>
 </html>

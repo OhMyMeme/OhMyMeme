@@ -54,6 +54,8 @@
 
 ### SDK3 插件扩展边界
 
+十个官方插件共用 [OpenUI 组件库与默认主题](packages/plugin-openui/README.md)。开发时编辑各包的 `ui.openui`，构建时生成本地 HTML、CSS 和主题脚本。安装后可离线显示，短表单随内容收缩，长表单保留可见的保存操作。
+
 当前 SDK 入口组为 `ohmymeme.plugins.v3`，`plugin.json` 是每个安装包的权威描述符。
 零参数 `create_plugin()` 返回独立实例，通过 `register(registrar)` 注册精确声明的
 request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/index.json`

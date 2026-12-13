@@ -27,6 +27,11 @@ jobs:
           install_args: --locked node python
       - name: Install locked npm
         run: mise install --locked npm
+      - name: Verify OpenUI components and generated plugin assets
+        working-directory: packages/plugin-openui
+        run: |
+          mise exec -- npm ci --ignore-scripts
+          mise exec -- npm run check
       - &plugin-tools
         name: Install isolated build tooling
         run: |

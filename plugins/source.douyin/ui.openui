@@ -1,0 +1,6 @@
+root = Page("抖音表情导入", "index.js", [Note("下载抖音自定义表情，保留 WebP 原格式。"), config, task])
+config = Config([cookieField, Row([Button("start", "开始下载", true)])])
+cookieField = Field("cookie", "抖音 Cookie", [cookieInput, cookieFeedback])
+cookieInput = Input("cookie", {type: "password", autocomplete: "off", spellcheck: false, placeholder: "粘贴 Cookie", describedBy: "cookie-help cookie-format"})
+cookieFeedback = Stack([Note("Cookie 只用于本次任务，不保存到设置。", "cookie-help"), Status("cookie-format")])
+task = Task("下载进度", "取消下载", "重新连接任务")

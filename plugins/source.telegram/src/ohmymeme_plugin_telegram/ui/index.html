@@ -1,55 +1,33 @@
 <!doctype html>
+<!-- Generated from ui.openui by @ohmymeme/plugin-openui -->
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'none'; img-src 'none'; form-action 'none'; base-uri 'none'">
-  <link rel="stylesheet" href="style.css">
-  <script src="index.js" defer></script>
+  <meta http-equiv="Content-Security-Policy" content="connect-src 'none'; img-src 'none'; font-src 'none'; form-action 'none'; base-uri 'none'">
   <title>Telegram 缓存导入</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="theme.js" defer></script>
+  <script src="index.js" defer></script>
 </head>
 <body>
-  <fieldset id="config" disabled>
-    <div class="field">
-      <label for="tdata">Telegram Desktop 的 tdata 目录</label>
-      <div class="row">
-        <input id="tdata" type="text" readonly placeholder="尚未授权">
-        <button id="pick" type="button">选择目录</button>
-        <button id="inspect" type="button">重新检测</button>
-      </div>
-    </div>
-    <div id="suggestions" hidden>
-      <p>可在以下常见位置查找 tdata：</p>
-      <ul id="candidates"></ul>
-    </div>
-    <div class="field">
-      <label for="passcode">本地密码（仅本次使用）</label>
-      <input id="passcode" type="password" autocomplete="off" placeholder="设置了 Telegram 本地密码时填写">
-    </div>
-    <label class="check">
-      <input id="convert" type="checkbox" checked>
-      <span>将 WebM 转为 WebP <span class="hint">（转换后才能入库）</span></span>
-    </label>
-    <div class="field" id="tool-settings" hidden>
-      <label for="ffmpeg">ffmpeg 工具路径</label>
-      <div class="row">
-        <input id="ffmpeg" type="text" readonly placeholder="尚未授权">
-        <button id="tool" type="button">选择 ffmpeg</button>
-      </div>
-    </div>
-    <div class="row"><button id="start" class="primary" type="button">开始导入</button></div>
-  </fieldset>
-  <div class="task">
-    <div class="feedback">
-      <p id="status" role="status">等待宿主初始化</p>
-      <progress id="progress" max="100" value="0" aria-label="导入进度"></progress>
-      <p id="elapsed"></p>
-      <p id="error" role="alert"></p>
-    </div>
-    <div class="row">
-      <button id="cancel" type="button" disabled>取消任务</button>
-      <button id="reconnect" type="button" hidden>重新获取任务状态</button>
-    </div>
-  </div>
+<fieldset id="config" disabled><div class="field"><label for="tdata">Telegram Desktop 的 tdata 目录</label>
+<div class="row"><input id="tdata" type="text" placeholder="尚未授权" readonly>
+<button id="pick" type="button">选择目录</button>
+<button id="inspect" type="button">重新检测</button></div></div>
+<div id="suggestions" hidden><p>可在以下常见位置查找 tdata：</p><ul id="candidates"></ul></div>
+<div class="field"><label for="passcode">本地密码（仅本次使用）</label>
+<input id="passcode" type="password" placeholder="设置了 Telegram 本地密码时填写" autocomplete="off"></div>
+<label class="check"><input type="checkbox" id="convert" checked><span>将 WebM 转为 WebP<small>（转换后才能入库）</small></span></label>
+<div class="field" id="tool-settings" hidden><label for="ffmpeg">ffmpeg 工具路径</label>
+<div class="row"><input id="ffmpeg" type="text" placeholder="尚未授权" readonly>
+<button id="tool" type="button">选择 ffmpeg</button></div></div>
+<div class="row"><button id="start" type="button" class="primary">开始导入</button></div></fieldset>
+<div class="task">
+<div class="feedback"><p id="status" role="status">等待宿主初始化</p>
+<progress id="progress" max="100" value="0" aria-label="导入进度"></progress>
+<p id="elapsed"></p><p id="error" role="alert"></p></div>
+<div class="row"><button id="cancel" type="button" disabled>取消任务</button>
+<button id="reconnect" type="button" hidden>重新获取任务状态</button></div></div>
 </body>
 </html>

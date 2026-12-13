@@ -133,6 +133,7 @@ src/              # 源码根与固定运行时静态资产
     # 旧 import-frame.js/plugin-ui.json 不能用于 SDK3 包
     dist/         # [generated] Vite 构建产物（gitignored）：ohmymeme.js + settings-vue.js
 packages/plugin-sdk/ # 独立纯 stdlib SDK3：descriptor/Registrar/context/worker/object_store/runtime_bundle
+packages/plugin-openui/ # OpenUI Lang 静态组件和默认主题，构建与检查方法见包内 README
 plugins/          # 各包自有 plugin.json、schema、UI、依赖/工具与 tests；不以固定数量限制运行时
   source.qqnt/    # QQNT 源插件
   source.qq-mobile/ # 手机版 QQ/ADB 导出插件
@@ -200,6 +201,8 @@ tests/
 - 公开边界与线路细节见 [SDK 文档](packages/plugin-sdk/README.md) 和 [worker 协议](docs/plugin-worker-protocol.md)。旧矩阵 JSON 已删除；其历史兼容证据不替代 SDK3 描述符或实际调用链。
 
 ## 插件实现与交付边界
+
+- 官方插件修改 `plugins/<id>/ui.openui` 与包内业务脚本，共享组件和主题修改 `packages/plugin-openui`。在该目录运行 `mise exec -- npm run build` 并提交生成的 `index.html`、`style.css`、`theme.js`，用 `mise exec -- npm run check` 核对。宿主在 SDK3 init 提供 `theme.colors`，只接受当前已初始化 iframe 的 `ui.resize` 高度提示。
 
 - 插件管理页优先展示功能入口，诊断与 JSON 编辑收在「高级设置」，禁用与卸载须确认并复核目录状态。`ExtensionSlot` 从点击起计时，10 秒提示慢加载，120 秒结束等待。重新加载立即撤销旧会话，再等待目录刷新并核对资格；已超时、关闭或失效的会话不能继续初始化或发出排队动作。
 
