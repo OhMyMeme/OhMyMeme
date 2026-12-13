@@ -89,13 +89,15 @@ export async function inspectRepositoryPlugin(source: Repository, plugin: Reposi
   const actualSource = repository(data['repository'])
   const actualPlugin = candidate(data['plugin'])
   const actualAsset = asset(data['asset'])
-  const size = isObject(data['asset']) ? data['asset']['size'] : undefined
-  if (actualSource.id !== source.id || actualSource.url !== source.url || actualPlugin.id !== plugin.id
+  if (!isObject(data['asset'])) throw invalid()
+  const { size, sha256 } = data['asset']
+  if (actualSource.id !== source.id || actualSource.url !== source.url || actualSource.builtin !== source.builtin
+    || actualPlugin.id !== plugin.id || !fingerprint(sha256)
     || actualPlugin.version !== plugin.version || !actualPlugin.compatible || !plugin.asset
     || actualAsset.tag !== plugin.asset.tag || actualAsset.ref !== plugin.asset.ref || actualAsset.name !== plugin.asset.name
     || typeof size !== 'number' || !Number.isSafeInteger(size) || size <= 0
     || !fingerprint(data['preview']) || typeof data['requires_source_confirmation'] !== 'boolean') throw invalid()
-  return { repository: actualSource, plugin: actualPlugin, asset: actualAsset, size, fingerprint: data['preview'], confirmSource: data['requires_source_confirmation'] }
+  return { repository: actualSource, plugin: actualPlugin, asset: actualAsset, size, sha256, fingerprint: data['preview'], confirmSource: data['requires_source_confirmation'] }
 }
 
 export async function installRepositoryPlugin(preview: Awaited<ReturnType<typeof inspectRepositoryPlugin>>) {

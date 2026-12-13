@@ -78,7 +78,7 @@ const repositoryMessages = new Map([
   ['invalid_repo', '请输入有效的 GitHub 仓库地址。'],
   ['invalid_repository_index', '仓库索引格式无效，请检查地址后重新预览。'],
   ['repository_not_found', '仓库已移除，请刷新来源列表。'],
-  ['repository_preview_changed', '仓库或附件已变化，请重新预览。'],
+  ['repository_preview_changed', '仓库或附件已变化，请刷新仓库后重试。'],
   ['repository_plugin_not_found', '插件版本已变化，请刷新仓库。'],
   ['repository_version_not_newer', '仓库版本未高于已安装版本。'],
   ['github_request_failed', '暂时无法读取仓库，请重试。'],
@@ -364,22 +364,53 @@ async function installGithub() {
   }, true)
 }
 
+// 将安装包平台标签转为系统和架构名称，完整标签保留在技术详情。
+function platformLabel(tag: string) {
+  const platform = tag.split('-').at(-1) || ''
+  if (platform === 'any') return '跨平台'
+  if (platform === 'win_amd64') return 'Windows 64 位'
+  if (platform === 'win_arm64') return 'Windows ARM64'
+  if (platform === 'win32') return 'Windows 32 位'
+  if (platform.startsWith('macosx_')) {
+    if (platform.endsWith('_arm64')) return 'macOS（Apple 芯片）'
+    if (platform.endsWith('_x86_64')) return 'macOS（Intel）'
+    return 'macOS'
+  }
+  if (platform.includes('linux')) {
+    if (platform.endsWith('_aarch64')) return 'Linux ARM64'
+    if (platform.endsWith('_x86_64')) return 'Linux x86-64'
+    return 'Linux'
+  }
+  return '当前平台'
+}
+
+// 小包按字节或 KB 显示，避免四舍五入成零。
+function downloadSize(bytes: number) {
+  if (bytes < 1000) return `${bytes} B`
+  const mb = bytes >= 1_000_000
+  return `${Number((bytes / (mb ? 1_000_000 : 1000)).toFixed(1))} ${mb ? 'MB' : 'KB'}`
+}
+
+const inspecting = ref(false)
+// 仅为当前选择打开已在线核对的安装确认框。
 async function inspect() {
   const repository = currentSource.value
   const plugin = candidate.value
   if (!repository || !plugin || unavailable.value || catalogLoading.value || catalogError.value || locked.value) return
   const generation = detailGeneration
-  await run(async () => {
-    const preview = await repositoryApi.inspectRepositoryPlugin(repository, plugin)
-    if (generation === detailGeneration && !loading.value && !error.value) installPreview.value = preview
-  })
-  await nextTick()
-  previewHeading.value?.focus()
+  inspecting.value = true
+  try {
+    await run(async () => {
+      const preview = await repositoryApi.inspectRepositoryPlugin(repository, plugin)
+      if (generation === detailGeneration && !loading.value && !error.value) installPreview.value = preview
+    })
+  } finally { inspecting.value = false }
 }
 
 async function installFromRepository() {
   const preview = installPreview.value
   if (!preview || locked.value || catalogLoading.value || unavailable.value) return
+  installPreview.value = null
   await run(async () => {
     await repositoryApi.installRepositoryPlugin(preview)
     message.value = `已安装 ${preview.plugin.name} ${preview.plugin.version}`
@@ -657,23 +688,11 @@ defineExpose({ refresh })
           <p v-if="installed?.runtime_health === 'failed'" class="failure">插件最近一次运行失败，可重开插件入口重试。</p>
 
           <div class="actions">
-            <NButton v-if="candidate && !unavailable" size="small" type="primary" :disabled="locked || catalogLoading || !!catalogError || !!installPreview" @click="inspect">{{ installed ? '预览升级' : '预览安装' }}</NButton>
+            <NButton v-if="candidate && !unavailable" size="small" type="primary" aria-haspopup="dialog" :loading="inspecting" :disabled="locked || catalogLoading || !!catalogError || !!installPreview" @click="inspect">{{ inspecting ? '正在检查…' : installed ? '升级' : '安装' }}</NButton>
             <template v-if="installed">
               <NButton v-if="installed.schema_version === 3" size="small" :aria-expanded="advanced" :disabled="locked" @click="advanced = !advanced"><template #icon><Settings :size="14" /></template>高级设置</NButton>
               <NButton size="small" type="error" secondary :disabled="locked" aria-haspopup="dialog" @click="requestChange('uninstall')">卸载</NButton>
             </template>
-          </div>
-          <div v-if="installPreview" class="confirmation">
-            <h3 ref="previewHeading" tabindex="-1">{{ installPreview.plugin.name }} {{ installPreview.plugin.version }}</h3>
-            <p>{{ installPreview.repository.url }}</p>
-            <p>{{ installPreview.asset.tag }} · {{ installPreview.asset.ref }} · {{ installPreview.asset.name }} · {{ (installPreview.size / 1048576).toFixed(2) }} MiB</p>
-            <p v-if="installPreview.confirmSource" class="failure">
-              {{ installationSource === '未记录' ? '已安装版本的来源未知。' : `当前安装来自 ${installationSource}。` }}确认后将改用上方仓库。
-            </p>
-            <div class="actions">
-              <NButton type="primary" size="small" :disabled="locked" @click="installFromRepository">{{ installed ? '确认升级' : '确认安装' }}</NButton>
-              <NButton size="small" @click="installPreview = null">取消</NButton>
-            </div>
           </div>
 
           <div v-if="advanced && installed" class="confirmation">
@@ -694,6 +713,39 @@ defineExpose({ refresh })
         </template>
       </div>
     </div>
+    <NModal :show="!!installPreview" preset="card" size="small" :mask-closable="false"
+      :title="`确认${installed ? '升级' : '安装'} ${installPreview?.plugin.name ?? ''}？`"
+      style="width: min(420px, calc(100vw - 32px)); overflow-wrap: anywhere"
+      @update:show="(show: boolean) => { if (!show) installPreview = null }">
+      <div v-if="installPreview" class="install-summary">
+        <dl>
+          <dt>插件版本</dt><dd><template v-if="installed">{{ installed.version || '未知' }} → </template>{{ installPreview.plugin.version }}</dd>
+          <dt>来源</dt><dd>{{ installPreview.repository.builtin ? 'OhMyMeme 官方仓库' : installPreview.repository.url.replace(/^https:\/\/github\.com\//, '').replace(/\.git$/, '') }}</dd>
+          <dt>适用平台</dt><dd>{{ platformLabel(installPreview.asset.tag) }}</dd>
+          <dt>下载大小</dt><dd>{{ downloadSize(installPreview.size) }}</dd>
+          <dt>兼容状态</dt><dd class="compatible">兼容</dd>
+        </dl>
+        <p v-if="installPreview.confirmSource" class="failure">
+          {{ installationSource === '未记录' ? '已安装版本的来源未知。' : `当前安装来自 ${installationSource}。` }}确认后将改用上方仓库。
+        </p>
+        <details>
+          <summary>查看技术详情</summary>
+          <dl>
+            <dt>仓库地址</dt><dd>{{ installPreview.repository.url }}</dd>
+            <dt>平台标签</dt><dd>{{ installPreview.asset.tag }}</dd>
+            <dt>发行标签</dt><dd>{{ installPreview.asset.ref }}</dd>
+            <dt>安装包</dt><dd>{{ installPreview.asset.name }}</dd>
+            <dt>预期 SHA-256</dt><dd><code>{{ installPreview.sha256 }}</code></dd>
+          </dl>
+        </details>
+      </div>
+      <template #footer>
+        <div class="confirmation-actions">
+          <NButton size="small" @click="installPreview = null">取消</NButton>
+          <NButton size="small" type="primary" :disabled="locked || catalogLoading || unavailable" @click="installFromRepository">{{ installed ? '确认升级' : '确认安装' }}</NButton>
+        </div>
+      </template>
+    </NModal>
     <NModal :show="!!confirmation" preset="card" size="small" :mask-closable="false"
       :title="confirmation?.action === 'uninstall' ? '卸载插件' : '禁用插件'"
       style="width: min(400px, calc(100vw - 32px)); overflow-wrap: anywhere"
@@ -749,6 +801,13 @@ defineExpose({ refresh })
 .plugin-detail dd { margin: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
 .confirmation-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.install-summary { max-height: min(360px, 55vh); overflow: auto; overscroll-behavior: contain; font-size: 13px; }
+.install-summary dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin: 0; align-items: baseline; }
+.install-summary dd { margin: 0; user-select: text; }
+.install-summary .compatible { color: var(--green-11); }
+.install-summary details { margin-top: 12px; border-top: 1px solid var(--gray-6); }
+.install-summary summary { padding: 10px 2px 2px; cursor: pointer; color: var(--blue-11); }
+.install-summary details dl { margin-top: 8px; font-size: 12px; }
 .source-form .actions { margin: 4px 0; }
 .repository-list li, .confirmation { border-top: 1px solid var(--gray-6); padding-block: 10px; }
 .plugin-contributions { border-bottom: 1px solid var(--gray-6); padding-block: 4px 12px; }
