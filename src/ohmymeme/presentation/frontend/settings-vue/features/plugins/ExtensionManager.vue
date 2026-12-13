@@ -531,7 +531,7 @@ defineExpose({ refresh })
       <p v-if="message" role="status">{{ message }}</p>
       <p v-if="busy" role="status">正在处理，请稍候</p>
     </div>
-    <div v-if="!rows.length && !managing" class="plugin-empty" :class="{ 'first-install': !source }">
+    <div v-if="!rows.length && !managing" class="plugin-empty">
       <p v-if="reading" role="status">正在读取插件…</p>
       <p v-else-if="readError" role="alert">{{ readError }} <NButton size="small" @click="refresh">重试</NButton></p>
       <NEmpty v-else size="large">
@@ -712,7 +712,7 @@ defineExpose({ refresh })
 
 <style scoped>
 .extension-manager { height: 100%; display: flex; flex-direction: column; container-type: inline-size; font-size: 13px; font-weight: 400; overflow: auto; }
-.plugin-tools { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--gray-6); }
+.plugin-tools { box-sizing: border-box; flex: none; min-height: var(--panel-bar-height, 44px); display: flex; align-items: center; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--gray-6); }
 .source-picker { flex: 1; min-width: 0; max-width: 204px; }
 .tool-actions, .empty-actions, .detail-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .tool-actions { margin-left: auto; gap: 4px; }
@@ -723,11 +723,11 @@ defineExpose({ refresh })
 .plugin-empty h2 { font-size: 16px; line-height: 1.4; color: var(--gray-12); margin: 0; }
 .plugin-empty p { font-size: 13px; line-height: 1.5; margin: 4px 0 0; color: var(--gray-11); }
 .empty-actions { justify-content: center; margin-top: 4px; }
-.workbench { flex: 1; min-height: 120px; display: grid; grid-template-columns: 228px minmax(0, 1fr); }
+.workbench { flex: 1; min-height: 120px; display: grid; grid-template-columns: 210px minmax(0, 1fr); }
 .workbench.without-list { grid-template-columns: minmax(0, 1fr); }
 .operation-status { margin: 0; padding: 6px 12px; overflow-wrap: anywhere; border-bottom: 1px solid var(--gray-6); }
 .operation-status p { margin: 0; }
-.plugin-list, .plugin-detail { min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 14px 16px; overflow-wrap: anywhere; }
+.plugin-list, .plugin-detail { min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 12px 16px 20px; overflow-wrap: anywhere; }
 .plugin-list { padding: 6px; background: var(--gray-1); border-inline-end: 1px solid var(--gray-6); }
 .official-release { margin-block: 10px; }
 .github-field, .source-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin-block: 8px; }
