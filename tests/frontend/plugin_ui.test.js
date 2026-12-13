@@ -11,11 +11,11 @@ const ModalStub = { name: 'NModal', props: ['show'], template: '<section v-if="s
 
 // 只使用通用对象存储服务目录，禁止请求任何固定平台投影。
 function mockConnections(overrides = {}) {
-  const state = { usable: true, selected: reference, installed: true, enabled: true, secondaryEnabled: false, hasSecondary: false, ...overrides }
+  const state = { usable: true, secondaryUsable: true, selected: reference, installed: true, hasSecondary: false, ...overrides }
   const fetcher = vi.fn(async (url, options) => {
     let body
     if (url === '/api/extensions') body = { api_version: 3, plugins: state.installed ? [{
-      id: reference.plugin_id, schema_version: 3, can_use: state.usable, descriptor: { actions: [], contributes: [], services: [
+      id: reference.plugin_id, schema_version: 3, can_use: true, descriptor: { actions: [], contributes: [], services: [
         { id: reference.service_id, protocol: 'object-store', version: 1 },
         ...(state.hasSecondary ? [{ id: secondary.service_id, protocol: 'object-store', version: 1 }] : []),
       ] },
@@ -24,17 +24,9 @@ function mockConnections(overrides = {}) {
       if (options?.method === 'POST') state.selected = JSON.parse(options.body).connection
       const available = state.installed && state.usable
       body = { ok: true, selected: state.selected, connections: [
-        ...(state.installed || state.enabled ? [{ ...reference, label: 'Opaque store', can_use: available, reason: available ? '' : 'unavailable', enabled: state.enabled }] : []),
-        ...(state.hasSecondary ? [{ ...secondary, label: 'Another store', can_use: available, reason: available ? '' : 'unavailable', enabled: state.secondaryEnabled }] : []),
+        ...(state.installed ? [{ ...reference, label: 'Opaque store', can_use: available, reason: available ? '' : 'unavailable' }] : []),
+        ...(state.hasSecondary ? [{ ...secondary, label: 'Another store', can_use: state.secondaryUsable, reason: state.secondaryUsable ? '' : 'unavailable' }] : []),
       ] }
-    } else if (url === '/api/extensions/connections/toggle' && options?.method === 'POST') {
-      const { service_id, enabled } = JSON.parse(options.body)
-      const first = !state.enabled && !state.secondaryEnabled
-      if (service_id === reference.service_id) state.enabled = enabled
-      if (service_id === secondary.service_id) state.secondaryEnabled = enabled
-      if (enabled && first && state.selected === null) state.selected = service_id === reference.service_id ? reference : secondary
-      if (!enabled && state.selected?.service_id === service_id) state.selected = {}
-      body = { ok: true, selected: state.selected }
     } else throw new Error('unexpected endpoint: ' + url)
     return { ok: true, json: async () => ({ ok: true, status: 'success', data: body, failures: [] }) }
   })
@@ -92,11 +84,11 @@ describe('通用连接与公共同步面板', () => {
   it('shows only no connection and plugin guidance without installed extensions', async () => {
     const ui = await loadFresh()
     const calls = bridgeStub()
-    const fixture = mockConnections({ installed: false, enabled: false, selected: {} })
+    const fixture = mockConnections({ installed: false, selected: {} })
     const wrapper = mountTracked(ui.NetworkGroup)
     await flushPromises()
     expect(wrapper.findComponent({ name: 'Select' }).props('options')).toEqual([{ label: '无连接', value: 'none' }])
-    expect(wrapper.text()).toContain('管理插件')
+    expect(wrapper.text()).toContain('请安装并启用同步插件')
     expect(wrapper.findAll('button').filter(row => isVisible(row.element)).map(row => row.text())).not.toContain('上传到远端')
     const before = fixture.fetcher.mock.calls.length
     await vi.advanceTimersByTimeAsync(10000)
@@ -113,14 +105,10 @@ describe('通用连接与公共同步面板', () => {
     const select = wrapper.findComponent({ name: 'Select' })
     expect(select.props('value')).toBe(JSON.stringify([reference.plugin_id, reference.service_id]))
     expect(select.props('options')[1].disabled).toBe(true)
-    expect(wrapper.text()).toContain('原选择不会自动替换')
     expect(fixture.fetcher.mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true)
-    const toggle = wrapper.get('[role=switch]')
-    expect(toggle.attributes('aria-checked')).toBe('true')
-    expect(toggle.attributes('disabled')).toBeUndefined()
-    await toggle.trigger('click')
+    expect(wrapper.find('[role=switch]').exists()).toBe(false)
+    select.vm.$emit('update:value', 'none')
     await flushPromises()
-    expect(fixture.state.enabled).toBe(false)
     expect(fixture.state.selected).toEqual({})
   })
 
@@ -149,9 +137,9 @@ describe('通用连接与公共同步面板', () => {
     expect(calls.some(row => row.method === 'sync_test')).toBe(false)
   })
 
-  it('streams public sync progress to enabled targets without a default connection', async () => {
+  it('streams public sync progress to available targets without a default connection', async () => {
     const ui = await loadFresh()
-    const fixture = mockConnections({ selected: {}, hasSecondary: true, secondaryEnabled: true })
+    const fixture = mockConnections({ selected: {}, hasSecondary: true })
     let finish
     const calls = bridgeStub({
       sync_preview: { direction: 'push', approval: 'fixture', replace_count: 0 },
@@ -184,7 +172,7 @@ describe('通用连接与公共同步面板', () => {
     await flushPromises()
   })
 
-  it('retains a download confirmation on unchanged focus refresh and closes it when the target is disabled', async () => {
+  it('retains a download confirmation on unchanged focus refresh and closes it when the target becomes unavailable', async () => {
     const ui = await loadFresh()
     const fixture = mockConnections({ selected: {} })
     const calls = bridgeStub({ sync_preview: { direction: 'pull', approval: 'fixture', replace_count: 1 } })
@@ -196,63 +184,44 @@ describe('通用连接与公共同步面板', () => {
     await flushPromises()
     expect(wrapper.get('#sync-preview-title').text()).toBe('确认从远端下载')
 
-    fixture.state.enabled = false
+    fixture.state.usable = false
     window.dispatchEvent(new Event('focus'))
     await flushPromises()
     expect(wrapper.find('#sync-preview-title').exists()).toBe(false)
     expect(calls.some(row => row.method === 'sync_pull')).toBe(false)
   })
 
-  it('explains how to add a sync target when the plugin panel has none', async () => {
-    const ui = await loadFresh()
-    bridgeStub()
-    mockConnections({ installed: false, enabled: false, selected: {} })
-    const wrapper = mountTracked(ui.NetworkGroup, { props: { connectionOnly: true } })
-    await flushPromises()
-    expect(wrapper.text()).toContain('图库上传和下载')
-    expect(wrapper.text()).toContain('安装同步插件')
-    expect(wrapper.findComponent({ name: 'Select' }).exists()).toBe(false)
-  })
-
-  it('lets the plugins panel select none without showing the removed sync settings group', async () => {
+  it('clears the default immediately while keeping available services accessible to manual sync', async () => {
     const ui = await loadFresh()
     const calls = bridgeStub()
-    const fixture = mockConnections({ hasSecondary: true, secondaryEnabled: true })
-    const wrapper = mountTracked(ui.NetworkGroup, { props: { connectionOnly: true } })
+    const fixture = mockConnections({ hasSecondary: true })
+    const wrapper = mountTracked(ui.NetworkGroup)
     await flushPromises()
-    expect(wrapper.text()).not.toContain('上传到远端')
-    expect(wrapper.text()).not.toContain('管理插件')
     wrapper.findComponent({ name: 'Select' }).vm.$emit('update:value', 'none')
     await flushPromises()
     expect(fixture.state.selected).toEqual({})
-    expect(wrapper.findAll('[role=switch]').map(row => row.attributes('aria-checked'))).toEqual(['true', 'true'])
+    expect(wrapper.find('[role=switch]').exists()).toBe(false)
+    expect(wrapper.findAll('button').some(row => row.text() === '上传到远端' && isVisible(row.element))).toBe(true)
+    expect(wrapper.findAll('button').some(row => row.text() === '检查文件名差异' && isVisible(row.element))).toBe(false)
     const posted = fixture.fetcher.mock.calls.filter(([, options]) => options?.method === 'POST')
     expect(posted.map(([url, options]) => [url, JSON.parse(options.body)])).toEqual([['/api/extensions/connections', { connection: {} }]])
     expect(calls.some(row => row.method === 'save_settings')).toBe(false)
     expect(wrapper.text()).toContain('立即生效')
   })
 
-  it('independently switches each service and offers only usable enabled defaults', async () => {
+  it('offers only usable services as defaults, with no automatic default selection', async () => {
     const ui = await loadFresh()
     bridgeStub()
-    const fixture = mockConnections({ selected: null, enabled: false, hasSecondary: true })
-    const wrapper = mountTracked(ui.NetworkGroup, { props: { connectionOnly: true } })
+    const fixture = mockConnections({ selected: null, hasSecondary: true, secondaryUsable: false })
+    const wrapper = mountTracked(ui.NetworkGroup)
     await flushPromises()
     const select = wrapper.findComponent({ name: 'Select' })
-    const switches = wrapper.findAll('[role=switch]')
-    expect(select.props('options').map(row => row.label)).toEqual(['无连接', '尚未配置连接'])
-    await switches[0].trigger('click')
+    expect(select.props('options').map(row => row.label)).toEqual(['无连接', '尚未配置连接', 'Opaque store'])
+    expect(fixture.state.selected).toBeNull()
+    select.vm.$emit('update:value', JSON.stringify([reference.plugin_id, reference.service_id]))
     await flushPromises()
-    expect(switches.map(row => row.attributes('aria-checked'))).toEqual(['true', 'false'])
     expect(fixture.state.selected).toEqual(reference)
-    await switches[1].trigger('click')
-    await flushPromises()
-    expect(select.props('options').map(row => row.label)).toEqual(['无连接', 'Opaque store', 'Another store'])
-    await switches[0].trigger('click')
-    await flushPromises()
-    expect(switches.map(row => row.attributes('aria-checked'))).toEqual(['false', 'true'])
-    expect(select.props('options').map(row => row.label)).toEqual(['无连接', 'Another store'])
-    expect(select.props('value')).toBe('none')
+    expect(select.props('options').map(row => row.label)).toEqual(['无连接', 'Opaque store'])
   })
 })
 
@@ -305,7 +274,7 @@ describe('基础设置不依赖固定投影或扩展状态', () => {
     mountTracked(App)
     await flushPromises()
     const nav = document.querySelector('#settings-nav')
-    expect([...nav.querySelectorAll('[data-group]')].map(row => row.dataset.group)).toEqual(['base', 'danger', 'logs', 'backup', 'about'])
+    expect([...nav.querySelectorAll('[data-group]')].map(row => row.dataset.group)).toEqual(['base', 'network', 'danger', 'logs', 'backup', 'about'])
     expect(calls.some(row => row.method === 'get_settings')).toBe(true)
     expect(document.querySelector('.workspace-panel').textContent).not.toContain('安装本地 ZIP')
     await store.reset()
@@ -333,6 +302,11 @@ describe('基础设置不依赖固定投影或扩展状态', () => {
     expect(settings.getAttribute('aria-modal')).toBe('true')
     expect(document.getElementById(settings.getAttribute('aria-labelledby')).textContent).toBe('设置')
     expect(document.activeElement).toBe(settings.querySelector('[aria-label="关闭设置"]'))
+    settings.querySelector('[data-group="network"]').click()
+    await nextTick()
+    expect(isVisible(settings.querySelector('#sync-connection-label'))).toBe(true)
+    settings.querySelector('[data-group="base"]').click()
+    settings.querySelector('[aria-label="关闭设置"]').focus()
     const mask = document.querySelector('.n-modal-mask')
     for (const type of ['mousedown', 'mouseup', 'click']) mask.dispatchEvent(new MouseEvent(type, { bubbles: true }))
     expect(close).not.toHaveBeenCalled()

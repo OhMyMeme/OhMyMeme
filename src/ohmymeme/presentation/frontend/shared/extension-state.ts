@@ -21,7 +21,6 @@ export interface ExtensionService { id: string; protocol: string; version: numbe
 export interface ConnectionReference { plugin_id: string; service_id: string; arguments: Record<string, unknown> }
 export type ConnectionSelection = ConnectionReference | Record<string, never> | null
 export interface ConnectionTarget { plugin_id: string; service_id: string; label: string; can_use: boolean; reason: string }
-export interface ConnectionCandidate extends ConnectionTarget { enabled: boolean }
 export const extensionChangeEvent = 'ohmymeme:extensions-changed'
 
 // 校验 JSON 对象，拒绝数组与空值。
@@ -238,7 +237,7 @@ export function connectionKey(value: Pick<ConnectionReference, 'plugin_id' | 'se
 
 // 对象存储连接状态只消费通用 HTTP 和描述符，状态读取不执行迁移。
 export function createConnectionState(extensions: ReturnType<typeof createExtensionState>) {
-  const connections = ref<ConnectionCandidate[]>([])
+  const connections = ref<ConnectionTarget[]>([])
   const selected = ref<ConnectionSelection>(null)
   const loading = ref(true)
   const error = ref('')
@@ -248,14 +247,12 @@ export function createConnectionState(extensions: ReturnType<typeof createExtens
   const refreshing = computed(() => loading.value || extensions.loading.value)
   const ready = computed(() => readiness.connection === 'ready' && readiness.extensions === 'ready'
     && !refreshing.value && !error.value && !extensions.error.value)
-  function canUseCandidate(candidate: ConnectionCandidate) {
+  function canUseCandidate(candidate: ConnectionTarget) {
     const plugin = extensions.plugins.value.find(row => row.id === candidate.plugin_id)
-    return candidate.can_use === true && !!plugin && extensions.canUse(plugin)
+    return candidate.can_use === true && !!plugin && plugin.effective_enabled !== false && extensions.canUse(plugin)
       && plugin.descriptor?.services?.some(service => service.id === candidate.service_id && service.protocol === 'object-store' && service.version === 1) === true
   }
-  const targets = computed<ConnectionTarget[]>(() => ready.value ? connections.value
-    .filter(candidate => candidate.enabled && canUseCandidate(candidate))
-    .map(({ plugin_id, service_id, label, can_use, reason }) => ({ plugin_id, service_id, label, can_use, reason })) : [])
+  const targets = computed(() => ready.value ? connections.value.filter(canUseCandidate) : [])
   const canUse = computed(() => {
     const current = reference.value
     return !!current && targets.value.some(candidate => connectionKey(candidate) === connectionKey(current))
@@ -278,14 +275,10 @@ export function createConnectionState(extensions: ReturnType<typeof createExtens
       if (!Array.isArray(data['connections']) || !isConnectionSelection(data['selected'])
         || !data['connections'].every((row: unknown) => isObject(row) && typeof row['plugin_id'] === 'string' && !!row['plugin_id']
           && typeof row['service_id'] === 'string' && !!row['service_id'] && typeof row['label'] === 'string'
-          && typeof row['can_use'] === 'boolean' && typeof row['reason'] === 'string'
-          && (row['enabled'] === undefined || typeof row['enabled'] === 'boolean'))) throw new Error('连接状态无效')
+          && typeof row['can_use'] === 'boolean' && typeof row['reason'] === 'string')) throw new Error('连接状态无效')
       if (current === generation) {
-        const defaultConnection = connectionReference(data['selected'])
-        const defaultKey = defaultConnection && connectionKey(defaultConnection)
-        connections.value = data['connections'].map(({ plugin_id, service_id, label, can_use, reason, enabled }) => ({
+        connections.value = data['connections'].map(({ plugin_id, service_id, label, can_use, reason }) => ({
           plugin_id, service_id, label, can_use, reason,
-          enabled: enabled ?? (connectionKey({ plugin_id, service_id }) === defaultKey),
         }))
         selected.value = data['selected']
         setReadiness('connection', 'ready')
@@ -320,15 +313,8 @@ export function createConnectionState(extensions: ReturnType<typeof createExtens
     if (candidate && !targets.value.some(row => connectionKey(row) === connectionKey(candidate))) return false
     return change('/connections', { connection })
   }
-  // 不可用的连接仍可关闭。开启前以最新目录复核精确服务身份。
-  async function toggle(candidate: Pick<ConnectionCandidate, 'plugin_id' | 'service_id'>, enabled: boolean) {
-    if (!ready.value) return false
-    const row = connections.value.find(item => connectionKey(item) === connectionKey(candidate))
-    if (!row || row.enabled === enabled || (enabled && !canUseCandidate(row))) return false
-    return change('/connections/toggle', { plugin_id: row.plugin_id, service_id: row.service_id, enabled })
-  }
   async function migrate() { return change('/connections/migrate', {}) }
-  return { connections, selected, reference, targets, loading, refreshing, ready, error, failure, reason, canUse, canUseCandidate, refresh, refreshAll, select, toggle, migrate }
+  return { connections, selected, reference, targets, loading, refreshing, ready, error, failure, reason, canUse, refresh, refreshAll, select, migrate }
 }
 
 const connectionState = createConnectionState(state)

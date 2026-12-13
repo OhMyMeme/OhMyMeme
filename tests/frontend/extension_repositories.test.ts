@@ -34,7 +34,6 @@ function fixture(installed: (typeof legacy & { configured_enabled?: boolean; sou
     const body = options?.body ? JSON.parse(String(options.body)) : {}
     const repository = sources.find(row => row.id === body.repository_id) ?? official
     if (url === '/api/extensions') return response({ api_version: 3, plugins: installed })
-    if (url === '/api/extensions/connections') return response({ ok: true, connections: [], selected: null })
     if (url === `/api/extensions/${id}/enabled`) {
       installed = installed.map(plugin => plugin.id === id ? { ...plugin, configured_enabled: body.enabled } : plugin)
       return response({ ok: true })
@@ -61,7 +60,7 @@ function fixture(installed: (typeof legacy & { configured_enabled?: boolean; sou
     throw new Error(`Unexpected endpoint ${url}`)
   })
   vi.stubGlobal('fetch', fetcher)
-  const wrapper = mount(ExtensionManager, { global: { stubs: { ExtensionSlot: true, NetworkGroup: true, Modal } } })
+  const wrapper = mount(ExtensionManager, { global: { stubs: { ExtensionSlot: true, Modal } } })
   wrappers.push(wrapper)
   const button = (text: string) => wrapper.findAll('button').find(value => value.text() === text)
   const source = () => wrapper.get('.source-picker').findComponent(NSelect)
@@ -139,33 +138,14 @@ it('requires confirmation to disable or uninstall and reloads the installed stat
   expect(wrapper.text()).toContain('尚未安装插件')
 })
 
-it('toggles only the selected service in plugin details and reads the saved switch back', async () => {
+it('shows only the plugin switch for an object-storage plugin and leaves connection settings to the settings panel', async () => {
   const descriptor = { actions: [], contributes: [], services: [{ id: 'store', protocol: 'object-store', version: 1 }] }
   const plugin = { ...legacy, schema_version: 3, configured_enabled: true, can_use: true, descriptor }
   const { wrapper, fetcher } = fixture([plugin])
   await flushPromises()
-  const service = { plugin_id: id, service_id: 'store' }
-  const saved = { ...service, arguments: {} }
-  let enabled = false
-  const original = fetcher.getMockImplementation()!
-  fetcher.mockImplementation(async (url, options) => {
-    if (url === '/api/extensions/connections/toggle') {
-      enabled = JSON.parse(String(options?.body)).enabled
-      return response({ ok: true, selected: saved })
-    }
-    if (url === '/api/extensions/connections') return response({ ok: true, selected: enabled ? saved : null,
-      connections: [{ ...service, label: '远端', can_use: true, reason: '', enabled }] })
-    return original(url, options)
-  })
-  window.dispatchEvent(new Event('focus'))
-  await flushPromises()
-  const selector = '[aria-label="远端 参与图库同步"]'
-  expect(wrapper.get(selector).attributes('aria-checked')).toBe('false')
-  await wrapper.get(selector).trigger('click')
-  await flushPromises()
-  expect(wrapper.get(selector).attributes('aria-checked')).toBe('true')
-  expect(fetcher.mock.calls.some(([url]) => url.endsWith('/enabled'))).toBe(false)
-  expect(fetcher).toHaveBeenCalledWith('/api/extensions/connections/toggle', expect.objectContaining({ body: JSON.stringify({ ...service, enabled: true }) }))
+  expect(wrapper.findAll('[role=switch]').map(row => row.attributes('aria-label'))).toEqual(['启用插件'])
+  expect(wrapper.find('[aria-label="公共同步连接"]').exists()).toBe(false)
+  expect(fetcher.mock.calls.some(([url]) => url.startsWith('/api/extensions/connections'))).toBe(false)
 })
 
 it('dismisses uninstall confirmation if a refresh replaces the installed revision', async () => {

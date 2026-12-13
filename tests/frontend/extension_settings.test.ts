@@ -29,7 +29,7 @@ it('generates explicit keep operations for nested and array secrets', async () =
   const Input = defineComponent({ inheritAttrs: false, props: ['value', 'type'], emits: ['update:value'], setup: (props, { attrs, emit }) => () => h(props['type'] === 'textarea' ? 'textarea' : 'input', {
     ...attrs, value: props['value'], onInput: (event: Event) => emit('update:value', (event.target as HTMLInputElement).value),
   }) })
-  wrapper = mount(ExtensionManager, { global: { stubs: { Button, Input, ExtensionSlot: true, NetworkGroup: true } } })
+  wrapper = mount(ExtensionManager, { global: { stubs: { Button, Input, ExtensionSlot: true } } })
   await flushPromises()
   await wrapper.get('.plugin-row').trigger('click')
   await wrapper.findAll('button').find(button => button.text() === '高级设置')!.trigger('click')

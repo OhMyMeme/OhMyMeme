@@ -9,7 +9,6 @@ it('installs only complete ZIP without probing or enabling local builds', async 
   const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
     let data: unknown
     if (url === '/api/extensions') data = { api_version: 3, plugins: [] }
-    else if (url === '/api/extensions/connections' && options?.method === 'GET') data = { ok: true, connections: [], selected: null }
     else if (url === '/api/extensions/repositories') data = { repositories: [] }
     else if (url === '/api/extensions/install') data = { ok: true, plugin: 'example', version: '1' }
     else throw new Error(`Unexpected endpoint ${url} (${options?.method})`)
@@ -17,7 +16,7 @@ it('installs only complete ZIP without probing or enabling local builds', async 
   })
   vi.stubGlobal('fetch', fetcher)
   const wrapper = mount(ExtensionManager, { global: { stubs: {
-    ExtensionSlot: true, NetworkGroup: true,
+    ExtensionSlot: true,
   } } })
   await flushPromises()
   expect(wrapper.text()).toContain('尚未安装插件')
@@ -35,8 +34,7 @@ it('installs only complete ZIP without probing or enabling local builds', async 
   await flushPromises()
   const uploads = fetcher.mock.calls.filter(([url]) => url === '/api/extensions/install')
   expect(uploads).toEqual([['/api/extensions/install', expect.objectContaining({ method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: new ArrayBuffer(8) })]])
-  expect([...new Set(fetcher.mock.calls.map(([url]) => url))].sort()).toEqual(['/api/extensions', '/api/extensions/connections', '/api/extensions/install', '/api/extensions/repositories'])
-  expect(fetcher.mock.calls.filter(([url]) => url === '/api/extensions/connections').every(([, options]) => options?.method === 'GET')).toBe(true)
+  expect([...new Set(fetcher.mock.calls.map(([url]) => url))].sort()).toEqual(['/api/extensions', '/api/extensions/install', '/api/extensions/repositories'])
   expect(wrapper.text()).toContain('已安装 example 1')
   expect(wrapper.text()).not.toContain('测速')
   expect(wrapper.text()).not.toContain('构建脚本')

@@ -1,18 +1,14 @@
 <script setup lang="ts">
 import { ref, computed, onUnmounted, watch } from 'vue'
-import { NCheckbox, NSelect, NSwitch, NInputNumber, NButton, NModal } from 'naive-ui'
+import { NCheckbox, NSelect, NInputNumber, NButton, NModal } from 'naive-ui'
 import { api } from '../../shared/bridge'
-import { settings, markDirty, showToast, activeGroup } from '../../shared/store'
+import { settings, markDirty, showToast } from '../../shared/store'
 import { connectionKey, useConnectionState } from '../../../shared/extension-state'
-import type { ConnectionCandidate } from '../../../shared/extension-state'
 import { useSyncRun } from '../../../shared/useSyncRun'
 import SyncOverlay from '../../../main/components/SyncOverlay.vue'
 
-const props = defineProps<{ connectionOnly?: boolean }>()
-
 const syncRun = useSyncRun(api, () => settings)
 const connections = useConnectionState()
-const noSyncPlugins = computed(() => props.connectionOnly && !connections.connections.value.length && !connections.reference.value && !connections.failure.value)
 const showSyncExtra = connections.canUse
 const hasTargets = computed(() => connections.targets.value.length > 0)
 // 刷新期间暂停新操作，已打开的弹窗继续使用最近一次读完的目标集合。
@@ -44,16 +40,6 @@ async function selectConnection(value: string) {
     if (!accepted) showToast('连接状态未就绪：' + connections.reason.value)
   } catch {
     showToast('切换连接失败，请重试')
-  } finally {
-    selecting.value = false
-  }
-}
-
-async function toggleConnection(row: ConnectionCandidate, enabled: boolean) {
-  if (controlsBusy.value || !connections.ready.value || (enabled && !connections.canUseCandidate(row))) return
-  selecting.value = true
-  try {
-    if (!await connections.toggle(row, enabled)) showToast('同步目标更新失败：' + connections.reason.value)
   } finally {
     selecting.value = false
   }
@@ -171,42 +157,29 @@ onUnmounted(() => {
 
 <template>
   <div class="section">
-    <div v-if="!connectionOnly" class="section-title">云端同步</div>
-    <p>开启图库上传和下载使用的同步目标。自动下载、文件名比较和孤儿文件清理使用默认连接。<template v-if="connectionOnly">服务器地址和账号请在对应插件中配置。</template></p>
-    <div v-if="!connectionOnly && showSyncExtra" class="check-row">
+    <div class="section-title">云端同步</div>
+    <p>启用同步插件并重启后，可用服务会出现在手动上传和下载的目标列表中。连接配置与测试请在对应插件中完成。</p>
+    <div v-if="showSyncExtra" class="check-row">
       <NCheckbox :checked="settings.sync_auto_fetch_index === true" @update:checked="(v) => { settings.sync_auto_fetch_index = v; markDirty() }">启动时自动获取远端索引</NCheckbox>
     </div>
-    <div v-if="!connectionOnly && showSyncExtra" class="check-row">
+    <div v-if="showSyncExtra" class="check-row">
       <NCheckbox :checked="settings.sync_auto_sync === true" @update:checked="(v) => { settings.sync_auto_sync = v; markDirty() }">启动时自动从远端下载</NCheckbox>
     </div>
-    <div v-if="!connectionOnly && showSyncExtra" class="check-row" style="margin-bottom:12px">
+    <div v-if="showSyncExtra" class="check-row" style="margin-bottom:12px">
       <NCheckbox :checked="settings.sync_auto_remove_local === true" :disabled="settings.sync_auto_sync !== true" @update:checked="(v) => { settings.sync_auto_remove_local = v; markDirty() }">启动下载时删除本地独有文件</NCheckbox>
       <span v-if="settings.sync_auto_remove_local !== true" style="font-size:12px;color:var(--gray-11)">默认保留</span>
     </div>
 
-    <p v-if="noSyncPlugins" role="status">
-      {{ connections.loading.value ? '正在读取同步插件…' : '暂无同步插件。请先从插件仓库或本地 ZIP 安装同步插件。' }}
-    </p>
-    <template v-else>
-      <div v-if="connections.connections.value.length" class="form-group">
-        <label id="sync-targets-label">同步目标 <span class="immediate-hint">立即生效</span></label>
-        <div role="group" aria-labelledby="sync-targets-label">
-          <div v-for="row in connections.connections.value" :key="connectionKey(row)" class="check-row">
-            <NSwitch :value="row.enabled" :aria-label="'同步目标 ' + row.label" :disabled="controlsBusy || !connections.ready.value || (!row.enabled && !connections.canUseCandidate(row))" @update:value="(enabled) => toggleConnection(row, enabled)" />
-            <span>{{ row.label }}<template v-if="!row.can_use">（{{ row.reason || '服务不可用' }}）</template></span>
-          </div>
-        </div>
-      </div>
-      <div class="form-group">
-        <label id="sync-connection-label">默认连接 <span class="immediate-hint">立即生效</span></label>
-        <NSelect filterable aria-labelledby="sync-connection-label" :input-props="{ 'aria-labelledby': 'sync-connection-label' }" :value="selectedConnection" :options="connectionOptions" :loading="connections.loading.value || selecting" :disabled="controlsBusy || !connections.ready.value" @update:value="selectConnection" />
-      </div>
-    </template>
-    <p v-if="!showSyncExtra && !noSyncPlugins" role="status">{{ connections.reason.value }}。原选择不会自动替换。</p>
-    <p v-if="!connectionOnly" style="font-size:12px;color:var(--gray-11)">连接配置与测试由插件提供。<NButton text @click="activeGroup = 'plugins'">管理插件</NButton></p>
+    <div class="form-group">
+      <label id="sync-connection-label">默认连接 <span class="immediate-hint">立即生效</span></label>
+      <NSelect filterable aria-labelledby="sync-connection-label" aria-describedby="sync-connection-hint" :input-props="{ 'aria-labelledby': 'sync-connection-label', 'aria-describedby': 'sync-connection-hint' }" :value="selectedConnection" :options="connectionOptions" :loading="connections.loading.value || selecting" :disabled="controlsBusy || !connections.ready.value" @update:value="selectConnection" />
+      <p id="sync-connection-hint">默认连接仅用于启动时获取索引和下载，以及文件名比较和孤儿文件清理。</p>
+    </div>
+    <p v-if="connections.ready.value && !hasTargets" role="status">暂无可用的同步服务。请安装并启用同步插件。</p>
+    <p v-if="!showSyncExtra" role="status">{{ connections.reason.value }}。</p>
     <NButton v-if="connections.failure.value" size="small" @click="connections.refreshAll">重试连接状态</NButton>
 
-    <div v-if="!connectionOnly" v-show="hasTargets">
+    <div v-show="hasTargets">
       <div class="form-group"><label for="sync-threads">传输并发数 <span>保存后生效</span></label><NInputNumber :input-props="{ id: 'sync-threads' }" :value="settings.sync_threads ?? 3" :min="1" :max="8" @update:value="(v) => { settings.sync_threads = v ?? 3; markDirty() }" /></div>
       <div class="check-row">
         <NCheckbox :checked="settings.sync_delete_remote === true" @update:checked="(v) => { settings.sync_delete_remote = v; markDirty() }">手动上传时删除远端独有文件</NCheckbox>
@@ -233,7 +206,7 @@ onUnmounted(() => {
       </div>
     </div>
 
-    <div v-if="!connectionOnly" v-show="showSyncExtra">
+    <div v-show="showSyncExtra">
       <div style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap">
         <NButton size="small" :disabled="controlsBusy" :loading="checking" @click="checkFilenames">检查文件名差异</NButton>
         <NButton size="small" :disabled="controlsBusy" :loading="orphanBusy" @click="scanOrphans">扫描云端孤儿文件</NButton>
@@ -243,14 +216,14 @@ onUnmounted(() => {
       <div id="s-sync-status" role="status">{{ comparison }}</div>
     </div>
 
-    <div v-if="!connectionOnly && (syncRun.busy.value || syncRun.view.doneTitle)" style="margin-top:12px">
+    <div v-if="syncRun.busy.value || syncRun.view.doneTitle" style="margin-top:12px">
       <NButton size="small" @click="syncRun.reopen">查看同步进度或结果</NButton>
       <p role="status">{{ syncRun.busy.value ? '同步请求处理中' : syncRun.view.doneTitle }}</p>
     </div>
   </div>
 
-  <SyncOverlay v-if="!connectionOnly" v-bind="syncRun.view" @hide-progress="syncRun.hideProgress" @hide-done="syncRun.view.doneVisible = false" @cancel-warning="syncRun.confirm(false)" @confirm-warning="syncRun.confirm(true)" @cancel-targets="syncRun.cancelTargets" @confirm-targets="syncRun.confirmTargets" />
-  <NModal v-if="!connectionOnly" v-model:show="orphanConfirm" preset="dialog" title="清理云端孤儿文件" aria-label="清理云端孤儿文件" :mask-closable="false">
+  <SyncOverlay v-bind="syncRun.view" @hide-progress="syncRun.hideProgress" @hide-done="syncRun.view.doneVisible = false" @cancel-warning="syncRun.confirm(false)" @confirm-warning="syncRun.confirm(true)" @cancel-targets="syncRun.cancelTargets" @confirm-targets="syncRun.confirmTargets" />
+  <NModal v-model:show="orphanConfirm" preset="dialog" title="清理云端孤儿文件" aria-label="清理云端孤儿文件" :mask-closable="false">
     <div v-if="orphanScan" style="overflow-wrap:anywhere">
       <p>对象存储连接：{{ orphanScan.target }}</p>
       <p>将删除以下 {{ orphanScan.orphans.length }} 个未被远端索引记录的文件。</p>

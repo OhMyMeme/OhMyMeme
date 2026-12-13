@@ -145,7 +145,9 @@ test('settings loads without a browser image toggle or connectivity probe', asyn
     await expect(page.locator('#s-hotkey')).toHaveValue('Ctrl+Alt+N')
     await expect(page.getByText('复制处理', { exact: true })).toBeVisible()
     await expect(page.getByText('图片来源', { exact: true })).toHaveCount(0)
-    await expect(page.locator('#settings-nav [data-group="plugins"], #settings-nav [data-group="network"], #settings-nav [data-group="import"]')).toHaveCount(0)
+    await expect(page.locator('#settings-nav [data-group="plugins"], #settings-nav [data-group="import"]')).toHaveCount(0)
+    await page.getByRole('button', { name: '云端同步' }).click()
+    await expect(page.locator('#sync-connection-label')).toBeVisible()
     expect(await page.evaluate(() => window.connectivityProbes)).toBe(0)
   } finally {
     await page.close()

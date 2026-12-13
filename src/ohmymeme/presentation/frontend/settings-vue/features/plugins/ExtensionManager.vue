@@ -1,19 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
 import { NButton, NEmpty, NInput, NModal, NSelect, NSwitch, NTag } from 'naive-ui'
-import { ArrowLeft, Boxes, Cable, FileArchive, Puzzle, Settings, Store } from '@lucide/vue'
+import { ArrowLeft, Boxes, FileArchive, Puzzle, Settings, Store } from '@lucide/vue'
 import ExtensionSlot from './ExtensionSlot.vue'
 import { installFailureText } from './installFailure'
 import { BridgeError } from '../../../shared/bridge/errors'
-import { decodeExtensionResponse, extensionPath, extensionRequest, extensionRows, extensionStatus, isObject, notifyExtensionsChanged, useConnectionState, useExtensionState } from '../../../shared/extension-state'
-import NetworkGroup from '../network/NetworkGroup.vue'
+import { decodeExtensionResponse, extensionPath, extensionRequest, extensionRows, extensionStatus, isObject, notifyExtensionsChanged, useExtensionState } from '../../../shared/extension-state'
 import * as repositoryApi from './repositoryApi'
 import type { ExtensionPlugin } from '../../../shared/extension-state'
 import type { GithubCandidate } from '../../../main/shared/generated/bridge'
 
 const state = useExtensionState()
-const connections = useConnectionState()
-const syncServices = computed(() => connections.connections.value.filter(row => row.plugin_id === selected.value))
 const { plugins, loading, error } = state
 const source = ref('')
 const selected = ref('')
@@ -28,7 +25,6 @@ const message = ref('')
 const failure = ref('')
 const showDetail = ref(false)
 const showRepositories = ref(false)
-const showConnections = ref(false)
 const editingRepository = ref('')
 const repositoryUrl = ref('')
 const repositoryPreview = ref<Awaited<ReturnType<typeof repositoryApi.previewRepository>> | null>(null)
@@ -60,7 +56,6 @@ const sourceOptions = computed(() => [
 ])
 const reading = computed(() => source.value ? catalogLoading.value : loading.value)
 const readError = computed(() => source.value ? catalogError.value : error.value)
-const managing = computed(() => showRepositories.value || showConnections.value)
 const rows = computed(() => source.value
   ? catalog.value.map(row => ({ id: row.id, label: row.name, version: row.version }))
   : plugins.value.map(row => ({ id: row.id, label: row.label || row.id, version: row.version })))
@@ -217,7 +212,6 @@ function chooseSource(id: string) {
   source.value = id
   showDetail.value = false
   showRepositories.value = false
-  showConnections.value = false
   failure.value = ''
   message.value = ''
 }
@@ -248,7 +242,6 @@ async function selectPlugin(id: string) {
   selected.value = id
   showDetail.value = true
   showRepositories.value = false
-  showConnections.value = false
   await nextTick()
   detailHeading.value?.focus()
 }
@@ -256,7 +249,6 @@ async function selectPlugin(id: string) {
 async function backToList() {
   confirmation.value = null
   showDetail.value = false
-  showConnections.value = false
   showRepositories.value = false
   await nextTick()
   const target = list.value?.querySelector<HTMLElement>('[aria-pressed="true"]')
@@ -274,19 +266,10 @@ function editRepository(repository?: repositoryApi.Repository) {
 
 async function manageRepositories() {
   showRepositories.value = !showRepositories.value
-  showConnections.value = false
   editRepository()
   resetDetail()
   await nextTick()
   if (showRepositories.value) detailHeading.value?.focus()
-}
-
-async function manageConnections() {
-  showConnections.value = !showConnections.value
-  showRepositories.value = false
-  resetDetail()
-  await nextTick()
-  if (showConnections.value) detailHeading.value?.focus()
 }
 
 async function run(operation: () => Promise<void>, mutatesPlugins = false) {
@@ -518,23 +501,20 @@ defineExpose({ refresh })
         <NButton size="small" quaternary aria-label="管理仓库" title="管理仓库" :aria-expanded="showRepositories" :disabled="busy" @click="manageRepositories">
           <Boxes :size="15" aria-hidden="true" /><span>管理仓库</span>
         </NButton>
-        <NButton size="small" quaternary aria-label="公共同步连接" title="公共同步连接" :aria-expanded="showConnections" :disabled="busy" @click="manageConnections">
-          <Cable :size="15" aria-hidden="true" /><span>同步连接</span>
-        </NButton>
-        <NButton v-if="rows.length || managing || readError || reading" size="small" secondary aria-label="安装本地 ZIP" title="安装本地 ZIP" :disabled="busy" @click="zipPicker?.click()">
+        <NButton v-if="rows.length || showRepositories || readError || reading" size="small" secondary aria-label="安装本地 ZIP" title="安装本地 ZIP" :disabled="busy" @click="zipPicker?.click()">
           <FileArchive :size="15" aria-hidden="true" /><span>安装本地 ZIP</span>
         </NButton>
       </div>
       <input ref="zipPicker" type="file" hidden accept=".zip" :disabled="busy" @change="installLocal" />
     </div>
     <p v-if="repositoryError" class="operation-status failure" role="alert">{{ repositoryError }} <NButton text :disabled="busy" @click="loadRepositories">重试读取仓库</NButton></p>
-    <div v-if="failure || message || busy || (readError && managing)" class="operation-status">
-      <p v-if="readError && managing" class="failure" role="alert">{{ readError }} <NButton text :disabled="busy" @click="refresh">重试</NButton></p>
+    <div v-if="failure || message || busy || (readError && showRepositories)" class="operation-status">
+      <p v-if="readError && showRepositories" class="failure" role="alert">{{ readError }} <NButton text :disabled="busy" @click="refresh">重试</NButton></p>
       <p v-if="failure" class="failure" role="alert">{{ failure }}</p>
       <p v-if="message" role="status">{{ message }}</p>
       <p v-if="busy" role="status">正在处理，请稍候</p>
     </div>
-    <div v-if="!rows.length && !managing" class="plugin-empty">
+    <div v-if="!rows.length && !showRepositories" class="plugin-empty">
       <p v-if="reading" role="status">正在读取插件…</p>
       <p v-else-if="readError" role="alert">{{ readError }} <NButton size="small" @click="refresh">重试</NButton></p>
       <NEmpty v-else size="large">
@@ -554,13 +534,13 @@ defineExpose({ refresh })
         </template>
       </NEmpty>
     </div>
-    <div v-else class="workbench" :class="{ 'show-detail': showDetail || managing, 'without-list': !rows.length }">
+    <div v-else class="workbench" :class="{ 'show-detail': showDetail || showRepositories, 'without-list': !rows.length }">
       <aside v-if="rows.length" ref="list" class="plugin-list" aria-label="插件列表">
         <p v-if="reading" role="status">正在读取插件</p>
-        <p v-if="readError && !managing" role="alert">{{ readError }} <NButton text @click="refresh">重试</NButton></p>
+        <p v-if="readError && !showRepositories" role="alert">{{ readError }} <NButton text @click="refresh">重试</NButton></p>
         <ul class="plugin-rows">
           <li v-for="row in rows" :key="row.id">
-            <NButton quaternary block class="plugin-row" :aria-pressed="row.id === selected && !managing" :disabled="busy" @click="selectPlugin(row.id)">
+            <NButton quaternary block class="plugin-row" :aria-pressed="row.id === selected && !showRepositories" :disabled="busy" @click="selectPlugin(row.id)">
               <strong>{{ row.label }}</strong>
               <span class="row-meta">{{ row.id }}<template v-if="row.version"> · {{ row.version }}</template></span>
             </NButton>
@@ -623,10 +603,6 @@ defineExpose({ refresh })
           </div>
         </template>
 
-        <template v-else-if="showConnections">
-          <h2 ref="detailHeading" tabindex="-1">同步连接</h2>
-          <NetworkGroup connection-only />
-        </template>
         <template v-else-if="current">
           <div class="detail-title">
             <h2 ref="detailHeading" tabindex="-1">{{ current.label }}</h2>
@@ -639,13 +615,6 @@ defineExpose({ refresh })
               <NSwitch size="small" aria-label="启用插件" :value="installed.configured_enabled !== false" :disabled="locked"
                 @update:value="enabled => enabled ? changeInstalled('enable') : requestChange('disable')" />
             </div>
-            <div v-for="service in syncServices" :key="service.service_id" class="plugin-switch">
-              <span>参与图库同步<template v-if="syncServices.length > 1"> · {{ service.service_id }}</template></span>
-              <NSwitch size="small" :aria-label="`${service.label} 参与图库同步`" :value="service.enabled"
-                :disabled="locked || !connections.ready.value || (!service.enabled && !connections.canUseCandidate(service))"
-                @update:value="enabled => connections.toggle(service, enabled)" />
-            </div>
-            <NButton v-if="connections.error.value && installed.descriptor?.services?.some(item => item.protocol === 'object-store')" size="small" @click="connections.refreshAll">同步状态读取失败，重试</NButton>
           </template>
           <p v-if="candidate">{{ candidate.description }}</p>
           <div v-if="installed" :class="{ 'plugin-contributions': contributions.length }">

@@ -12,7 +12,7 @@ const wrappers: VueWrapper[] = []
 const existing = { id: 'already.installed', label: 'Existing extension', schema_version: 3, version: '1', can_use: false }
 
 // 仅挂载内存展示桩，fetch 全为假响应，不启动浏览器。
-const stubs = { ExtensionSlot: true, NetworkGroup: true }
+const stubs = { ExtensionSlot: true }
 const official = { id: 'official', name: '官方仓库', url: 'https://github.com/OhMyMeme/OhMyMeme-Plugins.git', builtin: true }
 
 function response(data: unknown, ok = true) { return { ok, status: ok ? 200 : 400, json: async () => ok ? { ok: true, status: 'success', data, failures: [] } : { ok: false, status: 'error', error: { code: (data as { error: string }).error, message: 'failed', retryable: false, details: {} } } } }

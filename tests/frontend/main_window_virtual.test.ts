@@ -732,7 +732,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     window.openSettingsPanel?.()
     await flush()
     expect(document.querySelector('.workspace-panel h1')?.textContent).toBe('设置')
-    expect(document.querySelector('#settings-nav [data-group="network"]')).toBeNull()
+    expect(document.querySelector('#settings-nav [data-group="network"]')).not.toBeNull()
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))
     await flush()
     expect(calls.some(call => call.method === 'hide_window')).toBe(false)
@@ -1190,8 +1190,8 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(calls.some(call => call.method === 'rescan_cache')).toBe(true)
   })
 
-  it('binds manual upload to the enabled target even without a startup default', async () => {
-    const target = { plugin_id: 'manual.remote', service_id: 'objects', label: 'Manual store', enabled: true, can_use: true, reason: '' }
+  it('binds manual upload to an available target even without a startup default', async () => {
+    const target = { plugin_id: 'manual.remote', service_id: 'objects', label: 'Manual store', can_use: true, reason: '' }
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       const data = url.endsWith('/connections/migrate') ? { ok: true, selected: {} }
         : url.endsWith('/connections') ? { selected: {}, connections: [target] }
