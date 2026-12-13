@@ -66,7 +66,7 @@ test('plugin panel fits a short window and can be closed from the keyboard', asy
     const view = { kind: 'iframe', entry: 'ui/index.html', assets_root: 'ui' }
     const point = { id: 'demo', label: '示例设置', point: 'settings.section', view, actions: [] }
     const plugin = {
-      id: 'test.demo', version: '1.0', schema_version: 3, can_use: true,
+      id: 'test.demo', version: '1.0', schema_version: 3, generation: 0, can_use: true,
       descriptor: { actions: [], contributes: [point] },
       point_projection: { points: [{ ...point, renderer: 'settings' }], diagnostics: [] },
     }
