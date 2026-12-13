@@ -1643,6 +1643,7 @@ uv workspace 共享锁但不保证依赖隔离，保持插件独立环境与静�
 ### 26.10 合入 temp 与插件预发布（2026-12-13）
 
 - `892e103` 合并 `6bd48f3` 和 `9375e9f`，保留双方历史。`0df4869` 的 [Check](https://github.com/OhMyMeme/OhMyMeme/actions/runs/49081794123) 与 [Plugins](https://github.com/OhMyMeme/OhMyMeme/actions/runs/49081794089) 通过。合并后插件弹窗的浏览器夹具使用第 0 代，缺失代次仍拒绝握手。
-- [插件预览版 v0.1.1-rc.1](https://github.com/OhMyMeme/OhMyMeme-Plugins/releases/tag/v0.1.1-rc.1) 对应插件源码 `16dc01b`，包内版本为 `0.1.1`。独立仓库 `0019f6f` 提供[公开索引](https://github.com/OhMyMeme/OhMyMeme-Plugins/blob/0019f6f/index.json)。草稿和公开后均核对十个 ZIP 与校验文件的 SHA-256。宿主读取公开索引，预览十包，抽取抖音和 FTP 两种平台包验证下载、摘要及包内库存。稳定 Release 发现仍跳过预发布。
+- [插件预览版 v0.1.1-rc.1](https://github.com/OhMyMeme/OhMyMeme-Plugins/releases/tag/v0.1.1-rc.1) 对应插件源码 `16dc01b`，包内版本为 `0.1.1`。独立仓库 `0019f6f` 提供[公开索引](https://github.com/OhMyMeme/OhMyMeme-Plugins/blob/0019f6f/index.json)。草稿和公开后均核对十个 ZIP 与校验文件的 SHA-256。宿主读取公开索引，逐包预览、下载并验证摘要及包内库存。稳定 Release 发现仍跳过预发布。
 - `880fdf8` 的 Windows x64 冻结宿主携带独立运行时，十包以原生启动器握手并退出，退出码均为 0。托管 Python 环境的合成探针覆盖首代指针损坏、指针目录缺失和显式重装，提交失败保留旧现场。未验收真实来源账号、同步服务和手机互联，保持 `release_verified: false`。
 - `c3abe50` 的[手动构建](https://github.com/OhMyMeme/OhMyMeme/actions/runs/49081141627)通过五个托管运行器上的制品验证步骤。Windows 测试 0.7.2 升级、回滚、新装及卸载，窗口程序以退出码验证入口。Linux 双架构解包 deb、rpm 并运行 AppImage，macOS 双架构挂载 DMG 后核查版本。Intel Mac 后续上传附件时 GitHub 创建制品请求超时，该次工作流整体失败。
+- `0df4869` 的[手动构建](https://github.com/OhMyMeme/OhMyMeme/actions/runs/49081825882)通过五个任务并上传全部制品。后续 `0d1ef0c` 和 `970e867` 在上传心跳及取消收尾时保留远端组内顺序，包括仅以 `dir` 声明的成员。`137182d` 以 ID、文件名、目录和内容哈希为条件删除 SQLite 原行，身份冲突时阻止误删。同步相关合成测试 192 项和 3 个子测试通过。
