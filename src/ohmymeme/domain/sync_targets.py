@@ -9,6 +9,11 @@ def enabled_connections(config):
     if targets is None:
         selected = config.get("sync_connection")
         targets = [] if selected is None or selected == {} else [selected]
+    return validate_targets(targets)
+
+
+# 开启和暂停的引用都按服务身份去重。
+def validate_targets(targets):
     if not isinstance(targets, list):
         raise ValueError("sync_connection_invalid")
     seen = set()

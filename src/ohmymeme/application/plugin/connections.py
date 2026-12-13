@@ -2,7 +2,11 @@ import copy
 
 from ohmymeme_plugin_sdk import validate_value
 
-from ohmymeme.domain.sync_targets import connection_id, enabled_connections
+from ohmymeme.domain.sync_targets import (
+    connection_id,
+    enabled_connections,
+    validate_targets,
+)
 
 
 class PluginConnections:
@@ -87,8 +91,21 @@ class PluginConnections:
         return copy.deepcopy(reference)
 
     # 每次变更一起保存默认连接和目标集合，失败不向内存发布候选值。
-    def _save(self, selected, targets):
-        self.config.save_patch({"sync_connection": selected, "sync_targets": targets})
+    def _save(self, selected, targets, paused=None):
+        active = set(map(connection_id, targets))
+        previous = validate_targets(self.config.get("sync_inactive_targets", []))
+        if paused and paused["arguments"]:
+            previous.append(paused)
+        inactive = {
+            connection_id(t): t for t in previous if connection_id(t) not in active
+        }
+        self.config.save_patch(
+            {
+                "sync_connection": selected,
+                "sync_targets": targets,
+                "sync_inactive_targets": list(inactive.values()),
+            }
+        )
         self.settings.migration_complete("service-selection-v1", mark=True)
         return copy.deepcopy(selected)
 
@@ -101,9 +118,14 @@ class PluginConnections:
             existing = next((t for t in targets if connection_id(t) == key), None)
             if enabled == (existing is not None):
                 return copy.deepcopy(selected or {})
-            if enabled and not existing:
+            if enabled:
+                inactive = validate_targets(
+                    self.config.get("sync_inactive_targets", [])
+                )
+                saved = next((t for t in inactive if connection_id(t) == key), None)
                 reference = self.reference(
-                    {
+                    saved
+                    or {
                         "plugin_id": plugin_id,
                         "service_id": service_id,
                         "arguments": {},
@@ -114,11 +136,11 @@ class PluginConnections:
                 if not targets and selected is None:
                     selected = reference
                 targets.append(reference)
-            elif not enabled and existing:
+            else:
                 targets.remove(existing)
                 if selected and connection_id(selected) == key:
                     selected = {}
-            return self._save(selected or {}, targets)
+            return self._save(selected or {}, targets, paused=existing)
 
         if type(enabled) is not bool or not plugin_id or not service_id:
             raise ValueError("sync_connection_invalid")

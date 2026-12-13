@@ -832,6 +832,11 @@ def test_independent_sync_targets(host, tmp_path, monkeypatch):
     assert restored.get("sync_targets") == [old]
     assert restored.get("sync_connection") == {}
     assert value.select_connection({**old, "arguments": {}}, enabled_only=True) == old
+    assert value.toggle_connection(plugin, "one", False) == {}
+    assert value.config.get("sync_targets") == []
+    assert value.toggle_connection(plugin, "one", True) == {}
+    assert value.config.get("sync_targets") == [old]
+    assert value.config.get("sync_inactive_targets") == []
     declaration["services"] = []
     assert not value.object_stores()[0]["can_use"]
     assert value.toggle_connection(plugin, "one", False) == {}

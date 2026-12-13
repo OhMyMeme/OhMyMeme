@@ -20,9 +20,9 @@ class Settings:
     def get_settings(self):
         # 保存与重置期间只对调用方返回已提交设置。
         with self._lock:
-            return self._config.to_dict() | {
-                "auto_start": self._is_auto_start_enabled()
-            }
+            settings = dict(self._config.to_dict())
+            settings.pop("sync_inactive_targets", None)
+            return settings | {"auto_start": self._is_auto_start_enabled()}
 
     def save_settings(self, settings, change_hotkey=None):
         # 验证候选快捷键后提交设置，再由平台替换有效匹配器。
