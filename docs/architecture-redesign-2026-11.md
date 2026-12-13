@@ -1639,3 +1639,10 @@ uv workspace 共享锁但不保证依赖隔离，保持插件独立环境与静�
 - 第一轮 `install-TSxCPI` 的 FTP 保存栏挡住部分密码选择框。`408f931` 将字段区和保存栏分开。最终 Windows x64 冻结宿主及十包位于 `dist/ui-openui/final/{OhMyMeme,plugins}/`。复核 55 个运行时文件、两份前端脚本和十个 ZIP 的 SHA-256。全新隔离安装 `install-EvIYgc` 的页面目录及 payload 共 80 份 UI 文件与源码逐字节一致。回退时可使用 §26.8 的隔离副本；旧宿主缺少色板和尺寸支持时使用包内默认值和宿主原有高度。
 - WebView2 重启后十包可用，初始化耗时 501–4038ms。720×560 和 600×480 下弹窗、iframe 及底栏均在窗口内，320px iframe 无横向溢出。十包实测字号 13px，首个输入框底色 `#111111`、边框 `#3a3a3a`，主按钮 `#0090ff` 配白字。抖音正文高度缩至 217px。`dist/ui-openui/screenshots/comparison.png` 并排展示 §26.8 和本轮 FTP、抖音页面，`overview.png` 展示十包。
 - 四同步页在 720×560 下逐个聚焦可用输入框和选择框，字段区与保存栏相隔 6px，无焦点遮挡。点击及 Enter 共八次保存测试路径，重载回读均成功。FTP 模拟 HTML 和 settings.js 404 后均恢复，键盘关闭后焦点返回入口。安装、重启两轮退出码均为 0。未验证真实账号导入、远端同步、手机互联及其他平台，公开 RC 未更新，保持 `release_verified: false`。
+
+### 26.10 合入 temp 与插件预发布（2026-12-13）
+
+- `892e103` 合并 `6bd48f3` 和 `9375e9f`，保留双方历史。`0df4869` 的 [Check](https://github.com/OhMyMeme/OhMyMeme/actions/runs/49081794123) 与 [Plugins](https://github.com/OhMyMeme/OhMyMeme/actions/runs/49081794089) 通过。合并后插件弹窗的浏览器夹具使用第 0 代，缺失代次仍拒绝握手。
+- [插件预览版 v0.1.1-rc.1](https://github.com/OhMyMeme/OhMyMeme-Plugins/releases/tag/v0.1.1-rc.1) 对应插件源码 `16dc01b`，包内版本为 `0.1.1`。独立仓库 `0019f6f` 提供[公开索引](https://github.com/OhMyMeme/OhMyMeme-Plugins/blob/0019f6f/index.json)。草稿和公开后均核对十个 ZIP 与校验文件的 SHA-256。宿主读取公开索引，预览十包，抽取抖音和 FTP 两种平台包验证下载、摘要及包内库存。稳定 Release 发现仍跳过预发布。
+- `880fdf8` 的 Windows x64 冻结宿主携带独立运行时，十包以原生启动器握手并退出，退出码均为 0。托管 Python 环境的合成探针覆盖首代指针损坏、指针目录缺失和显式重装，提交失败保留旧现场。未验收真实来源账号、同步服务和手机互联，保持 `release_verified: false`。
+- `c3abe50` 的[手动构建](https://github.com/OhMyMeme/OhMyMeme/actions/runs/49081141627)通过五个托管运行器上的制品验证步骤。Windows 测试 0.7.2 升级、回滚、新装及卸载，窗口程序以退出码验证入口。Linux 双架构解包 deb、rpm 并运行 AppImage，macOS 双架构挂载 DMG 后核查版本。Intel Mac 后续上传附件时 GitHub 创建制品请求超时，该次工作流整体失败。
