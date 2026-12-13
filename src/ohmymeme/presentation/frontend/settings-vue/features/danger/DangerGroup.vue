@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { ref, computed } from 'vue'
+import { ref, computed, watch } from 'vue'
 import { NModal, NInput, NButton } from 'naive-ui'
 import { api } from '../../shared/bridge'
 import { showToast } from '../../shared/store'
+import { connectionKey, useConnectionState } from '../../../shared/extension-state'
 
 // 危险操作确认弹窗状态
 const show = ref(false)
@@ -10,6 +11,12 @@ const target = ref<'local' | 'cloud' | ''>('')
 const input1 = ref('')
 const input2 = ref('')
 const executing = ref(false)
+const selectedConnection = ref('')
+const connections = useConnectionState().targets
+const selectedTarget = computed(() => connections.value.find(row => connectionKey(row) === selectedConnection.value))
+watch(connections, rows => {
+  if (selectedConnection.value && !rows.some(row => connectionKey(row) === selectedConnection.value)) selectedConnection.value = ''
+}, { flush: 'sync' })
 
 // 弹窗标题（按目标区分本地/云端）
 const title = computed(() => target.value === 'local' ? '删除本地所有表情包' : '删除云端所有表情包')
@@ -27,6 +34,7 @@ function showConfirm(t: 'local' | 'cloud') {
   target.value = t
   input1.value = ''
   input2.value = ''
+  selectedConnection.value = ''
   executing.value = false
   show.value = true
 }
@@ -39,9 +47,14 @@ function cancel() {
 
 // 执行删除操作并提示结果
 async function exec() {
-  if (!target.value) return
+  if (!target.value || !matched.value || executing.value) return
+  const connection = target.value === 'cloud' ? selectedTarget.value : undefined
+  if (target.value === 'cloud' && !connection) {
+    showToast('所选服务不可用，请重新选择')
+    return
+  }
   executing.value = true
-  const r = await api('delete_all_' + target.value)
+  const r = connection ? await api('delete_all_cloud', connectionKey(connection)) : await api('delete_all_local')
   executing.value = false
   cancel()
   if (r && r.ok) {
@@ -58,7 +71,7 @@ async function exec() {
     <p style="font-size:11.5px;color:var(--gray-11);margin-bottom:12px;line-height:1.6">以下操作不可撤销，请谨慎使用</p>
     <div style="display:flex;gap:8px">
       <NButton type="error" tertiary style="flex:1" @click="showConfirm('local')">删除本地所有表情包</NButton>
-      <NButton type="error" tertiary style="flex:1" @click="showConfirm('cloud')">删除云端所有表情包</NButton>
+      <NButton v-if="connections.length" type="error" tertiary style="flex:1" @click="showConfirm('cloud')">删除云端所有表情包</NButton>
     </div>
 
     <NModal
@@ -69,6 +82,16 @@ async function exec() {
       :mask-closable="false"
     >
       <p style="font-size:13px;color:var(--gray-11);line-height:1.6;margin-bottom:12px">{{ desc }}</p>
+      <div v-if="target === 'cloud'" class="form-group">
+        <label for="danger-connection">选择云端服务</label>
+        <select id="danger-connection" v-model="selectedConnection">
+          <option value="" disabled>请选择服务</option>
+          <option v-for="connection in connections" :key="connectionKey(connection)" :value="connectionKey(connection)">
+            {{ connection.label }}（{{ connection.plugin_id }} / {{ connection.service_id }}）
+          </option>
+        </select>
+        <p v-if="selectedTarget">删除目标：{{ selectedTarget.label }}（{{ selectedTarget.plugin_id }} / {{ selectedTarget.service_id }}）</p>
+      </div>
       <p id="danger-confirm-hint" style="font-size:11.5px;color:var(--gray-11);margin-bottom:8px;line-height:1.6">请在下方两个输入框中输入 confirm 以确认</p>
       <div class="form-group">
         <label for="danger-input-1">第一次确认</label>
@@ -81,7 +104,7 @@ async function exec() {
       <template #footer>
         <div style="display:flex;justify-content:flex-end;gap:8px">
           <NButton @click="cancel">取消</NButton>
-          <NButton type="error" :disabled="!matched || executing" @click="exec">{{ executing ? '执行中...' : '确认执行' }}</NButton>
+          <NButton type="error" :disabled="!matched || executing || (target === 'cloud' && !selectedTarget)" @click="exec">{{ executing ? '执行中...' : '确认执行' }}</NButton>
         </div>
       </template>
     </NModal>
