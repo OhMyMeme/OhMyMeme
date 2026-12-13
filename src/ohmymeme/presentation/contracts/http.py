@@ -191,6 +191,7 @@ class RepositoryAsset(HttpModel):
 
 class RepositoryReleaseAsset(RepositoryAsset):
     size: int
+    sha256: str = Field(pattern=r"^[a-f0-9]{64}$")
 
 
 class RepositoryPlugin(HttpModel):

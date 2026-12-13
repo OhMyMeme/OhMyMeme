@@ -853,6 +853,7 @@ def test_repository_upgrade_confirms_legacy_and_cross_source_and_keeps_old_on_fa
     _, expected, asset, download = publish(url, "1.0.0")
     chosen = service.save(url, service.preview(url)["preview"])["repository"]["id"]
     preview = service.inspect(chosen, IDENTITY, "1.0.0")
+    assert preview["asset"] == {**expected, "size": asset["size"]}
     assert preview["requires_source_confirmation"] is True
     with pytest.raises(
         github.GitHubSourceError, match="repository_source_confirmation_required"

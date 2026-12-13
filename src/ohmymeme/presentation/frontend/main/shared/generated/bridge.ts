@@ -219,6 +219,7 @@ export type Version4 = string;
 export type Plugins1 = RepositoryPlugin[];
 export type Name9 = string;
 export type Ref5 = string;
+export type Sha256 = string;
 export type Size2 = number;
 export type Tag1 = string;
 export type Preview2 = string;
@@ -962,6 +963,7 @@ export interface HttpRepositoryInspect {
 export interface RepositoryReleaseAsset {
   name: Name9;
   ref: Ref5;
+  sha256: Sha256;
   size: Size2;
   tag: Tag1;
   [k: string]: unknown;

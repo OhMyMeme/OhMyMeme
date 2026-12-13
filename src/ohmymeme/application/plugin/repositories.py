@@ -263,7 +263,7 @@ class PluginRepositories:
         result = {
             "repository": repository,
             "plugin": plugin,
-            "asset": {**selected, "size": asset["size"]},
+            "asset": {**selected, "size": asset["size"], "sha256": expected["sha256"]},
             "preview": preview,
             "requires_source_confirmation": confirm_source,
         }

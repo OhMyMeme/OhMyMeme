@@ -168,6 +168,49 @@ def test_repository_limit_exposes_only_retry_time(routes):
     assert result["error"]["retryable"] and "private" not in str(result)
 
 
+def test_repository_inspect_requires_lowercase_asset_sha256(routes):
+    # 验证预览响应透传索引摘要，并拒绝缺失或无效的摘要。
+    callbacks, host, bottle, _ = routes
+    bottle.request.json = {
+        "repository_id": "official",
+        "plugin_id": "external",
+        "version": "1.0",
+    }
+    inspect = callbacks[("POST", "/api/extensions/repositories/inspect")]
+    asset = {"tag": "platform", "ref": "v1.0", "name": "platform.zip"}
+    host.repositories.inspect.return_value = {
+        "repository": {
+            "id": "official",
+            "url": "https://github.com/owner/repo.git",
+            "name": "Official",
+            "builtin": True,
+        },
+        "plugin": {
+            "id": "external",
+            "name": "External",
+            "description": "",
+            "version": "1.0",
+            "engine": ">=3.0,<4",
+            "compatible": True,
+            "reason": "",
+            "asset": asset,
+        },
+        "asset": {**asset, "size": 123, "sha256": "ab" * 32},
+        "preview": "a" * 64,
+        "requires_source_confirmation": False,
+    }
+    release_asset = host.repositories.inspect.return_value["asset"]
+    assert inspect()["data"]["asset"] == release_asset
+    host.repositories.inspect.assert_called_once_with("official", "external", "1.0")
+
+    for digest in ("A" * 64, "a" * 63, "g" * 64):
+        release_asset["sha256"] = digest
+        assert inspect()["error"]["code"] == "contract_violation"
+        assert bottle.response.status == 500
+    del release_asset["sha256"]
+    assert inspect()["error"]["code"] == "contract_violation"
+
+
 def test_repository_routes_envelope_and_strict_install_reference(routes):
     # 路由只接收候选标识和预览指纹，错误可触发重新预览。
     callbacks, host, bottle, _ = routes

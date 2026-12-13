@@ -23,7 +23,7 @@
 - `POST` 接收 `{url, preview, repository_id?}`，保存新增仓库或编辑现有仓库，返回 `{repository}`。
 - `POST /remove` 接收 `{repository_id}`，返回 `{ok: true}`。已安装版本及其来源记录继续保留。
 - `POST /discover` 接收 `{repository_id}`，返回 `{repository, plugins}`。每项包含 `{id, name, description, version, engine, compatible, reason, asset}`，当前平台附件投影为 `{tag, ref, name}` 或 `null`。
-- `POST /inspect` 接收 `{repository_id, plugin_id, version}`，返回 `{repository, plugin, asset, preview, requires_source_confirmation}`。此处 `asset` 还包含 `size`。
+- `POST /inspect` 接收 `{repository_id, plugin_id, version}`，返回 `{repository, plugin, asset, preview, requires_source_confirmation}`。顶层 `asset` 包含 `{tag, ref, name, size, sha256}`，其中 `sha256` 是仓库索引为所选平台 ZIP 声明的摘要，由 64 个小写十六进制字符组成。
 - `POST /install` 接收 `{repository_id, plugin_id, version, preview, confirm_source?}`，返回 `{ok: true, plugin, version}`。收到 `requires_source_confirmation: true` 后，界面应取得用户确认，再提交 `confirm_source: true`。
 
 仓库预览和安装确认分别绑定当前索引快照以及选中的 Release 附件。失败后可重新发现或预览。安装记录随版本保存在已有安装状态，来源移除后可据记录识别旧版。
