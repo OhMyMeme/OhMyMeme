@@ -1295,10 +1295,6 @@ class ExtensionHost:
     def select_connection(self, reference, *, enabled_only=False):
         return self.connections.select(reference, enabled_only=enabled_only)
 
-    # 独立启停一个同步服务，不关闭同插件的其他服务。
-    def toggle_connection(self, plugin_id, service_id, enabled):
-        return self.connections.toggle(plugin_id, service_id, enabled)
-
     # 旧选择的匹配值和必要参数补丁均来自插件，宿主不认识别名。
     def resolve_connection(self):
         return self.connections.resolve()

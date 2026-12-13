@@ -22,6 +22,7 @@ class Settings:
         with self._lock:
             settings = dict(self._config.to_dict())
             settings.pop("sync_inactive_targets", None)
+            settings.pop("sync_targets", None)
             return settings | {"auto_start": self._is_auto_start_enabled()}
 
     def save_settings(self, settings, change_hotkey=None):

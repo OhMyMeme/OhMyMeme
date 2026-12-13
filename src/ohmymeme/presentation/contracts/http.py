@@ -78,7 +78,6 @@ class EmptyConnection(BaseModel):
 
 
 class ConnectionCandidate(HttpModel):
-    enabled: bool
     plugin_id: str
     service_id: str
     label: str
@@ -269,12 +268,6 @@ class SelectBody(HttpModel):
     connection: ConnectionReference | EmptyConnection
 
 
-class ToggleConnectionBody(EmptyBody):
-    plugin_id: str = Field(min_length=1)
-    service_id: str = Field(min_length=1)
-    enabled: bool
-
-
 class GithubInspectBody(HttpModel):
     plugin_id: str
     repo: str | None = None
@@ -307,7 +300,6 @@ HTTP_CONTRACTS: dict[
     "extensions": (None, HttpCatalog),
     "connections": (None, HttpConnections),
     "select_connection": (SelectBody, HttpSelected),
-    "toggle_connection": (ToggleConnectionBody, HttpSelected),
     "migrate_connection": (EmptyBody, HttpSelected),
     "install": (BinaryBody, HttpInstall),
     "discover_github": (EmptyBody, HttpGithubDiscovery),

@@ -114,7 +114,7 @@ class SyncService:
         migrate = migrate and not scoped and target is None
         if migrate and self._config.get("sync_connection") is None:
             host.resolve_connection()
-        reference = connection(self._config, target)
+        reference = connection(self._config, target, host)
         reference_digest = plan.scope_digest(self._scope_key, reference)
         key = "plugin:%s:sync.%s:%s" % (reference["plugin_id"], kind, uuid.uuid4())
         results, failures, cancelled = [], [], []
@@ -157,7 +157,7 @@ class SyncService:
                         raise SyncError("对象存储服务不可用") from None
                     resources.enter_context(owner)
                     try:
-                        current = connection(self._config, target)
+                        current = connection(self._config, target, host)
                     except (SyncError, ValueError):
                         raise SyncError(
                             "对象存储连接已变化，请重新预览或扫描"

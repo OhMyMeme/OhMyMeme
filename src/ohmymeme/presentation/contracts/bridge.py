@@ -255,7 +255,6 @@ class SettingsData(BridgeModel):
     sync_auto_fetch_index: bool
     sync_auto_sync: bool
     sync_connection: SyncConnection | NoSyncConnection | None
-    sync_targets: list[SyncConnection] | None = None
     sync_interval_minutes: int
     sync_delete_remote: bool
     sync_remove_local: bool

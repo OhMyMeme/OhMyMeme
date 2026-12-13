@@ -9,7 +9,7 @@ import uuid
 from pathlib import Path
 
 from ohmymeme.domain.paths import is_safe_filename
-from ohmymeme.domain.sync_targets import connection_id, enabled_connections
+from ohmymeme.domain.sync_targets import service_reference
 
 logger = logging.getLogger(__name__)
 
@@ -30,7 +30,7 @@ class SyncError(RuntimeError):
 
 
 # 连接选择只包含不透明服务引用，不解释插件设置或读取密钥。
-def connection(cfg, target=None):
+def connection(cfg, target=None, host=None):
     if target is None:
         value = cfg.get("sync_connection")
     else:
@@ -46,17 +46,15 @@ def connection(cfg, target=None):
             or any(not isinstance(part, str) or not part for part in identity)
         ):
             raise SyncError("同步目标无效")
-        key = tuple(identity)
-        value = next(
-            (
-                entry
-                for entry in enabled_connections(cfg)
-                if connection_id(entry) == key
-            ),
-            None,
-        )
-        if value is None:
+        status = host.status(identity[0]) if host else {}
+        if not status.get("can_use") or not any(
+            service["id"] == identity[1]
+            and service["protocol"] == "object-store"
+            and service["version"] == 1
+            for service in status["descriptor"].get("services", [])
+        ):
             raise SyncError("同步目标未启用或不存在")
+        value = service_reference(cfg, *identity)
     if not value:
         raise SyncError("同步连接未配置")
     if (
@@ -69,13 +67,6 @@ def connection(cfg, target=None):
         or not isinstance(value["arguments"], dict)
     ):
         raise SyncError("同步连接配置无效")
-    if target is None and cfg.get("sync_targets") is not None:
-        encoded = json.dumps(value, sort_keys=True)
-        if not any(
-            encoded == json.dumps(entry, sort_keys=True)
-            for entry in enabled_connections(cfg)
-        ):
-            raise SyncError("默认同步连接未启用或配置已变化")
     return copy.deepcopy(value)
 
 

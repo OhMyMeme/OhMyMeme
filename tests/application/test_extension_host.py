@@ -797,8 +797,8 @@ def test_legacy_archive_and_plugin_owned_migration(tmp_path):
     assert json.loads(archive.read_bytes())["unrecognized"] == [1, 2]
 
 
-# 旧连接保留参数，多目标切换与默认选择分别落盘。
-def test_independent_sync_targets(host, tmp_path, monkeypatch):
+# 插件启用后所有服务可用，默认选择只决定自动和维护目标。
+def test_plugin_services_share_plugin_switch(host, tmp_path, monkeypatch):
     value, _, _ = host
     declaration = descriptor()
     declaration["services"] = [
@@ -822,24 +822,24 @@ def test_independent_sync_targets(host, tmp_path, monkeypatch):
     old = dict(plugin_id=plugin, service_id="one", arguments={"key": "saved"})
     second = dict(plugin_id=plugin, service_id="two", arguments={})
     value.config.save_patch({"sync_connection": old})
-    assert [item["enabled"] for item in value.object_stores()] == [True, False]
-    with pytest.raises(ValueError, match="service_unavailable"):
-        value.select_connection(second, enabled_only=True)
-    assert value.toggle_connection(plugin, "two", True) == old
+    assert [item["can_use"] for item in value.object_stores()] == [True, True]
     assert value.select_connection(second, enabled_only=True) == second
-    assert value.toggle_connection(plugin, "two", False) == {}
+    assert value.select_connection({}) == {}
     restored = Config(tmp_path / "config.json", tmp_path / "data")
     assert restored.get("sync_targets") == [old]
     assert restored.get("sync_connection") == {}
     assert value.select_connection({**old, "arguments": {}}, enabled_only=True) == old
-    assert value.toggle_connection(plugin, "one", False) == {}
-    assert value.config.get("sync_targets") == []
-    assert value.toggle_connection(plugin, "one", True) == {}
-    assert value.config.get("sync_targets") == [old]
-    assert value.config.get("sync_inactive_targets") == []
+    monkeypatch.setattr(
+        catalog,
+        "status",
+        lambda _: dict(
+            descriptor=declaration, can_use=False, reason="provider_disabled"
+        ),
+    )
+    assert not any(item["can_use"] for item in value.object_stores())
+    with pytest.raises(ValueError, match="service_unavailable"):
+        value.select_connection(second, enabled_only=True)
     declaration["services"] = []
-    assert not value.object_stores()[0]["can_use"]
-    assert value.toggle_connection(plugin, "one", False) == {}
     assert value.object_stores() == []
 
 

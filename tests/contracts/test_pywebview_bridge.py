@@ -44,7 +44,6 @@ def test_connection_dto_keeps_none_empty_and_opaque_reference_distinct():
 
     from ohmymeme.presentation.contracts.bridge import (
         NoSyncConnection,
-        SettingsData,
         SettingsPatch,
         SyncConnection,
     )
@@ -67,8 +66,6 @@ def test_connection_dto_keeps_none_empty_and_opaque_reference_distinct():
             adapter.validate_python(value)
     with pytest.raises(ValueError):
         SettingsPatch.model_validate({"sync_connection": reference})
-    targets = TypeAdapter(SettingsData.model_fields["sync_targets"].annotation)
-    assert targets.validate_python([reference])[0].model_dump() == reference
     with pytest.raises(ValueError):
         SettingsPatch.model_validate({"sync_targets": [reference]})
 

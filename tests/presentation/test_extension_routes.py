@@ -421,19 +421,6 @@ def test_enable_route_only_updates_configured_intent(routes):
     host.set_enabled.assert_called_once_with("new.external", False)
 
 
-# 开关接口只接受服务身份和布尔值。
-def test_connection_toggle(routes):
-    callbacks, host, bottle, _ = routes
-    toggle = callbacks[("POST", "/api/extensions/connections/toggle")]
-    host.toggle_connection.return_value = {}
-    bottle.request.json = dict(plugin_id="new.external", service_id="a", enabled=1)
-    assert not toggle()["ok"]
-    host.toggle_connection.assert_not_called()
-    bottle.request.json["enabled"] = True
-    assert toggle()["data"] == {"ok": True, "selected": {}}
-    host.toggle_connection.assert_called_once_with("new.external", "a", True)
-
-
 def test_connection_state_is_read_only_and_migration_is_explicit(routes):
     # 目录查看不因为一个旧别名而写回用户设置。
     callbacks, host, _, _ = routes

@@ -162,6 +162,18 @@ class FakeHost:
         self.barrier = None
         self.lock = threading.Lock()
         self.settings = {"prefix": "one"}
+        self.enabled = {"unknown.vendor", "another.plugin"}
+
+    # 可用服务由当前插件资格决定。
+    def status(self, plugin_id):
+        return {
+            "can_use": plugin_id in self.enabled,
+            "descriptor": {
+                "services": [
+                    dict(id="arbitrary.store", protocol="object-store", version=1)
+                ]
+            },
+        }
 
     # 每个网络操作建立一个 owner；传输线程不得再向协调器准入。
     def resolve_connection(self):
@@ -321,7 +333,7 @@ def test_explicit_target_rejects_invalid_or_disabled_selection_before_owner(
     harness, target
 ):
     if target == '["unknown.vendor","arbitrary.store"]':
-        harness.values["sync_targets"] = []
+        harness.host.enabled.clear()
     with pytest.raises(SyncError, match="同步目标"):
         harness.sync.preview("push", False, target=target)
     assert not harness.host.owners
@@ -332,6 +344,7 @@ def test_explicit_target_rechecked_after_owner_is_acquired(harness, monkeypatch,
     target = '["unknown.vendor","arbitrary.store"]'
     reference = harness.values["sync_connection"]
     harness.values["sync_targets"] = [reference]
+    harness.values["sync_connection"] = {}
     local_files(harness, {"local.png": b"one"})
     preview = harness.sync.preview("push", False, target=target)
     service_owner = harness.host.service_owner
@@ -339,7 +352,7 @@ def test_explicit_target_rechecked_after_owner_is_acquired(harness, monkeypatch,
     def change_target(*args, **kwargs):
         owner = service_owner(*args, **kwargs)
         if change == "disabled":
-            harness.values["sync_targets"] = []
+            harness.host.enabled.clear()
         elif change == "arguments":
             reference["arguments"]["opaque"] = "changed"
         else:
@@ -384,23 +397,18 @@ def test_automatic_index_and_pull_share_one_default_owner(harness):
     assert_drained(harness)
 
 
-@pytest.mark.parametrize("change", ["empty", "other_target", "other_arguments"])
-def test_default_connection_must_match_an_enabled_reference(harness, change):
-    reference = harness.values["sync_connection"]
-    harness.values["sync_targets"] = {
-        "empty": [],
-        "other_target": [{**reference, "plugin_id": "another.plugin"}],
-        "other_arguments": [{**reference, "arguments": {"opaque": "other"}}],
-    }[change]
-
-    with pytest.raises(SyncError, match="默认同步连接未启用"):
-        connection(harness.cfg)
-    with pytest.raises(SyncError, match="默认同步连接未启用"):
-        harness.sync.cleanup_remote_orphans()
-    with pytest.raises(SyncError, match="默认同步连接未启用"):
-        harness.sync.delete_all_remote()
-    assert "默认同步连接未启用" in harness.sync.automatic(True, True, False)["error"]
-    assert not harness.host.owners
+def test_manual_sync_needs_only_enabled_plugin_and_no_default(harness):
+    harness.values.update(
+        sync_connection={}, sync_targets=[], sync_inactive_targets=[{"invalid": True}]
+    )
+    local_files(harness, {"local.png": b"one"})
+    target = '["another.plugin","arbitrary.store"]'
+    preview = harness.sync.preview("push", False, target=target)
+    assert preview["target"] == "another.plugin / arbitrary.store"
+    assert harness.host.owners[0].sessions[0].arguments == {}
+    assert harness.values["sync_connection"] == {}
+    assert not harness.sync.automatic(True, True, False)["synced"]
+    assert len(harness.host.owners) == 1
 
 
 @pytest.mark.parametrize(
