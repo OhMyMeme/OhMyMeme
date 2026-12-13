@@ -37,6 +37,7 @@ from ohmymeme.presentation.contracts.http import (
     RepositorySaveBody,
     RepositorySelectBody,
     SelectBody,
+    ToggleConnectionBody,
 )
 
 P = ParamSpec("P")
@@ -137,7 +138,12 @@ class Host(Protocol):
 
     def list_plugins(self) -> JsonValue: ...
     def object_stores(self) -> JsonValue: ...
-    def select_connection(self, connection: dict[str, JsonValue]) -> JsonValue: ...
+    def select_connection(
+        self, connection: dict[str, JsonValue], *, enabled_only: bool
+    ) -> JsonValue: ...
+    def toggle_connection(
+        self, plugin_id: str, service_id: str, enabled: bool
+    ) -> JsonValue: ...
     def resolve_connection(self) -> JsonValue: ...
     def install_zip(self, path: str) -> dict[str, JsonValue]: ...
     def discover_github(self) -> dict[str, JsonValue]: ...
@@ -398,7 +404,20 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
         # 选择即保存公共连接引用，不向基础 Config 写插件字段。
         payload = SelectBody.model_validate(bottle.request.json, strict=True)
         connection = payload.connection.model_dump(mode="json", exclude_unset=True)
-        return {"ok": True, "selected": host.select_connection(connection)}
+        return {
+            "ok": True,
+            "selected": host.select_connection(connection, enabled_only=True),
+        }
+
+    @app.route("/api/extensions/connections/toggle", method="POST")
+    @reply
+    def toggle_connection() -> dict[str, JsonValue]:
+        # 参数取自已验证的服务声明，不接收任意连接配置。
+        payload = ToggleConnectionBody.model_validate(bottle.request.json, strict=True)
+        selected = host.toggle_connection(
+            payload.plugin_id, payload.service_id, payload.enabled
+        )
+        return {"ok": True, "selected": selected}
 
     @app.route("/api/extensions/connections/migrate", method="POST")
     @reply

@@ -15,6 +15,7 @@ DEFAULTS = {
     "sync_auto_fetch_index": False,
     "sync_auto_sync": False,
     "sync_connection": None,
+    "sync_targets": None,
     "sync_interval_minutes": 60,
     "sync_delete_remote": False,
     "sync_remove_local": False,

@@ -2,6 +2,8 @@ import copy
 
 from ohmymeme_plugin_sdk import validate_value
 
+from ohmymeme.domain.sync_targets import connection_id, enabled_connections
+
 
 class PluginConnections:
     # 精确服务引用与旧选择迁移均由声明驱动。
@@ -17,22 +19,44 @@ class PluginConnections:
     def object_stores(self):
         # 只投影已声明的 object-store v1 服务。
         rows = []
+        enabled = dict.fromkeys(map(connection_id, enabled_connections(self.config)))
         for plugin in self.packages.list():
             if plugin.get("schema_version") != 3:
                 continue
             status = self.catalog.status(plugin["id"])
             descriptor = status.get("descriptor", {})
-            for service in descriptor.get("services", []):
-                if service["protocol"] == "object-store" and service["version"] == 1:
-                    rows.append(
-                        {
-                            "plugin_id": plugin["id"],
-                            "service_id": service["id"],
-                            "label": descriptor["display_name"],
-                            "can_use": status["can_use"],
-                            "reason": status["reason"],
-                        }
-                    )
+            services = [
+                service
+                for service in descriptor.get("services", [])
+                if service["protocol"] == "object-store" and service["version"] == 1
+            ]
+            for service in services:
+                key = plugin["id"], service["id"]
+                label = descriptor["display_name"]
+                if len(services) > 1:
+                    label += " / " + service["id"]
+                rows.append(
+                    {
+                        "plugin_id": plugin["id"],
+                        "service_id": service["id"],
+                        "label": label,
+                        "can_use": status["can_use"],
+                        "reason": status["reason"],
+                        "enabled": key in enabled,
+                    }
+                )
+                enabled.pop(key, None)
+        for plugin_id, service_id in enabled:
+            rows.append(
+                {
+                    "plugin_id": plugin_id,
+                    "service_id": service_id,
+                    "label": f"{plugin_id} / {service_id}",
+                    "enabled": True,
+                    "can_use": False,
+                    "reason": "服务未安装或已移除",
+                }
+            )
         return rows
 
     def reference(self, reference):
@@ -53,6 +77,7 @@ class PluginConnections:
                 for row in descriptor["services"]
                 if row["id"] == reference["service_id"]
                 and row["protocol"] == "object-store"
+                and row["version"] == 1
             ),
             None,
         )
@@ -61,14 +86,67 @@ class PluginConnections:
         validate_value(reference["arguments"], service["open_schema"])
         return copy.deepcopy(reference)
 
-    def select(self, reference):
+    # 每次变更一起保存默认连接和目标集合，失败不向内存发布候选值。
+    def _save(self, selected, targets):
+        self.config.save_patch({"sync_connection": selected, "sync_targets": targets})
+        self.settings.migration_complete("service-selection-v1", mark=True)
+        return copy.deepcopy(selected)
+
+    def toggle(self, plugin_id, service_id, enabled):
+        # 关闭失效服务无需重新加载已卸载的描述符。
+        def commit():
+            targets = enabled_connections(self.config)
+            selected = self.config.get("sync_connection")
+            key = plugin_id, service_id
+            existing = next((t for t in targets if connection_id(t) == key), None)
+            if enabled == (existing is not None):
+                return copy.deepcopy(selected or {})
+            if enabled and not existing:
+                reference = self.reference(
+                    {
+                        "plugin_id": plugin_id,
+                        "service_id": service_id,
+                        "arguments": {},
+                    }
+                )
+                if not self.catalog.status(plugin_id)["can_use"]:
+                    raise ValueError("service_unavailable")
+                if not targets and selected is None:
+                    selected = reference
+                targets.append(reference)
+            elif not enabled and existing:
+                targets.remove(existing)
+                if selected and connection_id(selected) == key:
+                    selected = {}
+            return self._save(selected or {}, targets)
+
+        if type(enabled) is not bool or not plugin_id or not service_id:
+            raise ValueError("sync_connection_invalid")
+        return self.atomic(commit)
+
+    def select(self, reference, *, enabled_only=False):
         # 与旧值迁移共享宿主原子变更边界。
         def commit():
+            targets = enabled_connections(self.config)
+            if reference == {}:
+                return self._save({}, targets)
+            if enabled_only:
+                match = next(
+                    (
+                        t
+                        for t in targets
+                        if connection_id(t) == connection_id(reference)
+                    ),
+                    None,
+                )
+                if not match or not self.catalog.status(match["plugin_id"])["can_use"]:
+                    raise ValueError("service_unavailable")
+                return self._save(self.reference(match), targets)
             selected = self.reference(reference)
-            self.config.set("sync_connection", selected)
-            self.config.save()
-            self.settings.migration_complete("service-selection-v1", mark=True)
-            return selected
+            targets = [
+                t for t in targets if connection_id(t) != connection_id(selected)
+            ]
+            return self._save(selected, [*targets, selected])
 
         return self.atomic(commit)
 

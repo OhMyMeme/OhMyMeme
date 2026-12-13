@@ -1292,8 +1292,12 @@ class ExtensionHost:
         return self.connections.object_stores()
 
     # 用户明确选择或清空后记录完成意图，旧值不会再次自动覆盖。
-    def select_connection(self, reference):
-        return self.connections.select(reference)
+    def select_connection(self, reference, *, enabled_only=False):
+        return self.connections.select(reference, enabled_only=enabled_only)
+
+    # 独立启停一个同步服务，不关闭同插件的其他服务。
+    def toggle_connection(self, plugin_id, service_id, enabled):
+        return self.connections.toggle(plugin_id, service_id, enabled)
 
     # 旧选择的匹配值和必要参数补丁均来自插件，宿主不认识别名。
     def resolve_connection(self):
@@ -1310,8 +1314,7 @@ class ExtensionHost:
                 disabled.discard(plugin_id)
             else:
                 disabled.add(plugin_id)
-            self.config.set("disabled_plugins", sorted(disabled))
-            self.config.save()
+            self.config.save_patch({"disabled_plugins": sorted(disabled)})
             return self.status(plugin_id)
 
     # 卸载保留插件数据及已导入图库。

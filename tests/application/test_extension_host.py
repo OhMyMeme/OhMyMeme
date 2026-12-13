@@ -797,6 +797,47 @@ def test_legacy_archive_and_plugin_owned_migration(tmp_path):
     assert json.loads(archive.read_bytes())["unrecognized"] == [1, 2]
 
 
+# 旧连接保留参数，多目标切换与默认选择分别落盘。
+def test_independent_sync_targets(host, tmp_path, monkeypatch):
+    value, _, _ = host
+    declaration = descriptor()
+    declaration["services"] = [
+        dict(
+            id=name,
+            protocol="object-store",
+            version=1,
+            uses=[],
+            open_schema={"type": "object"},
+        )
+        for name in ("one", "two")
+    ]
+    catalog = value.connections.catalog
+    monkeypatch.setattr(catalog, "descriptor", lambda _: (None, None, declaration))
+    monkeypatch.setattr(
+        catalog,
+        "status",
+        lambda _: dict(descriptor=declaration, can_use=True, reason=""),
+    )
+    plugin = declaration["id"]
+    old = dict(plugin_id=plugin, service_id="one", arguments={"key": "saved"})
+    second = dict(plugin_id=plugin, service_id="two", arguments={})
+    value.config.save_patch({"sync_connection": old})
+    assert [item["enabled"] for item in value.object_stores()] == [True, False]
+    with pytest.raises(ValueError, match="service_unavailable"):
+        value.select_connection(second, enabled_only=True)
+    assert value.toggle_connection(plugin, "two", True) == old
+    assert value.select_connection(second, enabled_only=True) == second
+    assert value.toggle_connection(plugin, "two", False) == {}
+    restored = Config(tmp_path / "config.json", tmp_path / "data")
+    assert restored.get("sync_targets") == [old]
+    assert restored.get("sync_connection") == {}
+    assert value.select_connection({**old, "arguments": {}}, enabled_only=True) == old
+    declaration["services"] = []
+    assert not value.object_stores()[0]["can_use"]
+    assert value.toggle_connection(plugin, "one", False) == {}
+    assert value.object_stores() == []
+
+
 def test_service_selection_migration_uses_unknown_plugin_alias_and_patch(tmp_path):
     # 宿主对旧字段名、别名和值补丁均无预置知识，强选项不能丢失。
     source = tmp_path / "config.json"
