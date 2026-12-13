@@ -292,14 +292,8 @@ class SettingsPatch(BridgeModel):
     cache_max_size_mb: int | None = None
     thumbnail_size: int | None = None
     cache_dir: str | None = None
-    sync_auto_fetch_index: bool | None = None
-    sync_auto_sync: bool | None = None
     sync_interval_minutes: int | None = None
-    sync_delete_remote: bool | None = None
-    sync_remove_local: bool | None = None
-    sync_auto_remove_local: bool | None = None
     sync_hide_upload_warning: bool | None = None
-    sync_threads: int | None = None
     show_upload_progress: bool | None = None
     show_upload_done: bool | None = None
     show_download_progress: bool | None = None
@@ -635,7 +629,10 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "sync_preview": (string, boolean_or_none, string_or_none),
         "sync_push": (boolean_or_none, string_or_none, string_or_none),
         "sync_pull": (boolean_or_none, string_or_none, string_or_none),
-        "get_remote_orphans": (boolean, string_or_none),
+        "get_remote_orphans": (boolean, string_or_none, string_or_none),
+        "check_sync_status": (string_or_none,),
+        "delete_all_cloud": (string_or_none,),
+        "sync_test": (string_or_none,),
         "backup_delete": (string,),
         "backup_restore": (string,),
         "backup_restore_listed": (string,),

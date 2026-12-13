@@ -33,7 +33,10 @@ def test_generated_types_rename_reserved_parameter():
     generated = Path(
         "src/ohmymeme/presentation/frontend/main/shared/generated/bridge.ts"
     ).read_text(encoding="utf-8")
-    assert "get_remote_orphans(delete_?: boolean, approval?: string | null)" in generated
+    assert (
+        "get_remote_orphans(delete_?: boolean, approval?: string | null, "
+        "target?: string | null)" in generated
+    )
     assert "get_remote_orphans(delete?:" not in generated
 
 

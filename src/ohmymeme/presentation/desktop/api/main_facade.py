@@ -357,8 +357,8 @@ class MainBridgeFacade(FacadeBase):
             "run_auto_sync", (), {"fetched": False, "synced": False, "error": ""}
         )
 
-    def sync_test(self) -> str:
-        return self._call("sync_test", (), "")
+    def sync_test(self, target: str | None = None) -> str:
+        return self._call("sync_test", (target,), "")
 
     def import_memes(self) -> dict:
         return self._call("import_memes", (), {"ok": False})
@@ -399,16 +399,21 @@ class MainBridgeFacade(FacadeBase):
     def delete_all_local(self) -> dict:
         return self._call("delete_all_local", (), {"ok": False})
 
-    def delete_all_cloud(self) -> dict:
-        return self._call("delete_all_cloud", (), {"ok": False})
+    def delete_all_cloud(self, target: str | None = None) -> dict:
+        return self._call("delete_all_cloud", (target,), {"ok": False})
 
     def get_remote_orphans(
-        self, delete: bool = False, approval: str | None = None
+        self,
+        delete: bool = False,
+        approval: str | None = None,
+        target: str | None = None,
     ) -> dict:
-        return self._call("get_remote_orphans", (delete, approval), {"ok": False})
+        return self._call(
+            "get_remote_orphans", (delete, approval, target), {"ok": False}
+        )
 
-    def check_sync_status(self) -> dict:
-        return self._call("check_sync_status", (), {"ok": False})
+    def check_sync_status(self, target: str | None = None) -> dict:
+        return self._call("check_sync_status", (target,), {"ok": False})
 
     def backup_get_info(self) -> dict:
         return self._call("backup_get_info", (), {"ok": False})

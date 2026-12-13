@@ -30,18 +30,26 @@ class SyncController:
         # 启动自动同步。
         return self._actions.automatic()
 
-    def sync_test(self):
+    def sync_test(self, target=None):
         # 测试连接。
-        return self._actions.test()
+        if target is None:
+            return self._actions.test()
+        return self._actions.test(target)
 
-    def delete_all_cloud(self):
+    def delete_all_cloud(self, target=None):
         # 删除远端内容。
-        return self._actions.delete_remote()
+        if target is None:
+            return self._actions.delete_remote()
+        return self._actions.delete_remote(target)
 
-    def get_remote_orphans(self, delete=False, approval=None):
+    def get_remote_orphans(self, delete=False, approval=None, target=None):
         # 扫描或清理远端孤儿。
-        return self._actions.orphans(delete, approval)
+        if target is None:
+            return self._actions.orphans(delete, approval)
+        return self._actions.orphans(delete, approval, target)
 
-    def check_sync_status(self):
+    def check_sync_status(self, target=None):
         # 比较本地和远端。
-        return self._actions.status()
+        if target is None:
+            return self._actions.status()
+        return self._actions.status(target)

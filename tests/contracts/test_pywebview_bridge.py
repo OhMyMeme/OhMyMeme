@@ -71,17 +71,39 @@ def test_connection_dto_keeps_none_empty_and_opaque_reference_distinct():
 
 
 @pytest.mark.parametrize("contract", [MAIN_BRIDGE_CONTRACT, SETTINGS_BRIDGE_CONTRACT])
-def test_manual_sync_contract_accepts_optional_string_target(contract):
+def test_sync_contract_accepts_optional_string_target(contract):
     target = '["arbitrary.remote","objects"]'
     for name, args in (
         ("sync_preview", ("pull", False)),
         ("sync_push", (False, "approved")),
         ("sync_pull", (False, "approved")),
+        ("get_remote_orphans", (False, None)),
+        ("get_remote_orphans", (True, "approved")),
+        ("check_sync_status", ()),
+        ("delete_all_cloud", ()),
+        ("sync_test", ()),
     ):
         for value in (None, target):
             assert contract.validate_input(name, (*args, value)) == (*args, value)
         with pytest.raises(BridgeContractError):
             contract.validate_input(name, (*args, ["arbitrary.remote", "objects"]))
+
+
+def test_legacy_sync_policies_are_read_only_in_ordinary_settings():
+    from ohmymeme.presentation.contracts.bridge import SettingsData
+
+    for field, value in {
+        "sync_threads": 3,
+        "sync_delete_remote": False,
+        "sync_remove_local": False,
+        "sync_auto_fetch_index": False,
+        "sync_auto_sync": False,
+        "sync_auto_remove_local": False,
+    }.items():
+        assert field in SettingsData.model_fields
+        for contract in (MAIN_BRIDGE_CONTRACT, SETTINGS_BRIDGE_CONTRACT):
+            with pytest.raises(BridgeContractError):
+                contract.validate_input("save_settings", ({field: value},))
 
 
 PLUGIN_METHODS = (
@@ -532,13 +554,16 @@ def test_facade_maps_expected_runtime_error_to_legacy_sync_envelope():
     facade = MainBridgeFacade(owner, Mock(), Mock())
     result = facade.sync_push(False, "approved")
     assert result["data"]["outcome"] == "failed"
-    assert result["data"]["error"] == "transport down"
-    sync.push.assert_called_once_with(delete_remote=False, approval="approved")
+    assert result["data"]["error"] == "请选择同步目标"
+    sync.push.assert_not_called()
 
     target = '["arbitrary.remote","objects"]'
     result = facade.sync_push(False, "approved", target)
     assert result["data"]["outcome"] == "failed"
-    sync.push.assert_called_with(delete_remote=False, approval="approved", target=target)
+    assert result["data"]["error"] == "transport down"
+    sync.push.assert_called_once_with(
+        delete_remote=False, approval="approved", target=target
+    )
 
 
 def test_facade_projects_typed_settings_patch_and_rejects_unknown_fields():
