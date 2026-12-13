@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, useId, watch } from 'vue'
-import { NButton, NInput, NModal, NTag } from 'naive-ui'
-import { Settings } from '@lucide/vue'
+import { NButton, NEmpty, NInput, NModal, NSelect, NTag } from 'naive-ui'
+import { ArrowLeft, Boxes, Cable, FileArchive, Puzzle, Settings, Store } from '@lucide/vue'
 import ExtensionSlot from './ExtensionSlot.vue'
 import { installFailureText } from './installFailure'
 import { BridgeError } from '../../../shared/bridge/errors'
@@ -35,11 +35,13 @@ const githubPlugin = ref('')
 const githubAsset = ref('')
 const installPreview = ref<Awaited<ReturnType<typeof repositoryApi.inspectRepositoryPlugin>> | null>(null)
 const confirmation = shallowRef<{ plugin: ExtensionPlugin; action: 'disable' | 'uninstall' } | null>(null)
+const advanced = ref(false)
 const editorOpen = ref(false)
 const schemaText = ref('')
 const settingsText = ref('')
 const migrationRequired = ref<string[]>([])
-const sourceId = useId()
+const sourcePicker = ref<InstanceType<typeof NSelect> | null>(null)
+const zipPicker = ref<HTMLInputElement | null>(null)
 const urlId = useId()
 const detailHeading = ref<HTMLElement | null>(null)
 const previewHeading = ref<HTMLElement | null>(null)
@@ -49,6 +51,14 @@ let repositoryGeneration = 0
 let detailGeneration = 0
 
 const currentSource = computed(() => repositories.value.find(row => row.id === source.value))
+const official = computed(() => repositories.value.find(row => row.builtin))
+const sourceOptions = computed(() => [
+  { value: '', label: '已安装' },
+  ...repositories.value.map(row => ({ value: row.id, label: `${row.name} · ${row.url}` })),
+])
+const reading = computed(() => source.value ? catalogLoading.value : loading.value)
+const readError = computed(() => source.value ? catalogError.value : error.value)
+const managing = computed(() => showRepositories.value || showConnections.value)
 const rows = computed(() => source.value
   ? catalog.value.map(row => ({ id: row.id, label: row.name, version: row.version }))
   : plugins.value.map(row => ({ id: row.id, label: row.label || row.id, version: row.version })))
@@ -99,6 +109,28 @@ const selectedGithubAsset = computed(() => githubAssets.value.length === 1
   ? githubAssets.value[0]
   : githubAssets.value.find(asset => asset.name === githubAsset.value))
 
+// Naive UI 的可搜索选择框将 input-props 传给实际接收键盘输入的元素。
+function pickerProps(label: string, value: () => string, wide = false) {
+  const id = useId()
+  const open = ref(false)
+  return computed(() => ({
+    filterable: true,
+    consistentMenuWidth: !wide,
+    menuProps: { id, role: 'listbox', style: wide ? { width: 'min(380px, calc(100vw - 32px))' } : {} },
+    inputProps: {
+      role: 'combobox', 'aria-label': label, 'aria-expanded': open.value,
+      'aria-controls': open.value ? id : undefined, 'aria-autocomplete': 'list' as const,
+    },
+    nodeProps: (option: { value?: unknown; label?: unknown }) => ({
+      role: 'option', 'aria-selected': option.value === value(), title: String(option.label),
+    }),
+    onUpdateShow: (show: boolean) => { open.value = show },
+  }))
+}
+const sourceProps = pickerProps('插件来源', () => source.value, true)
+const pluginProps = pickerProps('官方插件名称', () => githubPlugin.value)
+const assetProps = pickerProps('插件版本与平台', () => githubAsset.value)
+
 function describe(value: unknown) {
   if (!(value instanceof BridgeError)) return value instanceof Error ? value.message : String(value)
   const code = value.code
@@ -112,6 +144,7 @@ function resetDetail() {
   detailGeneration++
   installPreview.value = null
   confirmation.value = null
+  advanced.value = false
   editorOpen.value = false
   schemaText.value = ''
   settingsText.value = ''
@@ -121,12 +154,15 @@ function resetDetail() {
 watch([source, selected, state.revision], resetDetail, { flush: 'sync' })
 watch(repositoryUrl, () => { repositoryPreview.value = null }, { flush: 'sync' })
 watch(githubPlugin, () => { githubAsset.value = '' }, { flush: 'sync' })
-watch([rows, catalogLoading, catalogError, loading, error], () => {
+// 主窗口可能已经载入目录，首屏与后续刷新使用同一选择规则。
+function syncSelection() {
   if (!(source.value ? catalogLoading.value || catalogError.value : loading.value || error.value) && !rows.value.some(row => row.id === selected.value)) {
     selected.value = rows.value[0]?.id ?? ''
     if (!selected.value) showDetail.value = false
   }
-})
+}
+onMounted(syncSelection)
+watch([rows, catalogLoading, catalogError, loading, error], syncSelection)
 
 async function loadRepositories() {
   const generation = ++repositoryGeneration
@@ -183,6 +219,13 @@ function chooseSource(id: string) {
   message.value = ''
 }
 
+// 空态操作会移除当前按钮，切换后将焦点交给常驻的来源选择器。
+async function browseSource(id: string) {
+  chooseSource(id)
+  await nextTick()
+  sourcePicker.value?.focus()
+}
+
 async function refresh() {
   if (busy.value) return
   resetDetail()
@@ -213,8 +256,9 @@ async function backToList() {
   showConnections.value = false
   showRepositories.value = false
   await nextTick()
-  const target = list.value?.querySelector<HTMLElement>('[aria-pressed="true"]') ?? list.value?.querySelector('select')
-  target?.focus()
+  const target = list.value?.querySelector<HTMLElement>('[aria-pressed="true"]')
+  if (target) target.focus()
+  else sourcePicker.value?.focus()
 }
 
 function editRepository(repository?: repositoryApi.Repository) {
@@ -235,11 +279,11 @@ async function manageRepositories() {
 }
 
 async function manageConnections() {
-  showConnections.value = true
+  showConnections.value = !showConnections.value
   showRepositories.value = false
   resetDetail()
   await nextTick()
-  detailHeading.value?.focus()
+  if (showConnections.value) detailHeading.value?.focus()
 }
 
 async function run(operation: () => Promise<void>, mutatesPlugins = false) {
@@ -461,42 +505,68 @@ defineExpose({ refresh })
 
 <template>
   <section class="extension-manager" aria-label="插件管理">
-    <div v-if="failure || message || busy" class="operation-status">
+    <div class="plugin-tools">
+      <div class="source-picker">
+        <NSelect ref="sourcePicker" size="small" :value="source" :options="sourceOptions"
+          v-bind="sourceProps" placeholder="搜索插件来源" :loading="repositoryLoading" :disabled="busy"
+          @update:value="chooseSource" />
+      </div>
+      <div class="tool-actions">
+        <NButton size="small" quaternary aria-label="管理仓库" title="管理仓库" :aria-expanded="showRepositories" :disabled="busy" @click="manageRepositories">
+          <Boxes :size="15" aria-hidden="true" /><span>管理仓库</span>
+        </NButton>
+        <NButton size="small" quaternary aria-label="公共同步连接" title="公共同步连接" :aria-expanded="showConnections" :disabled="busy" @click="manageConnections">
+          <Cable :size="15" aria-hidden="true" /><span>同步连接</span>
+        </NButton>
+        <NButton v-if="rows.length || managing || readError || reading" size="small" secondary aria-label="安装本地 ZIP" title="安装本地 ZIP" :disabled="busy" @click="zipPicker?.click()">
+          <FileArchive :size="15" aria-hidden="true" /><span>安装本地 ZIP</span>
+        </NButton>
+      </div>
+      <input ref="zipPicker" type="file" hidden accept=".zip" :disabled="busy" @change="installLocal" />
+    </div>
+    <p v-if="repositoryError" class="operation-status failure" role="alert">{{ repositoryError }} <NButton text :disabled="busy" @click="loadRepositories">重试读取仓库</NButton></p>
+    <div v-if="failure || message || busy || (readError && managing)" class="operation-status">
+      <p v-if="readError && managing" class="failure" role="alert">{{ readError }} <NButton text :disabled="busy" @click="refresh">重试</NButton></p>
       <p v-if="failure" class="failure" role="alert">{{ failure }}</p>
       <p v-if="message" role="status">{{ message }}</p>
       <p v-if="busy" role="status">正在处理，请稍候</p>
     </div>
-    <div class="workbench" :class="{ 'show-detail': showDetail || showRepositories || showConnections }">
-      <aside ref="list" class="plugin-list" aria-label="插件列表">
-        <div class="source-picker">
-          <label :for="sourceId">来源</label>
-          <select :id="sourceId" :value="source" :disabled="busy" @change="chooseSource(($event.target as HTMLSelectElement).value)">
-            <option value="">已安装</option>
-            <option v-for="repository in repositories" :key="repository.id" :value="repository.id">{{ repository.name }} · {{ repository.url }}</option>
-          </select>
-          <NButton quaternary size="small" aria-label="管理仓库" :aria-expanded="showRepositories" :disabled="busy" @click="manageRepositories">
-            <Settings :size="16" aria-hidden="true" />
-          </NButton>
-        </div>
-        <p v-if="repositoryLoading" role="status">正在读取仓库</p>
-        <p v-if="repositoryError" role="alert">{{ repositoryError }} <NButton text :disabled="busy" @click="loadRepositories">重试读取仓库</NButton></p>
-        <p v-if="source ? catalogLoading : loading" role="status">正在读取插件</p>
-        <p v-if="source ? catalogError : error" role="alert">{{ source ? catalogError : error }} <NButton text @click="refresh">重试</NButton></p>
-        <p v-else-if="!rows.length && !(source ? catalogLoading : loading)">{{ source ? '此仓库暂无插件' : '尚未安装插件' }}</p>
+    <div v-if="!rows.length && !managing" class="plugin-empty" :class="{ 'first-install': !source }">
+      <p v-if="reading" role="status">正在读取插件…</p>
+      <p v-else-if="readError" role="alert">{{ readError }} <NButton size="small" @click="refresh">重试</NButton></p>
+      <NEmpty v-else size="large">
+        <template #icon><Puzzle class="empty-puzzle" :size="42" :stroke-width="1.5" aria-hidden="true" /></template>
+        <h2>{{ source ? '此仓库暂无插件' : '尚未安装插件' }}</h2>
+        <p>{{ source ? '可以切换插件来源，或从本地安装。' : '安装插件后，可以导入更多表情或同步图库。' }}</p>
+        <template #extra>
+          <div class="empty-actions">
+            <NButton v-if="!source && official" type="primary" :disabled="busy" @click="browseSource(official.id)">
+              <template #icon><Store :size="16" aria-hidden="true" /></template>浏览官方插件
+            </NButton>
+            <NButton v-if="source" :disabled="busy" @click="browseSource('')">返回已安装</NButton>
+            <NButton class="local-install" :disabled="busy" @click="zipPicker?.click()">
+              <template #icon><FileArchive :size="16" aria-hidden="true" /></template>安装本地 ZIP
+            </NButton>
+          </div>
+        </template>
+      </NEmpty>
+    </div>
+    <div v-else class="workbench" :class="{ 'show-detail': showDetail || managing, 'without-list': !rows.length }">
+      <aside v-if="rows.length" ref="list" class="plugin-list" aria-label="插件列表">
+        <p v-if="reading" role="status">正在读取插件</p>
+        <p v-if="readError && !managing" role="alert">{{ readError }} <NButton text @click="refresh">重试</NButton></p>
         <ul class="plugin-rows">
           <li v-for="row in rows" :key="row.id">
-            <button type="button" class="plugin-row" :aria-pressed="row.id === selected && !showRepositories" :disabled="busy" @click="selectPlugin(row.id)">
+            <NButton quaternary block class="plugin-row" :aria-pressed="row.id === selected && !managing" :disabled="busy" @click="selectPlugin(row.id)">
               <strong>{{ row.label }}</strong>
-              <span>{{ row.id }}<template v-if="row.version"> · {{ row.version }}</template></span>
-            </button>
+              <span class="row-meta">{{ row.id }}<template v-if="row.version"> · {{ row.version }}</template></span>
+            </NButton>
           </li>
         </ul>
-        <label class="local-install">安装本地 ZIP<input type="file" accept=".zip" :disabled="busy" @change="installLocal" /></label>
-        <NButton class="connections-button" size="small" :disabled="busy" @click="manageConnections">公共同步连接</NButton>
       </aside>
 
       <div class="plugin-detail">
-        <NButton class="back-to-list" size="small" quaternary :disabled="busy" @click="backToList">返回插件列表</NButton>
+        <NButton class="back-to-list" size="small" quaternary :disabled="busy" @click="backToList"><template #icon><ArrowLeft :size="15" /></template>返回插件列表</NButton>
 
         <template v-if="showRepositories">
           <h2 ref="detailHeading" tabindex="-1">仓库管理</h2>
@@ -508,17 +578,15 @@ defineExpose({ refresh })
                 <p role="status">已读取 {{ githubRelease.ref }} 的官方稳定 Release</p>
                 <label class="github-field">
                   官方插件名称
-                  <select v-model="githubPlugin" :disabled="busy">
-                    <option disabled value="">选择插件</option>
-                    <option v-for="plugin in githubPlugins" :key="plugin.id" :value="plugin.id">{{ plugin.label }}</option>
-                  </select>
+                  <NSelect size="small" :value="githubPlugin || null" :disabled="busy" placeholder="选择插件"
+                    v-bind="pluginProps" :options="githubPlugins.map(plugin => ({ label: plugin.label, value: plugin.id }))"
+                    @update:value="githubPlugin = $event" />
                 </label>
                 <label v-if="githubAssets.length > 1" class="github-field">
                   插件版本与平台
-                  <select v-model="githubAsset" :disabled="busy">
-                    <option disabled value="">选择版本与平台</option>
-                    <option v-for="asset in githubAssets" :key="asset.name" :value="asset.name">{{ asset.version }} · {{ asset.target_tag }}</option>
-                  </select>
+                  <NSelect size="small" :value="githubAsset || null" :disabled="busy" placeholder="选择版本与平台"
+                    v-bind="assetProps" :options="githubAssets.map(asset => ({ value: asset.name, label: `${asset.version} · ${asset.target_tag}` }))"
+                    @update:value="githubAsset = $event" />
                 </label>
                 <p v-if="selectedGithubAsset">{{ selectedGithubAsset.version }} · {{ selectedGithubAsset.target_tag }} · {{ selectedGithubAsset.size.toLocaleString() }} 字节</p>
                 <NButton v-if="githubPlugin" size="small" type="primary" :disabled="locked || !selectedGithubAsset" @click="installGithub">安装所选插件</NButton>
@@ -537,7 +605,8 @@ defineExpose({ refresh })
           </ul>
           <form class="source-form" @submit.prevent="previewSource">
             <label :for="urlId">{{ editingRepository ? '编辑仓库地址' : '添加仓库地址' }}</label>
-            <input :id="urlId" v-model="repositoryUrl" type="url" name="repository-url" maxlength="240" required placeholder="https://github.com/owner/repository" :disabled="busy" />
+            <NInput v-model:value="repositoryUrl" size="small" :maxlength="240" placeholder="https://github.com/owner/repository" :disabled="busy"
+              :input-props="{ id: urlId, name: 'repository-url', type: 'url', required: true }" />
             <div class="actions">
               <NButton attr-type="submit" size="small" :disabled="busy">预览仓库</NButton>
               <NButton v-if="editingRepository || repositoryPreview" size="small" :disabled="busy" @click="editRepository()">取消</NButton>
@@ -556,9 +625,16 @@ defineExpose({ refresh })
           <NetworkGroup connection-only />
         </template>
         <template v-else-if="current">
-          <h2 ref="detailHeading" tabindex="-1">{{ current.label }}</h2>
+          <div class="detail-title">
+            <h2 ref="detailHeading" tabindex="-1">{{ current.label }}</h2>
+            <NTag v-if="installed" size="small" :bordered="false" :type="installed.can_use ? 'success' : 'warning'">{{ status }}</NTag>
+          </div>
           <p class="metadata">{{ current.id }}</p>
           <p v-if="candidate">{{ candidate.description }}</p>
+          <div v-if="installed" :class="{ 'plugin-contributions': contributions.length }">
+            <h3 v-if="contributions.length">插件入口</h3>
+            <ExtensionSlot :key="selected" :plugin-id="selected" />
+          </div>
           <dl>
             <template v-if="installed"><dt>已安装版本</dt><dd>{{ installed.version || '未知' }}</dd></template>
             <dt>安装来源</dt><dd>{{ installationSource }}</dd>
@@ -569,15 +645,13 @@ defineExpose({ refresh })
               <dt>兼容状态</dt><dd>{{ compatibilityIssue || '兼容当前宿主和平台' }}</dd>
             </template>
           </dl>
-          <p v-if="installed"><NTag size="small" :type="installed.can_use ? 'success' : 'warning'">{{ status }}</NTag></p>
           <p v-if="noUpgrade" class="metadata">仓库版本未高于已安装版本。</p>
           <p v-if="installed?.runtime_health === 'failed'" class="failure">插件最近一次运行失败，可重开插件入口重试。</p>
-          <p v-if="isObject(installed?.runtime_health) && installed.runtime_health['status'] !== 'ok'" class="metadata">运行状态：{{ JSON.stringify(installed.runtime_health) }}</p>
 
           <div class="actions">
             <NButton v-if="candidate && !unavailable" size="small" type="primary" :disabled="locked || catalogLoading || !!catalogError || !!installPreview" @click="inspect">{{ installed ? '预览升级' : '预览安装' }}</NButton>
             <template v-if="installed">
-              <NButton v-if="installed.schema_version === 3" size="small" :disabled="locked" @click="editSettings">查看 / 编辑配置</NButton>
+              <NButton v-if="installed.schema_version === 3" size="small" :aria-expanded="advanced" :disabled="locked" @click="advanced = !advanced"><template #icon><Settings :size="14" /></template>高级设置</NButton>
               <template v-if="installed.schema_version === 3">
                 <NButton v-if="installed.configured_enabled === false" size="small" :disabled="locked" @click="changeInstalled('enable')">启用（重启后生效）</NButton>
                 <NButton v-else size="small" :disabled="locked" aria-haspopup="dialog" @click="requestChange('disable')">禁用（重启后生效）</NButton>
@@ -598,7 +672,11 @@ defineExpose({ refresh })
             </div>
           </div>
 
-          <div v-if="editorOpen" class="confirmation">
+          <div v-if="advanced && installed" class="confirmation">
+            <p v-if="isObject(installed.runtime_health)" class="metadata">运行状态：{{ JSON.stringify(installed.runtime_health) }}</p>
+            <NButton v-if="!editorOpen" size="small" :disabled="locked" @click="editSettings">查看 / 编辑配置</NButton>
+          </div>
+          <div v-if="advanced && editorOpen" class="settings-editor">
             <p v-if="migrationRequired.length" class="failure">路径仍需在扩展界面中重新选择并授权：{{ migrationRequired.join('、') }}</p>
             <details><summary>查看 Schema 和当前状态</summary><pre>{{ schemaText }}</pre></details>
             <p>密钥操作使用 keep 保留、clear 清除、set 设置。</p>
@@ -609,12 +687,7 @@ defineExpose({ refresh })
             </div>
           </div>
 
-          <div v-if="installed" :class="{ 'plugin-contributions': contributions.length }">
-            <h3 v-if="contributions.length">插件入口</h3>
-            <ExtensionSlot :key="selected" :plugin-id="selected" />
-          </div>
         </template>
-        <p v-else class="metadata">选择插件查看详情。</p>
       </div>
     </div>
     <NModal :show="!!confirmation" preset="card" size="small" :mask-closable="false"
@@ -638,40 +711,57 @@ defineExpose({ refresh })
 </template>
 
 <style scoped>
-.extension-manager { height: 100%; display: flex; flex-direction: column; container-type: inline-size; }
-.workbench { flex: 1; min-height: 0; display: grid; grid-template-columns: minmax(200px, 32%) minmax(0, 1fr); }
-.operation-status { padding: 8px 16px; overflow-wrap: anywhere; border-bottom: 1px solid var(--gray-6); }
+.extension-manager { height: 100%; display: flex; flex-direction: column; container-type: inline-size; font-size: 13px; font-weight: 400; overflow: auto; }
+.plugin-tools { display: flex; align-items: center; gap: 8px; padding: 9px 12px; border-bottom: 1px solid var(--gray-6); }
+.source-picker { flex: 1; min-width: 0; max-width: 204px; }
+.tool-actions, .empty-actions, .detail-title { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tool-actions { margin-left: auto; gap: 4px; }
+.tool-actions span { margin-left: 6px; }
+.tool-actions [aria-expanded='true'] { background: var(--blue-a3); color: var(--blue-11); }
+.plugin-empty { display: grid; place-items: center; text-align: center; flex: 1; padding: 16px; color: var(--gray-11); }
+.empty-puzzle { color: var(--blue-11); fill: var(--blue-a3); }
+.plugin-empty h2 { font-size: 16px; line-height: 1.4; color: var(--gray-12); margin: 0; }
+.plugin-empty p { font-size: 13px; line-height: 1.5; margin: 4px 0 0; color: var(--gray-11); }
+.empty-actions { justify-content: center; margin-top: 4px; }
+.workbench { flex: 1; min-height: 120px; display: grid; grid-template-columns: 228px minmax(0, 1fr); }
+.workbench.without-list { grid-template-columns: minmax(0, 1fr); }
+.operation-status { margin: 0; padding: 6px 12px; overflow-wrap: anywhere; border-bottom: 1px solid var(--gray-6); }
 .operation-status p { margin: 0; }
-.plugin-list, .plugin-detail { min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 16px; overflow-wrap: anywhere; }
-.plugin-list { background: var(--gray-1); border-inline-end: 1px solid var(--gray-6); }
-.source-picker { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: end; }
-.source-picker label { grid-column: 1 / -1; }
-.source-picker select, .source-form input, .github-field select { min-width: 0; min-height: 30px; padding: 4px 8px; font: inherit; color: var(--gray-12); background: var(--gray-2); border: 1px solid var(--gray-9); border-radius: var(--radius-sm); }
-.official-release { margin-block: 12px; }
-.github-field { display: grid; gap: 4px; margin-block: 8px; }
-.plugin-rows, .repository-list { list-style: none; margin: 12px 0; padding: 0; }
-.plugin-row { display: grid; gap: 4px; width: 100%; min-height: 42px; padding: 8px; text-align: start; background: transparent; border: 0; border-radius: var(--radius-sm); color: var(--gray-12); font: inherit; cursor: pointer; }
-@media (hover: hover) { .plugin-row[aria-pressed='false']:not(:disabled):hover { background: var(--gray-3); } }
-.plugin-row[aria-pressed='true'] { background: var(--blue-a3); color: var(--blue-11); }
-.metadata, .plugin-row span, dt { font-size: .75rem; color: var(--gray-11); }
-.plugin-detail h2 { font-size: 1.125rem; line-height: 1.4; margin: 0; }
-.plugin-detail p { margin: 8px 0; }
-.plugin-detail dl { display: grid; grid-template-columns: minmax(76px, auto) minmax(0, 1fr); gap: 6px 12px; margin: 16px 0; }
+.plugin-list, .plugin-detail { min-width: 0; overflow: auto; overscroll-behavior: contain; padding: 14px 16px; overflow-wrap: anywhere; }
+.plugin-list { padding: 6px; background: var(--gray-1); border-inline-end: 1px solid var(--gray-6); }
+.official-release { margin-block: 10px; }
+.github-field, .source-form { display: grid; grid-template-columns: minmax(0, 1fr); gap: 4px; margin-block: 8px; }
+.plugin-rows, .repository-list { list-style: none; margin: 0; padding: 0; }
+.plugin-list .plugin-row { height: auto; padding: 6px 10px; text-align: start; border-radius: var(--radius-sm); }
+.plugin-row :deep(.n-button__content) { display: grid; width: 100%; grid-template-columns: minmax(0, 1fr); gap: 1px; line-height: 1.4; }
+.plugin-row strong, .row-meta { text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.plugin-row strong { font-size: 13px; font-weight: 500; }
+.plugin-list .plugin-row[aria-pressed='true'] { background: var(--blue-a3); color: var(--blue-11); }
+.metadata, .row-meta, dt { font-size: 12px; color: var(--gray-11); }
+.plugin-detail h2 { font-size: 16px; line-height: 1.4; margin: 0; }
+.plugin-detail p { margin: 4px 0 8px; }
+.plugin-detail dl { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 12px 0; }
 .plugin-detail dd { margin: 0; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-block: 12px; }
 .confirmation-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
-.local-install, .source-form { display: grid; gap: 6px; }
-.local-install input { width: 100%; color: var(--gray-11); font: inherit; }
-.connections-button { margin-top: 12px; }
-.repository-list li, .plugin-contributions, .confirmation { border-top: 1px solid var(--gray-6); padding-block: 12px; margin-top: 12px; }
+.source-form .actions { margin: 4px 0; }
+.repository-list li, .confirmation { border-top: 1px solid var(--gray-6); padding-block: 10px; }
+.plugin-contributions { border-bottom: 1px solid var(--gray-6); padding-block: 4px 12px; }
 .plugin-detail h3 { font-size: .875rem; margin: 0 0 8px; }
 .failure { color: var(--red-11); }
 pre { white-space: pre-wrap; max-height: 220px; overflow: auto; }
 .back-to-list { display: none; }
 @container (max-width: 540px) {
+  .tool-actions span { display: none; }
+  .tool-actions .n-button { width: 28px; padding: 0; }
   .workbench { grid-template-columns: minmax(0, 1fr); }
   .plugin-list { border: 0; }
   .workbench:not(.show-detail) .plugin-detail, .workbench.show-detail .plugin-list { display: none; }
   .back-to-list { display: inline-flex; margin-bottom: 12px; }
+}
+@container (max-width: 260px) {
+  .plugin-tools { flex-wrap: wrap; padding: 6px; }
+  .source-picker { flex-basis: 100%; max-width: none; }
+  .tool-actions { margin: 0; }
 }
 </style>

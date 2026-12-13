@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
+import { NSelect } from 'naive-ui'
 import ExtensionManager from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionManager.vue'
 
 const id = 'vendor.unexpected'
@@ -43,7 +44,12 @@ async function discover(wrapper: VueWrapper) {
   await button(wrapper, '查找官方插件')!.trigger('click')
   await flushPromises()
 }
-function pluginSelect(wrapper: VueWrapper) { return wrapper.get('.github-field select') }
+function githubSelects(wrapper: VueWrapper) { return wrapper.findAll('.github-field').map(field => field.findComponent(NSelect)) }
+function pluginSelect(wrapper: VueWrapper) { return wrapper.get('.github-field').findComponent(NSelect) }
+async function choose(select: ReturnType<typeof pluginSelect>, value: string) {
+  select.vm.$emit('update:value', value)
+  await flushPromises()
+}
 
 afterEach(() => { for (const wrapper of wrappers.splice(0)) wrapper.unmount(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
@@ -58,7 +64,7 @@ it('loads candidates on demand without manual input or installation', async () =
   await flushPromises()
   const call = fetcher.mock.calls.find(([url]) => url.endsWith('/github/discover'))!
   expect(JSON.parse(String(call[1]?.body))).toEqual({})
-  expect(pluginSelect(wrapper).text()).toContain('示例插件')
+  expect(pluginSelect(wrapper).props('options')).toContainEqual({ value: id, label: `示例插件 · ${id}` })
   expect(fetcher.mock.calls.some(([url]) => url.endsWith('/github/install'))).toBe(false)
   expect(button(wrapper, '安装所选插件')).toBeUndefined()
   expect(wrapper.text()).toContain('Existing extension')
@@ -67,8 +73,9 @@ it('loads candidates on demand without manual input or installation', async () =
 it('auto-selects the only asset after plugin selection and installs its preview identity', async () => {
   const { wrapper, fetcher } = fixture()
   await discover(wrapper)
-  await pluginSelect(wrapper).setValue(id)
-  expect(wrapper.findAll('.github-field select')).toHaveLength(1)
+  await choose(pluginSelect(wrapper), id)
+  expect(pluginSelect(wrapper).props('value')).toBe(id)
+  expect(githubSelects(wrapper)).toHaveLength(1)
   expect(wrapper.text()).toContain('1.2.3 · py3-none-any')
   await button(wrapper, '安装所选插件')!.trigger('click'); await flushPromises()
   const call = fetcher.mock.calls.find(([url]) => url.endsWith('/github/install'))!
@@ -80,22 +87,28 @@ it('auto-selects the only asset after plugin selection and installs its preview 
 
 it('requires explicit version selection and clears it when switching plugins', async () => {
   const other = 'another.plugin'
+  const secondName = name.replace('1.2.3', '2.0.0')
   const { wrapper, fetcher } = fixture([
     candidate,
-    { ...candidate, name: name.replace('1.2.3', '2.0.0'), version: '2.0.0' },
+    { ...candidate, name: secondName, version: '2.0.0' },
     { ...candidate, plugin_id: other, label: null, name: name.replace(id, other) },
   ])
   await discover(wrapper)
   const plugin = pluginSelect(wrapper)
-  expect(plugin.text()).toContain(other)
-  await plugin.setValue(id)
-  const versions = wrapper.findAll('.github-field select')[1]!
-  expect(versions.text()).toContain('2.0.0 · py3-none-any')
+  expect(plugin.props('options')).toContainEqual({ value: other, label: other })
+  await choose(plugin, id)
+  const versions = githubSelects(wrapper)[1]!
+  expect(versions.props('options')).toEqual(expect.arrayContaining([
+    { value: name, label: '1.2.3 · py3-none-any' },
+    { value: secondName, label: '2.0.0 · py3-none-any' },
+  ]))
   expect(button(wrapper, '安装所选插件')!.attributes('disabled')).toBeDefined()
-  await versions.setValue(name)
+  await choose(versions, name)
+  expect(versions.props('value')).toBe(name)
   expect(button(wrapper, '安装所选插件')!.attributes('disabled')).toBeUndefined()
-  await plugin.setValue(other)
-  await plugin.setValue(id)
+  await choose(plugin, other)
+  await choose(plugin, id)
+  expect(githubSelects(wrapper)[1]!.props('value') ?? '').toBe('')
   expect(button(wrapper, '安装所选插件')!.attributes('disabled')).toBeDefined()
   expect(fetcher.mock.calls.some(([url]) => url.endsWith('/github/install'))).toBe(false)
 })
@@ -104,6 +117,7 @@ it('explains missing payloads in Chinese without changing installed plugin state
   const { wrapper, fetcher } = fixture([])
   await discover(wrapper)
   expect(wrapper.text()).toContain('没有适用于当前平台的插件')
+  expect(button(wrapper, '安装本地 ZIP')!.attributes('disabled')).toBeUndefined()
   expect(wrapper.get('input[type="file"]').attributes('disabled')).toBeUndefined()
   expect(wrapper.text()).toContain('Existing extension')
   expect(fetcher.mock.calls.filter(([url]) => url === '/api/extensions')).toHaveLength(1)
@@ -113,7 +127,7 @@ it('explains missing payloads in Chinese without changing installed plugin state
 it('keeps the current plugin when server revalidation refuses installation', async () => {
   const { wrapper, fetcher } = fixture()
   await discover(wrapper)
-  await pluginSelect(wrapper).setValue(id)
+  await choose(pluginSelect(wrapper), id)
   fetcher.mockImplementationOnce(async () => response({ ok: false, error: 'release_preview_changed' }, false))
   await button(wrapper, '安装所选插件')!.trigger('click'); await flushPromises()
   expect(wrapper.text()).toContain('请重新查找官方插件')
@@ -124,22 +138,21 @@ it('keeps the current plugin when server revalidation refuses installation', asy
 it('keeps index failures visible and only discovers the official Release on request', async () => {
   const { wrapper, fetcher } = fixture()
   await flushPromises()
-  const source = wrapper.get('.source-picker select')
-  await source.setValue(official.id)
-  await flushPromises()
+  const source = wrapper.get('.source-picker').findComponent(NSelect)
+  await choose(source, official.id)
   expect(wrapper.get('[role="alert"]').text()).toContain('仓库索引格式无效')
   expect(fetcher.mock.calls.some(([url]) => url.includes('/github/'))).toBe(false)
   await discover(wrapper)
   expect(wrapper.get('[role="alert"]').text()).toContain('仓库索引格式无效')
-  expect((source.element as HTMLSelectElement).value).toBe(official.id)
-  expect(pluginSelect(wrapper).text()).toContain('示例插件')
+  expect(source.props('value')).toBe(official.id)
+  expect(pluginSelect(wrapper).props('options')).toContainEqual({ value: id, label: `示例插件 · ${id}` })
 })
 
 it('rejects malformed or ambiguous attachment previews', async () => {
   const { wrapper, fetcher } = fixture([{ ...candidate, preview: 'invalid' }])
   await discover(wrapper)
   expect(wrapper.get('[role="alert"]').text()).toContain('官方插件列表格式错误')
-  expect(wrapper.find('.github-field select').exists()).toBe(false)
+  expect(wrapper.findAll('.github-field')).toHaveLength(0)
   fetcher.mockImplementationOnce(async () => response({ ok: true, ref: 'v2', candidates: [candidate, candidate] }))
   await button(wrapper, '查找官方插件')!.trigger('click')
   await flushPromises()

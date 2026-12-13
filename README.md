@@ -76,7 +76,9 @@ request/task 动作和 object-store 服务工厂。官方发行索引 `plugins/i
 | `sync.webdav` | [WebDAV README](plugins/sync.webdav/README.md) |
 | `transport.lan` | [LAN v1 README](plugins/transport.lan/README.md) |
 
-在主窗口「更多 → 插件」选择带有索引的仓库，查看适用于当前版本和平台的插件。可在「仓库管理」添加其他来源，或点「查找官方插件」直接查看[独立插件仓库](https://github.com/OhMyMeme/OhMyMeme-Plugins/releases)的最新稳定版附件。如果仓库还没有发布索引和稳定版，可手动下载预发布 ZIP，核对同一版本的 `SHA256SUMS.txt` 后用「安装本地 ZIP」打开。
+在主窗口打开「更多 → 插件」。首次使用时，点「浏览官方插件」查看官方仓库的插件，或点「安装本地 ZIP」选择已下载的插件包。安装后，从顶部切换来源，选中插件即可看到可用功能和版本。窄窗口下点「返回插件列表」切换插件。
+
+点「管理仓库」可添加其他来源，或通过「查找官方插件」查看[独立插件仓库](https://github.com/OhMyMeme/OhMyMeme-Plugins/releases)的最新稳定版附件。手动下载 ZIP 时，请核对同一版本的 `SHA256SUMS.txt`。工具栏的「同步连接」可选择公共同步连接。
 
 在已安装列表中选择插件，可查看版本、可用状态和功能入口。禁用和卸载需要再次确认。
 

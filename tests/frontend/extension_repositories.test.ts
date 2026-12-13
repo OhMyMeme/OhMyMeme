@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { defineComponent, h } from 'vue'
+import { NSelect } from 'naive-ui'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import ExtensionManager from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionManager.vue'
@@ -62,10 +63,10 @@ function fixture(installed: (typeof legacy & { configured_enabled?: boolean; sou
   const wrapper = mount(ExtensionManager, { global: { stubs: { ExtensionSlot: true, NetworkGroup: true, Modal } } })
   wrappers.push(wrapper)
   const button = (text: string) => wrapper.findAll('button').find(value => value.text() === text)
-  const source = () => wrapper.get('.source-picker select')
+  const source = () => wrapper.get('.source-picker').findComponent(NSelect)
   const requests = (path: string) => fetcher.mock.calls.filter(([url, options]) => url === base + path && options?.method === 'POST').map(([, options]) => JSON.parse(String(options?.body)))
   const click = async (text: string) => { await button(text)!.trigger('click'); await flushPromises() }
-  const choose = async (value: string) => { await source().setValue(value); await flushPromises() }
+  const choose = async (value: string) => { source().vm.$emit('update:value', value); await flushPromises() }
   return { wrapper, fetcher, source, button, requests, click, choose }
 }
 
@@ -75,7 +76,12 @@ it('lists installed plugins initially and discovers sources explicitly, keeping 
   const { wrapper, source, requests, choose, button } = fixture()
   await flushPromises()
   expect(requests('/discover')).toEqual([])
-  expect(source().text()).toContain(official.url)
+  expect(source().props('value')).toBe('')
+  expect(source().props('options')).toEqual([
+    { value: '', label: '已安装' },
+    { value: official.id, label: `${official.name} · ${official.url}` },
+    { value: other.id, label: `${other.name} · ${other.url}` },
+  ])
   expect(wrapper.get('.plugin-detail h2').text()).toBe(legacy.label)
   expect(button('卸载')!.attributes('disabled')).toBeUndefined()
   await choose(official.id)
@@ -85,6 +91,26 @@ it('lists installed plugins initially and discovers sources explicitly, keeping 
   expect(requests('/discover')).toEqual([{ repository_id: official.id }, { repository_id: other.id }])
   expect(requests('/inspect')).toEqual([])
   expect(requests('/install')).toEqual([])
+})
+
+it('browses the built-in repository only after clicking its empty-state action', async () => {
+  const { wrapper, source, fetcher, requests, click } = fixture([])
+  const discoveryRequests = () => fetcher.mock.calls.filter(([url]) => url.endsWith('/discover'))
+  document.body.append(wrapper.element)
+  await flushPromises()
+  expect(wrapper.text()).toContain('尚未安装插件')
+  expect(wrapper.find('.plugin-detail').exists()).toBe(false)
+  expect(wrapper.get('input[role="combobox"]').attributes('aria-label')).toBe('插件来源')
+  expect(source().props('value')).toBe('')
+  expect(discoveryRequests()).toEqual([])
+
+  await click('浏览官方插件')
+
+  expect(source().element.contains(document.activeElement)).toBe(true)
+  expect(source().props('value')).toBe(official.id)
+  expect(requests('/discover')).toEqual([{ repository_id: official.id }])
+  expect(discoveryRequests().map(([url]) => url)).toEqual([base + '/discover'])
+  expect(wrapper.get('.plugin-detail h2').text()).toBe('官方仓库插件')
 })
 
 it('requires confirmation to disable or uninstall and reloads the installed state', async () => {
@@ -241,8 +267,11 @@ it('reloads repository identities on repository_not_found and recovers through i
     return normal(url, options)
   })
   await choose(other.id)
-  expect((source().element as HTMLSelectElement).value).toBe('')
-  expect(source().text()).not.toContain(other.url)
+  expect(source().props('value')).toBe('')
+  expect(source().props('options')).toEqual([
+    { value: '', label: '已安装' },
+    { value: official.id, label: `${official.name} · ${official.url}` },
+  ])
   expect(wrapper.text()).toContain('当前仓库已移除')
   expect(wrapper.get('.plugin-detail h2').text()).toBe(legacy.label)
   await choose(official.id)
@@ -264,6 +293,7 @@ it('distinguishes missing platform packages, empty catalogs and failed discovery
   await (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh()
   expect(wrapper.text()).toContain('仓库未提供当前平台的 ZIP')
   expect(button('预览安装')).toBeUndefined()
+  expect(button('安装本地 ZIP')!.attributes('disabled')).toBeUndefined()
   expect(wrapper.get('input[type=file]').attributes('disabled')).toBeUndefined()
 })
 
@@ -272,7 +302,7 @@ it('adds and edits a previewed repository, then removes the source without unins
   await flushPromises()
   await wrapper.get('[aria-label="管理仓库"]').trigger('click')
   expect(button('移除 官方仓库')).toBeUndefined()
-  const url = wrapper.get('input[type=url]')
+  const url = wrapper.get('input[type="url"][name="repository-url"]')
   const first = 'https://github.com/sample/repo.git'
   const next = 'https://github.com/sample/edited.git'
   await url.setValue(first)

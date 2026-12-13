@@ -207,7 +207,7 @@ tests/
 
 - 官方插件修改 `plugins/<id>/ui.openui` 与包内业务脚本，共享组件和主题修改 `packages/plugin-openui`。在该目录运行 `mise exec -- npm run build` 并提交生成的 `index.html`、`style.css`、`theme.js`，用 `mise exec -- npm run check` 核对。宿主在 SDK3 init 提供 `theme.colors`，只接受当前已初始化 iframe 的 `ui.resize` 高度提示。
 
-- 插件管理页优先展示功能入口，诊断与 JSON 编辑收在「高级设置」，禁用与卸载须确认并复核目录状态。`ExtensionSlot` 从点击起计时，10 秒提示慢加载，120 秒结束等待。重新加载立即撤销旧会话，再等待目录刷新并核对资格；已超时、关闭或失效的会话不能继续初始化或发出排队动作。
+- 插件管理页用 Naive UI 组件和 Lucide 图标。空列表时合并为单页，「浏览官方插件」仅点击后查询内置仓库索引，「安装本地 ZIP」通过按钮触发隐藏文件选择器。来源、管理仓库和同步连接位于工具栏。详情优先展示功能入口，诊断与 JSON 编辑收在「高级设置」，禁用与卸载须确认并复核目录状态。`ExtensionSlot` 从点击起计时，10 秒提示慢加载，120 秒结束等待。重新加载立即撤销旧会话，再等待目录刷新并核对资格；已超时、关闭或失效的会话不能继续初始化或发出排队动作。
 
 - 插件交互通过 Container 注入的通用原生确认；托盘就绪并支持通知时才绑定通知，桌面窗口创建且文本剪贴板后端可用时才绑定剪贴板，关闭时解除绑定。插件文本不可进入拼接命令的剪贴板回退；模拟测试不代表真实 GUI/设备验收。
 - SDK3 iframe 的 HTML 静态约束与样式 CSP 摘要由 `packages/plugin-sdk/src/ohmymeme_plugin_sdk/ui_policy.py` 单处实现，构建器和宿主复用同一原语；不允许 `unsafe-inline`、事件属性或放宽 sandbox，实际 WebView 行为仍需另行授权验证。

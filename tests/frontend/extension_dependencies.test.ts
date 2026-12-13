@@ -22,7 +22,10 @@ it('installs only complete ZIP without probing or enabling local builds', async 
   expect(wrapper.text()).toContain('尚未安装插件')
   const input = wrapper.get<HTMLInputElement>('input[type="file"]')
   expect(input.attributes('accept')).toBe('.zip')
-  expect(wrapper.get('label.local-install').text()).toContain('安装本地 ZIP')
+  const openFile = vi.spyOn(input.element, 'click').mockImplementation(() => {})
+  const install = wrapper.findAll('button').find(button => button.text() === '安装本地 ZIP')!
+  await install.trigger('click')
+  expect(openFile).toHaveBeenCalledOnce()
   expect(fetcher.mock.calls.some(([url]) => url === '/api/extensions/install')).toBe(false)
   const file = new File(['zip'], 'plugin.zip', { type: 'application/zip' })
   Object.defineProperty(file, 'arrayBuffer', { value: async () => new ArrayBuffer(8) })

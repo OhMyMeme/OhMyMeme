@@ -32,6 +32,7 @@ it('generates explicit keep operations for nested and array secrets', async () =
   wrapper = mount(ExtensionManager, { global: { stubs: { Button, Input, ExtensionSlot: true, NetworkGroup: true } } })
   await flushPromises()
   await wrapper.get('.plugin-row').trigger('click')
+  await wrapper.findAll('button').find(button => button.text() === '高级设置')!.trigger('click')
   await wrapper.findAll('button').find(button => button.text() === '查看 / 编辑配置')!.trigger('click')
   await flushPromises()
   const editor = wrapper.get('textarea[aria-label="扩展配置 JSON"]')
