@@ -501,7 +501,7 @@ defineExpose({ refresh })
         <NButton size="small" quaternary aria-label="管理仓库" title="管理仓库" :aria-expanded="showRepositories" :disabled="busy" @click="manageRepositories">
           <Boxes :size="15" aria-hidden="true" /><span>管理仓库</span>
         </NButton>
-        <NButton v-if="rows.length || showRepositories || readError || reading" size="small" secondary aria-label="安装本地 ZIP" title="安装本地 ZIP" :disabled="busy" @click="zipPicker?.click()">
+        <NButton size="small" secondary aria-label="安装本地 ZIP" title="安装本地 ZIP" :disabled="busy" @click="zipPicker?.click()">
           <FileArchive :size="15" aria-hidden="true" /><span>安装本地 ZIP</span>
         </NButton>
       </div>
@@ -527,9 +527,6 @@ defineExpose({ refresh })
               <template #icon><Store :size="16" aria-hidden="true" /></template>浏览官方插件
             </NButton>
             <NButton v-if="source" :disabled="busy" @click="browseSource('')">返回已安装</NButton>
-            <NButton class="local-install" :disabled="busy" @click="zipPicker?.click()">
-              <template #icon><FileArchive :size="16" aria-hidden="true" /></template>安装本地 ZIP
-            </NButton>
           </div>
         </template>
       </NEmpty>

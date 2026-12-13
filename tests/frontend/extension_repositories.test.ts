@@ -288,17 +288,29 @@ it('reloads repository identities on repository_not_found and recovers through i
   expect(wrapper.get('.plugin-detail h2').text()).toBe('官方仓库插件')
 })
 
-it('distinguishes empty catalogs and failed discovery', async () => {
+it('keeps one toolbar ZIP picker across empty, failed and retried catalogs', async () => {
   const { wrapper, fetcher, choose, click } = fixture([])
   await flushPromises()
+  const install = wrapper.get('.plugin-tools [aria-label="安装本地 ZIP"]').element
+  const checkPicker = () => {
+    const buttons = wrapper.findAll('button').filter(button => button.text() === '安装本地 ZIP')
+    expect(buttons).toHaveLength(1)
+    expect(buttons[0]!.element).toBe(install)
+    expect(buttons[0]!.attributes('disabled')).toBeUndefined()
+  }
+  checkPicker()
   fetcher.mockImplementationOnce(async () => failed('github_request_failed'))
   await choose(official.id)
   expect(wrapper.get('[role=alert]').text()).toContain('暂时无法读取仓库')
   expect(wrapper.text()).not.toContain('此仓库暂无插件')
+  checkPicker()
   const normal = fetcher.getMockImplementation()!
   fetcher.mockImplementation((url, options) => url === base + '/discover' ? Promise.resolve(response({ repository: official, plugins: [] })) : normal(url, options))
   await click('重试')
   expect(wrapper.text()).toContain('此仓库暂无插件')
+  checkPicker()
+  await click('管理仓库')
+  checkPicker()
 })
 
 it.each([
