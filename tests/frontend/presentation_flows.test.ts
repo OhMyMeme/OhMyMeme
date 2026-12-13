@@ -170,21 +170,24 @@ describe('presentation feature flows', () => {
     ])
   })
 
-  it('uploads to multiple selected targets without a confirmation when their previews have no deletion or replacement', async () => {
+  it('applies each service policy independently during a multi-target upload', async () => {
     mocks.api.mockImplementation(async (method: string, _direction: string, _remove: boolean, key: string) => {
       if (method === 'get_settings') return { show_upload_progress: false, sync_delete_remote: true }
       if (method === 'sync_preview') return { direction: 'push', approval: `approval:${key}`, delete_count: 0, replace_count: 0 }
       return { outcome: 'completed', uploaded: 1 }
     })
     const sync = useSyncOverlay(vi.fn())
-    const run = sync.start('push', targets)
+    const run = sync.start('push', targets.map((row, index) => ({ ...row, policy: {
+      sync_delete_remote: index === 0, sync_remove_local: false, sync_auto_fetch_index: false,
+      sync_auto_sync: false, sync_auto_remove_local: false, sync_threads: 3,
+    } })))
     sync.confirmTargets(keys.slice(0, 2))
     await vi.waitFor(() => expect(sync.busy.value).toBe(false))
     await run
     expect(sync.view.preview).toBeNull()
     expect(mocks.api.mock.calls.slice(1)).toEqual([
       ['sync_preview', 'push', true, keys[0]], ['sync_push', true, `approval:${keys[0]}`, keys[0]],
-      ['sync_preview', 'push', true, keys[1]], ['sync_push', true, `approval:${keys[1]}`, keys[1]],
+      ['sync_preview', 'push', false, keys[1]], ['sync_push', false, `approval:${keys[1]}`, keys[1]],
     ])
   })
 

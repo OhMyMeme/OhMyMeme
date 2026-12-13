@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { ref, reactive, onMounted, onUnmounted, computed, h, watch, nextTick, type CSSProperties } from 'vue'
+import { ref, reactive, onMounted, onUnmounted, computed, h, watch, nextTick, provide, type CSSProperties } from 'vue'
+import { pluginSyncKey } from '../../shared/plugin-sync'
 import { Virtualizer } from 'virtua/vue'
 import type { VirtualizerHandle } from 'virtua/vue'
 import { useMemes } from '../features/memes/useMemes'
@@ -53,7 +54,7 @@ const extensionMenu = ref<InstanceType<typeof ExtensionSlot> | null>(null)
 const extensionTools = computed(() => extensionRows(extensions, 'menus'))
 const extensionToolOpen = computed(() => extensionMenu.value?.opened === true)
 const titleMenuOpen = ref(false)
-const canAutoSync = connectionState.canUse
+const canAutoSync = computed(() => connectionState.targets.value.some(row => row.policy?.sync_auto_fetch_index || row.policy?.sync_auto_sync))
 const canSyncManually = computed(() => connectionState.targets.value.length > 0)
 const activePanel = ref<'settings' | 'plugins' | null>(null)
 const dragCountBadge = ref<HTMLElement | null>(null)
@@ -1378,6 +1379,7 @@ function onImportDone() {
 }
 
 const syncRun = useSyncOverlay(onSyncDone)
+provide(pluginSyncKey, { connections: connectionState, run: syncRun })
 
 function syncUpload() {
   void syncRun.start('push', connectionState.targets.value)
@@ -2150,7 +2152,10 @@ function logBridgeIssue(method: string, detail = '') {
     if (windowUnmounted) return
     if (autoSync && typeof autoSync === 'object' && !Array.isArray(autoSync)) {
       const error = (autoSync as Record<string, unknown>)['error']
-      if (error) logBridgeIssue('run_auto_sync', String(error))
+      if (error) {
+        logBridgeIssue('run_auto_sync', String(error))
+        showToast(`启动同步未全部完成。${String(error)}`)
+      }
     }
     // 初始化失败时跳过后台 search：它会清掉 init 失败描述与错误入口，改为等待用户点击重试走 loadInitData
     if (initOk) await search()

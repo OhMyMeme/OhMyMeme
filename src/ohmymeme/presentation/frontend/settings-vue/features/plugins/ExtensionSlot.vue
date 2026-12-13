@@ -8,10 +8,13 @@ import { abortMenuTaskReads, acceptTaskSnapshot, backgroundSnapshot, backgroundT
 import { BridgeError } from '../../../shared/bridge/errors'
 import type { InvokeBody } from '../../../main/shared/generated/bridge'
 import { designTokenNames, pluginColors } from '../../../shared/tokens'
+import { usePluginSync } from '../../../shared/plugin-sync'
 
 const props = defineProps<{ slot?: ContributionSlot; pluginId?: string; menuOnly?: boolean }>()
 const emit = defineEmits<{ feedback: [text: string] }>()
 const state = useExtensionState()
+const sync = usePluginSync()
+const syncPrompt = sync.prompt
 const { loading, error } = state
 const rows = computed(() => extensionRows(state, props.slot, props.pluginId))
 const feedback = ref('')
@@ -55,6 +58,7 @@ function clearFrameTimers() {
 // 重开、加载失败或撤销时结束旧 iframe 会话，并尽力取消私有任务。
 function resetFrame() {
   session++
+  sync.close()
   clearFrameTimers()
   refreshTimedOut = false
   frameGeneration = undefined
@@ -236,7 +240,7 @@ async function receive(event: MessageEvent) {
     initializingSession = current
   } else {
     if ((!ready.value && !state.loading.value) || typeof data['request_id'] !== 'string' || requests.has(data['request_id'])) return
-    if (data['type'] !== 'call' && data['type'] !== 'task.get' && data['type'] !== 'task.cancel') return
+    if (data['type'] !== 'call' && data['type'] !== 'task.get' && data['type'] !== 'task.cancel' && data['type'] !== 'sync.request') return
     requests.add(data['request_id'])
   }
   // SDK3: call(name, arguments), task.get/task.cancel(task_id), 均回传原 request_id。
@@ -256,6 +260,7 @@ async function receive(event: MessageEvent) {
       // JSON 协议快照去掉深层 Vue Proxy，不能只对顶层对象 toRaw。
       const payload = JSON.parse(JSON.stringify({ type: 'init', sdk: 3, plugin: row.plugin, contribution: row.contribution, settings: settings.value, migration_required: migrationRequired.value,
         actions: frameActions.value, ...background,
+        ...(row.contribution.point === 'settings.section' && { sync_services: sync.services(row.plugin) }),
         theme: themeSnapshot(motionPreference()) }))
       target.postMessage(payload, '*')
       frameGeneration = generation
@@ -267,7 +272,11 @@ async function receive(event: MessageEvent) {
     const generation = frameGeneration
     if (!ready.value || generation === undefined) throw new Error('frame_not_ready')
     let result: unknown
-    if (data['type'] === 'call') {
+    if (data['type'] === 'sync.request') {
+      if (row.contribution.point !== 'settings.section') throw new Error('sync_unavailable')
+      result = await sync.request(row.plugin, data, () => ownsFrame() && ready.value && state.canUse(row.plugin) && frameGeneration === generation)
+      result = JSON.parse(JSON.stringify(result))
+    } else if (data['type'] === 'call') {
       if (typeof data['name'] !== 'string' || !row.contribution.actions?.includes(data['name'])) throw new Error('action_not_allowed')
       const action = row.plugin.descriptor?.actions.find(a => a.id === data['name'])
       if (!action || (data['arguments'] !== undefined && !isObject(data['arguments']))) throw new Error('invalid_arguments')
@@ -316,6 +325,9 @@ async function receive(event: MessageEvent) {
   } catch (e) {
     if (ownsFrame()) {
       if (initializing) failFrame('扩展界面初始化失败，请重试。')
+      else if (data['type'] === 'sync.request') {
+        target.postMessage({ type: 'error', request_id: data['request_id'], error: '同步操作失败，请检查已保存的连接和服务状态后重试。' }, '*')
+      }
       else if (data['type'] === 'call' && e instanceof BridgeError && e.code === 'stale_generation') {
         target.postMessage({ type: 'error', request_id: data['request_id'], error: e.code }, '*')
         close()
@@ -363,6 +375,20 @@ onUnmounted(() => { disposed = true; close(); window.removeEventListener('messag
             重新加载
           </NButton>
           <NButton size="small" @click="close">关闭</NButton>
+        </div>
+      </template>
+    </NModal>
+    <NModal v-if="syncPrompt" :show="true" preset="card" size="small" :mask-closable="false" :title="syncPrompt.title" :aria-label="syncPrompt.title"
+      style="width: min(440px, 95vw); overflow-wrap: anywhere" @update:show="!$event && sync.answer(false)">
+      <template v-if="syncPrompt">
+        <strong>{{ syncPrompt.target }}</strong>
+        <p style="white-space: pre-line">{{ syncPrompt.detail }}</p>
+        <ul v-if="syncPrompt.files" tabindex="0" aria-label="待删除的孤儿文件" style="max-height: 30vh; overflow: auto">
+          <li v-for="file in syncPrompt.files" :key="file">{{ file }}</li>
+        </ul>
+        <div class="frame-actions">
+          <NButton size="small" @click="sync.answer(false)">取消</NButton>
+          <NButton size="small" :type="syncPrompt.files ? 'error' : 'primary'" @click="sync.answer(true)">{{ syncPrompt.files ? '确认删除' : '确认保存' }}</NButton>
         </div>
       </template>
     </NModal>

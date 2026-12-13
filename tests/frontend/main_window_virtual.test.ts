@@ -879,7 +879,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     const reference = { plugin_id: 'arbitrary.remote', service_id: 'objects', arguments: {} }
     vi.stubGlobal('fetch', vi.fn(async (url: string) => {
       const data = url.endsWith('/connections/migrate') ? { ok: true, selected: reference }
-        : url.endsWith('/connections') ? { selected: reference, connections: [{ ...reference, label: 'Opaque store', can_use: true, reason: '' }] }
+        : url.endsWith('/connections') ? { connections: [{ ...reference, label: 'Opaque store', can_use: true, reason: '', policy: { sync_threads: 3, sync_auto_sync: true, sync_auto_fetch_index: false, sync_auto_remove_local: false, sync_delete_remote: false, sync_remove_local: false } }] }
           : { api_version: 3, plugins: [{ id: reference.plugin_id, schema_version: 3, can_use: true, descriptor: { actions: [], contributes: [], services: [{ id: reference.service_id, protocol: 'object-store', version: 1 }] } }] }
       return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) }
     }))
@@ -1172,7 +1172,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
         migrated = true
         return { ok: true, json: async () => ({ ok: true, status: 'success', data: { ok: true, selected: reference }, failures: [] }) }
       }
-      if (url.endsWith('/connections')) return { ok: true, json: async () => ({ ok: true, status: 'success', data: { ok: true, selected: reference, connections: [{ ...reference, label: 'Opaque store', can_use: usable, reason: '' }] }, failures: [] }) }
+      if (url.endsWith('/connections')) return { ok: true, json: async () => ({ ok: true, status: 'success', data: { ok: true, connections: [{ ...reference, label: 'Opaque store', can_use: usable, reason: '', policy: { sync_threads: 3, sync_auto_sync: false, sync_auto_fetch_index: true, sync_auto_remove_local: false, sync_delete_remote: false, sync_remove_local: false } }] }, failures: [] }) }
       return { ok: true, json: async () => ({ ok: true, status: 'success', data: { api_version: 3, plugins: [{ id: reference.plugin_id, schema_version: 3, can_use: usable, descriptor: { actions: [], contributes: [], services: declared ? [{ id: reference.service_id, protocol: 'object-store', version: 1 }] : [] } }] }, failures: [] }) }
     })
     vi.stubGlobal('fetch', fetcher)

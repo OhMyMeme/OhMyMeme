@@ -78,4 +78,7 @@ def test_http_contract_tracks_routes_request_and_response():
     assert {"api_version", "plugins"} <= set(definitions["HttpCatalog"]["required"])
     assert {"id", "can_use"} <= set(definitions["PluginProjection"]["required"])
     assert {"task_id", "state"} <= set(definitions["TaskProjection"]["required"])
-    assert "connection" in definitions["SelectBody"]["required"]
+    assert set(definitions["SyncPolicyBody"]["required"]) == {
+        "plugin_id", "service_id", "expected_generation", "policy"
+    }
+    assert "policy" in definitions["ConnectionCandidate"]["required"]

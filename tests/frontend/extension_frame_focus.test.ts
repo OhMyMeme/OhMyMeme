@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { defineComponent, h, nextTick } from 'vue'
+import { defineComponent, h, nextTick, provide } from 'vue'
+import { pluginSyncKey } from '../../src/ohmymeme/presentation/frontend/shared/plugin-sync'
+import { useSyncRun } from '../../src/ohmymeme/presentation/frontend/shared/useSyncRun'
 import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import ExtensionSlot from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionSlot.vue'
@@ -8,6 +10,8 @@ import type { ExtensionPlugin } from '../../src/ohmymeme/presentation/frontend/s
 import { menuTasks, rememberMenuTask } from '../../src/ohmymeme/presentation/frontend/shared/extension-menu-tasks'
 
 const id = 'example.unknown'
+const syncPolicy = { sync_threads: 4, sync_auto_sync: false, sync_auto_fetch_index: true,
+  sync_auto_remove_local: false, sync_remove_local: false, sync_delete_remote: true }
 const base = '/api/extensions/' + id
 const taskId = 'owned-task'
 const taskPath = '/api/extensions/tasks/' + taskId
@@ -61,7 +65,7 @@ function api() {
     if (url === taskPath || url === taskPath + '/cancel') return response({ ok: true, task: task() })
     if (url === '/api/extensions/connections') return response({ ok: true,
       selected: { plugin_id: id, service_id: 'store', arguments: {} },
-      connections: [{ plugin_id: id, service_id: 'store', label: 'Store', can_use: true, reason: '' }],
+      connections: [{ plugin_id: id, service_id: 'store', generation: 7, policy: syncPolicy, label: 'Store', can_use: true, reason: '' }],
     })
     throw new Error('unexpected endpoint ' + url)
   })
@@ -133,6 +137,70 @@ it('posts a versioned theme to the active iframe and stops theme updates when it
     if (original === null) root.removeAttribute('style')
     else root.setAttribute('style', original)
   }
+})
+
+describe('插件同步操作', () => {
+  async function syncFrame() {
+    const { fetcher } = api()
+    const call = vi.fn(async (name: string, ..._args: (string | boolean)[]) => name === 'sync_preview'
+      ? { direction: 'push', approval: 'scoped', delete_count: 0, replace_count: 0 }
+      : { outcome: 'completed', uploaded: 1 })
+    const run = useSyncRun(call, () => ({ show_upload_progress: false }))
+    const wrapper = mount(defineComponent({ setup() {
+      const connections = createConnectionState(useExtensionState())
+      provide(pluginSyncKey, { connections, run })
+      void connections.refresh()
+      return () => h(ExtensionSlot, { slot: 'settings' })
+    } }), { global: { stubs } })
+    wrappers.push(wrapper)
+    const frame = await opened(wrapper)
+    const request = async (operation: string, extra = {}) => {
+      send(frame.source, { type: 'sync.request', request_id: operation, service_id: 'store', operation, ...extra })
+      await flushPromises()
+    }
+    return { ...frame, wrapper, request, run, call, fetcher }
+  }
+
+  it('binds a transfer to its own service, with host confirmation even when there are no deletions', async () => {
+    const { post, request, run, call } = await syncFrame()
+    expect(post.mock.calls[0]?.[0]).toMatchObject({ sync_services: [{ service_id: 'store', policy: syncPolicy }] })
+    await request('push', { service_id: 'not-declared' })
+    expect(call).not.toHaveBeenCalled()
+    await request('push', { plugin_id: 'ignored', approved: true })
+    const key = JSON.stringify([id, 'store'])
+    expect(call.mock.calls).toEqual([['sync_preview', 'push', true, key]])
+    run.confirm(true)
+    await flushPromises()
+    expect(call.mock.calls[1]).toEqual(['sync_push', true, 'scoped', key])
+    expect(run.view.doneTitle).toBe('上传完成')
+  })
+
+  it('only submits the policy for the authenticated frame after a host confirmation', async () => {
+    const { wrapper, request, fetcher } = await syncFrame()
+    const policy = { ...syncPolicy, sync_auto_sync: true }
+    await request('save', { policy })
+    expect(fetcher.mock.calls.some(([url]) => url.endsWith('/policy'))).toBe(false)
+    fetcher.mockResolvedValueOnce(response({ ok: true, policy }))
+    await wrapper.findAll('button').find(button => button.text() === '确认保存')!.trigger('click')
+    await flushPromises()
+    const save = fetcher.mock.calls.find(([url]) => url.endsWith('/policy'))
+    expect(JSON.parse(String(save?.[1]?.body))).toEqual({ plugin_id: id, service_id: 'store', expected_generation: 7, policy })
+  })
+
+  it('keeps orphan approval in the host and shows the file list before deletion', async () => {
+    const { wrapper, request, post } = await syncFrame()
+    const orphans = vi.fn(async (remove: boolean) => ({ ok: true, status: 'success', failures: [], data: remove
+      ? { removed: 1 } : { orphans: ['old.png'], approval: 'secret-approval' } }))
+    vi.stubGlobal('pywebview', { api: { get_remote_orphans: orphans } })
+    await request('cleanup', { approval: 'ignored' })
+    expect(wrapper.text()).toContain('old.png')
+    expect(orphans).toHaveBeenCalledTimes(1)
+    await wrapper.findAll('button').find(button => button.text() === '确认删除')!.trigger('click')
+    await flushPromises()
+    const key = JSON.stringify([id, 'store'])
+    expect(orphans.mock.calls).toEqual([[false, null, key], [true, 'secret-approval', key]])
+    expect(JSON.stringify(post.mock.calls)).not.toContain('secret-approval')
+  })
 })
 
 describe('只读快照与显式撤销的区别', () => {

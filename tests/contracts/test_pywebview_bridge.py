@@ -621,7 +621,6 @@ def test_frontend_bridge_calls_are_declared_and_backed_by_contract():
         # 动态方法名必须在此登记后才可新增。
         "main/shared/bridge.ts",
         "settings-vue/shared/bridge.ts",
-        "settings-vue/features/danger/DangerGroup.vue",
     }
 
     unknown = []

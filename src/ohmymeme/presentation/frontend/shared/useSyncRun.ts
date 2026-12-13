@@ -115,7 +115,7 @@ export function useSyncRun(call: Call, readSettings: () => SyncSettings | Promis
     return { title: action + outcomeText[outcome], detail, outcome }
   }
 
-  async function runTarget(direction: SyncDirection, remove: boolean, target: TargetOption | undefined, batch: boolean): Promise<SyncResult | null> {
+  async function runTarget(direction: SyncDirection, remove: boolean, target: TargetOption | undefined, batch: boolean, ownsRequest?: () => boolean): Promise<SyncResult | null> {
     const upload = direction === 'push'
     const scope = target ? [target.value] : []
     const progressTarget = target ? ` · ${target.label}` : ''
@@ -125,17 +125,17 @@ export function useSyncRun(call: Call, readSettings: () => SyncSettings | Promis
     view.progressSpeed = ''
     try {
       const preview = await call('sync_preview', direction, remove, ...scope) as SyncPreview | null
-      if (disposed) return null
+      if (disposed || (ownsRequest && !ownsRequest())) return null
       if (!preview?.approval || preview.direction !== direction) {
         return { error: preview?.error || '无法读取同步预览' }
       }
-      if (preview.delete_count > 0 || preview.replace_count > 0 || (!target && remove)) {
+      if (ownsRequest || preview.delete_count > 0 || preview.replace_count > 0 || (!target && remove)) {
         stopProgress()
         const approved = await new Promise<boolean>(resolve => {
           awaitingConfirmation = resolve
           view.preview = { ...preview, ...(target && { label: target.label }), batch }
         })
-        if (!approved || disposed) return null
+        if (!approved || disposed || (ownsRequest && !ownsRequest())) return null
       }
       const startedAt = Date.now() / 1000
       const status = upload ? 'uploading' : 'downloading'
@@ -180,7 +180,7 @@ export function useSyncRun(call: Call, readSettings: () => SyncSettings | Promis
     }
   }
 
-  async function start(direction: SyncDirection, targets?: readonly ConnectionTarget[]) {
+  async function start(direction: SyncDirection, targets?: readonly ConnectionTarget[], ownsRequest?: () => boolean) {
     if (busy.value || disposed) return
     const options = new Map<string, TargetOption>()
     for (const row of targets ?? []) {
@@ -210,15 +210,17 @@ export function useSyncRun(call: Call, readSettings: () => SyncSettings | Promis
       }
       const settings = await readSettings()
       if (disposed) return
-      const remove = (upload ? settings.sync_delete_remote : settings.sync_remove_local) === true
       const showDone = (upload ? settings.show_upload_done : settings.show_download_done) !== false
       showProgress ??= (upload ? settings.show_upload_progress : settings.show_download_progress) !== false
       const batch = chosen.length > 1
       const results = []
       for (const target of chosen) {
-        const result = await runTarget(direction, remove, target, batch)
+        const policy = target ? targets?.find(row => connectionKey(row) === target.value)?.policy : settings
+        const remove = (upload ? policy?.sync_delete_remote : policy?.sync_remove_local) === true
+        if (ownsRequest && !ownsRequest()) return
+        const result = await runTarget(direction, remove, target, batch, ownsRequest)
         if (disposed) return
-        if (!result && !batch) return
+        if (!result && !batch) return '已取消同步'
         results.push({ target, committed: result?.committed, ...describeResult(direction, result ?? { outcome: 'cancelled' }) })
       }
       const first = results[0]!
@@ -234,11 +236,13 @@ export function useSyncRun(call: Call, readSettings: () => SyncSettings | Promis
         view.doneVisible = showDone || first.outcome === 'failed' || first.outcome === 'partial' ||
           (first.outcome === 'cancelled' && first.committed === true)
       }
+      return view.doneTitle
     } catch {
       if (!disposed) {
         view.doneTitle = (upload ? '上传' : '下载') + outcomeText.failed
         view.doneDetail = requestError
         view.doneVisible = true
+        return view.doneTitle
       }
     } finally {
       stopProgress()
