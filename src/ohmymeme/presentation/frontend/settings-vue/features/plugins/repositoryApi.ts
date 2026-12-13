@@ -6,6 +6,10 @@ export interface RepositoryPlugin {
   id: string; name: string; description: string; version: string; engine: string
   compatible: boolean; reason: string; asset: RepositoryAsset | null
 }
+interface RepositoryCache {
+  state: 'fresh' | 'stale'; fetched_at: number
+  reason?: 'github_rate_limited' | 'github_request_failed'; retry_at?: number
+}
 
 const path = '/repositories'
 const invalid = () => new Error('仓库响应格式无效，请重试。')
@@ -58,11 +62,26 @@ export async function removeRepository(id: string) {
   if ((await extensionRequest(path + '/remove', { repository_id: id }))['ok'] !== true) throw invalid()
 }
 
-export async function discoverRepository(source: Repository) {
-  const data = await extensionRequest(path + '/discover', { repository_id: source.id })
+// 缓存和错误详情均使用 Unix 秒，限制在 Date 能显示的范围内。
+export function isUnixTime(value: unknown): value is number {
+  return typeof value === 'number' && value >= 0 && value <= 8_640_000_000_000
+}
+
+function parseCache(value: unknown): RepositoryCache | undefined {
+  if (value === undefined) return undefined
+  if (!isObject(value)) throw invalid()
+  const { state, fetched_at, reason, retry_at } = value
+  if ((state !== 'fresh' && state !== 'stale') || !isUnixTime(fetched_at)
+    || (reason !== undefined && reason !== 'github_rate_limited' && reason !== 'github_request_failed')
+    || (retry_at !== undefined && !isUnixTime(retry_at))) throw invalid()
+  return { state, fetched_at, ...(reason === undefined ? {} : { reason }), ...(retry_at === undefined ? {} : { retry_at }) }
+}
+
+export async function discoverRepository(source: Repository, force = false) {
+  const data = await extensionRequest(path + '/discover', { repository_id: source.id, ...(force ? { force: true } : {}) })
   const actual = repository(data['repository'])
   if (actual.id !== source.id || actual.url !== source.url) throw invalid()
-  return distinct(data['plugins'], candidate)
+  return { plugins: distinct(data['plugins'], candidate), cache: parseCache(data['cache']) }
 }
 
 export async function inspectRepositoryPlugin(source: Repository, plugin: RepositoryPlugin) {

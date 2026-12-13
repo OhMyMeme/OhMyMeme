@@ -15,7 +15,8 @@ const { plugins, loading, error } = state
 const source = ref('')
 const selected = ref('')
 const repositories = ref<repositoryApi.Repository[]>([])
-const catalog = ref<repositoryApi.RepositoryPlugin[]>([])
+const catalogResult = shallowRef<Awaited<ReturnType<typeof repositoryApi.discoverRepository>> | null>(null)
+const catalog = computed(() => catalogResult.value?.plugins ?? [])
 const repositoryLoading = ref(false)
 const repositoryError = ref('')
 const catalogLoading = ref(false)
@@ -81,7 +82,20 @@ const repositoryMessages = new Map([
   ['repository_plugin_not_found', '插件版本已变化，请刷新仓库。'],
   ['repository_version_not_newer', '仓库版本未高于已安装版本。'],
   ['github_request_failed', '暂时无法读取仓库，请重试。'],
+  ['github_token_invalid', 'GitHub Token 无效或已过期。请在「设置 → 基础设置」更新 GitHub Token。'],
+  ['github_forbidden', 'GitHub 拒绝访问。请检查仓库访问权限及 GitHub Token 的权限。'],
+  ['github_token_unavailable', '暂时无法读取 GitHub Token。请在「设置 → 基础设置」重新保存 GitHub Token。'],
 ])
+const timeFormat = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' })
+const catalogCacheText = computed(() => {
+  const cache = catalogResult.value?.cache
+  if (!cache || catalogLoading.value) return ''
+  const fetched = timeFormat.format(cache.fetched_at * 1000)
+  if (cache.state === 'fresh') return `缓存于 ${fetched}`
+  const summary = `正在使用 ${fetched} 的过期缓存。`
+  if (cache.reason === 'github_rate_limited') return summary + rateLimitText(cache.retry_at)
+  return summary + (cache.reason === 'github_request_failed' ? 'GitHub 请求失败。' : '暂时无法刷新仓库。')
+})
 const locked = computed(() => busy.value || loading.value || !!error.value)
 const compatibilityIssue = computed(() => {
   const plugin = candidate.value
@@ -129,13 +143,19 @@ const sourceProps = pickerProps('插件来源', () => source.value, true)
 const pluginProps = pickerProps('官方插件名称', () => githubPlugin.value)
 const assetProps = pickerProps('插件版本与平台', () => githubAsset.value)
 
+function rateLimitText(retryAt: unknown) {
+  const retry = repositoryApi.isUnixTime(retryAt) ? `可在 ${timeFormat.format(retryAt * 1000)} 后重试。` : '请稍后重试。'
+  return `GitHub 请求已被限流。${retry}也可在「设置 → 基础设置」配置 GitHub Token。`
+}
+
 function describe(value: unknown) {
   if (!(value instanceof BridgeError)) return value instanceof Error ? value.message : String(value)
   const code = value.code
+  if (code === 'github_rate_limited') return rateLimitText(value.details['retry_at'])
   const known = repositoryMessages.get(code)
   if (known) return known
   const translated = installFailureText(code)
-  return translated === code ? `${value.message || code}。请刷新后重试。` : translated
+  return translated === code ? '操作失败，请刷新后重试。' : translated
 }
 
 function resetDetail() {
@@ -162,17 +182,20 @@ function syncSelection() {
 onMounted(syncSelection)
 watch([rows, catalogLoading, catalogError, loading, error], syncSelection)
 
-async function loadRepositories() {
+async function loadRepositories(forceSource?: string) {
   const generation = ++repositoryGeneration
   repositoryLoading.value = true
   repositoryError.value = ''
   try {
     const result = await repositoryApi.listRepositories()
     if (generation !== repositoryGeneration) return
+    const previousUrl = currentSource.value?.url
     repositories.value = result
     if (source.value && !currentSource.value) {
       chooseSource('')
       message.value = '当前仓库已移除，已切换至已安装插件。'
+    } else if (currentSource.value?.url !== previousUrl) {
+      resetCatalog(forceSource === source.value)
     }
   } catch (e) {
     if (generation === repositoryGeneration) repositoryError.value = describe(e)
@@ -181,18 +204,18 @@ async function loadRepositories() {
   }
 }
 
-async function loadCatalog() {
+async function loadCatalog(force = false) {
   const generation = ++catalogGeneration
   const repository = currentSource.value
   catalogError.value = ''
   catalogLoading.value = !!repository
-  if (!repository) { catalog.value = []; return }
+  if (!repository) { catalogResult.value = null; return }
   try {
-    const result = await repositoryApi.discoverRepository(repository)
-    if (generation === catalogGeneration) catalog.value = result
+    const result = await repositoryApi.discoverRepository(repository, force)
+    if (generation === catalogGeneration) catalogResult.value = result
   } catch (e) {
     if (generation !== catalogGeneration) return
-    catalog.value = []
+    catalogResult.value = null
     catalogError.value = describe(e)
     if (e instanceof BridgeError && e.code === 'repository_not_found') await loadRepositories()
   } finally {
@@ -201,11 +224,12 @@ async function loadCatalog() {
 }
 
 // 来源地址也是目录权威的一部分。同 ID 的地址变更使旧结果和预览立即失效。
-watch([source, () => currentSource.value?.url], () => {
+function resetCatalog(force = false) {
   resetDetail()
-  catalog.value = []
-  void loadCatalog()
-}, { flush: 'sync' })
+  catalogResult.value = null
+  void loadCatalog(force)
+}
+watch(source, () => resetCatalog(), { flush: 'sync' })
 
 function chooseSource(id: string) {
   if (id === source.value) return
@@ -232,8 +256,8 @@ async function refresh() {
   const previousCatalog = catalogGeneration
   const previousSource = source.value
   const refreshingPlugins = state.refresh()
-  await loadRepositories()
-  if (previousSource && previousCatalog === catalogGeneration) await loadCatalog()
+  await loadRepositories(previousSource)
+  if (previousSource && previousCatalog === catalogGeneration) await loadCatalog(true)
   await refreshingPlugins
 }
 
@@ -484,7 +508,7 @@ async function removeSource(repository: repositoryApi.Repository) {
   })
 }
 
-onMounted(loadRepositories)
+onMounted(() => loadRepositories())
 onUnmounted(() => { catalogGeneration++; repositoryGeneration++; detailGeneration++ })
 defineExpose({ refresh })
 </script>
@@ -507,7 +531,8 @@ defineExpose({ refresh })
       </div>
       <input ref="zipPicker" type="file" hidden accept=".zip" :disabled="busy" @change="installLocal" />
     </div>
-    <p v-if="repositoryError" class="operation-status failure" role="alert">{{ repositoryError }} <NButton text :disabled="busy" @click="loadRepositories">重试读取仓库</NButton></p>
+    <p v-if="catalogCacheText" class="operation-status metadata" role="status">{{ catalogCacheText }}</p>
+    <p v-if="repositoryError" class="operation-status failure" role="alert">{{ repositoryError }} <NButton text :disabled="busy" @click="loadRepositories()">重试读取仓库</NButton></p>
     <div v-if="failure || message || busy || (readError && showRepositories)" class="operation-status">
       <p v-if="readError && showRepositories" class="failure" role="alert">{{ readError }} <NButton text :disabled="busy" @click="refresh">重试</NButton></p>
       <p v-if="failure" class="failure" role="alert">{{ failure }}</p>

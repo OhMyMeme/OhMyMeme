@@ -26,7 +26,9 @@ const Modal = defineComponent({
 
 type MockResponse = { ok: boolean; json: () => Promise<unknown> }
 function response(data: unknown): MockResponse { return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) } }
-function failed(code: string): MockResponse { return { ok: false, json: async () => ({ ok: false, status: 'error', error: { code, message: 'failed', retryable: false, details: {} } }) } }
+function failed(code: string, details: Record<string, unknown> = {}): MockResponse {
+  return { ok: false, json: async () => ({ ok: false, status: 'error', error: { code, message: 'sensitive server message', retryable: false, details } }) }
+}
 
 function fixture(installed: (typeof legacy & { configured_enabled?: boolean; source?: { kind: string; repository_url: string } })[] = [legacy]) {
   let sources = [official, other]
@@ -223,8 +225,9 @@ it('ignores an older discovery response after changing source and preserves the 
   fetcher.mockImplementationOnce(() => new Promise(done => { resolve = done }))
   await choose(official.id)
   await choose(other.id)
-  resolve(response({ repository: official, plugins: [candidate] }))
+  resolve(response({ repository: official, plugins: [candidate], cache: { state: 'stale', fetched_at: 1780000000, reason: 'github_rate_limited' } }))
   await flushPromises()
+  expect(wrapper.text()).not.toContain('过期缓存')
   expect(wrapper.get('.plugin-detail h2').text()).toBe('另一个仓库插件')
   const plugin = { ...candidate, id: 'second.plugin', name: '第二项' }
   const fallback = fetcher.getMockImplementation()!
@@ -236,8 +239,59 @@ it('ignores an older discovery response after changing source and preserves the 
   expect(wrapper.get('.plugin-detail h2').text()).toBe('第二项')
 })
 
+it('uses the server cache on source changes and replaces stale cache notices after a forced refresh', async () => {
+  const { wrapper, fetcher, choose, requests } = fixture()
+  await flushPromises()
+  const fetched_at = 1780000000
+  const retry_at = fetched_at + 3600
+  const normal = fetcher.getMockImplementation()!
+  let attempts = 0
+  fetcher.mockImplementation((url, options) => {
+    if (url !== base + '/discover' || JSON.parse(String(options?.body)).repository_id !== official.id) return normal(url, options)
+    const cache = [
+      { state: 'fresh', fetched_at },
+      { state: 'stale', fetched_at, reason: 'github_rate_limited', retry_at },
+      { state: 'stale', fetched_at, reason: 'github_request_failed' },
+    ][attempts++]
+    return Promise.resolve(response({ repository: official, plugins: [candidate], ...(cache && { cache }) }))
+  })
+  const format = (seconds: number) => new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' }).format(seconds * 1000)
+  await choose(official.id)
+  expect(wrapper.text()).toContain(`缓存于 ${format(fetched_at)}`)
+  await choose(other.id)
+  expect(wrapper.text()).not.toContain('缓存于')
+  await choose(official.id)
+  expect(wrapper.text()).toContain(`${format(fetched_at)} 的过期缓存`)
+  expect(wrapper.text()).toContain(`GitHub 请求已被限流。可在 ${format(retry_at)} 后重试`)
+  expect(wrapper.text()).toContain('设置 → 基础设置')
+
+  const refresh = (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh
+  await refresh()
+  expect(wrapper.text()).toContain(`${format(fetched_at)} 的过期缓存。GitHub 请求失败。`)
+  expect(wrapper.text()).not.toContain(format(retry_at))
+  await refresh()
+  expect(wrapper.text()).not.toContain('缓存')
+  expect(requests('/discover')).toEqual([
+    { repository_id: official.id }, { repository_id: other.id }, { repository_id: official.id },
+    { repository_id: official.id, force: true }, { repository_id: official.id, force: true },
+  ])
+})
+
+it('rejects invalid cache metadata and forces discovery on retry', async () => {
+  const { wrapper, fetcher, choose, click, requests } = fixture()
+  await flushPromises()
+  fetcher.mockImplementationOnce(async () => response({ repository: official, plugins: [candidate], cache: { state: 'stale', fetched_at: 'invalid' } }))
+  await choose(official.id)
+  expect(wrapper.get('[role=alert]').text()).toContain('仓库响应格式无效')
+  expect(wrapper.find('.plugin-row').exists()).toBe(false)
+  await click('重试')
+  expect(wrapper.find('[role=alert]').exists()).toBe(false)
+  expect(wrapper.find('.plugin-row').exists()).toBe(true)
+  expect(requests('/discover')).toEqual([{ repository_id: official.id }, { repository_id: official.id, force: true }])
+})
+
 it('revokes the old catalog and install preview when the selected repository ID gets a new URL', async () => {
-  const { wrapper, fetcher, choose, click, button } = fixture()
+  const { wrapper, fetcher, choose, click, button, requests } = fixture()
   await flushPromises()
   await choose(other.id)
   await click('预览升级')
@@ -254,6 +308,7 @@ it('revokes the old catalog and install preview when the selected repository ID 
   const refresh = (wrapper.vm as unknown as { refresh: () => Promise<void> }).refresh
   await refresh()
   await flushPromises()
+  expect(requests('/discover')).toEqual([{ repository_id: other.id }, { repository_id: other.id, force: true }])
   expect(button('确认升级')).toBeUndefined()
   expect(wrapper.find('.plugin-row').exists()).toBe(false)
   expect(wrapper.text()).toContain('正在读取插件')
@@ -360,6 +415,31 @@ it('adds and edits a previewed repository, then removes the source without unins
   expect(requests('/remove')).toEqual([{ repository_id: newId }])
   expect(fetcher.mock.calls.some(([url]) => url.endsWith('/uninstall'))).toBe(false)
   expect(wrapper.text()).toContain(legacy.label)
+})
+
+it('shows typed GitHub errors during repository preview, attachment preview and installation', async () => {
+  const { wrapper, fetcher, choose, click, button } = fixture()
+  await flushPromises()
+  await click('管理仓库')
+  await wrapper.get('input[name="repository-url"]').setValue(other.url)
+  fetcher.mockImplementationOnce(async () => failed('github_token_invalid'))
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.get('[role=alert]').text()).toContain('GitHub Token 无效或已过期')
+  expect(wrapper.text()).not.toContain('sensitive server message')
+  expect(button('添加仓库')).toBeUndefined()
+
+  await choose(official.id)
+  fetcher.mockImplementationOnce(async () => failed('github_forbidden'))
+  await click('预览升级')
+  expect(wrapper.get('[role=alert]').text()).toContain('GitHub 拒绝访问')
+  expect(button('确认升级')).toBeUndefined()
+  await click('预览升级')
+  fetcher.mockImplementationOnce(async () => failed('github_token_unavailable'))
+  await click('确认升级')
+  expect(wrapper.get('[role=alert]').text()).toContain('暂时无法读取 GitHub Token')
+  expect(wrapper.text()).not.toContain('sensitive server message')
+  expect(wrapper.get('.plugin-detail').text()).toContain(legacy.version)
 })
 
 it('compares stable, prerelease and old unrecognized plugin versions', () => {

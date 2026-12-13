@@ -16,6 +16,11 @@ const stubs = { ExtensionSlot: true }
 const official = { id: 'official', name: '官方仓库', url: 'https://github.com/OhMyMeme/OhMyMeme-Plugins.git', builtin: true }
 
 function response(data: unknown, ok = true) { return { ok, status: ok ? 200 : 400, json: async () => ok ? { ok: true, status: 'success', data, failures: [] } : { ok: false, status: 'error', error: { code: (data as { error: string }).error, message: 'failed', retryable: false, details: {} } } } }
+function githubError(code: string, details: Record<string, unknown> = {}) {
+  return { ok: false, status: 403, json: async () => ({
+    ok: false, status: 'error', error: { code, message: 'sensitive GitHub response', retryable: true, details },
+  }) }
+}
 function fixture(candidates: unknown[] = [candidate]) {
   let installed = [existing]
   const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
@@ -133,6 +138,34 @@ it('keeps the current plugin when server revalidation refuses installation', asy
   expect(wrapper.text()).toContain('请重新查找官方插件')
   expect(button(wrapper, '安装所选插件')).toBeUndefined()
   expect(wrapper.text()).toContain('Existing extension')
+})
+
+it('gives a GitHub rate-limit recovery time and Token settings path during explicit discovery', async () => {
+  const { wrapper, fetcher } = fixture()
+  await manageRepositories(wrapper)
+  const retry_at = 1780003600
+  fetcher.mockImplementationOnce(async () => githubError('github_rate_limited', { retry_at, upstream: 'sensitive GitHub detail' }))
+  await button(wrapper, '查找官方插件')!.trigger('click')
+  await flushPromises()
+  const alert = wrapper.get('[role=alert]').text()
+  const recovery = new Intl.DateTimeFormat('zh-CN', { dateStyle: 'short', timeStyle: 'medium' }).format(retry_at * 1000)
+  expect(alert).toContain(`可在 ${recovery} 后重试`)
+  expect(alert).toContain('「设置 → 基础设置」配置 GitHub Token')
+  expect(alert).not.toContain('sensitive GitHub')
+  expect(wrapper.findAll('.github-field')).toHaveLength(0)
+})
+
+it('shows a safe error when GitHub refuses the selected attachment and preserves the installed list', async () => {
+  const { wrapper, fetcher } = fixture()
+  await discover(wrapper)
+  await choose(pluginSelect(wrapper), id)
+  fetcher.mockImplementationOnce(async () => githubError('github_forbidden'))
+  await button(wrapper, '安装所选插件')!.trigger('click')
+  await flushPromises()
+  const alert = wrapper.get('[role=alert]').text()
+  expect(alert).toContain('GitHub 拒绝访问')
+  expect(alert).not.toContain('sensitive GitHub response')
+  expect(wrapper.get('.plugin-rows').text()).toContain(existing.label)
 })
 
 it('keeps index failures visible and only discovers the official Release on request', async () => {
