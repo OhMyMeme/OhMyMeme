@@ -76,6 +76,70 @@ class _MonitorInfo(ctypes.Structure):
     )
 
 
+def _windows_position_is_usable(x, y, width, height, renderer):
+    # WinForms 在定位前以系统 DPI 缩放 Chromium 窗口，并以物理像素定位。
+    user32 = ctypes.WinDLL("user32", use_last_error=True)
+    set_dpi_context = getattr(user32, "SetThreadDpiAwarenessContext", None)
+    previous_context = None
+    if set_dpi_context is not None:
+        set_dpi_context.argtypes = (wintypes.HANDLE,)
+        set_dpi_context.restype = wintypes.HANDLE
+        previous_context = set_dpi_context(-2)  # DPI_AWARENESS_CONTEXT_SYSTEM_AWARE
+        if not previous_context:
+            return False
+    try:
+        get_dpi = getattr(user32, "GetDpiForSystem", None)
+        scale = 1.0
+        if renderer == "edgechromium" and get_dpi is not None:
+            get_dpi.argtypes = ()
+            get_dpi.restype = wintypes.UINT
+            scale = get_dpi() / 96 or 1.0
+
+        # 无边框窗口需要留出一段标题栏供用户操作或拖回。
+        x, y = int(x * scale), int(y * scale)
+        right = x + int(width * scale)
+        bottom = y + int(min(height, 44) * scale)
+        min_width, min_height = math.ceil(64 * scale), math.ceil(24 * scale)
+
+        get_monitor_info = user32.GetMonitorInfoW
+        get_monitor_info.argtypes = (wintypes.HMONITOR, ctypes.POINTER(_MonitorInfo))
+        get_monitor_info.restype = wintypes.BOOL
+        monitor_callback = ctypes.WINFUNCTYPE(
+            wintypes.BOOL,
+            wintypes.HMONITOR,
+            wintypes.HDC,
+            ctypes.POINTER(wintypes.RECT),
+            wintypes.LPARAM,
+        )
+        usable = False
+
+        @monitor_callback
+        def check_monitor(monitor, _dc, _rect, _data):
+            # 枚举可能包含没有工作区的镜像显示器。
+            nonlocal usable
+            info = _MonitorInfo(cbSize=ctypes.sizeof(_MonitorInfo))
+            if get_monitor_info(monitor, ctypes.byref(info)):
+                work = info.rcWork
+                usable |= (
+                    min(right, work.right) - max(x, work.left) >= min_width
+                    and min(bottom, work.bottom) - max(y, work.top) >= min_height
+                )
+            return True
+
+        enum_monitors = user32.EnumDisplayMonitors
+        enum_monitors.argtypes = (
+            wintypes.HDC,
+            ctypes.POINTER(wintypes.RECT),
+            monitor_callback,
+            wintypes.LPARAM,
+        )
+        enum_monitors.restype = wintypes.BOOL
+        return bool(enum_monitors(None, None, check_monitor, 0) and usable)
+    finally:
+        if previous_context:
+            set_dpi_context(previous_context)
+
+
 def _find_hotkey_window_position(cursor, work_area, width, height):
     """按固定候选顺序选择完整落入工作区的窗口位置"""
     cursor_x, cursor_y = cursor
@@ -834,14 +898,15 @@ class WebUI:
             self._cfg.get("window_x"), self._cfg.get("window_y")
         )
         width, height = size = self._configured_window_size()
+        windows = platform.system() == "Windows"
         window = webview.create_window(
             "OhMyMeme",
             url,
             js_api=self._api,
             width=width,
             height=height,
-            x=wx,
-            y=wy,
+            x=None if windows else wx,
+            y=None if windows else wy,
             resizable=True,
             min_size=MAIN_MIN_SIZE,
             frameless=True,
@@ -863,7 +928,18 @@ class WebUI:
             self._main_page_loading = True
         except Exception as e:
             logger.debug("bind main page loaded event: %s", e)
-        if platform.system() == "Windows":
+        if windows:
+            if wx is not None:
+
+                def restore_position(renderer):
+                    # initialized 在选定后端后、创建原生窗口前同步触发。
+                    try:
+                        if _windows_position_is_usable(wx, wy, width, height, renderer):
+                            window.initial_x, window.initial_y = wx, wy
+                    except (AttributeError, OSError) as e:
+                        logger.debug("validate saved window position: %s", e)
+
+                window.events.initialized += restore_position
             self._fit_main_size = self._bind_windows_size_fit(window, size)
             try:
                 window.events.minimized += self._on_main_window_minimized

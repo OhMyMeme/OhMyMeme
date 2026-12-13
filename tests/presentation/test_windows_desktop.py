@@ -14,6 +14,63 @@ from ohmymeme.presentation.desktop.api import windows_file_dialog as native_dial
 
 
 @pytest.mark.parametrize(
+    "position,work_areas,dpi,renderer,expected",
+    [
+        (
+            (-1200, 30),
+            [(-1920, 0, 0, 1040), (0, 0, 1920, 1040)],
+            96,
+            "edgechromium",
+            True,
+        ),
+        ((-1200, 30), [(0, 0, 1920, 1040)], 96, "edgechromium", False),
+        ((200, -800), [(0, -1080, 1920, 0)], 96, "edgechromium", True),
+        ((-240, 30), [(0, 0, 1920, 1040)], 96, "edgechromium", True),
+        ((-241, 30), [(0, 0, 1920, 1040)], 96, "edgechromium", False),
+        ((100, -40), [(0, 0, 1920, 1040)], 96, "edgechromium", False),
+        ((100, 1040), [(0, 0, 1920, 1040)], 96, "edgechromium", False),
+        ((-1000, 30), [(-1920, 0, -1280, 1040)], 144, "edgechromium", True),
+        ((-1000, 30), [(-1920, 0, -1280, 1040)], 144, "mshtml", False),
+        ((100, 30), [], 96, "edgechromium", False),
+    ],
+)
+def test_saved_titlebar_requires_usable_work_area(
+    monkeypatch, position, work_areas, dpi, renderer, expected
+):
+    from ctypes import wintypes
+
+    original_context = 0x100000001
+    first_monitor = 0x200000001
+    set_context = Mock(side_effect=[original_context, -2])
+
+    def read_work_area(handle, info):
+        info._obj.rcWork = wintypes.RECT(*work_areas[handle - first_monitor])
+        return True
+
+    def enumerate_monitors(_dc, _clip, callback, data):
+        for index in range(len(work_areas)):
+            assert callback(first_monitor + index, None, None, data)
+        return bool(work_areas)
+
+    user32 = SimpleNamespace(
+        SetThreadDpiAwarenessContext=set_context,
+        GetDpiForSystem=Mock(return_value=dpi),
+        GetMonitorInfoW=Mock(side_effect=read_work_area),
+        EnumDisplayMonitors=Mock(side_effect=enumerate_monitors),
+    )
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kw: user32, raising=False)
+    monkeypatch.setattr(ctypes, "WINFUNCTYPE", ctypes.CFUNCTYPE, raising=False)
+
+    usable = window_manager._windows_position_is_usable(*position, 304, 175, renderer)
+
+    assert usable is expected
+    assert [call.args for call in set_context.call_args_list] == [
+        (-2,),
+        (original_context,),
+    ]
+
+
+@pytest.mark.parametrize(
     "fitted,minimized,position",
     [
         (True, False, (-1512, 90)),
@@ -596,17 +653,24 @@ def test_auto_hide_keeps_next_hotkey(monkeypatch, window_ui):
     window.hide.assert_called_once()
 
 
-@pytest.mark.parametrize("entered_gui", [False, True])
+@pytest.mark.parametrize(
+    "entered_gui,position_usable", [(False, True), (True, True), (True, False)]
+)
 def test_stop_during_start_only_destroys_native_ready_window(
-    monkeypatch, window_ui, entered_gui
+    monkeypatch, window_ui, entered_gui, position_usable
 ):
     ui = window_ui
     ui._cfg.update(window_width=240, window_height=175, window_x=-1200, window_y=30)
     window = ui._window
     ui._window = None
     window.native = None
+    window.initial_x = window.initial_y = None
     window.events = SimpleNamespace(
-        shown=_Shown(), closing=_Shown(), loaded=_Shown(), minimized=_Shown()
+        shown=_Shown(),
+        closing=_Shown(),
+        loaded=_Shown(),
+        minimized=_Shown(),
+        initialized=_Shown(),
     )
     destroyed = threading.Event()
     window.destroy.side_effect = destroyed.set
@@ -614,6 +678,7 @@ def test_stop_during_start_only_destroys_native_ready_window(
     workers = []
 
     def start_gui(*, func, **_):
+        window.events.initialized.callback("edgechromium")
         ui.stop()
         window.destroy.assert_not_called()
         save_position.assert_not_called()
@@ -629,6 +694,11 @@ def test_stop_during_start_only_destroys_native_ready_window(
         windows=[window], create_window=Mock(return_value=window), start=native_start
     )
     monkeypatch.setattr(window_manager, "webview", runtime)
+    monkeypatch.setattr(window_manager.platform, "system", lambda: "Windows")
+    validate_position = Mock(return_value=position_usable)
+    monkeypatch.setattr(
+        window_manager, "_windows_position_is_usable", validate_position
+    )
     monkeypatch.setattr(window_manager, "HAS_WEBVIEW", True)
     monkeypatch.setattr(window_manager, "HAS_BOTTLE", True)
     monkeypatch.setattr(window_manager.time, "sleep", lambda _: None)
@@ -641,9 +711,12 @@ def test_stop_during_start_only_destroys_native_ready_window(
     assert ui.start() is entered_gui
     kwargs = runtime.create_window.call_args.kwargs
     assert (kwargs["width"], kwargs["height"]) == (240, 175)
-    assert (kwargs["x"], kwargs["y"]) == (-1200, 30)
+    assert (kwargs["x"], kwargs["y"]) == (None, None)
     assert ui._window is None and not ui.is_visible
     if entered_gui:
+        validate_position.assert_called_once_with(-1200, 30, 240, 175, "edgechromium")
+        expected_position = (-1200, 30) if position_usable else (None, None)
+        assert (window.initial_x, window.initial_y) == expected_position
         native_start.assert_called_once()
         save_position.assert_called_once_with(window)
         window.destroy.assert_called_once()
@@ -651,6 +724,7 @@ def test_stop_during_start_only_destroys_native_ready_window(
             worker.join(2)
             assert not worker.is_alive()
     else:
+        validate_position.assert_not_called()
         native_start.assert_not_called()
         save_position.assert_not_called()
         window.destroy.assert_not_called()
