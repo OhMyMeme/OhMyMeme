@@ -138,13 +138,13 @@ def scope_digest(key, *values):
 
 
 def pull_deletions(local, remote, remove_local):
-    # 与 SQLite 的可移植文件名比较一致。
+    # 以可移植文件名比较两端，保留本地条目的目录和内容哈希。
     remote_keys = {identity_key(name) for name in index_memes(remote)}
-    return sorted(
-        name
-        for name in index_memes(local)
+    return {
+        name: entry
+        for name, entry in index_memes(local).items()
         if remove_local and identity_key(name) not in remote_keys
-    )
+    }
 
 
 def transfer_scope(

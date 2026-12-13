@@ -163,11 +163,17 @@ def push_worker(ctx, token, entries, remote_root, remote_memes, rel_paths):
 
 
 def heartbeat_data(local, remote_memes, confirmed):
-    # 只声明远端既有项和确认上传的本地项。
+    # 远端既有项原位更新，已确认的新增项按本地清单顺序追加。
     names = set(confirmed)
-    local_by_name = {entry["filename"]: entry for entry in local["memes"]}
-    entries = [entry for name, entry in remote_memes.items() if name not in names]
-    entries.extend(local_by_name[name] for name in confirmed if name in local_by_name)
+    confirmed_local = {
+        entry["filename"]: entry
+        for entry in local["memes"]
+        if entry["filename"] in names
+    }
+    entries = [confirmed_local.get(name, entry) for name, entry in remote_memes.items()]
+    entries.extend(
+        entry for name, entry in confirmed_local.items() if name not in remote_memes
+    )
     entries = [{**entry, "sort_order": i} for i, entry in enumerate(entries)]
     known = {entry["filename"] for entry in entries}
 

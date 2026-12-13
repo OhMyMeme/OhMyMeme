@@ -276,15 +276,37 @@ def test_directional_preview_binds_option_and_both_manifests(harness):
     assert index_path.read_bytes() == original
 
 
-@pytest.mark.parametrize("change", ["file", "id", "path", "after_commit", "none"])
+@pytest.mark.parametrize(
+    "change",
+    [
+        "missing",
+        "content",
+        "invalid_hash",
+        "row_dir",
+        "file",
+        "id",
+        "path",
+        "after_commit",
+        "none",
+    ],
+)
 def test_confirmed_pull_only_removes_the_previewed_local_file(harness, change):
-    local_files(harness, {"local.png": b"original"})
+    document = manifest({"local.png": b"original"})
+    document["memes"][0]["dir"] = "album"
+    if change == "invalid_hash":
+        document["memes"][0]["sha256"] = ""
+    harness.write(document)
     harness.host.remote["/" + plan.REMOTE_INDEX] = json.dumps(manifest({})).encode()
-    row = {"id": 1, "rel_path": ""}
+    row = {"id": 1, "rel_path": "" if change == "row_dir" else "album"}
     harness.db.get_by_filename.side_effect = lambda _filename: row or None
     harness.db.delete_meme.side_effect = lambda _identifier: row.clear()
     assets = AssetPaths(harness.cfg.data_dir, harness.cfg.cache_dir)
-    target = assets.cache_dir / "local.png"
+    decoy = assets.cache_dir / "local.png"
+    decoy.write_bytes(b"decoy")
+    target = assets.cache_dir / "album" / "local.png"
+    target.parent.mkdir()
+    if change != "missing":
+        target.write_bytes(b"replaced" if change == "content" else b"original")
 
     def replace_local():
         # 替换文件但保留原索引、文件长度和 mtime。
@@ -307,6 +329,27 @@ def test_confirmed_pull_only_removes_the_previewed_local_file(harness, change):
         lambda record: metadata_matches(harness.db, record),
     )
     harness.sync._pull_commit = commit
+    blocked = {
+        "missing": "索引位置已变化",
+        "content": "内容与索引不一致",
+        "invalid_hash": "缺少有效 SHA-256",
+        "row_dir": "图库归属与索引不一致",
+    }
+    if change in blocked:
+        with pytest.raises(SyncError, match=blocked[change]):
+            harness.sync.preview("pull", True)
+        with pytest.raises(SyncError, match=blocked[change]):
+            harness.sync.pull(True)
+        assert decoy.read_bytes() == b"decoy"
+        if change != "missing":
+            assert target.read_bytes() == (
+                b"replaced" if change == "content" else b"original"
+            )
+        harness.db.delete_meme.assert_not_called()
+        commit._apply_metadata.assert_not_called()
+        assert not commit.journal_path.exists()
+        return
+
     preview = harness.sync.preview("pull", True)
     assert preview["delete_count"] == 1
 
@@ -343,6 +386,7 @@ def test_confirmed_pull_only_removes_the_previewed_local_file(harness, change):
             assert "重新预览" in result["error"]
             commit._apply_metadata.assert_not_called()
     assert not commit.journal_path.exists()
+    assert decoy.read_bytes() == b"decoy"
 
 
 def test_confirmed_push_validates_then_deletes_only_approved_set(harness):
@@ -376,6 +420,7 @@ def test_confirmed_first_push_uses_empty_listing_to_initialize_store(harness):
     ("stop", "confirmed", "final"),
     [
         ("cancel", "upload", True),
+        ("cancel", "replace", True),
         ("cancel", "delete", True),
         ("cancel", "skip", False),
         ("shutdown", "upload", False),
@@ -392,9 +437,13 @@ def test_push_cancel_with_real_service_session(
     remote = dict(local) if confirmed != "upload" else {}
     if confirmed == "upload":
         local["pending.png"] = b"pending"
+    if confirmed == "replace":
+        local = {"a.png": b"same-a", "b.png": b"updated-b", "c.png": b"same-c"}
+        remote = {**local, "b.png": b"old-b"}
     harness.values["sync_threads"] = 1
     if confirmed == "delete":
-        remote.update({"old-a.png": b"old", "old-b.png": b"old"})
+        local = {"new.png": b"new-file", **local}
+        remote = {"old-a.png": b"old", "old-b.png": b"old", **remote}
     local_files(harness, local)
     index_key = "/" + plan.REMOTE_INDEX
     host.remote.update({f"/memes/{name}": data for name, data in remote.items()})
@@ -477,6 +526,7 @@ def test_push_cancel_with_real_service_session(
             result = session.call(name, args, timeout)
             if (name, args.get("key")) == {
                 "upload": ("upload_file", "/memes/fresh.png"),
+                "replace": ("upload_file", "/memes/b.png"),
                 "delete": ("delete_file", "/memes/old-a.png"),
                 "skip": ("file_exists", "/memes/fresh.png"),
             }[confirmed]:
@@ -525,12 +575,16 @@ def test_push_cancel_with_real_service_session(
     else:
         assert not index_writes
     if final:
-        names = {
-            entry["filename"] for entry in json.loads(host.remote[index_key])["memes"]
-        }
-        assert names == (
-            {"fresh.png", "old-b.png"} if confirmed == "delete" else {"fresh.png"}
-        )
+        entries = json.loads(host.remote[index_key])["memes"]
+        assert [entry["filename"] for entry in entries] == {
+            "delete": ["old-b.png", "fresh.png", "new.png"],
+            "replace": ["a.png", "b.png", "c.png"],
+            "upload": ["fresh.png"],
+        }[confirmed]
+        assert [entry["sort_order"] for entry in entries] == list(range(len(entries)))
+        if confirmed == "replace":
+            assert (result["skipped"], result["uploaded"]) == (1, 1)
+            assert entries[1]["sha256"] == hashlib.sha256(local["b.png"]).hexdigest()
     else:
         assert host.remote[index_key] == original
     assert not host._service_owners and not workspace.exists()

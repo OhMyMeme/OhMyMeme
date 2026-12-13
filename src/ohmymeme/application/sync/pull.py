@@ -196,7 +196,7 @@ def _pull_with_commit(ctx, remove_local, cancelled=None, preview=False, approval
         results["removal_interrupted"] = bool(remove_local)
     if remove_local and not close_error:
         removal = ctx.token.phase(COMMIT_TIMEOUT)
-        for filename in to_delete:
+        for filename in sorted(to_delete):
             if removal.cancelled or removal.expired or (cancelled and cancelled()):
                 results["removal_interrupted"] = True
                 break

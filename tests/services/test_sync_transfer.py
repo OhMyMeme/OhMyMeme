@@ -1,3 +1,4 @@
+import hashlib
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -221,10 +222,14 @@ def test_local_removal_restores_file_when_database_delete_fails(tmp_path):
     database = Mock()
     database.get_by_filename.return_value = {"id": 1, "rel_path": ""}
     database.delete_meme.side_effect = RuntimeError("database failed")
+    commit = PullCommitService(
+        assets, None, None, lambda: None, lambda record: metadata_matches(database, record)
+    )
+    entry = {"dir": "", "sha256": hashlib.sha256(b"original").hexdigest()}
+    expected = commit.removal_plan(database, {"local.png": entry})["local.png"]
 
     with pytest.raises(RuntimeError, match="database failed"):
-        PullCommitService(assets, None, None, lambda: None,
-                          lambda record: metadata_matches(database, record)).remove_local(database, "local.png")
+        commit.remove_local(database, "local.png", expected=expected)
 
     assert original.read_bytes() == b"original"
     assert not list(assets.cache_dir.glob(".local.png.pull-*.bak"))

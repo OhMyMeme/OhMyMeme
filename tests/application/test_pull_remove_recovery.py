@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -33,6 +34,11 @@ def _service(assets, database, rebuilt):
     )
 
 
+def _approved_removal(service, database):
+    entry = {"dir": "", "sha256": hashlib.sha256(b"original").hexdigest()}
+    return service.removal_plan(database, {"a.png": entry})["a.png"]
+
+
 def test_remove_db_failure_restores_original(tmp_path):
     assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
     assets.cache_dir.mkdir(parents=True)
@@ -41,13 +47,15 @@ def test_remove_db_failure_restores_original(tmp_path):
     database = Database()
     database.fail = True
     service = _service(assets, database, [])
+    expected = _approved_removal(service, database)
     with pytest.raises(OSError, match="delete failed"):
-        service.remove_local(database, "a.png")
+        service.remove_local(database, "a.png", expected=expected)
     assert target.read_bytes() == b"original"
     assert not service.journal_path.exists()
 
 
-def test_remove_restores_file_swapped_at_the_move_boundary(tmp_path, monkeypatch):
+@pytest.mark.parametrize("in_place", [False, True])
+def test_remove_restores_file_changed_at_the_move_boundary(tmp_path, monkeypatch, in_place):
     assets = AssetPaths(tmp_path / "data", tmp_path / "cache")
     assets.cache_dir.mkdir(parents=True)
     target = assets.cache_dir / "a.png"
@@ -56,12 +64,18 @@ def test_remove_restores_file_swapped_at_the_move_boundary(tmp_path, monkeypatch
     replacement.write_bytes(b"replaced")
     database = Database()
     service = _service(assets, database, [])
-    expected = service.removal_plan(database, [target.name])[target.name]
+    expected = _approved_removal(service, database)
+    if in_place:
+        # 文件系统报告的属性不变时，仍要验证实际内容。
+        monkeypatch.setattr(service, "_stamp", lambda _metadata: expected["stamp"])
     replace = os.replace
 
     def replace_at_boundary(source, destination):
         if Path(source) == target:
-            replace(replacement, target)
+            if in_place:
+                target.write_bytes(b"replaced")
+            else:
+                replace(replacement, target)
         replace(source, destination)
 
     monkeypatch.setattr(os, "replace", replace_at_boundary)
@@ -113,7 +127,8 @@ def test_delete_commit_then_exception_reports_removed(tmp_path):
     database.delete_meme = delete_then_fail
     rebuilt = []
     service = _service(assets, database, rebuilt)
-    assert service.remove_local(database, "a.png")
+    expected = _approved_removal(service, database)
+    assert service.remove_local(database, "a.png", expected=expected)
     assert rebuilt == [True]
     assert not service.journal_path.exists()
     assert not (assets.cache_dir / "a.png").exists()

@@ -10,12 +10,12 @@ class PullCommitError(RuntimeError):
 
 
 class PullRemovalChanged(PullCommitError):
-    def __init__(self, *, cleanup_pending=False):
+    def __init__(self, reason="本地待删除文件已变化", *, cleanup_pending=False):
         # 同步范围变化需要用户重新确认。
         message = (
             "本地待删除文件已变化，已保留备份和恢复记录，请重启应用后重新预览"
             if cleanup_pending
-            else "本地待删除文件已变化，请重新预览"
+            else reason + "，请重新预览"
         )
         super().__init__(message)
         self.cleanup_pending = cleanup_pending
@@ -26,7 +26,7 @@ class PullCommitPort(Protocol):
 
     def replacement_plan(self, projection): ...
 
-    def removal_plan(self, database, filenames): ...
+    def removal_plan(self, database, entries): ...
 
     def commit(
         self,
@@ -39,7 +39,7 @@ class PullCommitPort(Protocol):
         before_write=None,
     ): ...
 
-    def remove_local(self, database, filename, *, expected=None): ...
+    def remove_local(self, database, filename, *, expected): ...
 
     def recover(self): ...
 

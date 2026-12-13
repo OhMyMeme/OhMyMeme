@@ -1111,6 +1111,31 @@ class TestSyncPush(unittest.TestCase):
         ]
         assert [meme["sort_order"] for meme in heartbeat["memes"]] == [0, 1]
 
+    def test_heartbeat_appends_new_entries_in_local_order(self):
+        remote = {
+            name: _entry(name, f"remote-{name}", sort_order=index)
+            for index, name in enumerate(("b.png", "a.png", "c.png"))
+        }
+        local = {
+            "memes": [
+                _entry(name, f"local-{name}", sort_order=index)
+                for index, name in enumerate(
+                    ("a.png", "new-b.png", "b.png", "pending.png", "new-a.png")
+                )
+            ]
+        }
+
+        entries = transfer.heartbeat_data(
+            local, remote, ["new-a.png", "a.png", "new-b.png"]
+        )["memes"]
+
+        assert [entry["filename"] for entry in entries] == [
+            "b.png", "a.png", "c.png", "new-b.png", "new-a.png"
+        ]
+        assert [entry["sort_order"] for entry in entries] == list(range(5))
+        assert entries[1]["sha256"] == local["memes"][0]["sha256"]
+        assert entries[0]["sha256"] == remote["b.png"]["sha256"]
+
     # ─── manifest v4 目录字段与 pull 落盘 ───
 
     def test_push_manifest_declares_directory_and_version_5(self):

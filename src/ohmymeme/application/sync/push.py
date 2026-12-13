@@ -309,7 +309,19 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                 manifest_file = temporary
             if aggregated["uploaded"] or deleted:
                 final_manifest_attempted = True
-                published = _finish_index(ctx, backend, manifest_file, remote_index)
+                if commit.cancelled:
+                    _finish_snapshot(
+                        ctx,
+                        backend,
+                        remote_index,
+                        local,
+                        remote,
+                        aggregated["confirmed"],
+                        deleted,
+                    )
+                    published = True
+                else:
+                    published = _finish_index(ctx, backend, manifest_file, remote_index)
             else:
                 commit.check()
                 published = backend.upload_file(manifest_file, remote_index)
