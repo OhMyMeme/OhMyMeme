@@ -19,6 +19,7 @@ _GATE = (
     "raise SystemExit(subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL) "
     "if sys.stdin.buffer.read(1) == b'1' else 1)"
 )
+_BASE_POINTER_LAYOUT = "per-base-v1"
 _PROBE = """
 import importlib.metadata as metadata
 import json
@@ -165,15 +166,50 @@ class PythonEnvironments:
         base = self._base(slot.parent.name, slot.name)
         if base is None:
             return {}
+        path = self._pointer_file(slot, base)
+        legacy = path.parent == slot
+        first = {"base": base, "generation": base, "previous": None}
         try:
-            pointer = json.loads((slot / "active.json").read_text("utf-8"))
+            pointer = json.loads(path.read_text("utf-8"))
         except FileNotFoundError:
-            pointer = {}
-        if not isinstance(pointer, dict):
+            if not legacy:
+                raise
+            return first
+        if not isinstance(pointer, dict) or any(
+            not isinstance(pointer.get(key), str)
+            or not re.fullmatch("[0-9a-f]{32}", pointer[key])
+            for key in ("base", "generation")
+        ):
             raise EnvironmentError("environment_pointer_invalid")
-        if pointer.get("base") != base or not pointer:
-            return {"base": base, "generation": base, "previous": None}
+        if pointer.get("base") != base:
+            if not legacy:
+                raise EnvironmentError("environment_pointer_invalid")
+            return first
         return pointer
+
+    # 新首代持有独立指针，由包库存原子选中，旧格式按原路径读取。
+    def _base_pointer(self, slot, base):
+        if not isinstance(base, str) or not re.fullmatch("[0-9a-f]{32}", base):
+            raise EnvironmentError("environment_pointer_invalid")
+        path = slot / base / ".environment" / "active.json"
+        if path.resolve() != path:
+            raise EnvironmentError("environment_pointer_invalid")
+        return path
+
+    def _pointer_file(self, slot, base):
+        scoped = self._base_pointer(slot, base)
+        record = self._read_resolution(slot / base)
+        if "pointer_layout" not in record:
+            return slot / "active.json"
+        if record["pointer_layout"] != _BASE_POINTER_LAYOUT:
+            raise EnvironmentError("environment_pointer_invalid")
+        return scoped
+
+    def _read_resolution(self, path):
+        record = json.loads((path / "resolved.json").read_text("utf-8"))
+        if not isinstance(record, dict):
+            raise EnvironmentError("environment_not_ready")
+        return record
 
     # 候选完整性以探测记录、运行时身份和解释器是否存在为准。
     def _generation(self, slot, generation):
@@ -184,8 +220,8 @@ class PythonEnvironments:
         path = slot / generation
         if path.resolve() != path or not self.executable(path).is_file():
             raise EnvironmentError("environment_not_ready")
-        record = json.loads((path / "resolved.json").read_text("utf-8"))
-        if not isinstance(record, dict) or record.get("runtime") != self.identity:
+        record = self._read_resolution(path)
+        if record.get("runtime") != self.identity:
             raise EnvironmentError("environment_not_ready")
         return path, record
 
@@ -199,6 +235,8 @@ class PythonEnvironments:
         cancelled,
         operation=None,
         progress=None,
+        *,
+        initial=False,
     ):
         # uv 的安装器、构建后端和探测均纳入同一整树回收策略。
         requirements = python_requirements(requirements)
@@ -260,6 +298,8 @@ class PythonEnvironments:
         cleaned = True
         try:
             shutil.copytree(package, source)
+            if initial:
+                (source.parent / "initial").touch()
             deadline = time.monotonic() + 600
             for phase, argv in commands:
                 if progress is not None:
@@ -271,6 +311,16 @@ class PythonEnvironments:
                     raise
             record = json.loads(resolved.read_text("utf-8"))
             record.update(runtime=self.identity, requirements=requirements)
+            if initial:
+                record["pointer_layout"] = _BASE_POINTER_LAYOUT
+                pointer = self._base_pointer(slot, path.name)
+                pointer.parent.mkdir()
+                self._write_pointer(
+                    pointer,
+                    json.dumps(
+                        dict(base=path.name, generation=path.name, previous=None)
+                    ),
+                )
             self._write_pointer(resolved, json.dumps(record))
             yield path, record
         finally:
@@ -321,6 +371,8 @@ class PythonEnvironments:
     # 活动指针损坏时保留现场，以免删除可能仍被使用的环境。
     def _is_published(self, slot, path):
         try:
+            if (self._build_root(path) / "initial").is_file():
+                return path.name == self._base(slot.parent.name, slot.name)
             pointer = self._pointer(slot)
             return path.name in (
                 pointer.get("base"),
@@ -332,8 +384,8 @@ class PythonEnvironments:
 
     # 发布后保留上一代供回滚，更早代次在调用方排空 worker 后回收。
     def publish(self, path, *, rollback=False):
-        pointer = path.parent / "active.json"
         old = self._pointer(path.parent)
+        pointer = self._pointer_file(path.parent, old["base"])
         generation = {
             "base": old.get("base"),
             "generation": path.name,

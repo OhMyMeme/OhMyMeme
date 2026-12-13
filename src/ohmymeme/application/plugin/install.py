@@ -247,6 +247,7 @@ class PluginInstaller:
             managed["requirements"],
             cancelled,
             operation=operation,
+            initial=True,
         ) as (path, _):
             yield path.name
 

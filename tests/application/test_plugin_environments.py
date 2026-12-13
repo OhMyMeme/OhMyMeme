@@ -1,9 +1,10 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import threading
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from unittest.mock import Mock
 from zipfile import ZipFile
@@ -110,6 +111,105 @@ def test_managed_build_mutates_only_its_source_copy(tmp_path, managed):
     assert not environments._build_root(second).exists()
     assert environments.active(PLUGIN, revision)[0] == second
     assert environments.rollback(PLUGIN, revision)[0] == first
+
+
+@pytest.mark.parametrize(
+    ("layout", "corrupt"), [("legacy", b"{"), ("legacy", b"{}"), ("scoped", b"{")]
+)
+def test_reinstall_replaces_corrupt_pointer_only_at_package_commit(
+    tmp_path, managed, monkeypatch, layout, corrupt
+):
+    store, environments, installer = managed
+    archive = managed_zip(tmp_path, "1.0.0")
+    revision = installer.install_zip(archive)["active"]
+    original, _ = environments.active(PLUGIN, revision)
+    pointer = environments._base_pointer(original.parent, original.name)
+    if layout == "legacy":
+        pointer.unlink()
+        pointer.parent.rmdir()
+        resolved = original / "resolved.json"
+        record = json.loads(resolved.read_text("utf-8"))
+        del record["pointer_layout"]
+        resolved.write_text(json.dumps(record), "utf-8")
+        pointer = original.parent / "active.json"
+    pointer.write_bytes(corrupt)
+
+    def assert_corrupt():
+        assert store.environment_base(PLUGIN, revision) == original.name
+        assert pointer.read_bytes() == corrupt
+        with pytest.raises(EnvironmentError, match="environment_not_ready"):
+            environments.active(PLUGIN, revision)
+
+    events = []
+
+    @contextmanager
+    def change(plugin_id, reason):
+        assert (plugin_id, reason) == (PLUGIN, "install")
+        assert_corrupt()
+        events.append("drained")
+        yield
+
+    monkeypatch.setattr(installer, "change", change)
+    assert_corrupt()
+    write = store._write_state
+
+    def fail_commit(_state):
+        assert events == ["drained"]
+        raise OSError("interrupted during package commit")
+
+    monkeypatch.setattr(store, "_write_state", fail_commit)
+    with pytest.raises(OSError, match="interrupted"):
+        installer.install_zip(archive)
+    assert_corrupt()
+    assert list(original.parent.glob("*/resolved.json")) == [original / "resolved.json"]
+    assert not list(original.parent.glob(".build-*"))
+
+    monkeypatch.setattr(store, "_write_state", write)
+    assert installer.install_zip(archive)["active"] == revision
+    assert events == ["drained", "drained"]
+    recovered, _ = environments.active(PLUGIN, revision)
+    assert recovered != original
+    assert store.environment_base(PLUGIN, revision) == recovered.name
+    assert pointer.read_bytes() == corrupt
+    with pytest.raises(EnvironmentError, match="environment_not_ready"):
+        environments.rollback(PLUGIN, revision)
+
+    package = store.resolve(PLUGIN)["package_dir"]
+    with environments.candidate(PLUGIN, revision, package, [], lambda: False) as (
+        next_generation,
+        _,
+    ):
+        environments.publish(next_generation)
+    assert environments.active(PLUGIN, revision)[0] == next_generation
+    assert environments.rollback(PLUGIN, revision)[0] == recovered
+
+
+def test_missing_scoped_pointer_directory_does_not_restore_first_generation(
+    tmp_path, managed
+):
+    store, environments, installer = managed
+    archive = managed_zip(tmp_path, "1.0.0")
+    revision = installer.install_zip(archive)["active"]
+    first, _ = environments.active(PLUGIN, revision)
+    package = store.resolve(PLUGIN)["package_dir"]
+    with environments.candidate(PLUGIN, revision, package, [], lambda: False) as (
+        second,
+        _,
+    ):
+        environments.publish(second)
+    assert environments.active(PLUGIN, revision)[0] == second
+
+    pointer = environments._base_pointer(first.parent, first.name)
+    shutil.rmtree(pointer.parent)
+    with pytest.raises(EnvironmentError, match="environment_not_ready"):
+        environments.active(PLUGIN, revision)
+    assert store.environment_base(PLUGIN, revision) == first.name
+
+    assert installer.install_zip(archive)["active"] == revision
+    repaired, _ = environments.active(PLUGIN, revision)
+    assert repaired not in (first, second)
+    assert store.environment_base(PLUGIN, revision) == repaired.name
+    assert not pointer.parent.exists()
 
 
 @pytest.mark.parametrize("after_commit", [False, True])
