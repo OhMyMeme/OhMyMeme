@@ -732,7 +732,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     window.openSettingsPanel?.()
     await flush()
     expect(document.querySelector('.workspace-panel h1')?.textContent).toBe('设置')
-    expect(document.querySelector('#settings-nav [data-group="network"]')).not.toBeNull()
+    expect(document.querySelector('#settings-nav [data-group="base"]')?.getAttribute('aria-current')).toBe('true')
     document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true }))
     await flush()
     expect(calls.some(call => call.method === 'hide_window')).toBe(false)

@@ -248,6 +248,30 @@ onUnmounted(() => {
   </div>
 
   <div class="section">
+    <div class="section-title">同步提示</div>
+    <div class="check-row">
+      <NCheckbox :checked="settings.show_upload_progress !== false" @update:checked="(v) => { settings.show_upload_progress = v; markDirty() }">
+        上传时显示进度条
+      </NCheckbox>
+    </div>
+    <div class="check-row">
+      <NCheckbox :checked="settings.show_upload_done !== false" @update:checked="(v) => { settings.show_upload_done = v; markDirty() }">
+        上传完成时显示提示
+      </NCheckbox>
+    </div>
+    <div class="check-row">
+      <NCheckbox :checked="settings.show_download_progress !== false" @update:checked="(v) => { settings.show_download_progress = v; markDirty() }">
+        下载时显示进度条
+      </NCheckbox>
+    </div>
+    <div class="check-row">
+      <NCheckbox :checked="settings.show_download_done !== false" @update:checked="(v) => { settings.show_download_done = v; markDirty() }">
+        下载完成时显示提示
+      </NCheckbox>
+    </div>
+  </div>
+
+  <div class="section">
     <div class="section-title">存储位置</div>
     <p style="font-size:11.5px;color:var(--gray-11);margin-bottom:10px;line-height:1.6">表情包图片文件存放目录；数据库与缩略图仍保留在系统数据目录</p>
     <div class="form-group">

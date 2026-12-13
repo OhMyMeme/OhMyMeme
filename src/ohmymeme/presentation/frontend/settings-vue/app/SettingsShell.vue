@@ -3,7 +3,6 @@ import { ref } from 'vue'
 import { NButton } from 'naive-ui'
 import { activeGroup, save, reset } from '../shared/store'
 import BaseGroup from '../features/base/BaseGroup.vue'
-import NetworkGroup from '../features/network/NetworkGroup.vue'
 import LogsGroup from '../features/logs/LogsGroup.vue'
 import BackupGroup from '../features/backup/BackupGroup.vue'
 import DangerGroup from '../features/danger/DangerGroup.vue'
@@ -14,7 +13,6 @@ defineEmits<{ close: [] }>()
 const content = ref<HTMLElement | null>(null)
 const groups = [
   { id: 'base', label: '基础设置', component: BaseGroup },
-  { id: 'network', label: '云端同步', component: NetworkGroup },
   { id: 'danger', label: '危险操作', component: DangerGroup },
   { id: 'logs', label: '日志', component: LogsGroup },
   { id: 'backup', label: '备份与恢复', component: BackupGroup },

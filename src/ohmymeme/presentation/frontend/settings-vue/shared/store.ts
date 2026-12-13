@@ -41,25 +41,6 @@ export function toInt(value: unknown, fallback: number): number {
   return Number.isFinite(parsed) ? parsed : fallback
 }
 
-// 仅保存宿主公共同步选项，连接选择通过独立 HTTP 事务立即生效。
-export function collectSync(): SettingsPatch {
-  const s = settings
-  return {
-    sync_auto_fetch_index: s.sync_auto_fetch_index === true,
-    sync_auto_sync: s.sync_auto_sync === true,
-    sync_auto_remove_local: s.sync_auto_remove_local === true,
-    sync_delete_remote: s.sync_delete_remote === true,
-    sync_remove_local: s.sync_remove_local === true,
-    sync_hide_upload_warning: s.sync_hide_upload_warning === true,
-    sync_threads: Math.min(8, Math.max(1, toInt(s.sync_threads, 3))),
-    sync_interval_minutes: toInt(s.sync_interval_minutes, 60),
-    show_upload_progress: s.show_upload_progress !== false,
-    show_upload_done: s.show_upload_done !== false,
-    show_download_progress: s.show_download_progress !== false,
-    show_download_done: s.show_download_done !== false,
-  }
-}
-
 // 用后端返回的完整设置替换响应式状态（先清空旧键，避免残留）
 function replaceSettings(data: SettingsData): void {
   for (const key of Object.keys(settings) as (keyof SettingsForm)[]) delete settings[key]
@@ -71,7 +52,6 @@ export async function save(): Promise<void> {
   if (!bridgeReady()) { showToast('无法连接应用后端'); return }
   const revision = draftRevision
   const s = settings
-  const sync = collectSync()
   const patch: SettingsPatch = {
     hotkey: s.hotkey || 'Ctrl+Alt+N',
     hotkey_show_at_mouse: s.hotkey_show_at_mouse === true,
@@ -84,7 +64,10 @@ export async function save(): Promise<void> {
     show_uncategorized: s.show_uncategorized !== false,
     record_recent_use: s.record_recent_use !== false,
     show_startup_animation: s.show_startup_animation !== false,
-    ...sync,
+    show_upload_progress: s.show_upload_progress !== false,
+    show_upload_done: s.show_upload_done !== false,
+    show_download_progress: s.show_download_progress !== false,
+    show_download_done: s.show_download_done !== false,
   }
   const saved = await api('save_settings', patch).catch(() => false)
   if (saved === true) notifyExtensionsChanged()

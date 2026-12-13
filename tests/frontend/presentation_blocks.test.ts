@@ -1,27 +1,17 @@
 import { describe, expect, it, vi } from 'vitest'
 import { flushPromises, shallowMount } from '@vue/test-utils'
-import { ref } from 'vue'
 import StartupOverlay from '../../src/ohmymeme/presentation/frontend/main/components/StartupOverlay.vue'
 import ImportMenu from '../../src/ohmymeme/presentation/frontend/main/components/ImportMenu.vue'
 import SyncOverlay from '../../src/ohmymeme/presentation/frontend/main/components/SyncOverlay.vue'
 import BackupGroup from '../../src/ohmymeme/presentation/frontend/settings-vue/features/backup/BackupGroup.vue'
-import NetworkGroup from '../../src/ohmymeme/presentation/frontend/settings-vue/features/network/NetworkGroup.vue'
 
 const backupMocks = vi.hoisted(() => ({ api: vi.fn(), warning: vi.fn() }))
 vi.mock('../../src/ohmymeme/presentation/frontend/settings-vue/shared/bridge', () => ({ api: backupMocks.api }))
-vi.mock('../../src/ohmymeme/presentation/frontend/settings-vue/shared/store', () => ({ showToast: vi.fn(), settings: {}, markDirty: vi.fn(), activeGroup: 'network' }))
-vi.mock('../../src/ohmymeme/presentation/frontend/shared/extension-state', () => ({
-  connectionKey: (row: { plugin_id: string }) => row.plugin_id,
-  useConnectionState: () => ({
-    canUse: ref(true), loading: ref(false), failure: ref(false), reason: ref(''),
-    selected: ref({}), reference: networkConnection, connections: ref([]), targets: ref([]), ready: ref(true), refreshing: ref(false),
-  }),
-}))
+vi.mock('../../src/ohmymeme/presentation/frontend/settings-vue/shared/store', () => ({ showToast: vi.fn() }))
 vi.mock('naive-ui', async (importOriginal) => ({
   ...await importOriginal<typeof import('naive-ui')>(),
   useDialog: () => ({ warning: backupMocks.warning }),
 }))
-const networkConnection = ref({ plugin_id: 'store.one', service_id: 'object' })
 
 describe('presentation block contracts', () => {
   it.each([false, true])('hides the startup animation immediately on click (fading=%s)', async (fading) => {
@@ -99,40 +89,6 @@ describe('presentation block contracts', () => {
       expect(wrapper.emitted('confirmTargets')).toEqual([[['one', 'two']], [['two']]])
       await picker().trigger('keydown.esc')
       expect(wrapper.emitted('cancelTargets')).toHaveLength(1)
-    } finally {
-      wrapper.unmount()
-    }
-  })
-
-  it('checks filenames without saving settings and invalidates an orphan scan when the target changes', async () => {
-    backupMocks.api.mockReset()
-    backupMocks.api.mockImplementation(async (method: string, deleteFiles: boolean) => {
-      if (method === 'check_sync_status') return { synced: true, local_count: 1, remote_count: 1 }
-      if (!deleteFiles) return { orphans: ['stray.png'], target: 'store.one', approval: 'scan-bound' }
-      return { removed: 0, failed: 1 }
-    })
-    const wrapper = shallowMount(NetworkGroup, {
-      global: { renderStubDefaultSlot: true, stubs: { Modal: { template: '<div><slot /><slot name="action" /></div>' } } },
-    })
-    const button = (text: string) => wrapper.findAllComponents({ name: 'Button' }).find(node => node.text() === text)!
-    try {
-      button('检查文件名差异').vm.$emit('click')
-      await flushPromises()
-      expect(wrapper.text()).toContain('本地与远端文件名一致')
-      expect(backupMocks.api.mock.calls).toEqual([['check_sync_status']])
-      expect(wrapper.getComponent({ name: 'Select' }).props('inputProps')).toMatchObject({ 'aria-labelledby': 'sync-connection-label' })
-      expect(wrapper.getComponent({ name: 'InputNumber' }).props('inputProps')).toMatchObject({ id: 'sync-threads' })
-      button('扫描云端孤儿文件').vm.$emit('click')
-      await flushPromises()
-      expect(backupMocks.api).toHaveBeenCalledWith('get_remote_orphans')
-      button('确认清理范围').vm.$emit('click')
-      await flushPromises()
-      expect(wrapper.text()).toContain('stray.png')
-      networkConnection.value = { plugin_id: 'store.two', service_id: 'object' }
-      await flushPromises()
-      expect(wrapper.text()).not.toContain('stray.png')
-      button('删除已列出的文件').vm.$emit('click')
-      expect(backupMocks.api).not.toHaveBeenCalledWith('get_remote_orphans', true, 'scan-bound')
     } finally {
       wrapper.unmount()
     }
