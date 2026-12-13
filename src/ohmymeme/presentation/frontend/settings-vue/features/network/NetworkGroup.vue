@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ref, computed, onUnmounted, watch } from 'vue'
-import { NCheckbox, NSelect, NInputNumber, NButton, NModal } from 'naive-ui'
+import { NCheckbox, NSelect, NSwitch, NInputNumber, NButton, NModal } from 'naive-ui'
 import { api } from '../../shared/bridge'
 import { settings, markDirty, showToast, activeGroup } from '../../shared/store'
 import { connectionKey, useConnectionState } from '../../../shared/extension-state'
+import type { ConnectionCandidate } from '../../../shared/extension-state'
 import { useSyncRun } from '../../../shared/useSyncRun'
 import SyncOverlay from '../../../main/components/SyncOverlay.vue'
 
@@ -13,26 +14,29 @@ const syncRun = useSyncRun(api, () => settings)
 const connections = useConnectionState()
 const noSyncPlugins = computed(() => props.connectionOnly && !connections.connections.value.length && !connections.reference.value && !connections.failure.value)
 const showSyncExtra = connections.canUse
+const hasTargets = computed(() => connections.targets.value.length > 0)
+// 刷新期间暂停新操作，已打开的弹窗继续使用最近一次读完的目标集合。
+const targetKeys = computed(() => connections.refreshing.value ? null : JSON.stringify(connections.targets.value.map(connectionKey).sort()))
+let lastTargetKeys = '[]'
 const selecting = ref(false)
 const selectedConnection = computed(() => connections.reference.value ? connectionKey(connections.reference.value) : connections.selected.value === null ? 'unconfigured' : 'none')
 const connectionOptions = computed(() => {
   const options: { label: string; value: string; disabled?: boolean }[] = [{ label: '无连接', value: 'none' }]
   if (connections.selected.value === null) options.push({ label: '尚未配置连接', value: 'unconfigured', disabled: true })
-  for (const row of connections.connections.value) {
-    const available = connections.canUseCandidate(row)
-    options.push({ label: row.label + (available ? '' : '（' + (row.reason || '服务不可用') + '）'), value: connectionKey(row), disabled: !available })
-  }
+  for (const row of connections.targets.value) options.push({ label: row.label, value: connectionKey(row) })
   const current = connections.reference.value
   if (current && !options.some(row => row.value === connectionKey(current))) {
-    options.push({ label: current.plugin_id + ' / ' + current.service_id + '（' + connections.reason.value + '）', value: connectionKey(current), disabled: true })
+    const candidate = connections.connections.value.find(row => connectionKey(row) === connectionKey(current))
+    const label = candidate?.label ?? `${current.plugin_id} / ${current.service_id}`
+    options.push({ label: `${label}（${connections.reason.value}）`, value: connectionKey(current), disabled: true })
   }
   return options
 })
 
 async function selectConnection(value: string) {
-  if (selecting.value || syncRun.busy.value || checking.value || orphanBusy.value) return
-  const row = connections.connections.value.find(candidate => connectionKey(candidate) === value)
-  if (value !== 'none' && (!row || !connections.canUseCandidate(row))) return
+  if (controlsBusy.value || !connections.ready.value || value === selectedConnection.value) return
+  const row = connections.targets.value.find(candidate => connectionKey(candidate) === value)
+  if (value !== 'none' && !row) return
   selecting.value = true
   invalidateScan()
   try {
@@ -43,6 +47,20 @@ async function selectConnection(value: string) {
   } finally {
     selecting.value = false
   }
+}
+
+async function toggleConnection(row: ConnectionCandidate, enabled: boolean) {
+  if (controlsBusy.value || !connections.ready.value || (enabled && !connections.canUseCandidate(row))) return
+  selecting.value = true
+  try {
+    if (!await connections.toggle(row, enabled)) showToast('同步目标更新失败：' + connections.reason.value)
+  } finally {
+    selecting.value = false
+  }
+}
+
+function startSync(direction: 'push' | 'pull') {
+  if (!controlsBusy.value && hasTargets.value) void syncRun.start(direction, connections.targets.value)
 }
 
 const comparison = ref('')
@@ -89,8 +107,13 @@ function invalidateScan() {
 watch([selectedConnection, showSyncExtra], () => {
   invalidateScan()
   comparison.value = ''
-  syncRun.confirm(false)
 }, { flush: 'sync' })
+watch(targetKeys, keys => {
+  if (keys === null || keys === lastTargetKeys) return
+  lastTargetKeys = keys
+  syncRun.cancelTargets()
+  syncRun.confirm(false)
+})
 
 async function scanOrphans() {
   if (!showSyncExtra.value || controlsBusy.value) return
@@ -149,7 +172,7 @@ onUnmounted(() => {
 <template>
   <div class="section">
     <div v-if="!connectionOnly" class="section-title">云端同步</div>
-    <p v-else>选择图库上传和下载使用的同步插件。服务器地址和账号请在对应插件中配置。</p>
+    <p>开启图库上传和下载使用的同步目标。自动下载、文件名比较和孤儿文件清理使用默认连接。<template v-if="connectionOnly">服务器地址和账号请在对应插件中配置。</template></p>
     <div v-if="!connectionOnly && showSyncExtra" class="check-row">
       <NCheckbox :checked="settings.sync_auto_fetch_index === true" @update:checked="(v) => { settings.sync_auto_fetch_index = v; markDirty() }">启动时自动获取远端索引</NCheckbox>
     </div>
@@ -164,15 +187,26 @@ onUnmounted(() => {
     <p v-if="noSyncPlugins" role="status">
       {{ connections.loading.value ? '正在读取同步插件…' : '暂无同步插件。请先从插件仓库或本地 ZIP 安装同步插件。' }}
     </p>
-    <div v-else class="form-group">
-      <label id="sync-connection-label">同步目标 <span class="immediate-hint">立即生效</span></label>
-      <NSelect filterable aria-labelledby="sync-connection-label" :input-props="{ 'aria-labelledby': 'sync-connection-label' }" :value="selectedConnection" :options="connectionOptions" :loading="connections.loading.value || selecting" :disabled="controlsBusy" @update:value="selectConnection" />
-    </div>
+    <template v-else>
+      <div v-if="connections.connections.value.length" class="form-group">
+        <label id="sync-targets-label">同步目标 <span class="immediate-hint">立即生效</span></label>
+        <div role="group" aria-labelledby="sync-targets-label">
+          <div v-for="row in connections.connections.value" :key="connectionKey(row)" class="check-row">
+            <NSwitch :value="row.enabled" :aria-label="'同步目标 ' + row.label" :disabled="controlsBusy || !connections.ready.value || (!row.enabled && !connections.canUseCandidate(row))" @update:value="(enabled) => toggleConnection(row, enabled)" />
+            <span>{{ row.label }}<template v-if="!row.can_use">（{{ row.reason || '服务不可用' }}）</template></span>
+          </div>
+        </div>
+      </div>
+      <div class="form-group">
+        <label id="sync-connection-label">默认连接 <span class="immediate-hint">立即生效</span></label>
+        <NSelect filterable aria-labelledby="sync-connection-label" :input-props="{ 'aria-labelledby': 'sync-connection-label' }" :value="selectedConnection" :options="connectionOptions" :loading="connections.loading.value || selecting" :disabled="controlsBusy || !connections.ready.value" @update:value="selectConnection" />
+      </div>
+    </template>
     <p v-if="!showSyncExtra && !noSyncPlugins" role="status">{{ connections.reason.value }}。原选择不会自动替换。</p>
     <p v-if="!connectionOnly" style="font-size:12px;color:var(--gray-11)">连接配置与测试由插件提供。<NButton text @click="activeGroup = 'plugins'">管理插件</NButton></p>
     <NButton v-if="connections.failure.value" size="small" @click="connections.refreshAll">重试连接状态</NButton>
 
-    <div v-if="!connectionOnly" v-show="showSyncExtra">
+    <div v-if="!connectionOnly" v-show="hasTargets">
       <div class="form-group"><label for="sync-threads">传输并发数 <span>保存后生效</span></label><NInputNumber :input-props="{ id: 'sync-threads' }" :value="settings.sync_threads ?? 3" :min="1" :max="8" @update:value="(v) => { settings.sync_threads = v ?? 3; markDirty() }" /></div>
       <div class="check-row">
         <NCheckbox :checked="settings.sync_delete_remote === true" @update:checked="(v) => { settings.sync_delete_remote = v; markDirty() }">手动上传时删除远端独有文件</NCheckbox>
@@ -194,16 +228,19 @@ onUnmounted(() => {
       </div>
 
       <div style="display:flex;gap:8px;margin-top:14px;flex-wrap:wrap">
-        <NButton size="small" :disabled="controlsBusy" :loading="checking" @click="checkFilenames">检查文件名差异</NButton>
-        <NButton size="small" type="primary" :disabled="controlsBusy" @click="syncRun.start('push')">上传到远端</NButton>
-        <NButton size="small" type="primary" :disabled="controlsBusy" @click="syncRun.start('pull')">从远端下载</NButton>
+        <NButton size="small" type="primary" :disabled="controlsBusy" @click="startSync('push')">上传到远端</NButton>
+        <NButton size="small" type="primary" :disabled="controlsBusy" @click="startSync('pull')">从远端下载</NButton>
       </div>
-      <div id="s-sync-status" role="status">{{ comparison }}</div>
+    </div>
+
+    <div v-if="!connectionOnly" v-show="showSyncExtra">
       <div style="display:flex;gap:8px;margin-top:12px;align-items:center;flex-wrap:wrap">
+        <NButton size="small" :disabled="controlsBusy" :loading="checking" @click="checkFilenames">检查文件名差异</NButton>
         <NButton size="small" :disabled="controlsBusy" :loading="orphanBusy" @click="scanOrphans">扫描云端孤儿文件</NButton>
         <NButton size="small" type="error" tertiary :disabled="controlsBusy || !orphanScan?.orphans.length" @click="orphanConfirm = true">确认清理范围</NButton>
         <span role="status" style="font-size:12px;color:var(--gray-11);overflow-wrap:anywhere">{{ orphanStatus }}</span>
       </div>
+      <div id="s-sync-status" role="status">{{ comparison }}</div>
     </div>
 
     <div v-if="!connectionOnly && (syncRun.busy.value || syncRun.view.doneTitle)" style="margin-top:12px">
@@ -212,7 +249,7 @@ onUnmounted(() => {
     </div>
   </div>
 
-  <SyncOverlay v-if="!connectionOnly" v-bind="syncRun.view" @hide-progress="syncRun.hideProgress" @hide-done="syncRun.view.doneVisible = false" @cancel-warning="syncRun.confirm(false)" @confirm-warning="syncRun.confirm(true)" />
+  <SyncOverlay v-if="!connectionOnly" v-bind="syncRun.view" @hide-progress="syncRun.hideProgress" @hide-done="syncRun.view.doneVisible = false" @cancel-warning="syncRun.confirm(false)" @confirm-warning="syncRun.confirm(true)" @cancel-targets="syncRun.cancelTargets" @confirm-targets="syncRun.confirmTargets" />
   <NModal v-if="!connectionOnly" v-model:show="orphanConfirm" preset="dialog" title="清理云端孤儿文件" aria-label="清理云端孤儿文件" :mask-closable="false">
     <div v-if="orphanScan" style="overflow-wrap:anywhere">
       <p>对象存储连接：{{ orphanScan.target }}</p>

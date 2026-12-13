@@ -21,10 +21,15 @@ const wrappers: VueWrapper[] = []
 // 对象存储测试只使用未知插件、未知服务以及可控 HTTP 替身。
 function connectionFixture() {
   const reference = { plugin_id: id, service_id: 'unknown-store', arguments: {} }
-  const state = { selected: reference as ConnectionSelection, canUse: true, declared: true }
+  const secondary = { ...reference, service_id: 'second-store' }
+  const state = { selected: reference as ConnectionSelection, canUse: true, declared: true,
+    enabled: undefined as boolean | undefined, secondaryEnabled: false, hasSecondary: false }
   const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
     if (url === '/api/extensions') return response({ api_version: 3, plugins: [plugin({ can_use: state.canUse, descriptor: {
-      actions: [], contributes: [], services: state.declared ? [{ id: reference.service_id, protocol: 'object-store', version: 1 }] : [],
+      actions: [], contributes: [], services: [
+        ...(state.declared ? [{ id: reference.service_id, protocol: 'object-store', version: 1 }] : []),
+        ...(state.hasSecondary ? [{ id: secondary.service_id, protocol: 'object-store', version: 1 }] : []),
+      ],
     } })] })
     if (url === '/api/extensions/connections/migrate') {
       state.selected = reference
@@ -32,21 +37,33 @@ function connectionFixture() {
     }
     if (url === '/api/extensions/connections') {
       if (options?.method === 'POST') state.selected = JSON.parse(String(options.body)).connection
-      return response({ ok: true, selected: state.selected, connections: [{ ...reference, label: 'Unknown store', can_use: state.canUse, reason: state.canUse ? '' : 'unavailable' }] })
+      return response({ ok: true, selected: state.selected, connections: [
+        { ...reference, label: 'Unknown store', can_use: state.canUse, reason: state.canUse ? '' : 'unavailable', enabled: state.enabled },
+        ...(state.hasSecondary ? [{ ...secondary, label: 'Second store', can_use: true, reason: '', enabled: state.secondaryEnabled }] : []),
+      ] })
+    }
+    if (url === '/api/extensions/connections/toggle') {
+      const { service_id, enabled } = JSON.parse(String(options?.body))
+      if (service_id === reference.service_id) state.enabled = enabled
+      if (service_id === secondary.service_id) state.secondaryEnabled = enabled
+      if (!enabled && state.selected?.service_id === service_id) state.selected = {}
+      return response({ ok: true, selected: state.selected })
     }
     throw new Error('unexpected connection endpoint: ' + url)
   })
   vi.stubGlobal('fetch', fetcher)
   const extensions = createExtensionState()
-  return { reference, state, fetcher, extensions, connections: createConnectionState(extensions) }
+  return { reference, secondary, state, fetcher, extensions, connections: createConnectionState(extensions) }
 }
 
 describe('通用对象存储连接选择', () => {
   it('starts closed and requires both the selected plugin and its exact declared service', async () => {
     const f = connectionFixture()
     expect(f.connections.canUse.value).toBe(false)
+    expect(f.connections.targets.value).toEqual([])
     await f.connections.refreshAll()
     expect(f.connections.canUse.value).toBe(true)
+    expect(f.connections.targets.value.map(row => row.service_id)).toEqual([f.reference.service_id])
     f.state.declared = false
     await f.connections.refreshAll()
     expect(f.connections.canUse.value).toBe(false)
@@ -54,10 +71,45 @@ describe('通用对象存储连接选择', () => {
     f.state.selected = { ...f.reference, service_id: 'another-service' }
     await f.connections.refreshAll()
     expect(f.connections.canUse.value).toBe(false)
+    expect(f.connections.connections.value[0]?.enabled).toBe(false)
     f.state.selected = { ...f.reference, plugin_id: 'another.plugin' }
     await f.connections.refreshAll()
     expect(f.connections.canUse.value).toBe(false)
+    expect(f.connections.targets.value).toEqual([])
     expect(f.fetcher.mock.calls.every(([, options]) => options?.method === 'GET')).toBe(true)
+  })
+
+  it('toggles exact targets independently of the default and refreshes after each change', async () => {
+    const f = connectionFixture()
+    f.state.enabled = true
+    f.state.hasSecondary = true
+    await f.connections.refreshAll()
+    expect(await f.connections.select(f.secondary)).toBe(false)
+    expect(await f.connections.toggle(f.secondary, true)).toBe(true)
+    expect(f.connections.reference.value).toEqual(f.reference)
+    expect(f.connections.targets.value).toEqual([
+      { plugin_id: id, service_id: f.reference.service_id, label: 'Unknown store', can_use: true, reason: '' },
+      { plugin_id: id, service_id: f.secondary.service_id, label: 'Second store', can_use: true, reason: '' },
+    ])
+    const toggle = f.connections.toggle(f.reference, false)
+    expect(f.connections.targets.value).toEqual([])
+    expect(await f.connections.toggle(f.secondary, false)).toBe(false)
+    expect(await toggle).toBe(true)
+    expect(f.connections.selected.value).toEqual({})
+    expect(f.connections.canUse.value).toBe(false)
+    expect(f.connections.targets.value.map(row => row.service_id)).toEqual([f.secondary.service_id])
+    expect(await f.connections.select(f.secondary)).toBe(true)
+    expect(f.connections.canUse.value).toBe(true)
+    expect(await f.connections.select({})).toBe(true)
+    expect(f.connections.targets.value.map(row => row.service_id)).toEqual([f.secondary.service_id])
+    expect(f.fetcher.mock.calls.filter(([url]) => url.startsWith('/api/extensions/connections')).slice(0, 5)
+      .map(([url, options]) => [url, options?.method, options?.body && JSON.parse(String(options.body))])).toEqual([
+      ['/api/extensions/connections', 'GET', undefined],
+      ['/api/extensions/connections/toggle', 'POST', { plugin_id: id, service_id: f.secondary.service_id, enabled: true }],
+      ['/api/extensions/connections', 'GET', undefined],
+      ['/api/extensions/connections/toggle', 'POST', { plugin_id: id, service_id: f.reference.service_id, enabled: false }],
+      ['/api/extensions/connections', 'GET', undefined],
+    ])
   })
 
   it('keeps pending selection distinct from explicitly none and only migrates on explicit POST', async () => {
@@ -82,6 +134,9 @@ describe('通用对象存储连接选择', () => {
     expect(f.connections.selected.value).toEqual(f.reference)
     expect(f.connections.reason.value).toBe('unavailable')
     expect(f.connections.canUse.value).toBe(false)
+    expect(f.connections.targets.value).toEqual([])
+    expect(await f.connections.toggle(f.reference, false)).toBe(true)
+    expect(await f.connections.toggle(f.reference, true)).toBe(false)
   })
 
   it('revokes on refresh errors and discards an older selected reference', async () => {
@@ -90,6 +145,7 @@ describe('通用对象存储连接选择', () => {
     f.fetcher.mockRejectedValueOnce(new Error('offline'))
     const failed = f.connections.refresh()
     expect(f.connections.canUse.value).toBe(false)
+    expect(f.connections.targets.value).toEqual([])
     await failed
     expect(readiness.connection).toBe('error')
     expect(f.connections.error.value).toContain('offline')
