@@ -143,6 +143,17 @@ describe('通用连接与公共同步面板', () => {
     await flushPromises()
   })
 
+  it('explains how to add a sync target when the plugin panel has none', async () => {
+    const ui = await loadFresh()
+    bridgeStub()
+    mockConnections({ installed: false, selected: {} })
+    const wrapper = mountTracked(ui.NetworkGroup, { props: { connectionOnly: true } })
+    await flushPromises()
+    expect(wrapper.text()).toContain('图库上传和下载')
+    expect(wrapper.text()).toContain('安装同步插件')
+    expect(wrapper.findComponent({ name: 'Select' }).exists()).toBe(false)
+  })
+
   it('lets the plugins panel select none without showing the removed sync settings group', async () => {
     const ui = await loadFresh()
     const calls = bridgeStub()

@@ -7,10 +7,11 @@ import { connectionKey, useConnectionState } from '../../../shared/extension-sta
 import { useSyncRun } from '../../../shared/useSyncRun'
 import SyncOverlay from '../../../main/components/SyncOverlay.vue'
 
-defineProps<{ connectionOnly?: boolean }>()
+const props = defineProps<{ connectionOnly?: boolean }>()
 
 const syncRun = useSyncRun(api, () => settings)
 const connections = useConnectionState()
+const noSyncPlugins = computed(() => props.connectionOnly && !connections.connections.value.length && !connections.reference.value && !connections.failure.value)
 const showSyncExtra = connections.canUse
 const selecting = ref(false)
 const selectedConnection = computed(() => connections.reference.value ? connectionKey(connections.reference.value) : connections.selected.value === null ? 'unconfigured' : 'none')
@@ -146,8 +147,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div v-if="!connectionOnly || connections.connections.value.length || connections.reference.value || connections.failure.value" class="section">
-    <div class="section-title">{{ connectionOnly ? '同步连接' : '云端同步' }}</div>
+  <div class="section">
+    <div v-if="!connectionOnly" class="section-title">云端同步</div>
+    <p v-else>选择图库上传和下载使用的同步插件。服务器地址和账号请在对应插件中配置。</p>
     <div v-if="!connectionOnly && showSyncExtra" class="check-row">
       <NCheckbox :checked="settings.sync_auto_fetch_index === true" @update:checked="(v) => { settings.sync_auto_fetch_index = v; markDirty() }">启动时自动获取远端索引</NCheckbox>
     </div>
@@ -159,11 +161,14 @@ onUnmounted(() => {
       <span v-if="settings.sync_auto_remove_local !== true" style="font-size:12px;color:var(--gray-11)">默认保留</span>
     </div>
 
-    <div class="form-group">
-      <label id="sync-connection-label">对象存储连接 <span class="immediate-hint">立即生效</span></label>
+    <p v-if="noSyncPlugins" role="status">
+      {{ connections.loading.value ? '正在读取同步插件…' : '暂无同步插件。请先从插件仓库或本地 ZIP 安装同步插件。' }}
+    </p>
+    <div v-else class="form-group">
+      <label id="sync-connection-label">同步目标 <span class="immediate-hint">立即生效</span></label>
       <NSelect filterable aria-labelledby="sync-connection-label" :input-props="{ 'aria-labelledby': 'sync-connection-label' }" :value="selectedConnection" :options="connectionOptions" :loading="connections.loading.value || selecting" :disabled="controlsBusy" @update:value="selectConnection" />
     </div>
-    <p v-if="!showSyncExtra" role="status">{{ connections.reason.value }}。原选择不会自动替换。</p>
+    <p v-if="!showSyncExtra && !noSyncPlugins" role="status">{{ connections.reason.value }}。原选择不会自动替换。</p>
     <p v-if="!connectionOnly" style="font-size:12px;color:var(--gray-11)">连接配置与测试由插件提供。<NButton text @click="activeGroup = 'plugins'">管理插件</NButton></p>
     <NButton v-if="connections.failure.value" size="small" @click="connections.refreshAll">重试连接状态</NButton>
 
