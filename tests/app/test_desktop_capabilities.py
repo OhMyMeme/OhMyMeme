@@ -29,8 +29,8 @@ def test_container_confirmation_and_clipboard_use_only_injected_desktop(
         dialog.assert_called_once_with(
             "confirm",
             {
-                "title": "允许插件交互",
-                "message": "插件：synthetic.plugin\n动作：choose",
+                "title": "确认执行插件操作",
+                "message": "要执行 synthetic.plugin 的 choose 操作吗？",
             },
         )
         dialog.side_effect = RuntimeError("dialog_unavailable")

@@ -51,7 +51,7 @@ def test_interaction_confirmation_rechecks_without_holding_lock(tmp_path, outcom
     action = {
         "id": "choose",
         "execution": "request",
-        "interaction": "dialog",
+        "interaction": "native_confirm",
         "uses": ["dialog@1"],
         "input_schema": {"type": "object"},
     }
@@ -136,6 +136,8 @@ def test_install_requires_confirmation_before_commit(tmp_path, monkeypatch):
     payload = tmp_path / "payload"
     (payload / "site-packages").mkdir(parents=True)
     descriptor = {
+        "display_name": "测试工具",
+        "version": "1.2.0",
         "permissions": {"ui": ["dialog"]},
         "runtime": {"payloads": [{"tag": "py3-none-any", "root": "payload"}]},
     }
@@ -174,7 +176,7 @@ def test_install_requires_confirmation_before_commit(tmp_path, monkeypatch):
     calls = []
     permissions.bind_confirm(lambda *args: calls.append(args) or True)
     installer.install_zip("ignored")
-    assert calls == [("test.plugin", {"ui": ["dialog"]})]
+    assert calls == [("test.plugin", {"ui": ["dialog"]}, "测试工具", "1.2.0")]
     assert committed == [True]
 
 
@@ -184,9 +186,7 @@ def test_permissions_persist_reuse_change_and_revoke(tmp_path):
     with pytest.raises(ValueError, match="permission_required"):
         store.authorize("test.plugin", "one", descriptor)
     calls = []
-    store.bind_confirm(
-        lambda plugin, permissions: calls.append((plugin, permissions)) or True
-    )
+    store.bind_confirm(lambda *args: calls.append(args) or True)
     store.authorize("test.plugin", "one", descriptor)
     restored = PermissionStore(tmp_path)
     assert restored.grants("test.plugin", "one", descriptor) == [

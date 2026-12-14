@@ -213,7 +213,8 @@ tests/
 
 - 插件管理页用 Naive UI 组件和 Lucide 图标。空列表时合并为单页，「浏览官方插件」仅点击后查询内置仓库索引。来源、管理仓库和唯一的「安装本地 ZIP」按钮常驻工具栏。安装按钮触发隐藏文件选择器。详情优先展示功能入口，诊断与 JSON 编辑收在「高级设置」，禁用与卸载须确认并复核目录状态。`ExtensionSlot` 从点击起计时，10 秒提示慢加载，120 秒结束等待。重新加载立即撤销旧会话，再等待目录刷新并核对资格；已超时、关闭或失效的会话不能继续初始化或发出排队动作。
 
-- 插件交互通过 Container 注入的通用原生确认；托盘就绪并支持通知时才绑定通知，桌面窗口创建且文本剪贴板后端可用时才绑定剪贴板，关闭时解除绑定。插件文本不可进入拼接命令的剪贴板回退；模拟测试不代表真实 GUI/设备验收。
+- 安装权限由宿主的 `confirm_install` 通道确认，Windows 使用 `presentation/desktop/api/permission_dialog.py` 的原生 WPF 窗口。同插件同权限摘要可复用。普通 `interaction: dialog` 直接打开选择器，`native_confirm` 和 HTTP 后台启动保留操作确认。路径选择限当前包修订和字段，读取时隐藏已失效的记录，保留原值供回滚。
+- 托盘就绪并支持通知时才绑定通知，桌面窗口创建且文本剪贴板后端可用时才绑定剪贴板，关闭时解除绑定。插件文本不可进入拼接命令的剪贴板回退；模拟测试不代表真实 GUI/设备验收。
 - SDK3 iframe 的 HTML 静态约束与样式 CSP 摘要由 `packages/plugin-sdk/src/ohmymeme_plugin_sdk/ui_policy.py` 单处实现，构建器和宿主复用同一原语；不允许 `unsafe-inline`、事件属性或放宽 sandbox，实际 WebView 行为仍需另行授权验证。
 - `plugins/index.json` 为官方发行项目索引，不作为运行时品牌白名单，也不编进宿主。执行身份、动作、服务和 UI 来自活动安装版本的描述符，不扫描宿主环境 entry point。
 - `/api/extensions/repositories` 使用[公开仓库索引 v1](docs/plugin-repositories.md)。仓库配置独立保存于 `data_dir/plugin-repositories.json`，安装来源随包版本保存。安装复核所选仓库、版本、平台、Release 附件和 ZIP 摘要，再经公共安装器切换活动版本。仓库配置移除后，已安装版本继续可管理。「仓库管理」中的「查找官方插件」显式查询独立插件仓库的最新稳定 Release，索引失败时不自动切换来源。

@@ -74,20 +74,36 @@ class PluginSettingsStore:
         self._path_grant_validator = validator
 
     # 旧绝对路径仅保留在磁盘归档，不作为授权值交给插件。
-    def _path_grant_values(self, value, schema):
+    def _path_grant_values(self, value, schema, plugin_id=None, field=""):
         if "x-path-grant" in schema:
             if not isinstance(value, str) or (value and not value.startswith("pg_")):
                 return ""
+            # 重开插件时隐藏已撤销或属于旧修订的选择，保留原记录供回滚。
+            if plugin_id and value and self._path_grant_validator is not None:
+                try:
+                    self._path_grant_validator(
+                        plugin_id, field, schema["x-path-grant"], value
+                    )
+                except ValueError as error:
+                    if str(error) != "path_grant_denied":
+                        raise
+                    return ""
             return value
         if isinstance(value, dict):
             properties = schema.get("properties", {})
             return {
-                key: self._path_grant_values(item, properties.get(key, {}))
+                key: self._path_grant_values(
+                    item,
+                    properties.get(key, {}),
+                    plugin_id,
+                    f"{field}.{key}" if field else key,
+                )
                 for key, item in value.items()
             }
         if isinstance(value, list):
             return [
-                self._path_grant_values(item, schema.get("items", {})) for item in value
+                self._path_grant_values(item, schema.get("items", {}), plugin_id, field)
+                for item in value
             ]
         return value
 
@@ -222,11 +238,11 @@ class PluginSettingsStore:
         return copy.deepcopy(value)
 
     # 读取持久值后应用默认值；草稿不代表任务配置已通过完整校验。
-    def _values(self, record, schema, draft=False):
+    def _values(self, plugin_id, record, schema, draft=False):
         return self._validated(
             schema,
             self._path_grant_values(
-                self._transform(record["values"], schema, "decode"), schema
+                self._transform(record["values"], schema, "decode"), schema, plugin_id
             ),
             draft=draft,
         )
@@ -235,7 +251,7 @@ class PluginSettingsStore:
     def read(self, plugin_id, schema, include_secrets=False):
         path = self._path(plugin_id)
         with locked_file(path):
-            values = self._values(self._load(path), schema, draft=True)
+            values = self._values(plugin_id, self._load(path), schema, draft=True)
             if include_secrets:
                 return values
             return self._transform(values, schema, "mask")
@@ -495,5 +511,5 @@ class PluginSettingsStore:
             elif ledger_changed:
                 _atomic_write(path, _json_bytes(record))
             return self._transform(
-                self._values(record, schema, draft=draft), schema, "mask"
+                self._values(plugin_id, record, schema, draft=draft), schema, "mask"
             )

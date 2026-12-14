@@ -65,7 +65,7 @@ test('等待初次检测后才能选择目录，取消或保存失败保留旧�
   h.reject(h.latest('call', 'pick-path'), '扩展请求超时，请稍后重试。');
   await picking;
   assert.equal(h.elements.get('userdata').value, 'old directory');
-  assert.equal(h.elements.get('error').textContent, '扩展请求超时，请稍后重试。');
+  assert.match(h.elements.get('error').textContent, /QQ 用户数据目录.*扩展请求超时，请稍后重试。/);
   picking = h.click('pick-userdata');
   h.reply(h.latest('call', 'pick-path'), { display_path: 'new directory' });
   await settle();

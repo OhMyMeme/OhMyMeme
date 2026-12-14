@@ -473,14 +473,14 @@ class Container:
         self.recovery.finish_manifest(self.build_manifest)
 
     # 安装授权复用宿主通用原生确认通道。
-    def _confirm_plugin_permissions(self, plugin_id, permissions):
+    def _confirm_plugin_permissions(self, plugin_id, permissions, name, version):
         # 只有宿主绑定的原生对话框能批准，插件传入 approved 不参与此流程。
-        return self.extensions.services.confirm(
-            "插件权限确认",
-            "插件："
-            + plugin_id
-            + "\n请求权限：\n"
-            + json.dumps(permissions, ensure_ascii=False, indent=2),
+        return self.extensions.services.confirm_install(
+            plugin_id,
+            permissions,
+            name,
+            version,
+            self.extensions.installer.installed_record(plugin_id) is not None,
         )
 
     def _confirm_plugin_interaction(self, plugin_id, action_id):
@@ -488,7 +488,7 @@ class Container:
         try:
             return (
                 self.extensions.services.confirm(
-                    "允许插件交互", "插件：" + plugin_id + "\n动作：" + action_id
+                    "确认执行插件操作", f"要执行 {plugin_id} 的 {action_id} 操作吗？"
                 )
                 is True
             )

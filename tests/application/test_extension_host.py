@@ -417,9 +417,7 @@ def test_host_cleans_operation_path_grants(host, monkeypatch, tmp_path, options)
     spec, _, descriptor = declaration("future.unlisted")
     value.permissions.authorize("future.unlisted", spec["active"], descriptor)
     monkeypatch.setattr(value, "descriptor", declaration)
-    with pytest.raises(ValueError, match="user_gesture_required"):
-        value.start_task("future.unlisted", "submit", {})
-    value.bind_user_gesture_check(lambda *_: True)
+    value.bind_user_gesture_check(lambda *_: pytest.fail("选择路径不应重复申请权限"))
 
     def start(plugin_id, root, descriptor, generation, **kwargs):
         class Handle:

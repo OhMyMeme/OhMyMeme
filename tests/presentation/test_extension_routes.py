@@ -440,6 +440,19 @@ def test_large_upload_keeps_a_single_real_bottle_body_stream(routes):
     assert not list(root.glob("*.zip"))
 
 
+@pytest.mark.parametrize("reason", ["permission_required", "dialog_unavailable"])
+def test_install_permission_failure_cleans_upload(routes, reason):
+    # 取消或窗口不可用时，给安装页可识别的原因并回收 ZIP。
+    callbacks, host, bottle, root = routes
+    bottle.request.content_length = 3
+    bottle.request.body = io.BytesIO(b"zip")
+    host.install_zip.side_effect = ValueError(reason)
+    result = callbacks[("POST", "/api/extensions/install")]()
+    assert result["error"]["code"] == reason
+    assert "权限" in result["error"]["message"]
+    assert not list(root.glob("*.zip"))
+
+
 def test_invalid_zip_returns_json_error_and_cleans_upload(routes):
     # 损坏 ZIP 不得逃出统一响应，异常细节和临时路径不回传。
     callbacks, host, bottle, root = routes

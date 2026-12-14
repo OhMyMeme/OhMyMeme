@@ -33,7 +33,8 @@ def test_permission_confirmation_uses_host_dialog_only(tmp_path):
     # 未装配原生通道一律拒绝；测试只注入假对话框，不打开 GUI。
     container = Container(tmp_path / "app")
     try:
-        assert container._confirm_plugin_permissions("fixture", {"library": ["read"]}) is False
+        args = ("fixture", {"library": ["read"]}, "图库工具", "1.0.0")
+        assert container._confirm_plugin_permissions(*args) is False
         calls = []
 
         def dialog(method, arguments):
@@ -41,9 +42,19 @@ def test_permission_confirmation_uses_host_dialog_only(tmp_path):
             return {"approved": True}
 
         container.extensions.services.bind_dialog(dialog)
-        assert container._confirm_plugin_permissions("fixture", {"library": ["read"]}) is True
-        assert calls[0][0] == "confirm"
-        assert "fixture" in calls[0][1]["message"]
+        assert container._confirm_plugin_permissions(*args) is True
+        assert calls == [
+            (
+                "confirm_install",
+                {
+                    "plugin_id": "fixture",
+                    "permissions": {"library": ["read"]},
+                    "name": "图库工具",
+                    "version": "1.0.0",
+                    "upgrading": False,
+                },
+            )
+        ]
     finally:
         container.close()
 

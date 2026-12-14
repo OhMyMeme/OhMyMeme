@@ -10,6 +10,7 @@ from typing import Literal, Protocol
 
 from ohmymeme import __repository__
 
+from .permission_dialog import permission_message, windows_permission_dialog
 from .windows_file_dialog import windows_file_dialog
 
 logger = logging.getLogger(__name__)
@@ -334,7 +335,7 @@ class PyWebViewAdapter:
         save_filename: str | None = None,
         directory: str = "",
     ) -> str | tuple[str, ...] | list[str] | None:
-        """Open a role-specific native dialog, returning None when unavailable."""
+        """用户取消返回空元组，选择器不可用返回 None。"""
         window = self.window(role)
         runtime = self._runtime
         if window is None or runtime is None:
@@ -350,21 +351,27 @@ class PyWebViewAdapter:
                 hwnd = int(native.Handle.ToInt64()) if native is not None else 0
                 if not hwnd:
                     return None
-                return windows_file_dialog(
-                    kind,
-                    hwnd,
+                return (
+                    windows_file_dialog(
+                        kind,
+                        hwnd,
+                        directory,
+                        allow_multiple,
+                        save_filename or "",
+                        file_types,
+                    )
+                    or ()
+                )
+            dialog_kind = getattr(runtime.FileDialog, kind.upper())
+            return (
+                window.create_file_dialog(
+                    dialog_kind,
                     directory,
                     allow_multiple,
                     save_filename or "",
                     file_types,
                 )
-            dialog_kind = getattr(runtime.FileDialog, kind.upper())
-            return window.create_file_dialog(
-                dialog_kind,
-                directory,
-                allow_multiple,
-                save_filename or "",
-                file_types,
+                or ()
             )
         except Exception as e:
             logger.warning("file dialog error (kind=%s): %s", kind, e)
@@ -473,6 +480,19 @@ class PyWebViewAdapter:
         except Exception as error:
             logger.debug("start native window resize: %s", error)
             return False
+
+    # 安装只能经主窗口确认，已取消的对话框不得再次询问。
+    def confirm_install(self, request):
+        window = self.main_window()
+        if window is None:
+            return False
+        if system() == "Windows":
+            try:
+                return windows_permission_dialog(getattr(window, "native"), request)
+            except Exception:
+                logger.exception("无法打开插件权限窗口")
+                raise RuntimeError("dialog_unavailable") from None
+        return self.confirm("main", "插件权限确认", permission_message(request)) is True
 
     def confirm(self, role: WindowRole, title: str, message: str) -> bool | None:
         """在指定窗口请求通用原生确认，不可用时返回 None。"""

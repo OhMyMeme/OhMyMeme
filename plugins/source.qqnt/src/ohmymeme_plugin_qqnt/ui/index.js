@@ -84,7 +84,12 @@ async function poll() {
 }
 for (const [button, field, input] of [['pick-ini', 'ini_path', 'ini'], ['pick-userdata', 'userdata_path', 'userdata']]) {
   el(button).addEventListener('click', () => configured(async () => {
-    const result = await call('pick-path', { field }, 150000);
+    let result;
+    try { result = await call('pick-path', { field }, 150000); }
+    catch (failure) {
+      const target = field === 'userdata_path' ? 'QQ 用户数据目录' : 'INI 文件';
+      throw new Error(`未能选择 ${target}。${failure.message || '请关闭其他选择窗口后重试。'}`);
+    }
     if (result.cancelled) return;
     if (result.error) throw new Error(result.error);
     el(input).value = result.display_path;

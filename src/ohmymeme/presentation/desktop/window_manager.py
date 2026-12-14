@@ -229,6 +229,8 @@ class WebUI:
 
     def _extension_dialog(self, method, arguments):
         # 具体来源决定字段与流程，窗口只提供通用原生选择/确认能力。
+        if method == "confirm_install":
+            return {"approved": self._pywebview.confirm_install(arguments)}
         if method == "confirm":
             approved = self._pywebview.confirm(
                 "main",
@@ -254,9 +256,11 @@ class WebUI:
             file_types=tuple(filters),
             save_filename=arguments.get("save_filename"),
         )
+        if selected is None:
+            raise RuntimeError("dialog_unavailable")
         if isinstance(selected, str):
             selected = [selected]
-        return {"selected_paths": list(selected or [])}
+        return {"selected_paths": list(selected)}
 
     def _extension_library_changed(self):
         # 成功提交后通知公共图库刷新，不根据插件动作名称猜测完成。

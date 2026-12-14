@@ -330,6 +330,13 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                         }
                     )
                     reason = reason or str(error)
+                if callback.__name__ in {
+                    "install",
+                    "install_github",
+                    "install_repository",
+                } and str(error) in {"permission_required", "dialog_unavailable"}:
+                    reason = str(error)
+                    allowed.add(reason)
                 if callback.__name__ == "invoke" and str(error) in {
                     "confirmation_pending",
                     "request_timeout",
@@ -368,7 +375,10 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                     bottle.response.status = 409
                 else:
                     bottle.response.status = 400
-            message = "Extension request failed"
+            message = {
+                "permission_required": "未确认插件权限，安装已停止。",
+                "dialog_unavailable": "无法打开权限窗口，请重启应用后重试。",
+            }.get(code, "Extension request failed")
             if callback.__name__ == "invoke":
                 message = {
                     "busy": "扩展正在处理其他操作，请稍后重试。",

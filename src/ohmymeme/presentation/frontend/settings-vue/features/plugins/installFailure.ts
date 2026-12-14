@@ -9,6 +9,8 @@ const failureText: Record<string, string> = {
   runtime_invalid: '当前安装的独立 Python 运行时不可用',
   incompatible_host: '当前宿主版本不兼容',
   cancelled: '安装已取消。',
+  permission_required: '未确认插件权限，安装已停止。',
+  dialog_unavailable: '无法打开权限窗口，请重启应用后重试。',
 }
 
 // 空原因不是安装成功，仍给出通用失败文案。

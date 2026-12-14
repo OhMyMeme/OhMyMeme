@@ -772,7 +772,11 @@ class ExtensionHost:
             if self._plugin_busy(plugin_id):
                 raise ValueError("plugin_busy")
             arguments = validate_value(copy.deepcopy(arguments), action["input_schema"])
-            if action.get("interaction", "none") == "none" and not confirm_background:
+            interaction = action.get("interaction", "none")
+            if interaction != "none" and (pin or command_chain is not None):
+                raise ValueError("interaction_unsupported")
+            # 普通对话框由安装授权覆盖，实际选择仍由宿主原生窗口完成。
+            if interaction in ("none", "dialog") and not confirm_background:
                 return self._start_admitted(
                     plugin_id,
                     action_id,

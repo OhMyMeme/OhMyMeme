@@ -49,12 +49,24 @@ class PermissionStore:
         permissions = copy.deepcopy(descriptor.get("permissions", {}))
         digest = permission_digest(permissions)
         with locked_file(self.path):
-            data = self._read()
-            records = data.get(plugin_id, {})
-            reusable = isinstance(records, dict) and digest in records.values()
-            if not reusable and (
-                self.confirm is None or self.confirm(plugin_id, permissions) is not True
+            records = self._read().get(plugin_id, {})
+        # 等待用户时不阻塞运行中插件读取授权，写回前复核撤销和并发变更。
+        if not isinstance(records, dict) or digest not in records.values():
+            confirm = self.confirm
+            if (
+                confirm is None
+                or confirm(
+                    plugin_id,
+                    permissions,
+                    descriptor.get("display_name", plugin_id),
+                    descriptor.get("version", ""),
+                )
+                is not True
             ):
+                raise ValueError("permission_required")
+        with locked_file(self.path):
+            data = self._read()
+            if data.get(plugin_id, {}) != records:
                 raise ValueError("permission_required")
             if not isinstance(data.get(plugin_id), dict):
                 data[plugin_id] = {}

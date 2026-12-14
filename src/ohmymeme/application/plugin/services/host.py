@@ -95,7 +95,23 @@ class HostServices:
         if self._path_grants is not None:
             self._path_grants.close_scope(scope.task_id, scope.generation)
 
-    # 安装流程复用同一原生确认通道，未绑定时默认拒绝。
+    # 安装授权只由宿主发起，独立于插件可调用的普通确认。
+    def confirm_install(self, plugin_id, permissions, name, version, upgrading):
+        if self._dialog is None:
+            return False
+        answer = self._dialog(
+            "confirm_install",
+            {
+                "plugin_id": plugin_id,
+                "permissions": permissions,
+                "name": name,
+                "version": version,
+                "upgrading": upgrading,
+            },
+        )
+        return isinstance(answer, dict) and answer.get("approved") is True
+
+    # 未绑定原生通道时默认拒绝。
     def confirm(self, title, message):
         if self._dialog is None:
             return False

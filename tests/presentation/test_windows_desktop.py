@@ -290,6 +290,50 @@ def test_project_link_uses_fixed_repository_url(monkeypatch, window_ui):
     open_url.assert_called_once_with("https://github.com/OhMyMeme/OhMyMeme")
 
 
+def test_install_dialog_cancellation_and_fallback(monkeypatch, window_ui):
+    # 用户取消时不能触发二次授权，系统回退应保留未知权限与精确时间。
+    adapter = window_ui._pywebview
+    adapter.confirm = Mock(return_value=True)
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: "Windows")
+    native = Mock(side_effect=[False, RuntimeError("unavailable")])
+    monkeypatch.setattr(pywebview_adapter, "windows_permission_dialog", native)
+    monkeypatch.setattr(window_ui._window, "native", object(), raising=False)
+    request = {
+        "plugin_id": "third.party",
+        "name": "工具",
+        "version": "1.0.0",
+        "upgrading": True,
+        "permissions": {
+            "ui": ["dialog"],
+            "library": ["write"],
+            "background": {"tasks": 1, "runtime_seconds": 3600},
+            "other": ["future"],
+        },
+    }
+    assert window_ui._extension_dialog("confirm_install", request) == {
+        "approved": False
+    }
+    adapter.confirm.assert_not_called()
+    with pytest.raises(RuntimeError, match="dialog_unavailable"):
+        adapter.confirm_install(request)
+    adapter.confirm.assert_not_called()
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: "Linux")
+    assert adapter.confirm_install(request) is True
+    message = adapter.confirm.call_args.args[2]
+    for item in (
+        "升级 工具",
+        "third.party",
+        "1.0.0",
+        "显示对话框",
+        "写入图库",
+        "1 个任务",
+        "1 小时",
+        "other",
+        "future",
+    ):
+        assert item in message
+
+
 def test_extension_dialog_always_uses_main_window(window_ui):
     adapter = window_ui._pywebview
     adapter.confirm = Mock(return_value=True)
@@ -1130,6 +1174,20 @@ def test_extension_save_dialog_passes_default_filename():
         file_types=("ZIP (*.zip)",),
         save_filename="backup.zip",
     )
+
+
+def test_extension_picker_distinguishes_cancel_from_failure(monkeypatch):
+    # 取消保留已有目录，无法打开不能返回伪造的取消结果。
+    ui = window_manager.WebUI.__new__(window_manager.WebUI)
+    ui._window = Mock()
+    ui._window.native.Handle.ToInt64.return_value = 123
+    ui._pywebview = pywebview_adapter.PyWebViewAdapter(Mock(), ui)
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: "Windows")
+    picker = Mock(side_effect=[None, OSError("unavailable")])
+    monkeypatch.setattr(pywebview_adapter, "windows_file_dialog", picker)
+    assert ui._extension_dialog("pick_path", {}) == {"selected_paths": []}
+    with pytest.raises(RuntimeError, match="dialog_unavailable"):
+        ui._extension_dialog("pick_path", {})
 
 
 @pytest.mark.parametrize("kind", ["open", "save"])

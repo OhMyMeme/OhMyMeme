@@ -43,6 +43,7 @@ def test_persistent_grant_settings_and_revocation(tmp_path):
     )
     grant = result["grants"][0]["grant_id"]
     settings.write("sample", SCHEMA, {"source": grant})
+    assert settings.read("sample", SCHEMA)["source"] == grant
     for plugin, revision, field, declaration in [
         ("other", "r1", "source", {"kind": "file", "mode": "read"}),
         ("sample", "r2", "source", {"kind": "file", "mode": "read"}),
@@ -63,6 +64,9 @@ def test_persistent_grant_settings_and_revocation(tmp_path):
     with pytest.raises(ValueError):
         resolve(active=True, authorized=False)
     grants.revoke("sample", grant)
+    assert settings.read("sample", SCHEMA)["source"] == ""
+    assert settings.read("sample", SCHEMA, include_secrets=True)["source"] == ""
+    assert (tmp_path / "plugin-data/sample/settings.json").read_bytes() == before
     with pytest.raises(ValueError):
         resolve(active=True, authorized=True)
 
