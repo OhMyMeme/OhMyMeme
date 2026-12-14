@@ -3,6 +3,7 @@ import { h, nextTick } from 'vue'
 import { mount, type VueWrapper } from '@vue/test-utils'
 import { NDialogProvider, NMessageProvider } from 'naive-ui'
 import type { Meme } from '../../src/ohmymeme/presentation/frontend/main/shared/types'
+vi.mock('lottie-web/build/player/lottie_light', () => ({ default: { loadAnimation: vi.fn() } }))
 
 // MainWindow 虚拟网格拖拽/框选接线桩：mock virtua 行窗口；jsdom 无布局，
 // 滚动容器/行/卡矩形与滚动位置由可控 harness 提供；rAF 走显式队列（stepAnimationFrame），

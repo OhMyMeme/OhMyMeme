@@ -1215,15 +1215,15 @@ let updateInterval: ReturnType<typeof setInterval> | null = null
 
 // 启动动画：仅页面首次加载（启动）时播放一次，快捷键呼出不重载页面故不重复播放
 const startupAnim = ref(true)
-const startupVideoReady = ref(false)
-const startupVideoSrc = '/resources/OhMyMeme.mp4'
+const startupAnimationReady = ref(false)
+const startupAnimationSrc = '/resources/OhMyMeme.json'
 let startupAnimTimer: ReturnType<typeof setTimeout> | null = null
 function dismissStartupAnim() {
   startupAnim.value = false
   if (startupAnimTimer) { clearTimeout(startupAnimTimer); startupAnimTimer = null }
 }
 onMounted(() => {
-  // 兜底：视频加载失败或未触发 ended 时最多 6s 后移除遮罩，避免卡死界面
+  // 兜底：动画未完成时最多 6s 后移除遮罩，避免卡死界面
   startupAnimTimer = setTimeout(dismissStartupAnim, 6000)
   // 后端 evaluate_js 刷新入口（设置保存/同步后由 webui.py 调用）
   window.refreshMemes = () => { void refreshViewport() }
@@ -2143,6 +2143,7 @@ function observeFolderGrid() {
 
 onUnmounted(() => {
   syncRun.dispose()
+  if (startupAnimTimer) { clearTimeout(startupAnimTimer); startupAnimTimer = null }
   // 先置卸载门禁：阻止进行中的异步续体再触碰模型（search/ensureRange 会重建生命周期）
   windowUnmounted = true
   windowDrag = null
@@ -2228,10 +2229,10 @@ function logBridgeIssue(method: string, detail = '') {
   }
   const prefersReducedMotion = !!(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches)
   if (state.showStartupAnimation && !prefersReducedMotion) {
-    // 启动遮罩背景贴合视频边缘色（含 html/body 首次渲染）
+    // 启动遮罩背景与页面背景保持一致。
     document.documentElement.style.background = state.startupBgColor
     document.body.style.background = state.startupBgColor
-    startupVideoReady.value = true
+    startupAnimationReady.value = true
     runBackground()
   } else {
     dismissStartupAnim()
@@ -2617,5 +2618,5 @@ watch(folderCards, () => {
 
   <div id="loading" :class="{ show: state.loading }"><NSpin :size="32" /></div>
 
-  <StartupOverlay :visible="startupAnim" :video-ready="startupVideoReady" :video-src="startupVideoSrc" :background="state.startupBgColor" @dismiss="dismissStartupAnim" />
+  <StartupOverlay :visible="startupAnim" :ready="startupAnimationReady" :animation-src="startupAnimationSrc" :background="state.startupBgColor" @dismiss="dismissStartupAnim" />
 </template>

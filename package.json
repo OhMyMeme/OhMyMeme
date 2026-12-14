@@ -15,6 +15,7 @@
   },
   "dependencies": {
     "@lucide/vue": "^1.55.0",
+    "lottie-web": "5.13.0",
     "naive-ui": "^2.45.3",
     "virtua": "^0.53.4",
     "vue": "^3.5.0"

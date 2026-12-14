@@ -1030,10 +1030,9 @@ body {
   overflow: hidden;
 }
 
-#startup-anim video {
+#startup-anim .startup-animation {
   width: 100%;
   height: 100%;
-  object-fit: contain;
 }
 
 .startup-fade-enter-active,
