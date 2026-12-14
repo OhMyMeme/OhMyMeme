@@ -1,4 +1,5 @@
 import { extensionRequest, isObject } from '../../../shared/extension-state'
+import type { ExtensionPlugin } from '../../../shared/extension-state'
 
 export interface Repository { id: string; url: string; name: string; builtin: boolean }
 export interface RepositoryAsset { tag: string; ref: string; name: string }
@@ -15,6 +16,24 @@ const path = '/repositories'
 const invalid = () => new Error('仓库响应格式无效，请重试。')
 const text = (value: unknown): value is string => typeof value === 'string' && !!value.trim()
 const fingerprint = (value: unknown): value is string => typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+
+function repositoryKey(value: unknown) {
+  if (!text(value)) return ''
+  const match = /^https:\/\/github\.com\/([a-z0-9_-]{1,100})\/([a-z0-9_.-]{1,100})\/?$/i.exec(value.trim())
+  const name = match?.[2]?.replace(/\.git$/i, '')
+  return match && name && name !== '.' && name !== '..' ? `${match[1]}/${name}`.toLowerCase() : ''
+}
+
+export function installedRepository(repositories: Repository[], source: ExtensionPlugin['source']) {
+  if (source?.kind !== 'plugin-repository') return undefined
+  const byId = repositories.find(row => row.id === source.repository_id)
+  if (!source.repository_url) return byId
+  // 仓库配置可改地址或重新添加，已记录的安装地址优先约束仓库身份。
+  const key = repositoryKey(source.repository_url)
+  if (!key) return undefined
+  if (byId && repositoryKey(byId.url) === key) return byId
+  return repositories.find(row => repositoryKey(row.url) === key)
+}
 
 function repository(value: unknown, draft = false): Repository {
   if (!isObject(value) || typeof value['id'] !== 'string' || (!draft && !value['id'])

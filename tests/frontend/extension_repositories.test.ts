@@ -30,7 +30,7 @@ function failed(code: string, details: Record<string, unknown> = {}): MockRespon
   return { ok: false, json: async () => ({ ok: false, status: 'error', error: { code, message: 'sensitive server message', retryable: false, details } }) }
 }
 
-function fixture(installed: (typeof legacy & { configured_enabled?: boolean; source?: { kind: string; repository_url: string } })[] = [legacy]) {
+function fixture(installed: (typeof legacy & { configured_enabled?: boolean; source?: { kind: string; repository_url?: string; repository_id?: string } })[] = [legacy]) {
   let sources = [official, other]
   const fetcher = vi.fn(async (url: string, options?: RequestInit) => {
     const body = options?.body ? JSON.parse(String(options.body)) : {}
@@ -48,7 +48,7 @@ function fixture(installed: (typeof legacy & { configured_enabled?: boolean; sou
     if (url === base + '/discover') return response({ repository, plugins: [{ ...candidate, name: repository.name + '插件' }] })
     if (url === base + '/inspect') {
       const current = installed.find(plugin => plugin.id === body.plugin_id)
-      const requires_source_confirmation = !!(current && current.source?.repository_url.toLowerCase() !== repository.url.toLowerCase())
+      const requires_source_confirmation = !!(current && current.source?.repository_url?.toLowerCase() !== repository.url.toLowerCase())
       return response({ repository, plugin: candidate, asset: { ...asset, size: 51000, sha256: assets[0]!.sha256 }, preview, requires_source_confirmation })
     }
     if (url === base + '/install') return response({ ok: true, plugin: id, version: candidate.version })
@@ -93,6 +93,122 @@ it('lists installed plugins initially and discovers sources explicitly, keeping 
   expect(requests('/discover')).toEqual([{ repository_id: official.id }, { repository_id: other.id }])
   expect(requests('/inspect')).toEqual([])
   expect(requests('/install')).toEqual([])
+})
+
+it('checks the recorded installation repository online and reuses the upgrade confirmation', async () => {
+  const installed = { ...legacy, schema_version: 3, source: { kind: 'plugin-repository', repository_id: other.id, repository_url: other.url } }
+  const { wrapper, source, requests, click } = fixture([installed])
+  await flushPromises()
+  expect(requests('/discover')).toEqual([])
+
+  await click('检查更新')
+
+  expect(source().props('value')).toBe('')
+  expect(requests('/discover')).toEqual([{ repository_id: other.id, force: true }])
+  expect(wrapper.get('.plugin-detail [role=status]').text()).toBe(`可升级至 ${candidate.version}`)
+  expect(requests('/inspect')).toEqual([])
+  await click('升级')
+  expect(requests('/inspect')).toEqual([{ repository_id: other.id, plugin_id: id, version: candidate.version }])
+  expect(wrapper.get('[role=dialog] dl').text()).toContain(`${legacy.version} → ${candidate.version}`)
+  expect(requests('/install')).toEqual([])
+  await click('确认升级')
+  expect(requests('/install')).toEqual([{ repository_id: other.id, plugin_id: id, version: candidate.version, preview }])
+})
+
+it.each([
+  { repository_id: other.id },
+  { repository_url: other.url.replace(/\.git$/, '/').toUpperCase() },
+  { repository_id: official.id, repository_url: other.url },
+])('matches an installation by ID or canonical URL without following a repointed ID (%j)', async metadata => {
+  const { wrapper, requests, click, button } = fixture([
+    { ...legacy, version: candidate.version, source: { kind: 'plugin-repository', ...metadata } },
+  ])
+  await flushPromises()
+  await click('检查更新')
+  expect(requests('/discover')).toEqual([{ repository_id: other.id, force: true }])
+  expect(wrapper.get('.plugin-detail [role=status]').text()).toBe('已是最新版本')
+  expect(button('升级')).toBeUndefined()
+})
+
+it.each([
+  undefined,
+  { kind: 'local-zip' },
+  { kind: 'plugin-repository', repository_id: official.id, repository_url: 'https://github.com/example-org/removed.git' },
+])('offers manual source selection when the recorded repository cannot be resolved (%j)', async source => {
+  const { wrapper, requests, click } = fixture([{ ...legacy, ...(source && { source }) }])
+  await flushPromises()
+  await click('检查更新')
+  expect(wrapper.get('.plugin-detail [role=alert]').text()).toContain('手动选择')
+  expect(requests('/discover')).toEqual([])
+})
+
+it('reports failed checks without offering an upgrade from stale cache or an incompatible release', async () => {
+  const { wrapper, fetcher, requests, click, button } = fixture([
+    { ...legacy, source: { kind: 'plugin-repository', repository_id: other.id } },
+  ])
+  await flushPromises()
+  fetcher.mockImplementationOnce(async () => failed('github_request_failed'))
+  await click('检查更新')
+  expect(wrapper.get('.plugin-detail [role=alert]').text()).toContain('请重试')
+  expect(button('升级')).toBeUndefined()
+
+  fetcher.mockImplementationOnce(async () => response({ repository: other, plugins: [candidate],
+    cache: { state: 'stale', fetched_at: 1780000000, reason: 'github_rate_limited' },
+  }))
+  await click('检查更新')
+  expect(wrapper.get('.plugin-detail [role=alert]').text()).toContain('请求已被限流')
+  expect(button('升级')).toBeUndefined()
+
+  fetcher.mockImplementationOnce(async () => response({ repository: other, plugins: [{ ...candidate, compatible: false, asset: null }] }))
+  await click('检查更新')
+  expect(wrapper.get('.plugin-detail [role=status]').text()).toContain(`仓库版本 ${candidate.version} 当前不可升级`)
+  expect(button('升级')).toBeUndefined()
+  expect(requests('/discover')).toEqual(Array.from({ length: 3 }, () => ({ repository_id: other.id, force: true })))
+})
+
+it('keeps a pending check scoped to the selected plugin even when the user switches away and back', async () => {
+  const { wrapper, fetcher, click, button, requests } = fixture([
+    { ...legacy, source: { kind: 'plugin-repository', repository_id: other.id } },
+    { ...legacy, id: 'second.plugin', label: '第二项' },
+  ])
+  await flushPromises()
+  let resolve!: (result: MockResponse) => void
+  fetcher.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+  await click('检查更新')
+  expect(wrapper.get('.plugin-detail [role=status]').text()).toBe('正在检查更新…')
+  await click('检查更新')
+  expect(requests('/discover')).toHaveLength(1)
+
+  await wrapper.findAll('.plugin-row')[1]!.trigger('click')
+  await wrapper.findAll('.plugin-row')[0]!.trigger('click')
+  resolve(response({ repository: other, plugins: [candidate] }))
+  await flushPromises()
+  expect(wrapper.get('.plugin-detail [role=status]').text()).toBe('')
+  expect(button('升级')).toBeUndefined()
+})
+
+it('revokes a pending upgrade preview when a refresh changes the installed source metadata', async () => {
+  const installed = { ...legacy, source: { kind: 'plugin-repository', repository_url: other.url } }
+  const { wrapper, fetcher, click, button, requests } = fixture([installed])
+  await flushPromises()
+  await click('检查更新')
+  let resolve!: (result: MockResponse) => void
+  fetcher.mockImplementationOnce(() => new Promise(done => { resolve = done }))
+  await click('升级')
+  fetcher.mockImplementationOnce(async () => response({ api_version: 3, plugins: [
+    { ...installed, source: { ...installed.source, repository_url: official.url } },
+  ] }))
+  window.dispatchEvent(new Event('focus'))
+  await flushPromises()
+  resolve(response({ repository: other, plugin: candidate, asset: { ...asset, size: 51000, sha256: assets[0]!.sha256 },
+    preview, requires_source_confirmation: false,
+  }))
+  await flushPromises()
+
+  expect(wrapper.find('[role=dialog]').exists()).toBe(false)
+  expect(button('升级')).toBeUndefined()
+  await click('检查更新')
+  expect(requests('/discover')).toEqual([{ repository_id: other.id, force: true }, { repository_id: official.id, force: true }])
 })
 
 it('browses the built-in repository only after clicking its empty-state action', async () => {

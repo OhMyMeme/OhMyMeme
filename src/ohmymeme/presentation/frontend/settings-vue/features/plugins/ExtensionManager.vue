@@ -33,6 +33,9 @@ const githubRelease = shallowRef<{ ref: string; candidates: GithubCandidate[] } 
 const githubPlugin = ref('')
 const githubAsset = ref('')
 const installPreview = ref<Awaited<ReturnType<typeof repositoryApi.inspectRepositoryPlugin>> | null>(null)
+const updateCheck = shallowRef<{
+  state: 'checking' | 'failed' | 'done'; text: string; plugin?: repositoryApi.RepositoryPlugin
+} | null>(null)
 const confirmation = shallowRef<{ plugin: ExtensionPlugin; action: 'disable' | 'uninstall' } | null>(null)
 const advanced = ref(false)
 const editorOpen = ref(false)
@@ -61,6 +64,7 @@ const rows = computed(() => source.value
   ? catalog.value.map(row => ({ id: row.id, label: row.name, version: row.version }))
   : plugins.value.map(row => ({ id: row.id, label: row.label || row.id, version: row.version })))
 const installed = computed(() => plugins.value.find(row => row.id === selected.value))
+const updateRepository = computed(() => repositoryApi.installedRepository(repositories.value, installed.value?.source))
 const candidate = computed(() => source.value ? catalog.value.find(row => row.id === selected.value) : undefined)
 const current = computed(() => rows.value.find(row => row.id === selected.value))
 const contributions = computed(() => extensionRows(state, undefined, installed.value?.id).filter(row => row.plugin.id === selected.value))
@@ -69,6 +73,7 @@ const installationSource = computed(() => {
   if (!installed.value) return '尚未安装'
   const source = installed.value.source
   if (source?.repository_url) return source.repository_url
+  if (updateRepository.value) return updateRepository.value.url
   if (source?.kind === 'local-zip') return '本地 ZIP'
   if (source?.kind === 'github-release' && source.repo) return `GitHub · ${source.repo}`
   return '未记录'
@@ -97,15 +102,14 @@ const catalogCacheText = computed(() => {
   return summary + (cache.reason === 'github_request_failed' ? 'GitHub 请求失败。' : '暂时无法刷新仓库。')
 })
 const locked = computed(() => busy.value || loading.value || !!error.value)
-const compatibilityIssue = computed(() => {
-  const plugin = candidate.value
-  if (!plugin) return ''
+function pluginCompatibilityIssue(plugin: repositoryApi.RepositoryPlugin) {
   if (!plugin.compatible || !plugin.asset) {
     const reason = installFailureText(plugin.reason)
     return plugin.reason && reason !== plugin.reason ? reason : '此版本不可安装'
   }
   return ''
-})
+}
+const compatibilityIssue = computed(() => candidate.value ? pluginCompatibilityIssue(candidate.value) : '')
 const noUpgrade = computed(() => !!(candidate.value && installed.value?.version && !repositoryApi.isVersionNewer(candidate.value.version, installed.value.version)))
 const unavailable = computed(() => !!compatibilityIssue.value || noUpgrade.value)
 const githubPlugins = computed(() => {
@@ -160,6 +164,7 @@ function describe(value: unknown) {
 
 function resetDetail() {
   detailGeneration++
+  updateCheck.value = null
   installPreview.value = null
   confirmation.value = null
   advanced.value = false
@@ -170,6 +175,12 @@ function resetDetail() {
 }
 
 watch([source, selected, state.revision], resetDetail, { flush: 'sync' })
+watch(() => {
+  if (source.value) return ''
+  const recorded = installed.value?.source
+  const repository = updateRepository.value
+  return JSON.stringify([recorded?.kind, recorded?.repository_id, recorded?.repository_url, repository?.id, repository?.url])
+}, () => { if (!source.value) resetDetail() }, { flush: 'sync' })
 watch(repositoryUrl, () => { repositoryPreview.value = null }, { flush: 'sync' })
 watch(githubPlugin, () => { githubAsset.value = '' }, { flush: 'sync' })
 // 主窗口可能已经载入目录，首屏与后续刷新使用同一选择规则。
@@ -271,7 +282,7 @@ async function selectPlugin(id: string) {
 }
 
 async function backToList() {
-  confirmation.value = null
+  resetDetail()
   showDetail.value = false
   showRepositories.value = false
   await nextTick()
@@ -393,24 +404,76 @@ function downloadSize(bytes: number) {
 
 const inspecting = ref(false)
 const installTitle = computed(() => `确认${installed.value ? '升级' : '安装'} ${installPreview.value?.plugin.name ?? ''}？`)
+const installSelection = computed(() => source.value
+  ? { repository: currentSource.value, plugin: candidate.value, blocked: unavailable.value || catalogLoading.value || !!catalogError.value }
+  : { repository: updateRepository.value, plugin: updateCheck.value?.plugin, blocked: !!repositoryError.value })
+
+// 只使用安装记录指向的仓库。强刷请求失败时，旧索引不参与判断。
+async function checkForUpdate() {
+  const plugin = installed.value
+  if (!plugin || source.value || locked.value || repositoryLoading.value || updateCheck.value?.state === 'checking') return
+  const repository = updateRepository.value
+  if (repositoryError.value || !repository) {
+    updateCheck.value = {
+      state: 'failed',
+      text: repositoryError.value ? '无法读取仓库列表。请重试读取仓库，再检查更新。'
+        : plugin.source?.kind === 'plugin-repository'
+          ? '安装来源未在仓库列表中。请在「管理仓库」重新添加原仓库，或手动选择插件来源。'
+          : '此插件没有关联仓库。可在「插件来源」手动选择仓库，查看是否有可用版本。',
+    }
+    return
+  }
+
+  const generation = detailGeneration
+  updateCheck.value = { state: 'checking', text: '正在检查更新…' }
+  try {
+    const result = await repositoryApi.discoverRepository(repository, true)
+    if (generation !== detailGeneration) return
+    if (result.cache) {
+      const text = result.cache.reason === 'github_rate_limited' ? rateLimitText(result.cache.retry_at) : '暂时无法读取仓库，请重试。'
+      updateCheck.value = { state: 'failed', text }
+      return
+    }
+    const release = result.plugins.find(row => row.id === plugin.id)
+    if (!release) {
+      updateCheck.value = { state: 'failed', text: '安装来源未列出此插件。可稍后重试，或手动选择插件来源。' }
+    } else if (plugin.version && !repositoryApi.isVersionNewer(release.version, plugin.version)) {
+      updateCheck.value = { state: 'done', text: '已是最新版本' }
+    } else {
+      const issue = pluginCompatibilityIssue(release)
+      updateCheck.value = issue
+        ? { state: 'done', text: `仓库版本 ${release.version} 当前不可升级。${issue}` }
+        : { state: 'done', text: `可升级至 ${release.version}`, plugin: release }
+    }
+  } catch (e) {
+    if (generation !== detailGeneration) return
+    const text = e instanceof BridgeError && e.code === 'repository_not_found'
+      ? '安装来源已被移除。请在「管理仓库」重新添加原仓库，再检查更新。' : describe(e)
+    updateCheck.value = { state: 'failed', text }
+  }
+}
+
 // 仅为当前选择打开已在线核对的安装确认框。
 async function inspect() {
-  const repository = currentSource.value
-  const plugin = candidate.value
-  if (!repository || !plugin || unavailable.value || catalogLoading.value || catalogError.value || locked.value) return
+  const { repository, plugin, blocked } = installSelection.value
+  if (!repository || !plugin || blocked || locked.value || installPreview.value) return
   const generation = detailGeneration
   inspecting.value = true
   try {
     await run(async () => {
-      const preview = await repositoryApi.inspectRepositoryPlugin(repository, plugin)
-      if (generation === detailGeneration && !loading.value && !error.value) installPreview.value = preview
+      try {
+        const preview = await repositoryApi.inspectRepositoryPlugin(repository, plugin)
+        if (generation === detailGeneration && !loading.value && !error.value) installPreview.value = preview
+      } catch (e) {
+        if (generation === detailGeneration) throw e
+      }
     })
   } finally { inspecting.value = false }
 }
 
 async function installFromRepository() {
   const preview = installPreview.value
-  if (!preview || locked.value || catalogLoading.value || unavailable.value) return
+  if (!preview || locked.value || installSelection.value.blocked) return
   installPreview.value = null
   await run(async () => {
     await repositoryApi.installRepositoryPlugin(preview)
@@ -688,6 +751,15 @@ defineExpose({ refresh })
           <p v-if="noUpgrade" class="metadata">仓库版本未高于已安装版本。</p>
           <p v-if="installed?.runtime_health === 'failed'" class="failure">插件最近一次运行失败，可重开插件入口重试。</p>
 
+          <template v-if="installed && !source">
+            <div class="actions">
+              <NButton size="small" :aria-disabled="updateCheck?.state === 'checking' || undefined" :disabled="locked || repositoryLoading || !!installPreview" @click="checkForUpdate">检查更新</NButton>
+              <NButton v-if="updateCheck?.plugin" size="small" type="primary" aria-haspopup="dialog"
+                :disabled="locked || installSelection.blocked || !!installPreview" @click="inspect">升级</NButton>
+            </div>
+            <p v-if="updateCheck?.state === 'failed'" class="failure" role="alert">{{ updateCheck.text }}</p>
+            <div role="status">{{ updateCheck?.state === 'failed' ? '' : updateCheck?.text }}</div>
+          </template>
           <div class="actions">
             <NButton v-if="candidate && !unavailable" size="small" type="primary" aria-haspopup="dialog" :loading="inspecting" :disabled="locked || catalogLoading || !!catalogError || !!installPreview" @click="inspect">{{ inspecting ? '正在检查…' : installed ? '升级' : '安装' }}</NButton>
             <template v-if="installed">
@@ -743,7 +815,7 @@ defineExpose({ refresh })
       <template #footer>
         <div class="confirmation-actions">
           <NButton size="small" @click="installPreview = null">取消</NButton>
-          <NButton size="small" type="primary" :disabled="locked || catalogLoading || unavailable" @click="installFromRepository">{{ installed ? '确认升级' : '确认安装' }}</NButton>
+          <NButton size="small" type="primary" :disabled="locked || installSelection.blocked" @click="installFromRepository">{{ installed ? '确认升级' : '确认安装' }}</NButton>
         </div>
       </template>
     </NModal>
