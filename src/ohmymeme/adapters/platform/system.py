@@ -131,6 +131,37 @@ def _gtk_startup_dialog(message, *, confirm):
         dialog.destroy()
 
 
+def configure_windows_dpi():
+    # 在任何 HWND 创建前设置源码进程，已由 EXE 清单设置时直接复用。
+    if sys.platform != "win32":
+        return
+    import ctypes
+    from ctypes import wintypes
+
+    logger = logging.getLogger(__name__)
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        current = user32.GetThreadDpiAwarenessContext
+        current.argtypes = ()
+        current.restype = wintypes.HANDLE
+        equal = user32.AreDpiAwarenessContextsEqual
+        equal.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+        equal.restype = wintypes.BOOL
+        per_monitor_v2 = -4
+        if equal(current(), per_monitor_v2):
+            return
+        configure = user32.SetProcessDpiAwarenessContext
+        configure.argtypes = (wintypes.HANDLE,)
+        configure.restype = wintypes.BOOL
+        if not configure(per_monitor_v2):
+            error = ctypes.get_last_error()
+            if error == 87 and configure(-3):  # 早期 Windows 10 仅支持 PMv1。
+                return
+            logger.warning("Cannot enable PerMonitorV2 (WinError %s)", error)
+    except (AttributeError, OSError) as error:
+        logger.debug("Windows DPI context unavailable: %s", error)
+
+
 def configure_webview_gpu():
     # 在加载 webview 前按 GPU 能力配置 WebView2 参数。
     if platform.system() != "Windows" or not is_integrated_gpu():

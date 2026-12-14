@@ -11,6 +11,7 @@ from ohmymeme.adapters.config_store import _get_data_dir
 from ohmymeme.adapters.platform.single_instance import acquire_single_instance
 from ohmymeme.adapters.platform.system import (
     _startup_folder_path,
+    configure_windows_dpi,
     confirm_library_upgrade,
     is_auto_start_enabled,
     show_library_upgrade_failure,
@@ -96,6 +97,7 @@ def main():
     console.setLevel(logging.DEBUG if args.debug else logging.INFO)
     console.setFormatter(logging.Formatter("[%(levelname)s] %(name)s: %(message)s"))
     root.addHandler(console)
+    configure_windows_dpi()
     _exit_if_another_instance()
     if args.startup_debug:
         logger.info("Startup folder: %s", _startup_folder_path())

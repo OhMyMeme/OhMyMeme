@@ -76,68 +76,71 @@ class _MonitorInfo(ctypes.Structure):
     )
 
 
+def _uses_physical_pixels(window):
+    # pywebview 的旧 WinForms 后端固定以 1:1 创建、移动和读取窗口。
+    return getattr(getattr(window, "gui", None), "renderer", None) in (
+        "mshtml",
+        "cef",
+    )
+
+
+def _system_scale(user32):
+    # 保持旧配置的系统逻辑坐标，避免副屏 DPI 改变虚拟桌面原点。
+    get_dpi = getattr(user32, "GetDpiForSystem", None)
+    if get_dpi is None:
+        return 1.0
+    get_dpi.argtypes = ()
+    get_dpi.restype = wintypes.UINT
+    return get_dpi() / 96 or 1.0
+
+
 def _windows_position_is_usable(x, y, width, height, renderer):
-    # WinForms 在定位前以系统 DPI 缩放 Chromium 窗口，并以物理像素定位。
+    # 在当前 DPI 上下文枚举物理工作区，按各屏比例检查标题栏可见范围。
     user32 = ctypes.WinDLL("user32", use_last_error=True)
-    set_dpi_context = getattr(user32, "SetThreadDpiAwarenessContext", None)
-    previous_context = None
-    if set_dpi_context is not None:
-        set_dpi_context.argtypes = (wintypes.HANDLE,)
-        set_dpi_context.restype = wintypes.HANDLE
-        previous_context = set_dpi_context(-2)  # DPI_AWARENESS_CONTEXT_SYSTEM_AWARE
-        if not previous_context:
-            return False
-    try:
-        get_dpi = getattr(user32, "GetDpiForSystem", None)
-        scale = 1.0
-        if renderer == "edgechromium" and get_dpi is not None:
-            get_dpi.argtypes = ()
-            get_dpi.restype = wintypes.UINT
-            scale = get_dpi() / 96 or 1.0
+    scale = _system_scale(user32) if renderer == "edgechromium" else 1.0
+    x, y = int(x * scale), int(y * scale)
+    get_monitor_info = user32.GetMonitorInfoW
+    get_monitor_info.argtypes = (wintypes.HMONITOR, ctypes.POINTER(_MonitorInfo))
+    get_monitor_info.restype = wintypes.BOOL
+    monitor_callback = ctypes.WINFUNCTYPE(
+        wintypes.BOOL,
+        wintypes.HMONITOR,
+        wintypes.HDC,
+        ctypes.POINTER(wintypes.RECT),
+        wintypes.LPARAM,
+    )
+    usable = False
 
-        # 无边框窗口需要留出一段标题栏供用户操作或拖回。
-        x, y = int(x * scale), int(y * scale)
-        right = x + int(width * scale)
-        bottom = y + int(min(height, 44) * scale)
-        min_width, min_height = math.ceil(64 * scale), math.ceil(24 * scale)
+    @monitor_callback
+    def check_monitor(monitor, _dc, _rect, _data):
+        # 枚举可能包含没有工作区的镜像显示器。
+        nonlocal usable
+        info = _MonitorInfo(cbSize=ctypes.sizeof(_MonitorInfo))
+        if get_monitor_info(monitor, ctypes.byref(info)):
+            work = info.rcWork
+            target = (
+                _monitor_dpi_scale(monitor, scale)
+                if renderer == "edgechromium"
+                else 1.0
+            )
+            right = x + int(width * target)
+            bottom = y + int(min(height, 44) * target)
+            min_width, min_height = math.ceil(64 * target), math.ceil(24 * target)
+            usable |= (
+                min(right, work.right) - max(x, work.left) >= min_width
+                and min(bottom, work.bottom) - max(y, work.top) >= min_height
+            )
+        return True
 
-        get_monitor_info = user32.GetMonitorInfoW
-        get_monitor_info.argtypes = (wintypes.HMONITOR, ctypes.POINTER(_MonitorInfo))
-        get_monitor_info.restype = wintypes.BOOL
-        monitor_callback = ctypes.WINFUNCTYPE(
-            wintypes.BOOL,
-            wintypes.HMONITOR,
-            wintypes.HDC,
-            ctypes.POINTER(wintypes.RECT),
-            wintypes.LPARAM,
-        )
-        usable = False
-
-        @monitor_callback
-        def check_monitor(monitor, _dc, _rect, _data):
-            # 枚举可能包含没有工作区的镜像显示器。
-            nonlocal usable
-            info = _MonitorInfo(cbSize=ctypes.sizeof(_MonitorInfo))
-            if get_monitor_info(monitor, ctypes.byref(info)):
-                work = info.rcWork
-                usable |= (
-                    min(right, work.right) - max(x, work.left) >= min_width
-                    and min(bottom, work.bottom) - max(y, work.top) >= min_height
-                )
-            return True
-
-        enum_monitors = user32.EnumDisplayMonitors
-        enum_monitors.argtypes = (
-            wintypes.HDC,
-            ctypes.POINTER(wintypes.RECT),
-            monitor_callback,
-            wintypes.LPARAM,
-        )
-        enum_monitors.restype = wintypes.BOOL
-        return bool(enum_monitors(None, None, check_monitor, 0) and usable)
-    finally:
-        if previous_context:
-            set_dpi_context(previous_context)
+    enum_monitors = user32.EnumDisplayMonitors
+    enum_monitors.argtypes = (
+        wintypes.HDC,
+        ctypes.POINTER(wintypes.RECT),
+        monitor_callback,
+        wintypes.LPARAM,
+    )
+    enum_monitors.restype = wintypes.BOOL
+    return bool(enum_monitors(None, None, check_monitor, 0) and usable)
 
 
 def _find_hotkey_window_position(cursor, work_area, width, height):
@@ -310,8 +313,11 @@ class WebUI:
             work = monitor_info.rcWork
             window = self._window
             hwnd = window.native.Handle.ToInt64()
-            move_scale = self._window_dpi_scale(user32, hwnd)
-            target_scale = _monitor_dpi_scale(monitor, move_scale)
+            if _uses_physical_pixels(window):
+                move_scale = target_scale = 1.0
+            else:
+                move_scale = self._window_dpi_scale(user32, hwnd)
+                target_scale = _monitor_dpi_scale(monitor, move_scale)
             width, height = self._configured_window_size()
             if self._fitted_main_window is window and not user32.IsIconic(hwnd):
                 width, height = window.width, window.height
@@ -345,10 +351,7 @@ class WebUI:
         except (AttributeError, OSError) as e:
             logger.debug("get window dpi: %s", e)
         try:
-            get_system_dpi = user32.GetDpiForSystem
-            get_system_dpi.argtypes = ()
-            get_system_dpi.restype = wintypes.UINT
-            return get_system_dpi() / 96 or 1.0
+            return _system_scale(user32)
         except (AttributeError, OSError):
             return 1.0
 
@@ -944,7 +947,23 @@ class WebUI:
                     except (AttributeError, OSError) as e:
                         logger.debug("validate saved window position: %s", e)
 
+                def align_position():
+                    # 初始 HWND 可能建在副屏，不能假定其 DPI 等于系统 DPI。
+                    if window.initial_x is None or self._window is not window:
+                        return
+                    try:
+                        native = window.native
+                        if _uses_physical_pixels(window):
+                            return
+                        from System.Drawing import Point
+
+                        scale = _system_scale(ctypes.WinDLL("user32"))
+                        native.Location = Point(int(wx * scale), int(wy * scale))
+                    except Exception as error:
+                        logger.debug("align saved position: %s", error)
+
                 window.events.initialized += restore_position
+                window.events.before_show += align_position
             self._fit_main_size = self._bind_windows_size_fit(window, size)
             try:
                 window.events.minimized += self._on_main_window_minimized
@@ -1000,7 +1019,7 @@ class WebUI:
         if not windows and shown is not None and not shown.is_set():
             return None
         width, height = window.width, window.height
-        if windows:
+        if windows and not _uses_physical_pixels(window):
             try:
                 native = window.native
                 hwnd = int(native.Handle.ToInt64())
@@ -1019,6 +1038,17 @@ class WebUI:
             return int(width), int(height)
         return None
 
+    def _position_for_save(self, window):
+        # pywebview 的 x/y 按当前屏换算，启动坐标则使用系统 DPI。
+        if platform.system() == "Windows" and not _uses_physical_pixels(window):
+            try:
+                native = window.native
+                scale = _system_scale(ctypes.WinDLL("user32", use_last_error=True))
+                return round(native.Left / scale), round(native.Top / scale)
+            except (AttributeError, OSError, TypeError, ValueError) as error:
+                logger.debug("get native window position: %s", error)
+        return window.x, window.y
+
     def _save_window_position(self, window=None):
         # 最小化时系统报告的矩形并非窗口恢复后的尺寸。
         if window is None:
@@ -1033,7 +1063,9 @@ class WebUI:
         except Exception as e:
             logger.debug("save main window size: %s", e)
         try:
-            wx, wy = self._window_coordinates(window.x, window.y, saved=False)
+            wx, wy = self._window_coordinates(
+                *self._position_for_save(window), saved=False
+            )
             if wx is not None:
                 patch["window_x"], patch["window_y"] = wx, wy
         except Exception as e:

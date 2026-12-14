@@ -8,9 +8,31 @@ from unittest.mock import Mock
 import pytest
 
 from ohmymeme.adapters.config_store import Config
+from ohmymeme.adapters.platform import system
 from ohmymeme.presentation.desktop import window_manager
 from ohmymeme.presentation.desktop.api import pywebview_adapter
 from ohmymeme.presentation.desktop.api import windows_file_dialog as native_dialog
+
+
+@pytest.mark.parametrize(
+    "active,error,expected",
+    [(True, 0, []), (False, 0, [-4]), (False, 5, [-4]), (False, 87, [-4, -3])],
+)
+def test_windows_dpi_respects_manifest_and_process_lock(
+    monkeypatch, active, error, expected
+):
+    # 已锁定的进程不可再次降级，旧系统仅在参数不受支持时回退。
+    configure = Mock(side_effect=[not error, True])
+    user32 = SimpleNamespace(
+        GetThreadDpiAwarenessContext=Mock(return_value=0x100000001),
+        AreDpiAwarenessContextsEqual=Mock(return_value=active),
+        SetProcessDpiAwarenessContext=configure,
+    )
+    monkeypatch.setattr(sys, "platform", "win32")
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kw: user32, raising=False)
+    monkeypatch.setattr(ctypes, "get_last_error", lambda: error, raising=False)
+    system.configure_windows_dpi()
+    assert [call.args[0] for call in configure.call_args_list] == expected
 
 
 @pytest.mark.parametrize(
@@ -39,9 +61,7 @@ def test_saved_titlebar_requires_usable_work_area(
 ):
     from ctypes import wintypes
 
-    original_context = 0x100000001
     first_monitor = 0x200000001
-    set_context = Mock(side_effect=[original_context, -2])
 
     def read_work_area(handle, info):
         info._obj.rcWork = wintypes.RECT(*work_areas[handle - first_monitor])
@@ -53,7 +73,7 @@ def test_saved_titlebar_requires_usable_work_area(
         return bool(work_areas)
 
     user32 = SimpleNamespace(
-        SetThreadDpiAwarenessContext=set_context,
+        SetThreadDpiAwarenessContext=Mock(),
         GetDpiForSystem=Mock(return_value=dpi),
         GetMonitorInfoW=Mock(side_effect=read_work_area),
         EnumDisplayMonitors=Mock(side_effect=enumerate_monitors),
@@ -64,10 +84,10 @@ def test_saved_titlebar_requires_usable_work_area(
     usable = window_manager._windows_position_is_usable(*position, 304, 175, renderer)
 
     assert usable is expected
-    assert [call.args for call in set_context.call_args_list] == [
-        (-2,),
-        (original_context,),
-    ]
+    user32.SetThreadDpiAwarenessContext.assert_not_called()
+    if position == (-241, 30):
+        monkeypatch.setattr(window_manager, "_monitor_dpi_scale", lambda *_: 1.5)
+        assert window_manager._windows_position_is_usable(*position, 304, 175, renderer)
 
 
 @pytest.mark.parametrize(
@@ -143,6 +163,49 @@ class _Shown:
 
     def is_set(self):
         return self.shown
+
+
+@pytest.mark.parametrize("handled", [False, True])
+def test_monitor_change_preserves_native_resize(monkeypatch, handled):
+    # 模拟两种 WinForms 版本对同一次换屏的处理。
+    from collections import namedtuple
+
+    size = namedtuple("Size", "Width Height")
+    pending = []
+    monkeypatch.setitem(sys.modules, "System", SimpleNamespace(Action=lambda fn: fn))
+    monkeypatch.setitem(sys.modules, "System.Drawing", SimpleNamespace(Size=size))
+    native = SimpleNamespace(
+        _scale=1.0,
+        Size=size(960, 640),
+        Move=_Shown(),
+        Resize=_Shown(),
+        DpiChanged=_Shown(),
+        BeginInvoke=pending.append,
+        IsDisposed=False,
+        Disposing=False,
+        IsHandleCreated=True,
+        WindowState="Normal",
+    )
+    pywebview_adapter._bind_monitor_scale(native)
+    native._scale = 1.5
+    native.DpiChanged.callback(native, None)
+    if handled:
+        native.Size = size(1441, 960)
+        native.Resize.callback(native, None)
+    native.Move.callback(native, None)
+    assert len(pending) == 1
+    pending.pop()()
+    assert native.Size == size(1441 if handled else 1440, 960)
+    assert native.MinimumSize == size(300, 150)
+
+    # 在上一次回调执行前再次换屏，尺寸仍以已应用的 150% 为基准。
+    for scale in (1.25, 2.0):
+        native._scale = scale
+        native.Move.callback(native, None)
+    for callback in pending:
+        callback()
+    assert native.Size == size(1921 if handled else 1920, 1280)
+    assert native.MinimumSize == size(400, 200)
 
 
 @pytest.fixture
@@ -272,6 +335,34 @@ def test_saved_windows_size_round_trips_fractional_dpi(tmp_path, monkeypatch, wi
 
     config = Config(path)
     assert (config.window_width, config.window_height) == (801, 501)
+
+
+def test_monitor_position_saved_in_startup_units(monkeypatch, window_ui):
+    # 150% 副屏的负坐标需要按 125% 系统比例传给下次建窗。
+    monkeypatch.setattr(window_manager.platform, "system", lambda: "Windows")
+    user32 = SimpleNamespace(GetDpiForSystem=Mock(return_value=120))
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kw: user32, raising=False)
+    window = window_ui._window
+    window.x, window.y = -1000, 60
+    window.native.Left, window.native.Top = -1500, 90
+    window.gui = SimpleNamespace(renderer="edgechromium")
+    assert window_ui._position_for_save(window) == (-1200, 72)
+
+
+def test_mshtml_preserves_physical_geometry(monkeypatch, window_ui):
+    # 旧后端直接用物理尺寸建窗，反复保存不得再除以副屏 DPI。
+    monkeypatch.setattr(window_manager.platform, "system", lambda: "Windows")
+    user32 = SimpleNamespace(GetDpiForWindow=Mock(return_value=144))
+    monkeypatch.setattr(ctypes, "WinDLL", lambda *_args, **_kw: user32, raising=False)
+    window = window_ui._fitted_main_window = window_ui._window
+    window.gui = SimpleNamespace(renderer="mshtml")
+    window.width, window.height = 960, 640
+    window.x, window.y = -1500, 90
+    window.native.Width, window.native.Height = 960, 640
+    window.native.Handle = SimpleNamespace(ToInt64=lambda: 1)
+    assert window_ui._window_size_for_save(window) == (960, 640)
+    assert window_ui._position_for_save(window) == (-1500, 90)
+    user32.GetDpiForWindow.assert_not_called()
 
 
 def test_open_settings_dispatches_to_main_page(window_ui):

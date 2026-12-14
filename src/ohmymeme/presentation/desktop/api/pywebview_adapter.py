@@ -18,6 +18,54 @@ _FOCUS_SEARCH = "if (typeof focusSearch === 'function') focusSearch()"
 MAIN_MIN_SIZE = (200, 100)
 
 
+def _bind_monitor_scale(native):
+    # 部分 WinForms 运行时仅更新 DPI，不自动调整无边框窗体的尺寸。
+    from System import Action
+    from System.Drawing import Size
+
+    scale = native._scale
+    size = native.Size
+    pending = None
+    if scale:
+        native.MinimumSize = Size(*(int(n * scale) for n in MAIN_MIN_SIZE))
+
+    def changed(sender, event):
+        # 移动与缩放都可能触发换屏，同一个 DPI 只调度一次。
+        nonlocal scale, size, pending
+        if native.IsDisposed or native.Disposing or not native.IsHandleCreated:
+            return
+        target = native._scale
+        if not target or not scale or target == scale:
+            scale, size, pending = target, native.Size, None
+            return
+        if pending == target:
+            return
+        pending = target
+
+        def fit():
+            # 等原生 DPI 消息处理结束，保留 WinForms 已应用的建议矩形。
+            nonlocal scale, size, pending
+            if native.IsDisposed or pending != target or native._scale != target:
+                return
+            previous, old_size = scale, size
+            scale, pending = target, None
+            resize = native.Size == old_size and str(native.WindowState) == "Normal"
+            native.MinimumSize = Size(*(int(n * target) for n in MAIN_MIN_SIZE))
+            if resize:
+                native.Size = Size(
+                    round(old_size.Width * target / previous),
+                    round(old_size.Height * target / previous),
+                )
+            size = native.Size
+
+        native.BeginInvoke(Action(fit))
+
+    native.Move += changed
+    native.Resize += changed
+    if hasattr(native, "DpiChanged"):
+        native.DpiChanged += changed
+
+
 class Window(Protocol):
     """Minimum pywebview window surface used by the desktop boundary."""
 
@@ -398,6 +446,12 @@ class PyWebViewAdapter:
             if self.main_window() is not window:
                 return
             native = window.native
+
+            try:
+                if hasattr(native.webview, "CoreWebView2InitializationCompleted"):
+                    _bind_monitor_scale(native)
+            except Exception as error:
+                logger.debug("bind WinForms monitor DPI: %s", error)
 
             # 旧版 WebView2 不支持非客户区时，保留页面的拖动回退。
             def enable(view, event):

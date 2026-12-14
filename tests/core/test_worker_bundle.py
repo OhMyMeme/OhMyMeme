@@ -4,10 +4,12 @@ import io
 import json
 import shutil
 import stat
+import sys
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
+from xml.etree import ElementTree
 
 import pytest
 from ohmymeme_plugin_sdk.runtime_bundle import (
@@ -15,6 +17,30 @@ from ohmymeme_plugin_sdk.runtime_bundle import (
     validate_runtime_bundle,
 )
 from scripts import worker_runtime_input
+
+_DEFAULT_WINDOWS_MANIFEST = """\
+<assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
+  <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
+    <security><requestedPrivileges>
+      <requestedExecutionLevel level="asInvoker" uiAccess="false"/>
+    </requestedPrivileges></security>
+  </trustInfo>
+  <compatibility xmlns="urn:schemas-microsoft-com:compatibility.v1">
+    <application>
+      <supportedOS Id="{8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a}"/>
+    </application>
+  </compatibility>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <longPathAware xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">true</longPathAware>
+    </windowsSettings>
+  </application>
+  <dependency><dependentAssembly>
+    <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls"
+                      version="6.0.0.0"/>
+  </dependentAssembly></dependency>
+</assembly>
+"""
 
 
 # 使用精确 UTF-8 字节，供原样复制断言。
@@ -237,6 +263,13 @@ def build_script(request, tmp_path, monkeypatch):
     monkeypatch.setattr(module, "clean", Mock())
     if request.param == "pyinstaller":
         monkeypatch.setattr(module, "check_pyinstaller", Mock())
+        monkeypatch.setitem(
+            sys.modules,
+            "PyInstaller.utils.win32.winmanifest",
+            SimpleNamespace(
+                create_application_manifest=lambda: _DEFAULT_WINDOWS_MANIFEST
+            ),
+        )
         monkeypatch.setattr(module, "ensure_vue_frontend", Mock())
         monkeypatch.setattr(module.platform, "system", lambda: "Windows")
         monkeypatch.setattr(
@@ -272,6 +305,33 @@ def test_existing_build_without_runtime(build_script):
     command = module._run_bounded.call_args.args[0]
     assert not any("worker-runtime" in arg for arg in command)
     assert not (module.BUILD_DIR / "__main__.dist/ohmymeme/worker-runtime").exists()
+
+
+# Windows 显式和默认构建均保留默认清单，并递交两项 DPI 声明供冻结器嵌入。
+@pytest.mark.parametrize("build_script", ["pyinstaller"], indirect=True)
+@pytest.mark.parametrize("target", ["Windows", None])
+def test_windows_pyinstaller_manifest_preserves_defaults(
+    build_script, monkeypatch, target
+):
+    _, module = build_script
+    monkeypatch.setattr(module, "IS_WINDOWS", True)
+    assert module.build_pyinstaller(target=target) == "0.0.0"
+    command = module._run_bounded.call_args.args[0]
+    assert command.count("--manifest") == 1
+    manifest = ElementTree.fromstring(command[command.index("--manifest") + 1])
+    asm_v3 = "{urn:schemas-microsoft-com:asm.v3}"
+    settings = manifest.find(f"{asm_v3}application/{asm_v3}windowsSettings")
+    assert settings is not None
+    for year, name, value in (
+        (2016, "dpiAwareness", "PerMonitorV2, PerMonitor"),
+        (2005, "dpiAware", "true/pm"),
+    ):
+        namespace = f"http://schemas.microsoft.com/SMI/{year}/WindowsSettings"
+        (setting,) = settings.findall(f"{{{namespace}}}{name}")
+        assert setting.text == value
+        settings.remove(setting)
+    default = ElementTree.fromstring(_DEFAULT_WINDOWS_MANIFEST)
+    assert ElementTree.tostring(manifest) == ElementTree.tostring(default)
 
 
 # 两种冻结工具运行结束后才按原布局复制并复核库存。

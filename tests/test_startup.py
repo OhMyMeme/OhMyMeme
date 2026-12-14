@@ -516,6 +516,7 @@ def test_module_entrypoint_help_matches_bootstrap_main():
 def test_bootstrap_preserves_unknown_arguments(monkeypatch, tmp_path):
     from ohmymeme.composition import cli as bootstrap
 
+    monkeypatch.setattr(bootstrap, "configure_windows_dpi", Mock())
     created = []
 
     class FakeApp:
@@ -546,6 +547,7 @@ def test_bootstrap_version_exits_before_desktop_startup(
         pytest.fail("--version entered desktop startup")
 
     monkeypatch.setattr(bootstrap, "acquire_single_instance", unexpected_startup)
+    monkeypatch.setattr(bootstrap, "configure_windows_dpi", unexpected_startup)
     monkeypatch.setattr(bootstrap, "compose_app", unexpected_startup)
     monkeypatch.setattr(sys, "argv", ["ohmymeme", "--version"])
 
@@ -564,6 +566,7 @@ def test_bootstrap_exits_when_another_instance_is_running(monkeypatch):
     from ohmymeme.composition import cli as bootstrap
 
     composed = []
+    monkeypatch.setattr(bootstrap, "configure_windows_dpi", Mock())
     monkeypatch.setattr(bootstrap, "acquire_single_instance", lambda: False)
     monkeypatch.setattr(bootstrap, "_notify_already_running", lambda: None)
     monkeypatch.setattr(bootstrap, "compose_app", lambda args: composed.append(args))
@@ -586,6 +589,7 @@ def test_bootstrap_acquires_single_instance_before_composing(monkeypatch, tmp_pa
         def run(self):
             calls.append("run")
 
+    monkeypatch.setattr(bootstrap, "configure_windows_dpi", lambda: calls.append("dpi"))
     monkeypatch.setattr(
         bootstrap, "acquire_single_instance", lambda: calls.append("acquire") or True
     )
@@ -595,7 +599,7 @@ def test_bootstrap_acquires_single_instance_before_composing(monkeypatch, tmp_pa
 
     bootstrap.main()
 
-    assert calls == ["acquire", "run"]
+    assert calls == ["dpi", "acquire", "run"]
 
 
 @pytest.mark.parametrize(
@@ -618,6 +622,7 @@ def test_bootstrap_reports_database_schema_failure(
 
     data_dir = tmp_path / "data directory"
     locate_data_dir = Mock(return_value=data_dir)
+    monkeypatch.setattr(bootstrap, "configure_windows_dpi", Mock())
     monkeypatch.setattr(bootstrap, "_get_data_dir", locate_data_dir)
     confirm = Mock()
     monkeypatch.setattr(bootstrap, "confirm_library_upgrade", confirm)

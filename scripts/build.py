@@ -25,6 +25,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from xml.dom import minidom
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(_REPO_ROOT) not in sys.path:
@@ -170,6 +171,28 @@ def clean():
         spec_file.unlink()
 
 
+# 为 PyInstaller 默认清单补齐新旧 Windows 的 DPI 声明。
+def _windows_dpi_manifest():
+    from PyInstaller.utils.win32.winmanifest import create_application_manifest
+
+    with minidom.parseString(create_application_manifest()) as manifest:
+        settings = manifest.getElementsByTagNameNS(
+            "urn:schemas-microsoft-com:asm.v3", "windowsSettings"
+        )[0]
+        for year, name, value in (
+            (2016, "dpiAwareness", "PerMonitorV2, PerMonitor"),
+            (2005, "dpiAware", "true/pm"),
+        ):
+            namespace = f"http://schemas.microsoft.com/SMI/{year}/WindowsSettings"
+            for previous in settings.getElementsByTagNameNS(namespace, name):
+                settings.removeChild(previous)
+            setting = manifest.createElementNS(namespace, name)
+            setting.setAttribute("xmlns", namespace)
+            setting.appendChild(manifest.createTextNode(value))
+            settings.appendChild(setting)
+        return manifest.toxml()
+
+
 def build_pyinstaller(target=None, worker_runtime=None, arch=None):
     # 显式工件必须在清理输出、前端构建或调用冻结工具之前静态校验。
     runtime = None
@@ -214,6 +237,7 @@ def build_pyinstaller(target=None, worker_runtime=None, arch=None):
         if target == "Windows" or (target is None and IS_WINDOWS):
             icon = str(SRC_DIR / "resources" / "icon.ico")
             cmd += ["--windowed", "--icon=" + icon]
+            cmd += ["--manifest", _windows_dpi_manifest()]
         elif target == "Linux":
             icon_png = SRC_DIR / "resources" / "icon.png"
             if icon_png.exists():
