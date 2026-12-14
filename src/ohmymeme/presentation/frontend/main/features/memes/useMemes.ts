@@ -61,6 +61,7 @@ const state = reactive({
   loadError: false,
   ready: false,
   queryGen: 0,
+  refreshPage: null as number | null,
   rangeGen: 0,
   showStartupAnimation: true,
   startupBgColor: '#000000',
@@ -698,12 +699,13 @@ export function useMemes() {
     return true
   }
 
-  // 执行一次种子加载：并发读取 count 与第 0 页；同查询刷新失败保留旧窗口
+  // 同条件刷新及其重试优先读取视口所在页，新查询从第 0 页开始。
   async function runSeed(gen: number, snapshot: QuerySnapshot, life: number): Promise<boolean> {
     const invalidation = rangeInvalidationGen
+    const page = state.refreshPage ?? 0
     const [countResult, pageResult] = await Promise.all([
       api('count_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId).catch(() => null),
-      fetchPage(snapshot, 0),
+      fetchPage(snapshot, page),
     ])
     if (disposed || life !== lifeGen || gen !== state.queryGen) return true
     // 失效（拖拽保存前 invalidateRangeRequests）后到达的种子结果整体丢弃：不提交窗口、不登记失败、不续排；
@@ -719,7 +721,8 @@ export function useMemes() {
     }
     const countOk = typeof countResult === 'number' && Number.isInteger(countResult) && countResult >= 0
     const seedTotal = countOk ? (countResult as number) : 0
-    const shortSeed = countOk && seedTotal > 0 && pageResult !== null && pageResult.length < Math.min(MEME_PAGE, seedTotal)
+    const count = expectedLen(page, seedTotal)
+    const shortSeed = pageResult !== null && pageResult.length < count
     if (!countOk || pageResult === null || shortSeed) {
       state.loading = false
       const fallback = windowSnapshot !== null && sameSnapshot(windowSnapshot, snapshot)
@@ -737,12 +740,13 @@ export function useMemes() {
       return false
     }
     const slots = new Array<Meme | undefined>(seedTotal).fill(undefined)
-    const count = Math.min(pageResult.length, seedTotal)
-    for (let i = 0; i < count; i++) slots[i] = pageResult[i]
+    // 缩库后原页可能已不存在，交给视口按实际滚动位置补页。
+    const start = count ? page * MEME_PAGE : 0
+    for (let i = 0; i < count; i++) slots[start + i] = pageResult[i]
     state.slots = slots
     state.total = seedTotal
-    state.lo = 0
-    state.hi = count
+    state.lo = start
+    state.hi = start + count
     state.loading = false
     state.loadError = false
     state.ready = true
@@ -761,7 +765,7 @@ export function useMemes() {
   }
 
   // 显式查询：推进代次、清选择与重试，清空不同查询的活动缓存后重新种子加载
-  async function search(): Promise<boolean> {
+  async function search(visibleSlot?: number): Promise<boolean> {
     if (disposed) {
       // 重新挂载后的显式查询开启新生命周期；旧生命周期在途写入由 lifeGen 校验拒绝
       disposed = false
@@ -777,14 +781,16 @@ export function useMemes() {
     nonRangeFailure = null
     pageEpoch += 1
     pageWaiters.clear()
+    const snapshot = snapshotQuery()
+    const sameView = windowSnapshot !== null && sameSnapshot(windowSnapshot, snapshot)
+    state.refreshPage = sameView && visibleSlot !== undefined ? Math.floor(visibleSlot / MEME_PAGE) : null
     state.queryGen += 1
     state.rangeGen += 1
     state.selectedIds = new Set<number>()
     state.loading = true
     state.loadError = false
     syncRangeLoading()
-    const snapshot = snapshotQuery()
-    if (windowSnapshot !== null && !sameSnapshot(windowSnapshot, snapshot)) {
+    if (windowSnapshot !== null && !sameView) {
       windowSnapshot = null
       state.total = 0
       state.slots = []

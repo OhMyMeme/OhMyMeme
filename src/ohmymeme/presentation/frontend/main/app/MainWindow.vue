@@ -395,6 +395,13 @@ function onVirtualScroll() {
   requestVisibleRange()
 }
 
+// 同条件更新保留容器的实时滚动位置，不在请求结束时写回旧坐标。
+function refreshViewport() {
+  const top = gridWrapRef.value?.scrollTop ?? 0
+  const row = clampRow((top - startMargin.value) / rowPitch.value, rowCount.value)
+  return search(row * cols.value)
+}
+
 function onVirtualScrollEnd() {
   requestVisibleRange()
 }
@@ -1219,7 +1226,7 @@ onMounted(() => {
   // 兜底：视频加载失败或未触发 ended 时最多 6s 后移除遮罩，避免卡死界面
   startupAnimTimer = setTimeout(dismissStartupAnim, 6000)
   // 后端 evaluate_js 刷新入口（设置保存/同步后由 webui.py 调用）
-  window.refreshMemes = () => { search() }
+  window.refreshMemes = () => { void refreshViewport() }
   window.refreshTags = refreshTags
   window.refreshCollections = refreshCollections
   window.openSettingsPanel = () => openPanel('settings')
@@ -1391,7 +1398,7 @@ function syncDownload() {
 }
 
 function onSyncDone() {
-  search()
+  refreshViewport()
   refreshTags()
   refreshCollections()
 }
@@ -1413,7 +1420,7 @@ async function rescanCache() {
       showToast('重新扫描失败，请重试')
       return
     }
-    const refreshed = await Promise.allSettled([search(), refreshCollections(), refreshTags()])
+    const refreshed = await Promise.allSettled([refreshViewport(), refreshCollections(), refreshTags()])
     if (windowUnmounted) return
     const complete = refreshed.every(result => result.status === 'fulfilled' && result.value !== false)
     showToast(complete ? '重新扫描完成' : '扫描已完成，图库刷新失败，请重试')
@@ -1642,7 +1649,7 @@ async function onCtxAction(action: string) {
     }
     case 'rename': {
       const name = await inputDialog.value?.open('重命名', memeName)
-      if (name && name !== memeName) { await api('rename_meme', memeId, name); search() }
+      if (name && name !== memeName) { await api('rename_meme', memeId, name); refreshViewport() }
       break
     }
     case 'favorite': {
@@ -1653,7 +1660,7 @@ async function onCtxAction(action: string) {
           const fav = state.collections.find((c: any) => c.id === -2)
           if (!fav || fav.count === 0) setActiveCollection(-4)
         }
-        search()
+        refreshViewport()
       }
       break
     }
@@ -1663,7 +1670,7 @@ async function onCtxAction(action: string) {
       await api('set_meme_tags', memeId, tags)
       // 同步已激活标签筛选，避免已删除标签继续筛
       refreshTags()
-      search()
+      refreshViewport()
       break
     }
     case 'collection': { showCollectionBuilder(memeId); break }
@@ -1708,7 +1715,7 @@ async function onCtxAction(action: string) {
       break
     }
     case 'delete': {
-      if (await confirmAsk('删除表情包', '确定删除这个表情包吗？')) { await api('delete_meme', memeId); search(); refreshCollections() }
+      if (await confirmAsk('删除表情包', '确定删除这个表情包吗？')) { await api('delete_meme', memeId); refreshViewport(); refreshCollections() }
       break
     }
     case 'rename-collection': {
@@ -1782,13 +1789,13 @@ async function batchDelete() {
   if (result.deleted === 0) {
     // 后端一个都没删掉（所选 id 在库中已不存在），刷新以对齐 UI
     showToast('没有删除任何表情包')
-    await search()
+    await refreshViewport()
     refreshCollections()
     refreshTags()
     return
   }
   showToast(`已删除 ${result.deleted ?? ids.length} 个表情包`)
-  await search() // search() 内已清空选择
+  await refreshViewport()
   refreshCollections()
   refreshTags()
 }
@@ -2206,7 +2213,7 @@ function logBridgeIssue(method: string, detail = '') {
       }
     }
     // 初始化失败时跳过后台 search：它会清掉 init 失败描述与错误入口，改为等待用户点击重试走 loadInitData
-    if (initOk) await search()
+    if (initOk) await refreshViewport()
     if (windowUnmounted) return
     await refreshTags()
     if (windowUnmounted) return
@@ -2261,7 +2268,7 @@ watch(browseKey, () => {
   if (gridWrapRef.value) gridWrapRef.value.scrollTop = 0
 })
 
-// 同查询显式 search 刷新：滚动复位；拖拽/框选中先取消手势（查询变化不回填旧选择）
+// 刷新也要取消旧手势、请求和重试，只有新查询需要复位滚动。
 watch(() => state.queryGen, () => {
   clearCardMoves()
   layoutAnchor = undefined
@@ -2272,7 +2279,7 @@ watch(() => state.queryGen, () => {
   moveAnnouncement.value = ''
   cancelGridDrag('query')
   cancelMarquee('query')
-  if (gridWrapRef.value) gridWrapRef.value.scrollTop = 0
+  if (state.refreshPage === null && gridWrapRef.value) gridWrapRef.value.scrollTop = 0
   syncBackToTopVisibility()
   hoverTimers.forEach(t => clearTimeout(t))
   hoverTimers.clear()
@@ -2284,8 +2291,8 @@ watch(() => drag.dragState.active, (now, was) => {
   if (was && !now) resetDragRange()
 })
 
-// 缓存填充（骨架→真卡）或总数变化：新头/尾页并入拖拽基准，并重算可见窗口
-watch([() => state.lo, () => state.hi, () => state.total], () => {
+// 刷新或重试替换整批数据时，即使缓存边界未变，也需补齐等待期间滚到的新视口。
+watch([() => state.lo, () => state.hi, () => state.total, () => state.slots], () => {
   if (drag.dragState.active) drag.syncWindow()
   void nextTick(requestVisibleRange)
 }, { flush: 'post' })

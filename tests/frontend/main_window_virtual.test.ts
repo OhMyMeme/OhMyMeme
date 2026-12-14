@@ -924,6 +924,77 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     }))
   }
 
+  it('refreshes the last visible page after a delayed startup scan without jumping to the top', async () => {
+    mockVirtua.automaticRange = true
+    const items = makeRange(1, 2550)
+    const pending = deferred<boolean>()
+    const handlers = baseHandlers(() => items)
+    handlers['get_init_data'] = () => ({ memes: items.slice(0, 200), collections: [], show_startup_animation: false })
+    handlers['rescan_cache'] = () => pending.promise
+    const { wrapper, calls, model } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    const wrap = wrapper.get<HTMLElement>('#grid-wrap').element
+    const { cols, rowPitch } = installGeometry()
+    const bottom = GEOM_TOP + Math.ceil(items.length / cols) * rowPitch - GEOM_WRAP_HEIGHT
+    wrap.scrollTop = bottom
+    wrap.dispatchEvent(new Event('scroll'))
+    await stepAnimationFrame()
+    await flush(12)
+    expect(slotCard(2549)?.dataset['memeId']).toBe('2550')
+    const before = calls.length
+    items[2549] = makeRange(9999, 1)[0]!
+    pending.resolve(true)
+    await flush(12)
+    await stepAnimationFrame()
+    expect(wrap.scrollTop).toBe(bottom)
+    expect(slotCard(2549)?.dataset['memeId']).toBe('9999')
+    expect(offsetCalls(calls.slice(before), 0)).toBe(0)
+    model.setActiveCollection(12)
+    await flush()
+    expect(wrap.scrollTop).toBe(0)
+    expect(offsetCalls(calls.slice(before), 0)).toBe(1)
+  })
+
+  it('fills the latest viewport when scrolling during a refresh and clamps after the last page disappears', async () => {
+    mockVirtua.automaticRange = true
+    const items = makeRange(1, 950)
+    const handlers = baseHandlers(() => items)
+    const { wrapper, state } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    const wrap = wrapper.get<HTMLElement>('#grid-wrap').element
+    const { cols, rowPitch } = installGeometry()
+    const bottom = () => GEOM_TOP + Math.ceil(state.total / cols) * rowPitch - GEOM_WRAP_HEIGHT
+    // 模拟浏览器在内容变短时自动限制滚动位置。
+    Object.defineProperty(wrap, 'scrollTop', {
+      configurable: true,
+      get: () => Math.min(scrollState.value, bottom()),
+      set: (value: number) => { scrollState.value = value },
+    })
+    const pending = deferred<Meme[]>()
+    const original = handlers['search_memes']!
+    handlers['search_memes'] = () => pending.promise
+    window.refreshMemes()
+    await flush()
+    wrap.scrollTop = bottom()
+    wrap.dispatchEvent(new Event('scroll'))
+    await stepAnimationFrame()
+    handlers['search_memes'] = original
+    pending.resolve(items.slice(0, 200))
+    await flush(12)
+    await stepAnimationFrame()
+    await flush(12)
+    expect(wrap.scrollTop).toBe(bottom())
+    expect(state.slots[949]?.id).toBe(950)
+    items.splice(550)
+    window.refreshMemes()
+    await flush(12)
+    await stepAnimationFrame()
+    await flush(12)
+    expect(state.total).toBe(550)
+    expect(wrap.scrollTop).toBe(bottom())
+    expect(state.slots[549]?.id).toBe(550)
+  })
+
   it.each(['manual first', 'startup first'])('shares the delayed rescan with %s', async (first) => {
     stubUsableSync()
     const pending = deferred<boolean>()
@@ -2515,13 +2586,16 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(wrap.scrollTop).toBe(0)
     expect(wrapper.find('#back-to-top').exists()).toBe(false)
     expect(calls.filter(call => call.method === 'search_memes').length).toBe(pageCalls)
-    // 刷新复位滚动：按钮不残留
+    // 宿主刷新保留滚动位置，无虚拟列表句柄时仍可手动回顶。
     scrollState.value = 1300
     wrap.dispatchEvent(new Event('scroll'))
     await flush()
     expect(wrapper.find('#back-to-top').exists()).toBe(true)
     ;(globalThis as unknown as { refreshMemes: () => void }).refreshMemes()
     await flush(8)
+    expect(wrap.scrollTop).toBe(1300)
+    await wrapper.get('#back-to-top').trigger('click')
+    await flush()
     expect(wrap.scrollTop).toBe(0)
     expect(wrapper.find('#back-to-top').exists()).toBe(false)
     expect(state.loadError).toBe(false)
