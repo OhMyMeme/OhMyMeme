@@ -1,29 +1,39 @@
 # OhMyMeme
 
-把散落在不同文件夹里的表情包放进一个本地图库。聊天时按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>N</kbd> 呼出面板，搜文件名或标签，点一下复制，回到聊天框粘贴。
+OhMyMeme 是一个本地桌面表情库。聊天软件的收藏栏满了，就把常用的图收在这里。聊天时按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>N</kbd> 呼出面板，搜文件名或标签，点一下复制，再粘贴到聊天框。
 
-[下载稳定版](https://github.com/OhMyMeme/OhMyMeme/releases/latest) · [平台兼容性](#平台兼容性) · [官方插件](https://github.com/OhMyMeme/OhMyMeme-Plugins) · [从源码运行](#从源码运行) · [反馈问题](https://github.com/OhMyMeme/OhMyMeme/issues)
+[下载稳定版](https://github.com/OhMyMeme/OhMyMeme/releases/latest) · [平台兼容性](#平台兼容性) · [插件与同步](#插件与同步) · [从源码运行](#从源码运行) · [反馈问题](https://github.com/OhMyMeme/OhMyMeme/issues)
 
-> 本页介绍 `architecture-optimization` 分支的 **0.8.0 开发版**。当前稳定版为 [0.7.2](https://github.com/OhMyMeme/OhMyMeme/releases/tag/0.7.2)。如果你想试用下文的 SDK3 插件管理和检查更新，请从本分支运行。
+> 日常使用建议下载稳定版 [0.7.2](https://github.com/OhMyMeme/OhMyMeme/releases/tag/0.7.2)。本页介绍 `architecture-optimization` 分支的 **0.8.0 开发版**。应用内更新只提供稳定版，想体验 SDK3 插件管理和更新功能，请[从源码运行](#从源码运行)。
 
-![OhMyMeme 开发版在 Windows 上的主窗口，左侧是分组，右侧是搜索框和 18 张示例表情](resource/gallery-windows.png)
+![OhMyMeme 0.8.0 开发版在 Windows 上的主窗口：左侧为固定分类与目录分组树，顶部居中是搜索栏，主区域展示表情缩略图网格](resource/gallery-windows.png)
 
-## 第一次使用
+## 日常怎么用
 
-1. **导入图片。** 把图片拖进窗口，或选择「更多 → 导入表情包」导入文件或整个文件夹。图库会按内容去重，同一张图换了文件名也只收录一次。
-2. **给表情起个好记的名字。** 右键选择「打标签」，加上“收到”“下班”这样的关键词。搜索时可以同时按分组和标签筛选。
-3. **发到聊天里。** 单击图片复制，再到聊天框粘贴。用全局快捷键呼出的面板会在复制成功后自动隐藏，可以在设置中关闭。Windows 还可以把图片直接拖到聊天窗口或桌面。
+### 聊天时随手呼出、发完即走
 
-基础图库可以离线使用，无需安装插件。图片默认保存在本机，远程同步和局域网传输需要单独启用。
+- **呼出与隐藏**　按 <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>N</kbd> 切换面板显隐。可以在设置中更换快捷键。Windows 还支持在鼠标所在的显示器上打开面板。
+- **复制与拖出**　点一下缩略图，再回到 QQ、微信或其他聊天窗口粘贴。Windows 还支持直接把图拖进聊天框或桌面。
+- **自动收起**　用快捷键打开面板后，复制或向外拖出成功时，面板会自动隐藏。想让窗口保持打开，可以在设置中关闭这一选项。
+- **静态大图处理**　复制时可选择缩放为 WebP、转为 GIF 或保留原样。这个设置不会修改图库中的原图，也不会对动图做缩放处理。
 
-### 整理和备份
+### 收集、查找与整理
 
-- **常用表情**可以收藏，也可以从「最近使用」找回。打开标题栏的「整理」后，可以框选、多选和拖动排序。只选一张时，用 <kbd>Alt</kbd> + <kbd>↑</kbd> 或 <kbd>Alt</kbd> + <kbd>↓</kbd> 微调位置。
-- **分组对应磁盘文件夹。** 在应用里移动表情或重命名分组，会同步移动图库里的文件。用文件管理器整理后，可以通过「更多 → 重新扫描」刷新图库。
-- **换电脑前**，在设置中创建备份 ZIP。备份包含原图、分组、标签、收藏和排序。恢复要求目标图库为空，建议先保留原电脑上的图库，确认恢复成功后再清理。
+1. **拖进来就入库：** 把图片文件直接拖进主窗口，或点右上角「更多 → 导入表情包」批量导入文件或整个文件夹。图库按内容哈希去重，同一张图改了文件名也不会重复收录；单张图片限 2560px 最长边与 20MiB 以内。
+2. **用自己的话记图：** 表情文件名常是乱码，右键选择「打标签」即可补上“收到”“摸鱼”“离谱”等词。顶部搜索栏同时匹配文件名与标签，并可配合左侧分组缩小范围。
+3. **常用图随手找回：** 悬停卡片左上角可快捷收藏，刚用过的图会自动出现在「最近使用」里。
+4. **文件夹即分组：** 左侧分组直接对应磁盘上的子目录。在应用里建分组、改名或移入表情，会同步移动本地文件；习惯用系统文件管理器批量整理目录的，整理完点「更多 → 重新扫描」即可同步回图库。
+5. **批量挑选与排序：** 点标题栏的「整理」进入整理模式，可以点选、框选、拖拽调整显示顺序或批量删除；只选中一张时，用 <kbd>Alt</kbd> + <kbd>↑</kbd> / <kbd>Alt</kbd> + <kbd>↓</kbd> 就能微调前后位置。
+
+## 本地存储与整库备份
+
+基础图库完全离线工作，不登录账号、不装任何插件也能正常收图、分类、搜索与发送。所有图片默认留在你的电脑上，远端同步与局域网传输只在你主动安装并启用对应插件后才会工作。
+
+- **自定义图片目录：** 可以在设置里把原图目录改到其他磁盘分区；数据库和缩略图缓存仍留在默认数据目录中。
+- **换机整库备份：** 在设置页创建备份 ZIP，会一次打包原图目录结构、分组、标签、收藏和自定义排序。在新电脑上恢复时要求目标图库为空，建议确认新机恢复正常后再清理旧电脑上的原始图库。
 
 <details>
-<summary>在哪里找到图库和配置？</summary>
+<summary>各平台默认数据目录与配置目录</summary>
 
 | 平台 | 默认数据目录 | 默认配置目录 |
 | --- | --- | --- |
@@ -31,46 +41,71 @@
 | macOS | `~/Library/Caches/OhMyMeme` | `~/Library/Application Support/OhMyMeme` |
 | Linux | `~/.local/share/OhMyMeme` | `~/.config/OhMyMeme` |
 
-原图默认在数据目录的 `cache/` 下。自定义图片存储位置后，数据库和缩略图仍在数据目录。Linux 会优先使用 `XDG_DATA_HOME` 和 `XDG_CONFIG_HOME`。清理系统缓存前，请先确认图库位置并备份。
+原图默认存放在数据目录的 `cache/` 下。Linux 会优先读取 `XDG_DATA_HOME` 和 `XDG_CONFIG_HOME`。使用系统清理工具清空缓存前，请先确认图库路径并做好备份。
 
 </details>
 
 ## 平台兼容性
 
-下表说明本分支的实现范围。Windows x64 已在隔离环境中验证部分桌面操作。macOS 和 Linux 有构建流程，完整桌面交互及安装升级仍待实机验证。
+以下评估基于本分支的源码和已有测试。Windows x64 已在隔离环境中验证部分桌面操作，macOS 和 Linux 尚未完成真机验收。
 
-| 平台 | 安装包与架构 | 呼出与窗口 | 图片复制和拖出 |
-| --- | --- | --- | --- |
-| Windows | EXE，x64 | 全局快捷键、系统托盘、原生标题栏拖动，可在鼠标所在屏幕呼出 | GIF 和 WebP 可提供原始数据及文件路径，支持向外拖出文件 |
-| macOS | DMG，Apple Silicon / Intel | 全局快捷键需要系统授权，无菜单栏托盘，窗口用屏幕坐标移动 | 原生剪贴板提供 PNG、TIFF 和 GIF 原始数据。动画 WebP 仅提供静态首帧，暂不支持向外拖出 |
-| Linux X11 | AppImage、DEB、RPM，x86_64 / ARM64 | 支持全局快捷键和 GTK 原生拖动，无系统托盘 | 图片复制依赖 `xclip`，暂不支持向外拖出 |
-| Linux Wayland | 同 Linux X11 | 由合成器移动窗口。快捷键仅能收到部分 XWayland 应用的事件，无系统托盘 | 原生 Wayland 图片复制仍有限制，可能只复制文件路径，暂不支持向外拖出 |
+✅ 已实现　⚠️ 部分支持或有使用限制　❌ 暂不支持
 
-动图能否粘贴为动画取决于接收应用。在 macOS 和 Linux 上，建议先确认快捷键能重新呼出窗口，再启用静默启动。Wayland 下请优先使用普通启动。
+| 功能 | Windows | macOS | Linux X11 | Linux Wayland |
+| :--- | :---: | :---: | :---: | :---: |
+| 图库管理 | ✅ | ✅ | ✅ | ✅ |
+| 搜索、标签、分组 | ✅ | ✅ | ✅ | ✅ |
+| 图片导入、去重 | ✅ | ✅ | ✅ | ✅ |
+| 自定义排序、框选 | ✅ | ✅ | ✅ | ✅ |
+| 本地备份与恢复 | ✅ | ✅ | ✅ | ✅ |
+| 自定义存储目录 | ✅ | ✅ | ✅ | ✅ |
+| 静态图片复制 | ✅ | ✅ | ⚠️ | ⚠️ |
+| GIF 动图复制 | ✅ | ⚠️ | ⚠️ | ⚠️ |
+| WebP 动图复制 | ✅ | ⚠️ | ⚠️ | ⚠️ |
+| 全局快捷键 | ✅ | ⚠️ | ✅ | ❌ |
+| 快捷键在鼠标位置呼出 | ✅ | ❌ | ❌ | ❌ |
+| 系统托盘 / 菜单栏 | ✅ | ❌ | ❌ | ❌ |
+| 原生窗口拖动 | ✅ | ❌ | ✅ | ✅ |
+| 窗口大小调整 | ✅ | ⚠️ | ✅ | ✅ |
+| 拖拽表情到外部应用 | ✅ | ❌ | ❌ | ❌ |
+| 开机自启动 | ✅ | ⚠️ | ⚠️ | ⚠️ |
+| 软件更新 | ✅ | ⚠️ | ⚠️ | ⚠️ |
+| 插件管理系统 | ✅ | ⚠️ | ⚠️ | ⚠️ |
+| 独立插件安装包 | ✅ | ⚠️ | ⚠️ | ⚠️ |
+| 安装包构建 | ✅ | ✅ | ✅ | ✅ |
 
-## 安装和更新插件
+- **Windows**（x64，EXE）可在设置中开启「通过全局快捷键打开时显示在鼠标位置」。复制 GIF 或 WebP 后能否保留动画，取决于接收应用。
+- **macOS**（Apple Silicon / Intel，DMG）需要系统授权才能监听全局快捷键。标题栏可拖动，使用应用自身的移动逻辑。剪贴板保留 GIF 原始数据，动画 WebP 只复制首帧。
+- **Linux**（x86_64 / ARM64，AppImage、DEB、RPM）的应用内更新只提供 AppImage。X11 下复制图片需要 `xclip`。Wayland 下可能只复制文件路径，快捷键也只能收到部分 XWayland 应用的输入，无法在整个桌面可靠呼出窗口。
 
-| 想做什么 | 可选插件 |
+macOS 和 Linux 目前没有托盘入口。请先确认快捷键能重新呼出窗口，再开启静默启动。
+
+## 插件与同步
+
+0.8.0 将第三方平台导入、云端同步和局域网互联都拆分为按需安装的插件，宿主本身只保留通用的图库能力：
+
+| 使用场景 | 官方可选插件 |
 | --- | --- |
-| 从其他应用导入或提取表情 | QQNT、手机版 QQ、Telegram、抖音、微信 |
-| 在多台电脑间同步 | FTP / 显式 FTPS、WebDAV、S3、Cloudflare R2 |
-| 在同一局域网内传输 | LAN 设备互联 |
+| 从聊天或社交软件收集表情 | QQNT、手机版 QQ（ADB）、Telegram、抖音、微信 |
+| 在多台电脑之间备份和同步 | FTP / 显式 FTPS、WebDAV、S3 / OSS、Cloudflare R2 |
+| 在同一局域网设备间直接传输 | 局域网互联（LAN） |
 
-打开「更多 → 插件」，选择「浏览官方插件」或在来源中选择官方仓库。选中插件后点击「安装」，核对来源和权限，按提示重启。以后在**已安装插件详情 → 检查更新**中查看新版本。通过本地 ZIP 安装的插件可能需要手动选择仓库。
+### 安装与更新插件
 
-当前[官方发行索引](https://github.com/OhMyMeme/OhMyMeme-Plugins/blob/main/index.json)中，FTP 和 WebDAV 提供通用 Python 包，其余八个插件提供 Windows x64 预览包。通用包仍需要兼容的插件运行时。具体版本、依赖和操作说明见[官方插件仓库](https://github.com/OhMyMeme/OhMyMeme-Plugins)。
+打开主窗口右上角「更多 → 插件」，点击「浏览官方插件」（或在来源列表选择官方仓库），挑选需要的插件点击「安装」，确认来源与所需权限后按提示重启生效。后续可在**已安装插件详情 → 检查更新**中查看新版本；若插件是通过本地 ZIP 安装的，检查更新时可能需要手动指定对应仓库。
 
-插件进程以当前用户权限运行，请只安装信任的来源。手动安装时，从[插件发行页](https://github.com/OhMyMeme/OhMyMeme-Plugins/releases)下载对应平台的插件 ZIP，并用同一版本的 `SHA256SUMS.txt` 核对。GitHub 的 Source code 压缩包不能直接安装。
+- **当前可用包范围：** 在目前的[官方发行索引](https://github.com/OhMyMeme/OhMyMeme-Plugins/blob/main/index.json)中，FTP 和 WebDAV 提供通用 Python 包（仍需匹配兼容的插件运行时），其余八个插件目前提供 Windows x64 预览包。各插件的详细说明、依赖和限制见[官方插件仓库](https://github.com/OhMyMeme/OhMyMeme-Plugins)。
+- **权限与手动校验：** 插件在独立子进程中以当前系统用户权限运行，请只安装你信任来源的包。手动安装时，请从[插件发行页](https://github.com/OhMyMeme/OhMyMeme-Plugins/releases)下载对应平台的插件 ZIP，并用同版本的 `SHA256SUMS.txt` 核对摘要；GitHub 自动生成的 Source code 压缩包不能直接安装。
 
 ### 同步前先看差异
 
-启用同步插件并保存连接后，从「更多」发起上传或下载。上传可以选择多个目标，下载一次选择一个。先核对预览中的新增、覆盖和删除项。默认保留本地和远端各自独有的文件。
+启用同步插件并保存连接后，从「更多」菜单发起上传或下载。上传可以勾选多个目标逐一预览，下载一次选择一个目标。手动同步时，请先核对预览中的新增、覆盖和删除项。默认保留本地与远端各自独有的文件。
 
-> **从旧版迁移时请先备份。** 启动时若检测到旧图库，会在确认后先备份再升级。此分支使用 v5 同步清单，旧客户端可能读不了。旧 v4 远端需先迁移或通过上传升级。回退时请恢复升级前的备份。
+> **从旧版升级与同步迁移提醒：** 启动时如果检测到旧版本图库，程序会在取得你的确认后先自动备份再执行迁移。0.8.0 使用 **v5 同步清单**，旧版本客户端可能无法读取；已有的 v4 远端需要先完成迁移，或通过上传完成升级。如果需要回退到旧版本，请直接恢复升级前留下的备份。
 
 ## 从源码运行
 
-安装 [Git](https://git-scm.com/) 和 [mise](https://mise.jdx.dev/)，使用下面的命令检出本分支和对应的插件源码。项目锁定 Python 3.12、Node.js 22、uv 和 npm。
+开发版使用 [Git](https://git-scm.com/) 和 [mise](https://mise.jdx.dev/) 管理工具链，项目锁定了 Python 3.12、Node.js 22、uv 和 npm。按以下步骤克隆本分支并启动：
 
 ```bash
 git clone --branch architecture-optimization --recurse-submodules https://github.com/OhMyMeme/OhMyMeme.git
@@ -80,27 +115,38 @@ mise run setup
 mise run run
 ```
 
-首次启动会下载并校验独立的插件运行时。Windows 需要 WebView2。Linux 使用 GTK 和 WebKitGTK，需安装相应系统库，并确保项目 Python 环境可以导入 `gi` 和 `WebKit2`。可参考 [Linux 构建环境](.github/workflows/build.yml)。
+首次运行 `mise run run` 会自动下载并校验独立的插件运行时，随后在缺少前端构建产物时自动编译界面。
 
-**已有检出**在拉取分支或切换提交后执行以下命令。`plugins/` 是 Git 子模块，主仓只记录插件仓库的固定提交。仅下载主仓源码 ZIP 会缺少插件构建工具。
+- **Windows：** 需要系统具备 WebView2 运行时。
+- **Linux：** 界面基于 GTK 与 WebKitGTK，需提前安装对应的系统库，并确保项目 Python 环境可以导入 `gi` 和 `WebKit2`（具体系统包清单可参考 [Linux 构建工作流](.github/workflows/build.yml)）。
+
+### 维护 `plugins/` 子模块
+
+`plugins/` 以 Git 子模块形式指向官方插件仓库的固定提交。只下载 GitHub 的主仓源码压缩包会缺少插件源码和打包工具。已有本地仓库在拉取更新或切换分支后，请同步更新子模块：
 
 ```bash
 git submodule update --init --recursive
 git submodule status
 ```
 
-检出源码不会自动安装插件。要修改插件，请先在 `plugins/` 中创建分支、提交并推送，再回到主仓执行 `git add plugins` 提交新引用。SDK 和共享 UI 组件继续在主仓维护。
+检出源码本身不会自动安装任何插件。如果你需要修改插件代码，请先在 `plugins/` 目录内新建分支、提交并推送到插件仓库，再回到主仓运行 `git add plugins` 更新子模块引用；公共 SDK（`packages/plugin-sdk`）与共享界面组件（`packages/plugin-openui`）仍在主仓维护。
 
 ## 参与开发
 
-| 入口 | 内容 |
-| --- | --- |
-| [项目结构](docs/project-structure.md) · [开发约定](AGENTS.md) | 宿主分层、目录职责和测试入口 |
-| [Python SDK](packages/plugin-sdk/README.md) · [OpenUI](packages/plugin-openui/README.md) | 编写插件、声明权限和构建界面 |
-| [仓库索引](docs/plugin-repositories.md) · [进程协议](docs/plugin-worker-protocol.md) | 分发、安装校验和宿主通信 |
-| [当前版本验收记录](docs/architecture-redesign-2026-11.md#26-合并前收尾计划2026-12-12) | 已验证范围与待验证事项 |
+欢迎提交 Issue 或 Pull Request。提交前请先阅读对应文档了解目录边界和契约约定：
 
-运行 `mise tasks ls` 查看任务。`mise run check` 执行主仓质量检查，`mise run test-sdk` 单独检查 SDK。以下命令列出插件并对单个插件运行隔离测试。
+| 文档入口 | 说明 |
+| --- | --- |
+| [项目结构](docs/project-structure.md) · [开发约定](AGENTS.md) | 宿主分层、代码规范、目录职责与质量门禁 |
+| [Python SDK](packages/plugin-sdk/README.md) · [OpenUI](packages/plugin-openui/README.md) | 插件开发、权限声明、配置模式与内置界面构建 |
+| [仓库索引](docs/plugin-repositories.md) · [进程协议](docs/plugin-worker-protocol.md) | 插件仓库索引格式、安装校验与宿主通信协议 |
+| [版本验收记录](docs/architecture-redesign-2026-11.md#26-合并前收尾计划2026-12-12) | 当前分支已验证范围与待验证事项 |
+
+常用开发与检查命令：
+
+- 运行 `mise tasks ls` 查看所有项目任务。
+- 运行 `mise run check` 执行主仓 lint、类型检查、单测与契约检查；运行 `mise run test-sdk` 单独测试插件 SDK。
+- 枚举子模块内的插件，或为单个插件创建隔离环境运行测试：
 
 ```bash
 mise exec -- python plugins/tools/build.py inventory
@@ -110,20 +156,20 @@ mise exec -- python plugins/tools/build.py checks qa --plugin source.qqnt --exec
 ### CI 输入与交付
 
 <details>
-<summary>维护者使用的构建命令、运行时与离线输入</summary>
+<summary>维护者构建命令、独立运行时与离线插件输入说明</summary>
 
-在目标操作系统上运行 `mise run build`，该任务会加载包含 PyInstaller 的 `build` 依赖组。默认携带独立运行时，`mise run build -- --base-only` 只构建基础图库。Windows 需要 CMake 和 Visual Studio C++ 构建工具，制作安装包还需要 Inno Setup 的 `ISCC.exe`。Linux 另需 PyGObject，系统依赖和打包命令见 [Build 工作流](.github/workflows/build.yml)。
+在目标操作系统上运行 `mise run build`，任务会自动加载含 PyInstaller 的 `build` 依赖组。默认打包携带独立插件运行时；若只需要基础图库，可运行 `mise run build -- --base-only`。Windows 冻结打包需要 CMake 和 Visual Studio C++ 构建工具，生成安装程序还需 Inno Setup 的 `ISCC.exe`；Linux 另需 PyGObject，完整系统依赖与步骤见 [Build 工作流](.github/workflows/build.yml)。
 
-[Build](.github/workflows/build.yml) 和 [Nightly](.github/workflows/nightly.yml) 默认根据 `mise.lock` 组装运行时。自定义输入需同时设置 `WORKER_RUNTIME_<平台>_URL` 和 `WORKER_RUNTIME_<平台>_SHA256`。平台键为 `WINDOWS_X64`、`LINUX_X86_64`、`LINUX_AARCH64`、`MACOS_ARM64`、`MACOS_X86_64`。HTTPS ZIP 根目录需包含 `runtime.json` 和完整库存，Unix 解释器需保留执行权限。
+[Build](.github/workflows/build.yml) 与 [Nightly](.github/workflows/nightly.yml) 工作流默认按 `mise.lock` 组装独立运行时。若使用预制运行时，需同时提供 `WORKER_RUNTIME_<平台>_URL` 和 `WORKER_RUNTIME_<平台>_SHA256`，平台键包括 `WINDOWS_X64`、`LINUX_X86_64`、`LINUX_AARCH64`、`MACOS_ARM64`、`MACOS_X86_64`。对应 HTTPS ZIP 根目录须包含 `runtime.json` 及完整库存文件，Unix 解释器须保留可执行权限。
 
-[插件工作流](.github/workflows/plugins.yml) 使用 `PLUGIN_INPUT_URL` 和 `PLUGIN_INPUT_SHA256`，夜间构建使用 `NIGHTLY_PLUGIN_INPUT_URL` 和 `NIGHTLY_PLUGIN_INPUT_SHA256`。离线归档根目录的 `revision` 填写工作流检出的**主仓完整提交号**，该提交同时固定 SDK 和插件子模块。每个目标需要 `<插件 ID>/<tag>/payload.lock.json`、同级 `wheelhouse/` 及锁引用的许可文件。
+[插件工作流](.github/workflows/plugins.yml) 读取 `PLUGIN_INPUT_URL` / `PLUGIN_INPUT_SHA256`（夜间构建读取 `NIGHTLY_PLUGIN_INPUT_URL` / `NIGHTLY_PLUGIN_INPUT_SHA256`）。离线归档根目录的 `revision` 必须填写工作流检出的**主仓完整提交号**（该提交同时锁定 SDK 与插件子模块），每个目标目录下须包含 `<插件 ID>/<tag>/payload.lock.json`、同级 `wheelhouse/` 及锁文件引用的许可文件。
 
-构建产物可在 Actions 中查看。正式版和预览版分别发布，真实安装、桌面操作及设备连接需单独验收。
+构建产物可在 GitHub Actions 页面获取。正式版与夜间预览版使用独立发布渠道，真实安装升级、桌面交互与外设连接需单独验收，不以构建产物或静态检查替代。
 
 </details>
 
-## 交流与许可
+## 反馈与许可
 
-遇到问题请在 [Issues](https://github.com/OhMyMeme/OhMyMeme/issues) 中附上应用版本、操作系统、复现步骤和预期结果。Linux 用户请注明 X11 或 Wayland。反馈插件问题时请附插件版本，并遮盖账号、令牌和私人路径。
+使用中遇到问题或有功能建议，欢迎在 [Issues](https://github.com/OhMyMeme/OhMyMeme/issues) 反馈。为了更快定位，请尽量附上应用版本、操作系统（Linux 请注明 X11 或 Wayland）、复现步骤和预期表现；涉及插件的问题请同时提供插件版本，并注意遮盖账号、令牌和个人目录路径。
 
-QQ 交流群 **891636253** · [贡献者](https://github.com/OhMyMeme/OhMyMeme/graphs/contributors) · [GPL-3.0 许可证](LICENSE)
+QQ 交流群：**891636253** · [贡献者列表](https://github.com/OhMyMeme/OhMyMeme/graphs/contributors) · [GPL-3.0 开源许可证](LICENSE)
