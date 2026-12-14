@@ -401,6 +401,8 @@ def extract_qq_emojis(
     if emoji_dir is None:
         raise FileNotFoundError("未找到该账号的表情缓存目录")
     source = emoji_dir.resolve()
+    if _is_link(output_dir):
+        raise ValueError("输出目录不能是符号链接或目录联接")
     target = Path(output_dir).resolve()
     if source == target or source in target.parents or target in source.parents:
         raise ValueError("输出目录不能与源表情目录相同或互为上下级")
@@ -520,7 +522,7 @@ class QQNTProvider:
                 return "", ""
             if any(_is_link(item) for item in (ini.parent.parent, ini.parent, ini)):
                 return str(ini), ""
-        if context.settings.get("userdata_path") or not ini.is_file():
+        if (not grant and context.settings.get("userdata_path")) or not ini.is_file():
             return str(ini), ""
         candidate = get_userdata_save_path(str(ini))
         if candidate and Path(candidate) != Path(root):
@@ -538,9 +540,15 @@ class QQNTProvider:
                 "nickname": get_user_nickname(context, qq_number, allow_network=True)
             }
         result = get_extract_status(**source)
-        result["ini_path"], result["candidate_path"] = self._ini_status(
-            context, source["userdata_save_path"]
-        )
+        try:
+            result["ini_path"], result["candidate_path"] = self._ini_status(
+                context, source["userdata_save_path"]
+            )
+        except TaskCancelled:
+            raise
+        except (OSError, RuntimeError, ValueError, KeyError):
+            # 可选配置不可用时保留已检测出的目录和账号。
+            result.update(ini_path="", candidate_path="")
         if not result["accounts"] and not context.settings.get("userdata_path"):
             result["message"] = "默认目录中未找到表情缓存，请选择 QQ 用户数据目录。"
         return result

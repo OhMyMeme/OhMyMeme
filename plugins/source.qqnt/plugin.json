@@ -5,7 +5,7 @@
   "display_name": "QQNT",
   "permissions": {
     "library": ["write"], "ui": ["dialog"],
-    "filesystem": {"paths": ["read:~/Documents/Tencent Files", "read:%PUBLIC%/Documents/Tencent/QQ/UserDataInfo.ini"]},
+    "filesystem": {"paths": ["只读：系统个人文档目录下的 Tencent Files（含重定向位置）", "只读：Windows 公共文档目录下的 Tencent/QQ/UserDataInfo.ini（含重定向位置）"]},
     "background": {"tasks": 1, "runtime_seconds": 3600}
   },
   "engines": {"host_api": ">=3.0,<4"},

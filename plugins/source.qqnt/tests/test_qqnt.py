@@ -226,7 +226,13 @@ def test_ini_selection_cannot_replace_selected_userdata(tmp_path):
     provider = qq.create_plugin()
     selected = provider.pick_path(ctx, {"field": "ini_path"})
     assert selected["candidate_path"] == str(candidate)
-    assert provider.inspect(ctx, {})["userdata_save_path"] == str(root)
+    result = provider.inspect(ctx, {})
+    assert result["userdata_save_path"] == str(root)
+    assert result["candidate_path"] == str(candidate)
+    del ctx.grants[ctx.settings["ini_path"]]
+    result = provider.inspect(ctx, {})
+    assert not result["ini_path"] and not result["candidate_path"]
+    assert result["accounts"][0]["qq"] == "10001"
     settings_chosen = [
         arguments["setting"]
         for service, _, arguments in ctx.calls
@@ -396,6 +402,18 @@ def test_source_aliases_children_and_parents_refused_before_overwrite(
             "10001", str(original / relative), str(root), overwrite=True
         )
     assert (original / "valid").exists()
+
+
+def test_export_refuses_link_before_clearing(tmp_path, monkeypatch):
+    # 模拟 Windows 目录联接，不要求测试机器有创建链接的权限。
+    root, _ = source(tmp_path)
+    output = tmp_path / "output"
+    output.mkdir()
+    (output / "keep").write_text("keep")
+    monkeypatch.setattr(Path, "is_junction", lambda path: path == output)
+    with pytest.raises(ValueError, match="目录联接"):
+        qq.extract_qq_emojis("10001", str(output), str(root), overwrite=True)
+    assert (output / "keep").read_text() == "keep"
 
 
 def test_export_nonempty_requires_explicit_overwrite(tmp_path):
