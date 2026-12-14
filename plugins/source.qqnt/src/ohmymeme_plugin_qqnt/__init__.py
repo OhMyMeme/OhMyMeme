@@ -469,14 +469,12 @@ class QQNTProvider:
     def register(self, registrar):
         registrar.action("inspect", self.inspect)
         registrar.action("pick-path", self.pick_path)
-        registrar.action("save-settings", self.save_settings)
         registrar.action("import", self.run_import)
         registrar.action("export", self.run_export)
 
     # 数据目录必须由用户单独授权，INI 中的路径不能自动扩大授权。
-    def _source(self, context, grant=None):
-        if grant is None:
-            grant = context.settings.get("userdata_path", "")
+    def _source(self, context):
+        grant = context.settings.get("userdata_path", "")
         if not grant:
             raise ValueError("migration_required: 请重新选择 QQ 用户数据目录")
         return {
@@ -486,7 +484,7 @@ class QQNTProvider:
 
     # 普通探测只读本地；昵称查询只允许显式指定当前授权下的单个账号。
     def inspect(self, context, arguments):
-        source = self._source(context, arguments.get("userdata_path"))
+        source = self._source(context)
         qq_number = arguments.get("qq_number")
         if arguments.get("fetch_nicknames") is True and qq_number:
             if not _local_emoji_dir(source["userdata_save_path"], qq_number):
@@ -503,12 +501,12 @@ class QQNTProvider:
         if key == "ini_path":
             options.update(
                 kind="file",
-                title="选择 QQNT INI",
+                title="选择 QQ 用户数据配置文件",
                 filters=["INI 文件 (*.ini)", "所有文件 (*.*)"],
             )
         else:
-            options["title"] = "选择 QQNT 用户数据目录"
-        result = context.call("dialog@1", "pick_path", options)
+            options["title"] = "选择 QQ 用户数据目录"
+        result = context.call("dialog@1", "pick_path", options, timeout=110)
         grants = result.get("grants", [])
         if not grants:
             return {"cancelled": True}
@@ -521,16 +519,11 @@ class QQNTProvider:
             key == "userdata_path" and not path.is_dir()
         ):
             return {"error": "所选配置文件或数据目录无效"}
+        context.call("config@1", "patch", {"patch": {key: grant}})
         return {
-            "grant_id": grant,
             "display_path": grants[0]["display_path"],
-            "field": key,
             "candidate_path": candidate,
         }
-
-    # 由向导确认开始后保存新选的授权。
-    def save_settings(self, context, arguments):
-        return context.call("config@1", "patch", {"patch": arguments})
 
     # 两种用途共享提取算法，任务的取消、进度由 SDK2 提供。
     def _extract(self, context, arguments, output):

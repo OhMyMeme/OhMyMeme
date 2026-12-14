@@ -39,7 +39,7 @@ async function start(h, action = 'import') {
   return h.latest('task.get');
 }
 
-test('SDK2 init 仅接受父窗口，旧协议与重复初始化拒绝', async () => {
+test('SDK3 init 仅接受父窗口，旧协议与重复初始化拒绝', async () => {
   const h = harness(); assert.deepEqual(h.messages, [{ type: 'ready', sdk: 3 }]);
   h.send({ type: 'init', sdk: 3, settings: { ini_path: 'forged' } }, {});
   h.send({ type: 'init', sdk: 1, settings: { ini_path: 'old' } });
@@ -48,43 +48,56 @@ test('SDK2 init 仅接受父窗口，旧协议与重复初始化拒绝', async (
   h.initialize({ ini_path: 'fixture', userdata_path: 'data-root' });
   h.initialize({ ini_path: 'duplicate' }); assert.equal(h.elements.get('ini').value, '已选择，重新选择可更改');
 });
-test('更换目录自动检测，迟到结果被丢弃，只有启动时保存授权', async () => {
+test('等待初次检测后才能选择目录，取消或保存失败保留旧值', async () => {
   const h = harness(); h.initialize({ userdata_path: 'old' });
   const old = h.latest('call', 'inspect');
   assert.deepEqual(old.arguments, {});
-  const picking = h.click('pick-userdata');
-  h.reply(h.latest('call', 'pick-path'), { grant_id: 'new', display_path: 'fixture' });
-  await picking;
-  const current = h.latest('call', 'inspect');
-  assert.deepEqual(current.arguments, { userdata_path: 'new' });
-  h.reply(current, { ok: true, accounts: [account('10001')] });
-  h.reply(old, { ok: true, accounts: [account('99999')] });
+  await h.click('pick-userdata');
+  assert.equal(h.latest('call', 'pick-path'), undefined);
+  h.reply(old, { ok: true, userdata_save_path: 'old directory', accounts: [account('99999')] });
   await settle();
+  let picking = h.click('pick-userdata');
+  h.reply(h.latest('call', 'pick-path'), { cancelled: true });
+  await picking;
+  assert.equal(h.elements.get('userdata').value, 'old directory');
+  assert.equal(h.elements.get('account').value, '99999');
+  picking = h.click('pick-userdata');
+  h.reject(h.latest('call', 'pick-path'), '扩展请求超时，请稍后重试。');
+  await picking;
+  assert.equal(h.elements.get('userdata').value, 'old directory');
+  assert.equal(h.elements.get('error').textContent, '扩展请求超时，请稍后重试。');
+  picking = h.click('pick-userdata');
+  h.reply(h.latest('call', 'pick-path'), { display_path: 'new directory' });
+  await settle();
+  const current = h.latest('call', 'inspect');
+  assert.deepEqual(current.arguments, {});
+  h.reply(current, { ok: true, accounts: [account('10001')] });
+  await picking;
+  assert.equal(h.elements.get('userdata').value, 'new directory');
   assert.equal(h.elements.get('account').value, '10001');
   assert.equal(h.latest('call', 'save-settings'), undefined);
-  const starting = h.click('import'); h.reject(h.latest('call', 'save-settings'), '配置保存失败'); await starting;
-  assert.equal(h.latest('call', 'import'), undefined); assert.equal(h.elements.get('config').disabled, false);
+  assert.equal(h.elements.get('config').disabled, false);
 });
-test('缺路径只提示授权，多个账号需选择，昵称只在点击后查询', async () => {
+test('缺路径提示选择目录，多个账号需选择，昵称只在点击后查询', async () => {
   const h = harness(); h.initialize({});
-  assert.match(h.elements.get('status').textContent, /授权/);
+  assert.equal(h.elements.get('status').textContent, '请选择 QQ 用户数据目录。');
   assert.equal(h.latest('call'), undefined);
   let picking = h.click('pick-userdata');
   h.reply(h.latest('call', 'pick-path'), { cancelled: true });
   await picking;
   assert.equal(h.messages.filter(m => m.name === 'pick-path').length, 1);
   picking = h.click('pick-userdata');
-  h.reply(h.latest('call', 'pick-path'), { grant_id: 'new', display_path: 'fixture' });
-  await picking;
-  h.reply(h.latest('call', 'inspect'), { ok: true, accounts: [account('10001'), account('10002')] });
+  h.reply(h.latest('call', 'pick-path'), { display_path: 'fixture' });
   await settle();
+  h.reply(h.latest('call', 'inspect'), { ok: true, accounts: [account('10001'), account('10002')] });
+  await picking;
   const select = h.elements.get('account');
   assert.equal(select.value, '');
   assert.equal(h.elements.get('import').disabled, true);
   select.value = '10001'; select.listeners.get('change')();
   const querying = h.click('nicknames');
   const lookup = h.latest('call', 'inspect');
-  assert.deepEqual(lookup.arguments, { userdata_path: 'new', fetch_nicknames: true, qq_number: '10001' });
+  assert.deepEqual(lookup.arguments, { fetch_nicknames: true, qq_number: '10001' });
   select.value = '10002'; select.listeners.get('change')();
   h.reply(lookup, { nickname: '过期昵称' }); await querying;
   assert.equal(select.value, '10002');

@@ -103,6 +103,8 @@ def test_descriptor_registration_and_closed_arguments(tmp_path):
         )
     with pytest.raises(ValidationError):
         registrar.dispatch("export", ctx, {"qq_number": "../escape"})
+    with pytest.raises(ValidationError):
+        registrar.dispatch("inspect", ctx, {"userdata_path": str(tmp_path)})
     assert descriptor["runtime"]["entry_point"]["group"] == "ohmymeme.plugins.v3"
     assert not (ROOT / "payloads").exists()
 
@@ -120,12 +122,34 @@ def test_config_migrations_and_selection(tmp_path):
     ctx.paths = [str(root)]
     selected = provider.pick_path(ctx, {"field": "userdata_path"})
     assert selected["display_path"] == str(root)
-    assert "userdata_path" not in ctx.settings
-    assert selected["grant_id"] != str(root)
-    assert provider.inspect(ctx, {"userdata_path": selected["grant_id"]})["ok"]
-    assert all(service != "config@1" for service, _, _ in ctx.calls)
-    provider.save_settings(ctx, {"userdata_path": selected["grant_id"]})
-    assert ctx.settings["userdata_path"] == selected["grant_id"]
+    grant = ctx.settings["userdata_path"]
+    assert grant != str(root) and "grant_id" not in selected
+    assert ctx.calls[-1] == ("config@1", "patch", {"patch": {"userdata_path": grant}})
+    ctx.paths = []
+    assert provider.pick_path(ctx, {"field": "userdata_path"}) == {"cancelled": True}
+    assert ctx.settings["userdata_path"] == grant
+    reopened = Context(tmp_path, ctx.settings)
+    reopened.grants.update(ctx.grants)
+    assert provider.inspect(reopened, {})["userdata_save_path"] == str(root)
+
+
+def test_ini_selection_cannot_replace_selected_userdata(tmp_path):
+    root, _ = source(tmp_path)
+    ctx = Context(tmp_path, {"userdata_path": str(root)})
+    ini = tmp_path / "UserDataInfo.ini"
+    candidate = tmp_path / "other"
+    ini.write_text(f"[UserDataSet]\nUserDataSavePath={candidate}\n", encoding="utf8")
+    ctx.paths = [str(ini)]
+    provider = qq.create_plugin()
+    selected = provider.pick_path(ctx, {"field": "ini_path"})
+    assert selected["candidate_path"] == str(candidate)
+    assert provider.inspect(ctx, {})["userdata_save_path"] == str(root)
+    settings_chosen = [
+        arguments["setting"]
+        for service, _, arguments in ctx.calls
+        if service == "dialog@1"
+    ]
+    assert settings_chosen == ["ini_path"]
 
 
 def test_legacy_and_revoked_root_never_fall_back_to_ini(tmp_path):

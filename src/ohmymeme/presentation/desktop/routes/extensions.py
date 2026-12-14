@@ -330,8 +330,14 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                         }
                     )
                     reason = reason or str(error)
-                if callback.__name__ == "invoke" and str(error) == "stale_generation":
-                    reason = "stale_generation"
+                if callback.__name__ == "invoke" and str(error) in {
+                    "confirmation_pending",
+                    "request_timeout",
+                    "stale_generation",
+                    "user_gesture_required",
+                    "worker_timeout",
+                }:
+                    reason = str(error)
                     allowed.add(reason)
                 code = (
                     "busy"
@@ -349,7 +355,7 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                     "repository_plugin_not_found",
                 }:
                     bottle.response.status = 404
-                elif code in {"busy", "stale_generation"} or (
+                elif code in {"busy", "confirmation_pending", "stale_generation"} or (
                     repository_errors
                     and code
                     in {
@@ -362,6 +368,15 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                     bottle.response.status = 409
                 else:
                     bottle.response.status = 400
+            message = "Extension request failed"
+            if callback.__name__ == "invoke":
+                message = {
+                    "busy": "扩展正在处理其他操作，请稍后重试。",
+                    "confirmation_pending": "请先处理已打开的确认窗口。",
+                    "request_timeout": "扩展请求超时，请稍后重试。",
+                    "user_gesture_required": "操作已取消，或当前窗口无法确认交互。",
+                    "worker_timeout": "扩展响应超时，请稍后重试。",
+                }.get(code, "扩展请求失败，请重试。")
             return cast(
                 dict[str, JsonValue],
                 BridgeEnvelope.model_validate(
@@ -370,9 +385,16 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
                         "status": "error",
                         "error": {
                             "code": code,
-                            "message": "Extension request failed",
+                            "message": message,
                             "retryable": code
-                            in {"busy", "stale_generation", "github_rate_limited"}
+                            in {
+                                "busy",
+                                "confirmation_pending",
+                                "stale_generation",
+                                "github_rate_limited",
+                                "request_timeout",
+                                "worker_timeout",
+                            }
                             or (
                                 repository_errors
                                 and code

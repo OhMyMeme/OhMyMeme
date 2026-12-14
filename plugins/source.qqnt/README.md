@@ -7,7 +7,7 @@
 ## 动作和配置
 
 - `inspect`：环境、账号及文件数；可关闭昵称网络查询。
-- `pick-path`：手动选择 INI 或数据根，保存 opaque grant 而非手输路径；数据根必须单独授权，INI 的 `UserDataSavePath` 不自动授权。
+- `pick-path`：手动选择 INI 或数据目录。选定并校验成功后立即保存该目录或文件的授权引用，重新打开时可继续使用。取消选择保留原值。INI 的 `UserDataSavePath` 只提供目录提示，仍需手动选择数据目录。
 - `import`：提取到任务 workspace，通过 `library.import@1/import_batch` 提交相对路径；图库校验、去重、最终持久化归公共服务。
 - `export`：本次显式选择父目录，插件按昵称/账号生成子目录并直接复制；默认拒绝非空目录，`overwrite` 是不可恢复的显式清空授权。不接受前端任意 `output_dir` 参数。拒绝源目录及其父/子目录和路径别名。
 - 旧 `qqnt_ini_path`、`qqnt_userdata_path` 的绝对路径先备份，迁移后须重新选择，不能自动签发授权。旧宿主昵称文件不读取、不删除，新缓存使用自身 `storage@1`。

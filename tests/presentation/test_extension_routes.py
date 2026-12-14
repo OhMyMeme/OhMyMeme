@@ -303,6 +303,26 @@ def test_bad_input_and_secret_error_do_not_escape_json_envelope(routes):
     assert "private-value" not in str(callback("new.external"))
 
 
+@pytest.mark.parametrize(
+    ("code", "message", "retryable"),
+    [
+        ("user_gesture_required", "操作已取消，或当前窗口无法确认交互。", False),
+        ("request_timeout", "扩展请求超时，请稍后重试。", True),
+    ],
+)
+def test_invoke_projects_retry_and_cancel_feedback(routes, code, message, retryable):
+    callbacks, host, bottle, _ = routes
+    bottle.request.json = {"action": "pick-path"}
+    host.invoke_action.side_effect = RuntimeError(code)
+    invoke = callbacks[("POST", "/api/extensions/<plugin_id>/invoke")]
+    assert invoke("new.external")["error"] == {
+        "code": code,
+        "message": message,
+        "retryable": retryable,
+        "details": {},
+    }
+
+
 def test_busy_has_retryable_409_and_does_not_expose_details(routes):
     from ohmymeme.application.operations.contracts import OperationBusyError
 
