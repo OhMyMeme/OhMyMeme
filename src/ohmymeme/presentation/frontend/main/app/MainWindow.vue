@@ -1486,19 +1486,24 @@ function hideWindow() {
   api('hide_window')
 }
 
-// 先登记本次按下，异步返回时只允许同一次手势进入回退路径。
+// 窗外松键可能没有 mouseup，新按下即使落在搜索框也应结束旧拖动。
+function resetWindowDragOnPress(e: MouseEvent) {
+  if (e.button === 0) windowDrag = null
+}
+
+// WebView2 原生标题栏直接接收按下，只有送达页面的手势才需要探测回退。
 async function onTitlebarMouseDown(e: MouseEvent) {
   if (e.button !== 0) return
   if ((e.target as HTMLElement).closest('button, .title-btn, .icon-btn, #search-wrap, .logo, [role="button"]')) return
   e.preventDefault()
   const session = { sx: e.screenX, sy: e.screenY, x: e.screenX, y: e.screenY, pending: true, released: false }
   windowDrag = session
-  let nativeDrag = false
+  let fallback = false
   try {
-    nativeDrag = await api('start_window_drag', 1, e.screenX, e.screenY) === true
+    fallback = await api('start_window_drag', 1, e.screenX, e.screenY) === false
   } catch (_) {}
   if (windowDrag !== session) return
-  if (nativeDrag) {
+  if (!fallback) {
     windowDrag = null
     return
   }
@@ -2097,6 +2102,7 @@ onMounted(() => {
   document.addEventListener('dragover', onDragOver)
   document.addEventListener('dragleave', onDragLeave)
   document.addEventListener('drop', onDrop)
+  document.addEventListener('mousedown', resetWindowDragOnPress, true)
   document.addEventListener('mousemove', onWindowMouseMove)
   document.addEventListener('mouseup', onWindowMouseUp)
   document.addEventListener('pointermove', onDocPointerMove)
@@ -2150,6 +2156,7 @@ onUnmounted(() => {
   document.removeEventListener('dragover', onDragOver)
   document.removeEventListener('dragleave', onDragLeave)
   document.removeEventListener('drop', onDrop)
+  document.removeEventListener('mousedown', resetWindowDragOnPress, true)
   document.removeEventListener('mousemove', onWindowMouseMove)
   document.removeEventListener('mouseup', onWindowMouseUp)
   document.removeEventListener('pointermove', onDocPointerMove)

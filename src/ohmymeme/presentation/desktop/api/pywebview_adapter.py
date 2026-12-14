@@ -391,7 +391,38 @@ class PyWebViewAdapter:
             return False
         return True
 
-    # 在窗体线程交给系统移动，使用当前物理屏幕坐标，避免跨屏缩放误差。
+    # 在 WinForms 创建控件后绑定，首次按下即由 WebView2 命中原生标题栏。
+    def bind_windows_titlebar(self, window):
+        # before_show 和初始化完成事件均在窗体线程执行，静默启动也会触发。
+        def before_show():
+            if self.main_window() is not window:
+                return
+            native = window.native
+
+            # 旧版 WebView2 不支持非客户区时，保留页面的拖动回退。
+            def enable(view, event):
+                if event is not None and not event.IsSuccess:
+                    return
+                if self.main_window() is not window or window.native is not native:
+                    return
+                try:
+                    view.CoreWebView2.Settings.IsNonClientRegionSupportEnabled = True
+                except Exception as error:
+                    logger.debug("enable WebView2 titlebar: %s", error)
+
+            try:
+                view = native.webview
+                if view.CoreWebView2 is None:
+                    view.CoreWebView2InitializationCompleted += enable
+                else:
+                    enable(view, None)
+            except Exception as error:
+                logger.debug("bind WebView2 titlebar: %s", error)
+
+        if hasattr(window.events, "before_show"):
+            window.events.before_show += before_show
+
+    # 仅当页面实际收到鼠标按下时回退到 WinForms 标题栏拖动。
     def _windows_drag(self, role, window, native):
         import ctypes
         from ctypes import wintypes
@@ -429,9 +460,10 @@ class PyWebViewAdapter:
                     return
                 coords = (point.x & 0xFFFF) | ((point.y & 0xFFFF) << 16)
                 handle = native.Handle.ToInt64()
+                # 释放捕获后不能再用页面累计的位移重放这次手势。
+                handled = True
                 user32.ReleaseCapture()
                 send(handle, 0x00A1, 2, coords)  # WM_NCLBUTTONDOWN, HTCAPTION
-                handled = True
 
             if native.InvokeRequired:
                 native.Invoke(Action(begin))

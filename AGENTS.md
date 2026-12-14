@@ -257,7 +257,7 @@ tests/
 - 主窗口初始 960×640，支持从右下角拖动调整尺寸，下限 200×100。GTK 优先用合成器原生缩放，回退按屏幕指针增量提交绝对尺寸。 Windows 首次可见后校正无边框尺寸，未校正或最小化时不覆盖可信尺寸。
 - 设置和插件从「更多」菜单在主 WebView 弹出，均有关闭按钮，点击遮罩保持打开。`open_settings` 只向主页面分派 `openSettingsPanel`。GitHub 项目页由双击标志触发，宿主从 `__repository__` 构建固定地址。
 - Windows 全局热键显示位置仅在隐藏到显示的转换时计算，使用鼠标所在显示器工作区；不改变托盘激活或其他窗口显示路径
-- Windows 标题栏拖动经 `start_window_drag` 在 WinForms 窗体线程复核前台窗口和主键状态，读取当前屏幕物理坐标，再释放捕获并发送 `WM_NCLBUTTONDOWN / HTCAPTION`。已松键或失去前台时结束手势。
+- Windows 在 `before_show` 绑定 WebView2 非客户区支持，顶栏空白区由 `-webkit-app-region: drag` 原生拖动，搜索、标志和按钮使用 `no-drag`。仅页面实际收到按下时才调用 `start_window_drag`，在 WinForms 窗体线程复核前台窗口和主键状态后发送 `WM_NCLBUTTONDOWN / HTCAPTION`。仅明确返回 `false` 才允许页面移动，响应丢失或新一次按下不能重放旧位移。
 - 原生拖动不可用时，用 `screenX/screenY` 计算增量并串行调用 `move_window`，请求期间合并到最新位置。不得用相对窗口的 `clientX/clientY`。松键、失焦、页面隐藏或卸载后，迟到的探测结果不能重新启动拖动。
 - **Linux 拖拽必须走合成器**：`w.move()` 在 Wayland 下无效（合成器不允许客户端自定位），mousedown 时 JS 调 `start_window_drag()` → 后端 `GLib.idle_add(native.begin_move_drag, ...)` 交给合成器交互式拖动；时间戳用 `Gdk.CURRENT_TIME`（GDK 文档允许未知时间时用它，X11 回填最近输入事件时间、Wayland 不参与）
 - `#titlebar` 支持拖拽窗口，搜索区和动作按钮可独立交互。

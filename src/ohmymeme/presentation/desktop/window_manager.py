@@ -933,6 +933,7 @@ class WebUI:
         except Exception as e:
             logger.debug("bind main page loaded event: %s", e)
         if windows:
+            self._pywebview.bind_windows_titlebar(window)
             if wx is not None:
 
                 def restore_position(renderer):

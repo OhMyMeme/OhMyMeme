@@ -29,7 +29,6 @@ _FALSE_IS_FAILURE = frozenset(
         "rescan_cache",
         "start_download",
         "run_downloaded_installer",
-        "start_window_drag",
         "start_native_drag",
         "open_settings",
     }

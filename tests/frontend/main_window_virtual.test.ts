@@ -822,10 +822,14 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/invoke'))).toHaveLength(1)
   })
 
-  it.each(['mouseup', 'blur', 'native', 'lost-button'])('stops titlebar movement on %s', async reason => {
+  it.each(['mouseup', 'blur', 'native', 'lost-button', 'new-press', 'bridge-error'])('stops titlebar movement on %s', async reason => {
     const native = deferred<boolean>()
     const handlers = baseHandlers(() => makeRange(1, 2))
-    handlers['start_window_drag'] = () => native.promise
+    handlers['start_window_drag'] = async () => {
+      const handled = await native.promise
+      if (reason === 'bridge-error') throw new Error('lost reply')
+      return handled
+    }
     const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
     wrappers.push(wrapper)
     await wrapper.get('#titlebar').trigger('mousedown', { button: 0, screenX: 10 })
@@ -833,6 +837,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     if (reason === 'mouseup') document.dispatchEvent(new MouseEvent('mouseup'))
     if (reason === 'blur') window.dispatchEvent(new Event('blur'))
     if (reason === 'lost-button') document.dispatchEvent(new MouseEvent('mousemove', { buttons: 0 }))
+    if (reason === 'new-press') await wrapper.get('#search').trigger('mousedown', { button: 0 })
     native.resolve(reason === 'native')
     await flush()
     document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, screenX: 40 }))

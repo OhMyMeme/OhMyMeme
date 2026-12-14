@@ -711,6 +711,7 @@ def test_stop_during_start_only_destroys_native_ready_window(
     window.initial_x = window.initial_y = None
     window.events = SimpleNamespace(
         shown=_Shown(),
+        before_show=_Shown(),
         closing=_Shown(),
         loaded=_Shown(),
         minimized=_Shown(),
@@ -758,6 +759,7 @@ def test_stop_during_start_only_destroys_native_ready_window(
     assert (kwargs["x"], kwargs["y"]) == (None, None)
     assert ui._window is None and not ui.is_visible
     if entered_gui:
+        assert callable(window.events.before_show.callback)
         validate_position.assert_called_once_with(-1200, 30, 240, 175, "edgechromium")
         expected_position = (-1200, 30) if position_usable else (None, None)
         assert (window.initial_x, window.initial_y) == expected_position
@@ -919,6 +921,41 @@ def test_webkit_focus_uses_native_scheduler_and_checks_visibility(
     window.evaluate_js.assert_not_called()
 
 
+@pytest.mark.parametrize("ready", [True, False])
+def test_titlebar_uses_webview2_regions_before_interaction(window_ui, ready):
+    # 覆盖控件已就绪与异步完成初始化两种时序。
+    window = window_ui._window
+    window.events.before_show = _Shown()
+    settings = SimpleNamespace(IsNonClientRegionSupportEnabled=False)
+    core = SimpleNamespace(Settings=settings)
+    view = SimpleNamespace(
+        CoreWebView2=core if ready else None,
+        CoreWebView2InitializationCompleted=_Shown(),
+    )
+    window.native.webview = view
+    window_ui._pywebview.bind_windows_titlebar(window)
+    window.events.before_show.callback()
+    if not ready:
+        view.CoreWebView2 = core
+        view.CoreWebView2InitializationCompleted.callback(
+            view, SimpleNamespace(IsSuccess=True)
+        )
+    assert settings.IsNonClientRegionSupportEnabled is True
+
+
+def test_titlebar_bridge_distinguishes_fallback_from_failure():
+    # 仅明确未接管才允许页面继续移动。
+    from ohmymeme.presentation.desktop.api.main_facade import MainBridgeFacade
+
+    facade = MainBridgeFacade.__new__(MainBridgeFacade)
+    start = Mock(side_effect=[False, True, RuntimeError()])
+    facade._bindings = {"start_window_drag": start}
+    for handled in (False, True):
+        reply = facade.start_window_drag(1, -40, 80)
+        assert reply["ok"] and reply["data"] is handled
+    assert not facade.start_window_drag(1, -40, 80)["ok"]
+
+
 def test_native_titlebar_drag_rechecks_input_on_form_thread(monkeypatch):
     # 模拟负坐标副屏与 64 位窗口句柄，不调用真实 Windows API。
     handle = 0x100000001
@@ -954,6 +991,11 @@ def test_native_titlebar_drag_rechecks_input_on_form_thread(monkeypatch):
     assert not adapter.start_window_drag("main", 1, 50, 30)
     user32.ReleaseCapture.assert_called_once()
     assert user32.SendMessageW.call_count == 1
+    # 系统已经接管捕获后发生异常，不得再让页面重放位移。
+    user32.GetCursorPos.side_effect = cursor
+    user32.SendMessageW.side_effect = OSError()
+    assert adapter.start_window_drag("main", 1, 50, 30)
+    assert user32.SendMessageW.call_count == 2
 
 
 def test_first_hotkey_show_can_focus_after_page_load(monkeypatch, window_ui):
