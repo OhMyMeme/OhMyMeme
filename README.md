@@ -112,7 +112,7 @@ mise exec -- python plugins/tools/build.py checks qa --plugin source.qqnt --exec
 <details>
 <summary>维护者使用的构建命令、运行时与离线输入</summary>
 
-在目标操作系统上运行 `mise exec -- python scripts/build.py`。Linux 加 `--linux`，macOS 加 `--macos`。默认携带独立运行时，Windows 需要 CMake 和 Visual Studio C++ 构建工具。`--base-only` 只构建基础图库。
+在目标操作系统上运行 `mise run build`，该任务会加载包含 PyInstaller 的 `build` 依赖组。默认携带独立运行时，`mise run build -- --base-only` 只构建基础图库。Windows 需要 CMake 和 Visual Studio C++ 构建工具，制作安装包还需要 Inno Setup 的 `ISCC.exe`。Linux 另需 PyGObject，系统依赖和打包命令见 [Build 工作流](.github/workflows/build.yml)。
 
 [Build](.github/workflows/build.yml) 和 [Nightly](.github/workflows/nightly.yml) 默认根据 `mise.lock` 组装运行时。自定义输入需同时设置 `WORKER_RUNTIME_<平台>_URL` 和 `WORKER_RUNTIME_<平台>_SHA256`。平台键为 `WINDOWS_X64`、`LINUX_X86_64`、`LINUX_AARCH64`、`MACOS_ARM64`、`MACOS_X86_64`。HTTPS ZIP 根目录需包含 `runtime.json` 和完整库存，Unix 解释器需保留执行权限。
 
