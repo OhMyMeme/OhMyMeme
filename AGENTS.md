@@ -135,7 +135,7 @@ src/              # 源码根与固定运行时静态资产
     dist/         # [generated] Vite 构建产物（gitignored）：ohmymeme-desktop.js + settings-vue.js
 packages/plugin-sdk/ # 独立纯 stdlib SDK3：descriptor/Registrar/context/worker/object_store/runtime_bundle
 packages/plugin-openui/ # OpenUI Lang 静态组件和默认主题，构建与检查方法见包内 README
-plugins/          # 各包自有 plugin.json、schema、UI、依赖/工具与 tests；不以固定数量限制运行时
+plugins/          # Git 子模块 OhMyMeme/OhMyMeme-Plugins，主仓只跟踪固定提交
   source.qqnt/    # QQNT 源插件，默认目录探测和手动选择规则见包内 README
   source.qq-mobile/ # 手机版 QQ/ADB 导出插件
   source.telegram/ # Telegram 源插件
@@ -204,6 +204,8 @@ tests/
 - `packages/plugin-ui-sdk` 提供静态 OpenUI Lang、Naive UI 覆盖清单、SDK3 iframe 客户端和两份离线示例。宿主通过 `init.theme` 与 `theme` 消息发送 v1 主题快照。源码和清单入库，SDK 与示例的 `dist` 由构建生成。
 
 ## 插件实现与交付边界
+
+- 首次检出及更新主仓后使用 `git submodule update --init --recursive` 取得固定版本。插件源码、包内测试和 `plugins/tools` 在子模块内提交，先把对应提交推送到插件仓库，再在主仓 `git add plugins` 更新引用。不要将子模块文件复制回主仓。宿主 CI 检出固定提交，禁止自动追踪远端最新版本。
 
 - 仓库插件点击「安装」或「升级」后在线检查，成功才打开确认框。跨来源提醒常显，技术详情默认折叠。预期 SHA-256 来自索引，提交使用独立的预览指纹。
 

@@ -1,8 +1,7 @@
 .gitattributes text eol=lf
 config/plugin-manifest.json text eol=lf
 src/ohmymeme/presentation/frontend/main/shared/generated/bridge.ts text eol=lf
-plugins/**/pyproject.toml text eol=lf
-plugins/**/src/**/*.py text eol=lf
+.gitmodules text eol=lf
 scripts/**/*.py text eol=lf
 src/**/*.py text eol=lf
 src/wechat_keyfinder/CMakeLists.txt text eol=lf

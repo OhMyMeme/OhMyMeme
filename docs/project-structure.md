@@ -35,7 +35,8 @@ OhMyMeme/
 │   │   └── py.typed                           wheel 内的 PEP 561 类型标记
 │   ├── launcher/launcher.c                    Windows 原生 launcher 源码；x64 本机已编译
 │   └── tests/                                 [test] SDK 描述符/字段/注册/迁移纯单元
-├── plugins/                                   [source] 每包独占专属实现和交付输入
+├── .gitmodules                                声明官方插件仓库地址
+├── plugins/                                   [submodule] OhMyMeme/OhMyMeme-Plugins，主仓固定提交
 │   ├── source.qqnt/                           QQNT 算法、昵称/导出、配置、iframe、tests
 │   ├── source.qq-mobile/                      ADB/手机版 QQ、工具策略、帮助、导出、tests
 │   ├── source.telegram/                       解密/转换/去重、iframe、tests/独立原型夹具

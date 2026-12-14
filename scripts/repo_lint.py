@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 ROOT_FILES = {
     ".gitattributes",
     ".gitignore",
+    ".gitmodules",
     ".npmrc",
     "AGENTS.md",
     "CHANGELOG.md",

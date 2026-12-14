@@ -1,0 +1,3 @@
+[submodule "plugins"]
+	path = plugins
+	url = https://github.com/OhMyMeme/OhMyMeme-Plugins.git
