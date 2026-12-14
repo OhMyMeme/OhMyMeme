@@ -1202,7 +1202,8 @@ const customCollections = computed(() => state.collections.filter(c => c.id > 0)
 const dragOver = ref(false)
 let dragCounter = 0
 let nativeDragActive = false
-let dragState: { sx: number; sy: number } | null = null
+let windowDrag: { sx: number; sy: number; x: number; y: number; pending: boolean; released: boolean } | null = null
+let movingWindow = false
 let updateInterval: ReturnType<typeof setInterval> | null = null
 
 // 启动动画：仅页面首次加载（启动）时播放一次，快捷键呼出不重载页面故不重复播放
@@ -1478,29 +1479,73 @@ function hideWindow() {
   api('hide_window')
 }
 
+// 先登记本次按下，异步返回时只允许同一次手势进入回退路径。
 async function onTitlebarMouseDown(e: MouseEvent) {
   if (e.button !== 0) return
-  if ((e.target as HTMLElement).closest('.title-btn, .icon-btn, #search-wrap, .logo')) return
-  try {
-    const nativeDrag = await api('start_window_drag', e.button + 1, e.screenX, e.screenY)
-    if (nativeDrag) return
-  } catch (_) {}
-  dragState = { sx: e.screenX, sy: e.screenY }
+  if ((e.target as HTMLElement).closest('button, .title-btn, .icon-btn, #search-wrap, .logo, [role="button"]')) return
   e.preventDefault()
+  const session = { sx: e.screenX, sy: e.screenY, x: e.screenX, y: e.screenY, pending: true, released: false }
+  windowDrag = session
+  let nativeDrag = false
+  try {
+    nativeDrag = await api('start_window_drag', 1, e.screenX, e.screenY) === true
+  } catch (_) {}
+  if (windowDrag !== session) return
+  if (nativeDrag) {
+    windowDrag = null
+    return
+  }
+  session.pending = false
+  void flushWindowMove()
 }
 
-function onWindowMouseMove(e: MouseEvent) {
-  if (!dragState) return
-  const dx = e.screenX - dragState.sx
-  const dy = e.screenY - dragState.sy
-  if (dx !== 0 || dy !== 0) {
-    api('move_window', dx, dy)
-    dragState.sx = e.screenX
-    dragState.sy = e.screenY
+// 同时只发送一次位移，等待期间合并到最新屏幕位置。
+async function flushWindowMove() {
+  if (movingWindow) return
+  movingWindow = true
+  try {
+    while (windowDrag && !windowDrag.pending) {
+      const session = windowDrag
+      const dx = session.x - session.sx
+      const dy = session.y - session.sy
+      if (!dx && !dy) {
+        if (session.released) windowDrag = null
+        break
+      }
+      session.sx = session.x
+      session.sy = session.y
+      try {
+        await api('move_window', dx, dy)
+      } catch {
+        if (windowDrag === session) windowDrag = null
+      }
+    }
+  } finally {
+    movingWindow = false
   }
 }
 
-function onWindowMouseUp() { dragState = null }
+// 跨出窗口后可能收不到 mouseup，按键状态也要核对。
+function onWindowMouseMove(e: MouseEvent) {
+  if (!windowDrag || windowDrag.released) return
+  if (!(e.buttons & 1)) {
+    windowDrag = null
+    return
+  }
+  windowDrag.x = e.screenX
+  windowDrag.y = e.screenY
+  if (!windowDrag.pending) void flushWindowMove()
+}
+
+// 回退移动只排空已收到的位移，尚未完成的原生探测直接作废。
+function onWindowMouseUp(e: MouseEvent) {
+  if (e.button !== 0 || !windowDrag) return
+  if (windowDrag.pending) windowDrag = null
+  else {
+    windowDrag.released = true
+    void flushWindowMove()
+  }
+}
 
 // 右键子菜单项：加载当前分组（正 ID）下的子分组
 async function buildSubgroupItems(): Promise<MenuItem[]> {
@@ -1900,6 +1945,7 @@ async function onDocPointerUp(e: PointerEvent) {
 }
 
 function onDocPointerCancel(event: Event) {
+  windowDrag = null
   if (event.type === 'pointercancel') {
     const id = (event as PointerEvent).pointerId
     if (marqueeSession && marqueeSession.pointerId !== id) return
@@ -1912,6 +1958,7 @@ function onDocPointerCancel(event: Event) {
 
 function onVisibilityChange() {
   if (!document.hidden) return
+  windowDrag = null
   if (marqueeSession) cancelMarquee('visibility')
   if (drag.dragState.memeId != null || drag.dragState.saving) cancelGridDrag('visibility')
 }
@@ -2085,6 +2132,7 @@ onUnmounted(() => {
   syncRun.dispose()
   // 先置卸载门禁：阻止进行中的异步续体再触碰模型（search/ensureRange 会重建生命周期）
   windowUnmounted = true
+  windowDrag = null
   retryTicket += 1
   window.refreshMemes = () => {}
   window.refreshTags = () => {}

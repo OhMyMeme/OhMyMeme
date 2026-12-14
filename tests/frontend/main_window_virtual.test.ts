@@ -822,6 +822,45 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/invoke'))).toHaveLength(1)
   })
 
+  it.each(['mouseup', 'blur', 'native', 'lost-button'])('stops titlebar movement on %s', async reason => {
+    const native = deferred<boolean>()
+    const handlers = baseHandlers(() => makeRange(1, 2))
+    handlers['start_window_drag'] = () => native.promise
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    await wrapper.get('#titlebar').trigger('mousedown', { button: 0, screenX: 10 })
+    document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, screenX: 20 }))
+    if (reason === 'mouseup') document.dispatchEvent(new MouseEvent('mouseup'))
+    if (reason === 'blur') window.dispatchEvent(new Event('blur'))
+    if (reason === 'lost-button') document.dispatchEvent(new MouseEvent('mousemove', { buttons: 0 }))
+    native.resolve(reason === 'native')
+    await flush()
+    document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, screenX: 40 }))
+    expect(calls.filter(call => call.method === 'start_window_drag')).toHaveLength(1)
+    expect(calls.some(call => call.method === 'move_window')).toBe(false)
+  })
+
+  it('serializes fallback moves and drains only the last held position after release', async () => {
+    const first = deferred<null>()
+    const handlers = baseHandlers(() => makeRange(1, 2))
+    handlers['start_window_drag'] = () => false
+    handlers['move_window'] = () => first.promise
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    await wrapper.get('#titlebar').trigger('mousedown', { button: 0, screenX: -50, screenY: 30 })
+    await flush()
+    const moves = () => calls.filter(call => call.method === 'move_window').map(call => call.args)
+    for (const screenX of [-40, -30, 15]) {
+      document.dispatchEvent(new MouseEvent('mousemove', { buttons: 1, screenX, screenY: 25 }))
+    }
+    document.dispatchEvent(new MouseEvent('mouseup'))
+    document.dispatchEvent(new MouseEvent('mousemove', { screenX: 999 }))
+    expect(moves()).toEqual([[10, -5]])
+    first.resolve(null)
+    await flush()
+    expect(moves()).toEqual([[10, -5], [55, 0]])
+  })
+
   it('coalesces the latest window size while a fallback resize is in flight', async () => {
     const firstResize = deferred<boolean>()
     const handlers = baseHandlers(() => makeRange(1, 2))

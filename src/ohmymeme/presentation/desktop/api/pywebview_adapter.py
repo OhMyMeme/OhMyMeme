@@ -391,21 +391,75 @@ class PyWebViewAdapter:
             return False
         return True
 
-    def start_window_drag(self, role, button, root_x, root_y):
-        """Linux 使用合成器的原生拖动接口。"""
-        import platform
+    # 在窗体线程交给系统移动，使用当前物理屏幕坐标，避免跨屏缩放误差。
+    def _windows_drag(self, role, window, native):
+        import ctypes
+        from ctypes import wintypes
 
-        if platform.system() != "Linux":
+        handled = False
+        try:
+            from System import Action
+
+            user32 = ctypes.WinDLL("user32")
+            user32.GetForegroundWindow.restype = wintypes.HWND
+            send = user32.SendMessageW
+            send.argtypes = [
+                wintypes.HWND,
+                wintypes.UINT,
+                wintypes.WPARAM,
+                wintypes.LPARAM,
+            ]
+            send.restype = ctypes.c_ssize_t
+
+            # Bridge 请求到达时可能已松键、切换窗口或关闭窗体。
+            def begin():
+                nonlocal handled
+                primary = 0x02 if user32.GetSystemMetrics(23) else 0x01  # SM_SWAPBUTTON
+                if (
+                    self.window(role) is not window
+                    or native.IsDisposed
+                    or not native.Visible
+                    or user32.GetForegroundWindow() != native.Handle.ToInt64()
+                    or not user32.GetAsyncKeyState(primary) & 0x8000
+                ):
+                    handled = True
+                    return
+                point = wintypes.POINT()
+                if not user32.GetCursorPos(ctypes.byref(point)):
+                    return
+                coords = (point.x & 0xFFFF) | ((point.y & 0xFFFF) << 16)
+                handle = native.Handle.ToInt64()
+                user32.ReleaseCapture()
+                send(handle, 0x00A1, 2, coords)  # WM_NCLBUTTONDOWN, HTCAPTION
+                handled = True
+
+            if native.InvokeRequired:
+                native.Invoke(Action(begin))
+            else:
+                begin()
+        except Exception as error:
+            logger.debug("start native window drag: %s", error)
+        return handled
+
+    def start_window_drag(self, role, button, root_x, root_y):
+        """优先使用平台原生标题栏拖动。"""
+        if button != 1:
             return False
+
         window = self.window(role)
         if window is None:
+            return False
+        native = getattr(window, "native", None)
+        if native is None:
+            return False
+        platform = system()
+        if platform == "Windows":
+            return self._windows_drag(role, window, native)
+        if platform != "Linux":
             return False
         try:
             from gi.repository import Gdk, GLib
 
-            native = getattr(window, "native", None)
-            if native is None:
-                return False
             GLib.idle_add(
                 native.begin_move_drag, button, root_x, root_y, Gdk.CURRENT_TIME
             )

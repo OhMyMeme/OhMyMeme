@@ -919,6 +919,43 @@ def test_webkit_focus_uses_native_scheduler_and_checks_visibility(
     window.evaluate_js.assert_not_called()
 
 
+def test_native_titlebar_drag_rechecks_input_on_form_thread(monkeypatch):
+    # 模拟负坐标副屏与 64 位窗口句柄，不调用真实 Windows API。
+    handle = 0x100000001
+    native = Mock(InvokeRequired=True, IsDisposed=False, Visible=True)
+    native.Handle.ToInt64.return_value = handle
+    native.Invoke.side_effect = lambda action: action()
+    window = SimpleNamespace(native=native)
+    adapter = pywebview_adapter.PyWebViewAdapter(None, SimpleNamespace(_window=window))
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: "Windows")
+    monkeypatch.setitem(sys.modules, "System", SimpleNamespace(Action=lambda fn: fn))
+    user32 = Mock()
+    monkeypatch.setattr(ctypes, "WinDLL", lambda name: user32, raising=False)
+    user32.GetForegroundWindow.return_value = handle
+    user32.GetSystemMetrics.return_value = 0
+    user32.GetAsyncKeyState.return_value = 0x8000
+
+    def cursor(point):
+        point._obj.x, point._obj.y = -30, 100
+        return True
+
+    user32.GetCursorPos.side_effect = cursor
+    assert adapter.start_window_drag("main", 1, 50, 30)
+    native.Invoke.assert_called_once()
+    user32.ReleaseCapture.assert_called_once()
+    user32.SendMessageW.assert_called_once_with(handle, 0xA1, 2, 0x0064FFE2)
+    user32.GetAsyncKeyState.return_value = 0
+    assert adapter.start_window_drag("main", 1, 50, 30)
+    user32.GetAsyncKeyState.return_value = 0x8000
+    user32.GetForegroundWindow.return_value = handle + 1
+    assert adapter.start_window_drag("main", 1, 50, 30)
+    user32.GetForegroundWindow.return_value = handle
+    user32.GetCursorPos.side_effect = OSError()
+    assert not adapter.start_window_drag("main", 1, 50, 30)
+    user32.ReleaseCapture.assert_called_once()
+    assert user32.SendMessageW.call_count == 1
+
+
 def test_first_hotkey_show_can_focus_after_page_load(monkeypatch, window_ui):
     ui = window_ui
     ui._main_page_loading = True
