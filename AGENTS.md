@@ -136,7 +136,7 @@ src/              # 源码根与固定运行时静态资产
 packages/plugin-sdk/ # 独立纯 stdlib SDK3：descriptor/Registrar/context/worker/object_store/runtime_bundle
 packages/plugin-openui/ # OpenUI Lang 静态组件和默认主题，构建与检查方法见包内 README
 plugins/          # 各包自有 plugin.json、schema、UI、依赖/工具与 tests；不以固定数量限制运行时
-  source.qqnt/    # QQNT 源插件
+  source.qqnt/    # QQNT 源插件，默认目录探测和手动选择规则见包内 README
   source.qq-mobile/ # 手机版 QQ/ADB 导出插件
   source.telegram/ # Telegram 源插件
   source.douyin/  # 抖音源插件

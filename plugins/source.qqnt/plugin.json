@@ -1,9 +1,13 @@
 {
   "schema_version": 3,
   "id": "source.qqnt",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "display_name": "QQNT",
-  "permissions": {"library": ["write"], "ui": ["dialog"], "background": {"tasks": 1, "runtime_seconds": 3600}},
+  "permissions": {
+    "library": ["write"], "ui": ["dialog"],
+    "filesystem": {"paths": ["read:~/Documents/Tencent Files", "read:%PUBLIC%/Documents/Tencent/QQ/UserDataInfo.ini"]},
+    "background": {"tasks": 1, "runtime_seconds": 3600}
+  },
   "engines": {"host_api": ">=3.0,<4"},
   "runtime": {
     "entry_point": {"group": "ohmymeme.plugins.v3", "name": "source.qqnt", "value": "ohmymeme_plugin_qqnt:create_plugin"},

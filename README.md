@@ -352,7 +352,7 @@ SDK/宿主不靠旧类型名推断连接，不能把安全协议选择静默降�
 
 ### 电脑版 QQ（QQNT）收藏表情提取
 
-算法、昵称与导出策略、设置/向导及有效回归见 [QQNT 插件 README](plugins/source.qqnt/README.md)。
+QQNT 插件从 0.1.3 起，打开面板时会自动检测默认目录并列出账号。已安装旧包的用户需单独升级插件。手动选择、默认路径和导出说明见 [QQNT 插件 README](plugins/source.qqnt/README.md)。
 不再提供宿主 `integrations.imports.qqnt` 兼容代理或专属 Bridge。其改编来源
 [QQFavoriteExtract](https://github.com/VanillaNahida/QQFavoriteExtract)（作者：香草味的纳西妲）
 的原始署名与 GPL 说明保留在插件源码；拆包不撤销 GPL-3.0-only 的再分发义务。

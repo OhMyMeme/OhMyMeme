@@ -86,12 +86,39 @@ def get_userdata_save_path(ini_path=DEFAULT_INI_PATH):
     enc = read_file_with_correct_encoding(ini_path)
     if not enc:
         return None
-    config = configparser.ConfigParser()
+    config = configparser.ConfigParser(interpolation=None)
     try:
         config.read(ini_path, encoding=enc)
         return config.get("UserDataSet", "UserDataSavePath", fallback=None)
     except (configparser.Error, OSError):
         return None
+
+
+def _documents(folder, fallback):
+    # 读取 Windows 实际文档位置，兼容用户迁移和 OneDrive 重定向。
+    if os.name == "nt":
+        import ctypes
+
+        location = ctypes.create_unicode_buffer(260)
+        try:
+            status = ctypes.windll.shell32.SHGetFolderPathW(
+                None, folder | 0x4000, None, 0, location
+            )
+            if status == 0 and Path(location.value).is_absolute():
+                return Path(location.value)
+        except OSError:
+            pass
+    return fallback
+
+
+def _default_paths():
+    # 只探测安装声明中的固定位置，不创建目录或扫描整个用户目录。
+    documents = _documents(5, Path.home() / "Documents")
+    ini = None
+    if os.name == "nt":
+        public = _documents(0x2E, Path(DEFAULT_INI_PATH).parents[2])
+        ini = public / "Tencent" / "QQ" / "UserDataInfo.ini"
+    return documents / "Tencent Files", ini
 
 
 def _is_link(path):
@@ -185,11 +212,15 @@ def get_extract_status(
         emoji_dir = _local_emoji_dir(userdata_save_path, qq)
         if emoji_dir is None:
             continue
-        count = sum(
-            1
-            for path in emoji_dir.iterdir()
-            if not _is_link(path) and path.is_file()
-        )
+        # 打开面板时忽略不可读或刚被 QQ 清理的缓存，继续检测其他账号。
+        try:
+            count = sum(
+                1
+                for path in emoji_dir.iterdir()
+                if not _is_link(path) and path.is_file()
+            )
+        except OSError:
+            continue
         accounts.append(
             {
                 "qq": qq,
@@ -472,15 +503,29 @@ class QQNTProvider:
         registrar.action("import", self.run_import)
         registrar.action("export", self.run_export)
 
-    # 数据目录必须由用户单独授权，INI 中的路径不能自动扩大授权。
+    # 手选目录优先，检测、昵称、导入和导出使用同一默认目录。
     def _source(self, context):
         grant = context.settings.get("userdata_path", "")
-        if not grant:
-            raise ValueError("migration_required: 请重新选择 QQ 用户数据目录")
-        return {
-            "ini_path": "",
-            "userdata_save_path": context.resolve_path(grant, "read"),
-        }
+        root = context.resolve_path(grant, "read") if grant else str(_default_paths()[0])
+        return {"userdata_save_path": root}
+
+    # INI 只提供自定义目录提示，不跟随其内容访问其他位置。
+    def _ini_status(self, context, root):
+        grant = context.settings.get("ini_path", "")
+        if grant:
+            ini = Path(context.resolve_path(grant, "read"))
+        else:
+            ini = _default_paths()[1]
+            if ini is None:
+                return "", ""
+            if any(_is_link(item) for item in (ini.parent.parent, ini.parent, ini)):
+                return str(ini), ""
+        if context.settings.get("userdata_path") or not ini.is_file():
+            return str(ini), ""
+        candidate = get_userdata_save_path(str(ini))
+        if candidate and Path(candidate) != Path(root):
+            return str(ini), candidate
+        return str(ini), ""
 
     # 普通探测只读本地；昵称查询只允许显式指定当前授权下的单个账号。
     def inspect(self, context, arguments):
@@ -492,7 +537,13 @@ class QQNTProvider:
             return {
                 "nickname": get_user_nickname(context, qq_number, allow_network=True)
             }
-        return get_extract_status(**source)
+        result = get_extract_status(**source)
+        result["ini_path"], result["candidate_path"] = self._ini_status(
+            context, source["userdata_save_path"]
+        )
+        if not result["accounts"] and not context.settings.get("userdata_path"):
+            result["message"] = "默认目录中未找到表情缓存，请选择 QQ 用户数据目录。"
+        return result
 
     # 用户手动选择 INI 或数据根，不将用户路径当宿主路径。
     def pick_path(self, context, arguments):

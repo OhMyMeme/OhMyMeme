@@ -24,6 +24,17 @@ from ohmymeme_plugin_sdk.worker import WorkerContext  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
+def isolated_defaults(tmp_path, monkeypatch):
+    # 空配置也只访问本次测试目录。
+    resolve = qq._default_paths
+    monkeypatch.setattr(
+        qq, "_default_paths",
+        lambda: (tmp_path / "Tencent Files", tmp_path / "UserDataInfo.ini"),
+    )
+    return resolve
+
+
+@pytest.fixture(autouse=True)
 def no_real_network(monkeypatch):
     # 任何非显式假响应都禁止联网。
     monkeypatch.setattr(
@@ -109,6 +120,78 @@ def test_descriptor_registration_and_closed_arguments(tmp_path):
     assert not (ROOT / "payloads").exists()
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 文档路径")
+def test_redirected_documents(tmp_path, monkeypatch, isolated_defaults):
+    # 通过系统路径桩验证文档重定向，不访问本机 QQ 配置。
+    import ctypes
+
+    personal = tmp_path / "OneDrive" / "文档"
+    public = tmp_path / "公共文档"
+
+    def locate(_owner, folder, _token, _flags, buffer):
+        buffer.value = str({0x4005: personal, 0x402E: public}[folder])
+        return 0
+
+    monkeypatch.setattr(ctypes.windll.shell32, "SHGetFolderPathW", locate)
+    assert isolated_defaults() == (
+        personal / "Tencent Files", public / "Tencent" / "QQ" / "UserDataInfo.ini"
+    )
+
+
+def test_default_paths_are_used_for_inspection_and_import(tmp_path):
+    # 空配置自动定位已声明的默认目录，导入无需再选择或写入路径引用。
+    root, _ = source(tmp_path)
+    default, ini = qq._default_paths()
+    root.rename(default)
+    ini.write_text(f"[UserDataSet]\nUserDataSavePath={default}\n", encoding="utf8")
+    context = Context(tmp_path)
+    provider = qq.create_plugin()
+    result = provider.inspect(context, {})
+    assert result["userdata_save_path"] == str(default)
+    assert result["ini_path"] == str(ini)
+    assert result["candidate_path"] == ""
+    assert result["accounts"] == [{"qq": "10001", "nickname": "", "count": 3}]
+    assert provider.run_import(context, {"qq_number": "10001"})["imported_ids"] == [101]
+    assert all(name == "library.import@1" for name, _, _ in context.calls)
+    assert not context.settings
+
+
+def test_default_probe_skips_unreadable_account(tmp_path, monkeypatch):
+    # 一个不可读账号不能阻止返回其他账号与默认目录。
+    default, _ = qq._default_paths()
+    unreadable = Path(qq.get_emoji_dir(default, "10001"))
+    unreadable.mkdir(parents=True)
+    Path(qq.get_emoji_dir(default, "10002")).mkdir(parents=True)
+    original = Path.iterdir
+
+    def entries(path):
+        if path == unreadable:
+            raise PermissionError()
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", entries)
+    result = qq.create_plugin().inspect(Context(tmp_path), {})
+    assert result["userdata_save_path"] == str(default)
+    assert [row["qq"] for row in result["accounts"]] == ["10002"]
+
+
+def test_custom_ini_is_a_hint_until_manual_selection(tmp_path):
+    # INI 中其他位置的有效账号不能被默认探测静默选中。
+    root, _ = source(tmp_path)
+    default, ini = qq._default_paths()
+    ini.write_text(f"[UserDataSet]\nUserDataSavePath={root}\n", encoding="utf8")
+    provider = qq.create_plugin()
+    context = Context(tmp_path)
+    result = provider.inspect(context, {})
+    assert not result["accounts"] and result["candidate_path"] == str(root)
+    assert result["userdata_save_path"] == str(default) and not default.exists()
+    context.paths = [str(root)]
+    provider.pick_path(context, {"field": "userdata_path"})
+    result = provider.inspect(context, {})
+    assert result["accounts"][0]["qq"] == "10001"
+    assert result["userdata_save_path"] == str(root) and not result["candidate_path"]
+
+
 def test_config_migrations_and_selection(tmp_path):
     rules = load_descriptor(ROOT)["migrations"][0]["rules"]
     assert {rule["source"]: rule["target"] for rule in rules} == {
@@ -181,10 +264,11 @@ def test_environment_three_states_and_explicit_root_precedence(tmp_path):
     empty.mkdir()
     assert qq.get_extract_status(userdata_save_path=str(empty))["accounts"] == []
     root, _ = source(tmp_path)
-    ctx = Context(tmp_path, {"ini_path": "missing.ini", "userdata_path": str(root)})
+    ctx = Context(tmp_path, {"ini_path": str(tmp_path / "missing.ini"), "userdata_path": str(root)})
     result = qq.create_plugin().inspect(ctx, {})
     assert result["accounts"] == [{"qq": "10001", "nickname": "", "count": 3}]
-    assert [call[0] for call in ctx.calls] == ["resource@1"]
+    assert result["ini_path"] == str(tmp_path / "missing.ini")
+    assert [call[0] for call in ctx.calls] == ["resource@1", "resource@1"]
 
 
 def test_nickname_action_looks_up_only_explicit_authorized_account(tmp_path, monkeypatch):
