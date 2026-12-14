@@ -28,7 +28,7 @@ def test_source_locator_resolves_fixed_resources_without_creating_user_data(
     assert locator.webui_dir == source_root / "webui"
     assert locator.resources_dir == source_root / "resources"
     assert locator.webui_dir.joinpath("vue.html").is_file()
-    assert locator.resources_dir.joinpath("OhMyMeme.mp4").is_file()
+    assert locator.resources_dir.joinpath("OhMyMeme.json").is_file()
     assert locator.resources_dir.joinpath("icon.png").is_file()
     assert locator.user_data_dir == user_data_dir
     assert not user_data_dir.exists()
@@ -83,7 +83,7 @@ def test_frozen_locator_resolves_simulated_package_resources_without_user_data_i
     (package_root / "webui").mkdir(parents=True)
     (package_root / "resources").mkdir()
     (package_root / "webui" / "vue.html").touch()
-    (package_root / "resources" / "OhMyMeme.mp4").touch()
+    (package_root / "resources" / "OhMyMeme.json").touch()
     (package_root / "resources" / "icon.png").touch()
     user_data_dir = tmp_path / "user-data"
 
@@ -100,7 +100,7 @@ def test_frozen_locator_resolves_simulated_package_resources_without_user_data_i
     # Then: package-contained resources resolve and user data remains absent.
     assert locator.package_root == package_root
     assert locator.webui_dir.joinpath("vue.html").is_file()
-    assert locator.resources_dir.joinpath("OhMyMeme.mp4").is_file()
+    assert locator.resources_dir.joinpath("OhMyMeme.json").is_file()
     assert locator.resources_dir.joinpath("icon.png").is_file()
     assert locator.user_data_dir == user_data_dir
     assert not user_data_dir.exists()

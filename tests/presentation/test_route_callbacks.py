@@ -161,9 +161,9 @@ def test_resource_callback_keeps_basename_root_and_abort(env):
     # 保留原来的路径处理，不在职责拆分中增加策略
     media.register_resource_routes(env.owner, env.app, env.bottle)
     callback = env.app.routes[("/resources/<filepath:path>", "GET")]
-    assert callback("nested/OhMyMeme.mp4") == "static response"
+    assert callback("nested/OhMyMeme.json") == "static response"
     env.bottle.static_file.assert_called_once_with(
-        "OhMyMeme.mp4", root=str(env.owner._resources_dir)
+        "OhMyMeme.json", root=str(env.owner._resources_dir)
     )
     with pytest.raises(_Abort) as raised:
         callback("")

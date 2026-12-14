@@ -90,7 +90,7 @@ def register_resource_routes(
     # 保持内置资源位于静态兜底之前，沿用原有 basename 处理
     @app.route("/resources/<filepath:path>")
     def serve_resources(filepath: str) -> StaticResponse:
-        # 启动视频等资源使用固定资源根
+        # 启动动画等资源使用固定资源根
         name = os.path.basename(filepath)
         if not name or name != filepath.replace("\\", "/").split("/")[-1]:
             bottle.abort(404, "Not Found")

@@ -117,7 +117,7 @@ OhMyMeme/
 │   │           └── settings-vue/ 其他分组      基础/备份/日志/关于/通用连接
 │   ├── webui/                                 主窗口及设置预览 HTML 与静态资源
 │   │   └── dist/                              [generated] ohmymeme-desktop.js 与预览用 settings-vue.js
-│   └── resources/                             启动视频、宿主品牌图标
+│   └── resources/                             Lottie 启动动画、宿主品牌图标
 ├── scripts/
 │   ├── build.py / buildlib.py / launcher.py   宿主 PyInstaller/安装器输入、共用 helper 与启动
 │   ├── worker_runtime_input.py                锁定 runtime 下载、解包、平台及架构核对
