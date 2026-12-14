@@ -11,14 +11,14 @@
 </head>
 <body>
 <fieldset id="config" disabled><div class="field"><label for="userdata">QQ 用户数据目录</label>
-<div class="row"><input id="userdata" type="text" placeholder="尚未选择" readonly>
+<div class="row"><input id="userdata" type="text" placeholder="正在检测默认目录…" readonly>
 <button id="pick-userdata" type="button">选择目录</button>
 <button id="inspect" type="button">重新检测</button></div></div>
 <div class="columns"><div class="field"><label for="account">账号</label>
-<div class="row"><select id="account"><option value="">请先检测环境</option></select>
+<div class="row"><select id="account"><option value="">正在检测…</option></select>
 <button id="nicknames" type="button">联网查昵称</button></div></div>
 <div class="field"><label for="ini">配置 INI（可选）</label>
-<div class="row"><input id="ini" type="text" placeholder="尚未选择" readonly aria-describedby="candidate">
+<div class="row"><input id="ini" type="text" placeholder="正在检测默认 INI…" readonly aria-describedby="candidate">
 <button id="pick-ini" type="button">选择 INI</button></div></div></div>
 <p role="status" id="candidate" hidden></p>
 <div class="stack"><label class="check"><input type="checkbox" id="images"><span>仅提取可识别的图片<small></small></span></label>

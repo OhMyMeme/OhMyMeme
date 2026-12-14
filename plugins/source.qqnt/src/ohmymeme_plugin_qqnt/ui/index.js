@@ -2,8 +2,9 @@
 const el = id => document.getElementById(id);
 const pending = new Map();
 let sequence = 0, initialized = false, busy = false, taskId = null, polling = false, timer = null;
-let nicknameRevision = 0, hasDirectory = false;
+let nicknameRevision = 0;
 let accounts = [];
+const manuallySelected = {};
 const terminal = new Set(['completed', 'failed', 'cancelled', 'succeeded', 'done', 'error']);
 // 消息绑定父窗口及请求编号，初始化前不放行任何动作。
 function request(type, values = {}, timeoutMs = 60000) {
@@ -17,7 +18,6 @@ function request(type, values = {}, timeoutMs = 60000) {
 const call = (name, args = {}, timeoutMs) => request('call', { name, arguments: args }, timeoutMs);
 function controls() {
   el('config').disabled = !initialized || busy || taskId !== null;
-  el('inspect').disabled = !hasDirectory;
   el('account').disabled = !accounts.length;
   const canStart = accounts.some(account => account.qq === el('account').value);
   for (const id of ['nicknames', 'import', 'export']) el(id).disabled = !canStart;
@@ -31,11 +31,11 @@ async function configured(action) {
   try { await action(); } catch (value) { error(value); }
   finally { busy = false; controls(); }
 }
-function renderAccounts(selected = '') {
+function renderAccounts(selected = '', detecting = false) {
   const select = el('account');
   const prompt = document.createElement('option');
   prompt.value = '';
-  prompt.textContent = accounts.length ? '请选择账号' : '未检测到账号';
+  prompt.textContent = detecting ? '正在检测…' : accounts.length ? '请选择账号' : '未检测到账号';
   prompt.disabled = true;
   select.replaceChildren();
   select.appendChild(prompt);
@@ -47,21 +47,34 @@ function renderAccounts(selected = '') {
   }
   select.value = accounts.some(account => account.qq === selected) ? selected : '';
 }
+function showCandidate(path) {
+  const candidate = el('candidate');
+  candidate.textContent = path ? `INI 中的自定义数据目录：${path}。请点击「选择目录」选择该路径。` : '';
+  candidate.hidden = !path;
+}
 async function inspect(selected = '') {
   accounts = [];
-  renderAccounts();
+  renderAccounts('', true);
+  el('userdata').placeholder = '正在检测默认目录…';
+  el('ini').placeholder = '正在检测默认 INI…';
   el('status').textContent = '正在检测本地表情缓存…';
   controls();
   try {
     const result = await call('inspect');
-    if (result.ok && result.userdata_save_path) el('userdata').value = result.userdata_save_path;
+    el('userdata').value = manuallySelected.userdata || result.userdata_save_path || '';
+    el('ini').value = manuallySelected.ini || result.ini_path || '';
+    showCandidate(result.candidate_path);
     accounts = result.ok && Array.isArray(result.accounts) ? result.accounts : [];
-    renderAccounts(accounts.length === 1 ? accounts[0].qq : selected);
-    el('status').textContent = accounts.length === 1 ? '已选中唯一检测到的账号。' : accounts.length ? '请选择要提取的账号。' : '所选目录没有可用账号。';
-    if (!accounts.length) error(result.message || '请选择 QQ 用户数据目录，或登录 QQ 后重新检测。');
+    if (accounts.length === 1) el('status').textContent = '已选中唯一检测到的账号。';
+    else if (accounts.length) el('status').textContent = '请选择要提取的账号。';
+    else el('status').textContent = result.message || '未检测到可用账号。请选择 QQ 用户数据目录，或登录 QQ 后重新检测。';
   } catch (value) {
     el('status').textContent = '无法检测当前目录。';
     throw new Error((value.message || String(value)) + ' 可重新检测或选择 QQ 用户数据目录。');
+  } finally {
+    renderAccounts(accounts.length === 1 ? accounts[0].qq : selected);
+    el('userdata').placeholder = '可选择 QQ 用户数据目录';
+    el('ini').placeholder = '可选择配置 INI';
   }
 }
 // 失败轮询保留 taskId，避免误启动第二个任务。
@@ -92,20 +105,17 @@ for (const [button, field, input] of [['pick-ini', 'ini_path', 'ini'], ['pick-us
     }
     if (result.cancelled) return;
     if (result.error) throw new Error(result.error);
+    manuallySelected[input] = result.display_path;
     el(input).value = result.display_path;
     if (field === 'userdata_path') {
-      hasDirectory = true;
-      el('candidate').hidden = true;
+      showCandidate('');
       await inspect();
     } else {
-      el('candidate').textContent = 'INI 中的候选数据目录：' + result.candidate_path;
-      el('candidate').hidden = false;
+      showCandidate(result.candidate_path);
     }
   }));
 }
-el('inspect').addEventListener('click', () => {
-  if (hasDirectory) return configured(() => inspect(el('account').value));
-});
+el('inspect').addEventListener('click', () => configured(() => inspect(el('account').value)));
 el('account').addEventListener('change', () => { ++nicknameRevision; controls(); });
 el('nicknames').addEventListener('click', () => configured(async () => {
   const qq_number = el('account').value;
@@ -143,13 +153,8 @@ window.addEventListener('message', event => {
   const data = event.data;
   if (data.type === 'init' && data.sdk === 3 && !initialized) {
     initialized = true;
-    hasDirectory = !!data.settings?.userdata_path;
-    el('ini').value = data.settings?.ini_path ? '已选择，重新选择可更改' : '';
-    el('userdata').value = hasDirectory ? '已选择，重新选择可更改' : '';
     document.documentElement.style.colorScheme = data.theme?.colorScheme === 'light' ? 'light' : 'dark';
-    if (hasDirectory) void configured(inspect);
-    else el('status').textContent = '请选择 QQ 用户数据目录。';
-    controls();
+    void configured(inspect);
     return;
   }
   const entry = pending.get(data.request_id);

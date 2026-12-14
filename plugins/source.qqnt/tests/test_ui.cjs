@@ -8,7 +8,7 @@ const test = require('node:test');
 function harness() {
   const elements = new Map();
   for (const id of ['config', 'cancel', 'ini', 'userdata', 'nicknames', 'inspect', 'account', 'images', 'overwrite', 'import', 'export', 'progress', 'status', 'error', 'reconnect', 'pick-ini', 'pick-userdata', 'candidate']) elements.set(id, {
-    value: '', checked: false, textContent: '', disabled: false, hidden: false, listeners: new Map(), children: [],
+    value: '', placeholder: '', checked: false, textContent: '', disabled: false, hidden: false, listeners: new Map(), children: [],
     addEventListener(name, callback) { this.listeners.set(name, callback); },
     replaceChildren() { this.children = []; this.value = ''; }, appendChild(value) { this.children.push(value); this.value ||= value.value; }
   });
@@ -46,7 +46,17 @@ test('SDK3 init 仅接受父窗口，旧协议与重复初始化拒绝', async (
   assert.equal(h.elements.get('ini').value, '');
   await h.click('inspect'); assert.equal(h.messages.length, 1);
   h.initialize({ ini_path: 'fixture', userdata_path: 'data-root' });
-  h.initialize({ ini_path: 'duplicate' }); assert.equal(h.elements.get('ini').value, '已选择，重新选择可更改');
+  h.initialize({ ini_path: 'duplicate' });
+  assert.equal(h.messages.filter(m => m.name === 'inspect').length, 1);
+  assert.equal(h.elements.get('ini').value, '');
+  assert.equal(h.elements.get('userdata').value, '');
+  assert.match(h.elements.get('ini').placeholder, /正在检测默认 INI/);
+  assert.equal(h.elements.get('account').children[0].textContent, '正在检测…');
+  h.reply(h.latest('call', 'inspect'), { ok: true, ini_path: 'selected.ini', userdata_save_path: 'selected directory', accounts: [account('10001')] });
+  await settle();
+  assert.equal(h.elements.get('ini').value, 'selected.ini');
+  assert.equal(h.elements.get('userdata').value, 'selected directory');
+  assert.equal(h.elements.get('account').value, '10001');
 });
 test('等待初次检测后才能选择目录，取消或保存失败保留旧值', async () => {
   const h = harness(); h.initialize({ userdata_path: 'old' });
@@ -71,26 +81,63 @@ test('等待初次检测后才能选择目录，取消或保存失败保留旧�
   await settle();
   const current = h.latest('call', 'inspect');
   assert.deepEqual(current.arguments, {});
-  h.reply(current, { ok: true, accounts: [account('10001')] });
+  h.reply(current, { ok: true, userdata_save_path: 'different default directory', accounts: [account('10001')] });
   await picking;
   assert.equal(h.elements.get('userdata').value, 'new directory');
   assert.equal(h.elements.get('account').value, '10001');
   assert.equal(h.latest('call', 'save-settings'), undefined);
   assert.equal(h.elements.get('config').disabled, false);
 });
-test('缺路径提示选择目录，多个账号需选择，昵称只在点击后查询', async () => {
+test('首次检测缺省目录时展示已知路径和普通引导，可在未选择目录时重新检测', async () => {
   const h = harness(); h.initialize({});
-  assert.equal(h.elements.get('status').textContent, '请选择 QQ 用户数据目录。');
-  assert.equal(h.latest('call'), undefined);
-  let picking = h.click('pick-userdata');
-  h.reply(h.latest('call', 'pick-path'), { cancelled: true });
-  await picking;
-  assert.equal(h.messages.filter(m => m.name === 'pick-path').length, 1);
-  picking = h.click('pick-userdata');
-  h.reply(h.latest('call', 'pick-path'), { display_path: 'fixture' });
+  const first = h.latest('call', 'inspect');
+  assert.deepEqual(first.arguments, {});
+  assert.match(h.elements.get('userdata').placeholder, /正在检测默认目录/);
+  assert.equal(h.elements.get('account').children[0].textContent, '正在检测…');
+  await h.click('inspect');
+  assert.equal(h.latest('call', 'inspect'), first);
+  h.reply(first, { ok: false, userdata_save_path: 'missing default directory', ini_path: 'default.ini', accounts: [], message: '默认目录不存在，请选择 QQ 用户数据目录。', candidate_path: 'custom directory' });
   await settle();
-  h.reply(h.latest('call', 'inspect'), { ok: true, accounts: [account('10001'), account('10002')] });
+  assert.equal(h.elements.get('userdata').value, 'missing default directory');
+  assert.equal(h.elements.get('ini').value, 'default.ini');
+  assert.equal(h.elements.get('status').textContent, '默认目录不存在，请选择 QQ 用户数据目录。');
+  assert.equal(h.elements.get('error').textContent, '');
+  assert.equal(h.elements.get('candidate').hidden, false);
+  assert.match(h.elements.get('candidate').textContent, /custom directory.*点击「选择目录」/);
+  assert.equal(h.elements.get('account').children[0].textContent, '未检测到账号');
+  assert.equal(h.elements.get('import').disabled, true);
+  assert.deepEqual(h.messages.filter(m => m.type === 'call'), [first]);
+
+  const retry = h.click('inspect');
+  const current = h.latest('call', 'inspect');
+  assert.notEqual(current, first);
+  h.reply(current, { ok: true, userdata_save_path: 'default directory', ini_path: 'default.ini', accounts: [account('10001')], candidate_path: '' });
+  await retry;
+  assert.equal(h.elements.get('userdata').value, 'default directory');
+  assert.equal(h.elements.get('account').value, '10001');
+  assert.equal(h.elements.get('candidate').hidden, true);
+});
+test('手动选择 INI 只更新 INI 路径和候选提示', async () => {
+  const h = harness(); h.initialize({ userdata_path: 'data-grant' });
+  const inspect = h.latest('call', 'inspect');
+  h.reply(inspect, { ok: true, userdata_save_path: 'chosen directory', accounts: [account('10001')] });
+  await settle();
+  const picking = h.click('pick-ini');
+  const pick = h.latest('call', 'pick-path');
+  assert.deepEqual(pick.arguments, { field: 'ini_path' });
+  h.reply(pick, { display_path: 'chosen.ini', candidate_path: 'another directory' });
   await picking;
+  assert.equal(h.elements.get('ini').value, 'chosen.ini');
+  assert.equal(h.elements.get('userdata').value, 'chosen directory');
+  assert.match(h.elements.get('candidate').textContent, /another directory.*点击「选择目录」/);
+  assert.equal(h.elements.get('candidate').hidden, false);
+  assert.equal(h.elements.get('account').value, '10001');
+  assert.deepEqual(h.messages.filter(m => m.type === 'call'), [inspect, pick]);
+});
+test('多个账号需选择，昵称只在点击后查询', async () => {
+  const h = harness(); h.initialize({});
+  h.reply(h.latest('call', 'inspect'), { ok: true, accounts: [account('10001'), account('10002')] });
+  await settle();
   const select = h.elements.get('account');
   assert.equal(select.value, '');
   assert.equal(h.elements.get('import').disabled, true);
@@ -112,6 +159,8 @@ test('库内导入/外部导出仅使用插件动作，进度结果与取消归�
     const h = harness(); const get = await start(h, action);
     assert.equal(h.elements.get('config').disabled, true);
     const call = h.latest('call', action); assert.equal(call.arguments.qq_number, '10001'); assert.equal(Object.hasOwn(call.arguments, 'output_dir'), false);
+    assert.equal(call.arguments.image_only, false);
+    if (action === 'export') assert.equal(call.arguments.overwrite, false);
     const cancelling = h.click('cancel'); const cancel = h.latest('task.cancel'); assert.equal(cancel.task_id, 'owned');
     h.reply(cancel, {}); await cancelling; assert.equal(h.elements.get('config').disabled, true);
     h.reply(get, { state: 'cancelled', progress: { message: '已取消', progress: 42 } }); await settle();
