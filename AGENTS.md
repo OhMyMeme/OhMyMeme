@@ -76,6 +76,8 @@ WebView 窗口 (pywebview) → Bottle HTTP 服务器 (localhost)
 
 ## 关键目录
 
+主仓 README 的 Windows 主窗口实拍图位于 `resource/gallery-windows.png`。更新截图时使用隔离数据目录与示例图片。
+
 完整的仓库文件树、目录职责、生成文件标记和依赖方向见 [`docs/project-structure.md`](docs/project-structure.md)；本文档继续作为行为约束和开发规范的权威来源。
 
 ```
