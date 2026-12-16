@@ -22,7 +22,7 @@ def test_window_roles_use_injected_adapter():
     # 主窗口与设置窗口的移动、原生拖动按显式角色分派。
     adapter = Mock()
     adapter.start_window_drag.return_value = True
-    controller = WindowController(adapter, "settings", Mock(), Mock(), Mock())
+    controller = WindowController(adapter, "settings", Mock(), Mock(), Mock(), Mock())
     controller.move_window(1, 2)
     assert controller.start_window_drag(1, 4, 5)
     adapter.move.assert_called_once_with("settings", 1, 2)

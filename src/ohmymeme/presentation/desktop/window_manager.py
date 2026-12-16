@@ -420,6 +420,15 @@ class WebUI:
         if focus is not None:
             self._pywebview.focus_main_search(*focus)
 
+    def minimize(self):
+        # 在原生事件到达前结束当前会话，避免复制后的定时隐藏覆盖最小化。
+        with self._visibility_lock:
+            with self._toggle_ready:
+                if self._closing_window or not self._visible or self._window is None:
+                    return False
+                self._invalidate_show_session()
+            return self._pywebview.minimize_window()
+
     def hide(self):
         # 显式隐藏立即使旧请求失效，原生操作仍与切换串行。
         with self._toggle_ready:

@@ -133,6 +133,7 @@ class PyWebViewAdapter:
         self._pending_focus = None
         self._focus_worker_started = False
         self._focus_closed = False
+        self._minimized_window = None
 
     def main_window(self) -> Window | None:
         """Return the explicitly owned main window, never a settings window."""
@@ -236,6 +237,7 @@ class PyWebViewAdapter:
             try:
                 if self.main_window_minimized(window) and can_change():
                     window.restore()
+                    self._minimized_window = None
                 if position is not None and can_change():
                     window.move(*position)
             except Exception as e:
@@ -255,15 +257,19 @@ class PyWebViewAdapter:
             window.hide()
         return True
 
-    @staticmethod
-    def main_window_minimized(window):
+    def main_window_minimized(self, window):
         # WinForms 事件可能迟到，执行前读取当前原生状态。
         if system() == "Windows" and window is not None:
             try:
                 return str(window.native.WindowState) == "Minimized"
             except Exception as e:
                 logger.debug("read main window state: %s", e)
-        return False
+        # GTK 和 Cocoa 在系统恢复时设置事件，直接读标志避免迟到的回调。
+        return (
+            window is not None
+            and self._minimized_window is window
+            and not window.events.restored.is_set()
+        )
 
     def focus_main_search(self, window, can_focus):
         # 搜索聚焦只对仍然有效的主窗口执行。
@@ -608,8 +614,12 @@ class PyWebViewAdapter:
         if window is None:
             return False
         try:
+            if system() != "Windows":
+                window.events.restored.clear()
+                self._minimized_window = window
             window.minimize()
         except Exception as error:
+            self._minimized_window = None
             logger.debug("minimize main window: %s", error)
             return False
         return True

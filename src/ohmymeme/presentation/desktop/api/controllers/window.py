@@ -1,13 +1,14 @@
 class WindowController:
     """窗口动作的协议输入适配。"""
 
-    def __init__(self, adapter, role, open_settings, close_settings, hide):
+    def __init__(self, adapter, role, open_settings, close_settings, hide, minimize):
         # 原生能力和窗口生命周期由组合根注入。
         self._adapter = adapter
         self._role = role
         self._open_settings = open_settings
         self._close_settings = close_settings
         self._hide = hide
+        self._minimize = minimize
 
     def open_settings(self):
         # 请求打开主窗口内的设置面板。
@@ -23,7 +24,7 @@ class WindowController:
 
     def minimize_window(self):
         # 请求系统最小化主窗口。
-        return self._adapter.minimize_window()
+        return self._minimize()
 
     def hide_window(self):
         # 隐藏主窗口。

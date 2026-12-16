@@ -675,18 +675,48 @@ def test_discard_cancels_hotkey_that_has_left_pending_slot(
         worker.join(2)
 
 
-def test_minimize_keeps_taskbar_window_restorable(window_ui):
+def test_minimize_keeps_taskbar_window_restorable(window_ui, monkeypatch):
     # 模拟任务栏恢复，窗口应继续可见且不会沿用上次快捷键会话。
     ui = window_ui
     ui._visible = ui._hotkey_session = True
     window = ui._window
-    window.minimize.side_effect = lambda: setattr(window.native, "WindowState", "Minimized")
-    assert ui._pywebview.minimize_window()
+    delayed = []
+    monkeypatch.setattr(
+        ui, "_run_on_gui", lambda delay, callback: delayed.append(callback)
+    )
+    assert ui.schedule_hide()
+    window.minimize.side_effect = lambda: setattr(
+        window.native, "WindowState", "Minimized"
+    )
+    assert ui.minimize()
+    delayed[0]()
+    window.hide.assert_not_called()
     ui._on_main_window_minimized()
     assert not ui.is_visible and not ui._hotkey_session
     window.hide.assert_not_called()
     window.native.WindowState = "Normal"
     assert ui.is_visible
+
+
+@pytest.mark.parametrize("platform", ["Linux", "Darwin"])
+def test_minimize_restores_on_first_toggle_or_system_restore(
+    window_ui, monkeypatch, platform
+):
+    # 非 Windows 平台异步请求最小化，恢复后清除标记。
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: platform)
+    ui = window_ui
+    ui._visible = ui._hotkey_session = True
+    window = ui._window
+    window.events.restored = threading.Event()
+    assert ui.minimize() and not ui.is_visible and not ui._hotkey_session
+    ui.toggle_hotkey_safe()
+    window.restore.assert_called_once()
+    window.hide.assert_not_called()
+    assert ui.is_visible
+    window.events.restored.set()
+    assert ui.minimize() and not ui.is_visible
+    window.events.restored.set()
+    assert ui.is_visible and not ui._hotkey_session
 
 
 @pytest.mark.parametrize("late_event", [False, True])
@@ -1394,9 +1424,9 @@ def test_extension_save_dialog_passes_default_filename():
     )
 
 
-def test_extension_picker_distinguishes_cancel_from_failure(monkeypatch):
+def test_extension_picker_distinguishes_cancel_from_failure(monkeypatch, window_ui):
     # 取消保留已有目录，无法打开不能返回伪造的取消结果。
-    ui = window_manager.WebUI.__new__(window_manager.WebUI)
+    ui = window_ui
     ui._window = Mock()
     ui._window.native.Handle.ToInt64.return_value = 123
     ui._pywebview = pywebview_adapter.PyWebViewAdapter(Mock(), ui)

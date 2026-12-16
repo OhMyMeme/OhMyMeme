@@ -87,6 +87,7 @@ class Container:
             lambda: webui.open_settings(),
             lambda: None,
             lambda: webui.hide(),
+            lambda: webui.minimize(),
         )
 
     def create_system_controller(self, webui, settings_window=False):

@@ -155,7 +155,7 @@ def test_shared_adapter_prefers_injected_boundary():
     owner = _owner()
     assert shared._webview_adapter(owner) is owner._pywebview
     for role, delta in (("main", (3, 4)), ("settings", (5, 6))):
-        WindowController(owner._pywebview, role, Mock(), Mock(), Mock()).move_window(
+        WindowController(owner._pywebview, role, Mock(), Mock(), Mock(), Mock()).move_window(
             *delta
         )
     assert owner._pywebview.move.call_args_list == [
