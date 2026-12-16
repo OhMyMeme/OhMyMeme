@@ -1,3 +1,6 @@
+import re
+
+
 def parse_version(value):
     # 保持既有数字段比较规则。
     numbers = []
@@ -23,15 +26,22 @@ def normalize_sha256(value):
 def parse_release(release, system, architecture):
     # 稳定版及平台资产选择不读取系统状态。
     tag = (release.get("tag_name") or "").lstrip("v")
+    if tag.startswith("prerelease-"):
+        return None
+    if tag.startswith("release-"):
+        tag = tag.removeprefix("release-")
+        if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", tag):
+            return None
     if not tag or release.get("prerelease") or "nightly" in tag.lower():
         return None
     fallback = None
+    linux_arch = "aarch64" if architecture in ("arm64", "aarch64") else "x86_64"
     for asset in release.get("assets", []):
         name = asset.get("name", "")
         windows_executable = system == "Windows" and name.lower().endswith(".exe")
         supported = (
             windows_executable
-            or (system == "Linux" and name.endswith(".AppImage"))
+            or (system == "Linux" and name.endswith(f"-{linux_arch}.AppImage"))
             or (system == "Darwin" and name.endswith("-" + architecture + ".dmg"))
         )
         url = asset.get("browser_download_url", "")

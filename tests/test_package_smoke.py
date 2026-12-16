@@ -6,7 +6,6 @@ import sys
 from pathlib import Path
 
 import pytest
-
 from scripts.package_lifecycle import LifecycleViolation, validate_probes
 from scripts.package_smoke import (
     ArtifactContract,
@@ -19,10 +18,52 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 
+@pytest.mark.parametrize("prefix", ["release", "prerelease"])
+def test_tag_package_versions_and_update_channel(monkeypatch, prefix):
+    # 版本覆盖在安装包和发布契约中一致，预发布标签即使漏勾预发布也要过滤。
+    from scripts.build import build_version_for_tag
+
+    from ohmymeme.domain.update import parse_release
+
+    tag = f"{prefix}-12.3.40"
+    monkeypatch.setenv("OHMYMEME_BUILD_TAG", tag)
+    assert build_version_for_tag(tag) == "12.3.40"
+    row = contract_report("windows-x64")["targets"][0]
+    assert row["filename"] == "OhMyMeme-12.3.40-setup.exe"
+    assert row["updater_selectable"] == (prefix == "release")
+    asset = {"name": row["filename"], "browser_download_url": "setup"}
+    result = parse_release({"tag_name": tag, "assets": [asset]}, "Windows", "x86_64")
+    if prefix == "release":
+        assert result[:2] == ("12.3.40", (12, 3, 40))
+    else:
+        assert result is None
+
+
+@pytest.mark.parametrize(
+    "tag", ["release-1.2", "release-1.2.3-rc1", "v1.2.3", "prerelease-a.2.3"]
+)
+def test_build_rejects_invalid_tag(tag):
+    from scripts.build import build_version_for_tag
+
+    with pytest.raises(ValueError):
+        build_version_for_tag(tag)
+
+
+def test_tag_requires_all_linux_packages(tmp_path, monkeypatch):
+    from scripts import build
+
+    monkeypatch.setattr(build, "BUILD_DIR", tmp_path)
+    for suffix in ("arm64.deb", "aarch64.AppImage"):
+        (tmp_path / f"OhMyMeme-v1.2.3-{suffix}").write_bytes(b"package")
+    with pytest.raises(FileNotFoundError, match="aarch64.rpm"):
+        build.check_tag_packages("Linux", "1.2.3", "aarch64", "all")
+
+
 def test_package_smoke_reads_version_from_new_package_authority():
     """Given package metadata, when smoke resolves a version, then it uses ohmymeme."""
-    from ohmymeme import __version__
     from scripts import package_smoke
+
+    from ohmymeme import __version__
 
     assert package_smoke.VERSION_FILE == ROOT / "src" / "ohmymeme" / "__init__.py"
     assert package_smoke._version() == __version__
@@ -82,7 +123,9 @@ def test_sdk_prefix_is_not_a_plugin_implementation_allowlist(monkeypatch, tmp_pa
 
     source = package_smoke.BUILD_SCRIPT.read_text(encoding="utf-8")
     target = tmp_path / "build.py"
-    target.write_text(source + '\nEXTRA = "ohmymeme_plugin_sdk_extra"\n', encoding="utf-8")
+    target.write_text(
+        source + '\nEXTRA = "ohmymeme_plugin_sdk_extra"\n', encoding="utf-8"
+    )
     monkeypatch.setattr(package_smoke, "BUILD_SCRIPT", target)
     with pytest.raises(ContractViolation, match="frozen plugins"):
         contract_report(target="windows-x64")
@@ -453,6 +496,11 @@ def test_linux_updater_selects_only_appimage():
 
     parsed = parse_release({"tag_name": "v0.6.2", "assets": assets}, "Linux", "x86_64")
     assert parsed[2] == "appimage"
+    assets.append(
+        {"name": "OhMyMeme-v1.0.0-aarch64.AppImage", "browser_download_url": "arm"}
+    )
+    release = {"tag_name": "release-1.0.0", "assets": assets}
+    assert parse_release(release, "Linux", "arm64")[2] == "arm"
 
 
 def test_nightly_contracts_are_not_updater_selectable():

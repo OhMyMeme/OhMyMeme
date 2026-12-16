@@ -227,7 +227,7 @@ tests/
 - 算法、字段/校验、工具/资源、iframe 和专属回归均在各插件。查阅当前检出的 `plugins/<id>/README.md` 或[官方插件目录](https://github.com/OhMyMeme/OhMyMeme-Plugins#ohmymeme-官方插件)。不得在根指南维护第二份专属算法或来源参数矩阵。
 - 基础图库可独立运行。离线 worker 以 `-I -S -u -B` 启动，加载 sidecar stdlib、SDK 与当前包 payload。托管 worker 用活动 venv 的解释器，以同一组隔离参数启动，在准备好协议管道后初始化该环境的 `site-packages`。缺必要库存明确失败。激活声明、列表和静态 UI 都不预热业务 worker。
 - `plugins/tools/build.py` 消费显式锁、离线 wheelhouse、runtime artifact 和 SDK 输入，在构建期生成库存与平台 ZIP。托管运行时可在锁中追加 uv 证据，再通过 `--uv-input` 纳入库存。SDK 的 `runtime_bundle.py` 在宿主构建前校验库存，报告保持 `release_verified: false`。
-- `mise run run` 依赖 `prepare-runtime`，按 `mise.lock` 下载并校验独立 CPython，复用插件侧构建器组装 SDK 和 `cache/worker-runtime/`。显式放置的 `src/worker-runtime/` 优先使用，只由用户维护。PyInstaller CLI 默认重新组装，Windows 冻结时用 CMake 编译原生 launcher。`--worker-runtime` 指定预制目录，`--base-only` 仅构建基础图库。Nuitka 携 runtime 的 onefile/macOS app 未实现，必须明确拒绝。库存/ZIP 报告不是发布批准。
+- `mise run run` 依赖 `prepare-runtime`，按 `mise.lock` 下载并校验独立 CPython 和 uv，复用插件侧构建器组装 SDK 和 `cache/worker-runtime/`。升级 uv 时同步更新 `scripts/worker_runtime_input.py` 中 `UV_LICENSES` 的上游提交与许可摘要。显式放置的 `src/worker-runtime/` 优先使用，只由用户维护。PyInstaller CLI 默认重新组装，Windows 冻结时用 CMake 编译原生 launcher。`--worker-runtime` 指定预制目录，`--base-only` 仅构建基础图库。Nuitka 携 runtime 的 onefile/macOS app 未实现，必须明确拒绝。库存/ZIP 报告不是发布批准。
 - 设置页安装仓库附件前复核发行身份及预览指纹。托管 venv 按插件、包修订和代次放入 `data_dir/plugin-environments`。首代引用与包修订一起提交，后续切换持有同一首代标识并先排空 worker 和回调。候选在独立副本构建包内源码依赖。重启回收已确认排空的候选现场，未确认的现场保留。托管 worker 通过 SDK 的 `python.environment@1` 提交按需安装任务。
 - SDK3 描述符拒绝旧 `runtime.dependencies`。离线 wheel 校验与闭包物化归构建工作区。托管模式使用显式配置的 uv 和索引，安装与 PEP 517 构建只在受监管的候选环境任务中运行。
 - 第三方许可矩阵与 NOTICE 打包工具链已移除，仅保留项目根 `LICENSE`（GPL-3.0）。缺失 payload/runtime 仍须 fail-closed，不得以历史证据冒充新发布批准。微信插件内 C++/CMake/offsets 源码不证明外部 helper EXE 可复现。
@@ -519,14 +519,13 @@ mise exec -- python scripts/build.py --worker-runtime "PATH_TO_LOCKED_RUNTIME"
 - **check.yml**: Ubuntu，统一运行 lint、类型、单元/契约/浏览器测试、前端构建和发布契约 smoke，push 和 PR 到任意分支均触发；不含插件任务
 - **plugins.yml**: `inventory` 动态枚举，`checks qa` 按插件创建独立 venv；`checks pack` 校验归档摘要、检出提交、项目/SDK/平台锁后从离线 wheelhouse 生成新 staging 和独立 ZIP。`py3-none-any` 只用于纯 Python 闭包，不能作为解释器目标。CI 输入与回退见 [README](README.md#ci-输入与交付)。
 - 宿主 `build.yml`、`nightly.yml` 的 runtime URL 和 SHA-256 需同时配置，均缺省时按项目锁自动组装。PyInstaller 冻结后原样复制并复核库存，macOS 应用内为 `Contents/Resources/worker-runtime`；携运行时的 RPM 打包后须比对包内实际字节。
-- **build.yml**: Windows + Linux + macOS 三平台，仅在 `check` 通过 main 分支后自动触发，也支持 `workflow_dispatch` 手动触发
+- **build.yml**: 推送 `release-X.Y.Z` 或 `prerelease-X.Y.Z` 标签时检出事件 SHA 构建，也支持 `workflow_dispatch`。`OHMYMEME_BUILD_TAG` 与 `scripts/build.py --tag` 使用同一版本解析。标签构建要求带 `venv`、SDK3、uv 的独立运行时，自动组装按 `mise.lock` 校验 Python 和 uv。Actions 产物保留 30 天，Release 手动上传。
   - `build-windows`: InnoSetup 安装包 `dist/OhMyMeme-*-setup.exe`
   - `build-linux`: AppImage/deb/rpm（`--linux`）
   - `build-macos`: `.app` + `.dmg`（`--macos`，PyInstaller `--windowed` + iconutil 生成 icns）；矩阵双架构 `arm64`（macos-15）+ `x86_64`（macos-15-intel），产物 `OhMyMeme-v*-{arch}.dmg`
-- **nightly.yml**: Windows + Linux + macOS 三平台每日定时（UTC 20:00）+ `workflow_dispatch`，从 `dev` 分支构建非正式版（`--nightly`，版本号为 `nightly`）并发布为 `nightly` prerelease；`ohmymeme.domain.update` 的发布解析规则跳过 prerelease 与含 `nightly` 的 tag，**软件更新绝不会指向 nightly**
+- **nightly.yml**: 每日 UTC 20:00 或手动从 `dev` 分支构建，仅上传 Actions 产物。更新器识别 `release-X.Y.Z`，忽略 `prerelease-` 标签、GitHub 预发布和 nightly。
 - 上传 `dist/OhMyMeme-*-setup.exe` / `dist/OhMyMeme-v*-x86_64.AppImage` 等作为 artifact
-- SDK3 ZIP 枚举/离线输入接线已实现，但本轮未触发 CI。正式 build artifact 与 nightly prerelease 不是同一发布渠道，artifact 上传不是正式 Release 附件；本机 Windows 验证记录见 §26，不替代跨平台与设备验收。
+- SDK3 ZIP 枚举/离线输入接线已实现。Actions 产物和 Release 附件分别验收，本机 Windows 验证记录见 §26。
 
 ## 版本管理
-- 版本号唯一来源: `src/ohmymeme/__init__.py` → `__version__ = "*.*.*"`
-- `scripts/build.py` 用正则从该文件提取版本；`--version`/`--nightly` 会临时改写 `__init__.py` 构建，完成后恢复
+- 默认版本取自 `src/ohmymeme/__init__.py` 的 `__version__`。`scripts/build.py` 按 `--tag`、`--version` 或 `--nightly` 临时写入构建版本，完成后按原字节恢复。

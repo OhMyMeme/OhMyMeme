@@ -24,6 +24,23 @@ MAX_EXTRACTED = 2 * 1024**3
 MAX_MEMBERS = 100_000
 ROOT = Path(__file__).resolve().parents[1]
 SDK = ROOT / "packages/plugin-sdk/src/ohmymeme_plugin_sdk"
+UV_LICENSES = {
+    "0.12.15": (
+        "d35f1f2703b4a9cefbfa7fc21164e3ca4fcab933",
+        (
+            (
+                "MIT",
+                "LICENSE-MIT",
+                "860e3d7a86b84e6a7012c7a635fc64df475cebc6cce34dfeb73a5982ec58176c",
+            ),
+            (
+                "Apache-2.0",
+                "LICENSE-APACHE",
+                "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+            ),
+        ),
+    ),
+}
 
 
 # 仅接受由维护者配置并独立锁定摘要的 HTTPS 工件地址。
@@ -129,11 +146,11 @@ def runtime_input(target, machine):
         "Darwin": ("macos", "macosx"),
     }[target]
     key = {"x86_64": "x64", "aarch64": "arm64"}.get(arch)
-    python = tomllib.loads((ROOT / "mise.lock").read_text("utf-8"))["tools"]["python"][
-        0
-    ]
-    row = python.get(f"platforms.{system}-{key}")
-    if not row:
+    tools = tomllib.loads((ROOT / "mise.lock").read_text("utf-8"))["tools"]
+    python, uv = tools["python"][0], tools["uv"][0]
+    platform_key = f"platforms.{system}-{key}"
+    row, uv_row = python.get(platform_key), uv.get(platform_key)
+    if not row or not uv_row:
         raise ValueError(f"No locked worker runtime for {target} {machine}")
     version = python["version"]
     minor = ".".join(version.split(".")[:2])
@@ -154,10 +171,20 @@ def runtime_input(target, machine):
             "filename": _https_url(row["url"]).split("/")[-1],
             "sha256": row["checksum"].removeprefix("sha256:"),
         },
+        "managed_environment": {
+            "uv": {
+                "version": uv["version"],
+                "filename": "uv.exe" if windows else "uv",
+                "source": {
+                    "url": _https_url(uv_row["url"]),
+                    "sha256": uv_row["checksum"].removeprefix("sha256:"),
+                },
+            }
+        },
     }, row["url"]
 
 
-# 已下载的解释器也按锁复核，下载失败时不留下半包。
+# 已下载的输入也按锁复核，下载失败时不留下半包。
 def cached_archive(url, artifact):
     cache = ROOT / "cache"
     cache.mkdir(exist_ok=True)
@@ -175,6 +202,86 @@ def cached_archive(url, artifact):
 def _sha(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+# 只读取唯一的常规 uv 成员，目标文件名由平台锁决定。
+def _extract_uv(archive, target):
+    if target.name == "uv.exe":
+        with zipfile.ZipFile(archive) as package:
+            matches = [
+                member
+                for member in package.infolist()
+                if member.orig_filename.rstrip("/").casefold() == "uv.exe"
+            ]
+            if len(matches) == 1:
+                member = matches[0]
+                mode = member.external_attr >> 16
+                if (
+                    member.orig_filename == "uv.exe"
+                    and stat.S_IFMT(mode) in (0, stat.S_IFREG)
+                    and not member.external_attr & 0x410
+                    and 0 < member.file_size <= MAX_ARCHIVE
+                ):
+                    with package.open(member) as source, target.open("xb") as output:
+                        shutil.copyfileobj(source, output)
+                    return
+    else:
+        name = archive.name.removesuffix(".tar.gz") + "/uv"
+        with tarfile.open(archive, "r:gz") as package:
+            matches = [
+                member
+                for member in package
+                if member.name.casefold() == name.casefold()
+            ]
+            if len(matches) == 1:
+                member = matches[0]
+                if (
+                    member.name == name
+                    and member.isfile()
+                    and 0 < member.size <= MAX_ARCHIVE
+                ):
+                    with (
+                        package.extractfile(member) as source,
+                        target.open("xb") as output,
+                    ):
+                        shutil.copyfileobj(source, output)
+                    return
+    raise ValueError("uv archive must contain one regular uv executable")
+
+
+# 官方 uv 二进制归档未附带许可证，从对应发行提交获取并核对原文。
+def _prepare_uv(work, declaration):
+    version = declaration["version"]
+    if version not in UV_LICENSES:
+        raise ValueError(f"No pinned license evidence for uv {version}")
+    source = declaration["source"]
+    archive = cached_archive(
+        source["url"],
+        {
+            "filename": urlsplit(source["url"]).path.rsplit("/", 1)[-1],
+            "sha256": source["sha256"],
+        },
+    )
+    executable = work / declaration["filename"]
+    _extract_uv(archive, executable)
+    declaration["sha256"] = _sha(executable)
+    commit, licenses = UV_LICENSES[version]
+    declaration["licenses"] = []
+    for expression, name, digest in licenses:
+        url = f"https://raw.githubusercontent.com/astral-sh/uv/{commit}/{name}"
+        license_path = cached_archive(
+            url, {"filename": f"uv-{version}-{name}", "sha256": digest}
+        )
+        shutil.copyfile(license_path, work / license_path.name)
+        declaration["licenses"].append(
+            {
+                "expression": expression,
+                "path": license_path.name,
+                "sha256": digest,
+                "url": url,
+            }
+        )
+    return executable
 
 
 # 只在冻结 Windows 宿主时编译进程监管启动器。
@@ -223,6 +330,8 @@ def assemble_runtime(work, lock, url, frozen):
         "--out",
         destination,
     ]
+    uv = _prepare_uv(work, lock["managed_environment"]["uv"])
+    command.extend(["--uv-input", uv])
     if windows and frozen:
         launcher = _launcher(work)
         license_path = Path(shutil.copy(ROOT / "LICENSE", work))
@@ -269,9 +378,14 @@ def prepare_source_runtime():
     }
     if (
         isinstance(previous, dict)
-        and all(previous.get(k) == v for k, v in lock.items() if k != "artifact")
+        and all(
+            previous.get(k) == v
+            for k, v in lock.items()
+            if k not in {"artifact", "managed_environment"}
+        )
         and isinstance(previous.get("artifact"), dict)
         and previous["artifact"].get("sha256") == lock["artifact"]["sha256"]
+        and _cached_uv_matches(previous, lock)
         and _cache_matches(root)
     ):
         return root
@@ -291,6 +405,16 @@ def prepare_source_runtime():
                 backup.rename(root)
             raise
     return root
+
+
+# 已组装的锁附有 uv 二进制和许可证摘要，按原始发行输入比较代次。
+def _cached_uv_matches(previous, lock):
+    try:
+        actual = previous["managed_environment"]["uv"]
+        expected = lock["managed_environment"]["uv"]
+        return all(actual.get(key) == value for key, value in expected.items())
+    except (AttributeError, KeyError, TypeError):
+        return False
 
 
 # 遍历实际目录比对库存，缺文件、额外文件及损坏的缓存均需重建。
@@ -374,6 +498,9 @@ def validate_build_runtime(source, target, arch):
         and not (root / document["executable"]).stat().st_mode & stat.S_IXUSR
     ):
         raise ValueError("worker runtime interpreter must be executable")
+    if target != "Windows" and (managed := document.get("managed_environment")):
+        if not (root / managed["uv"]).stat().st_mode & stat.S_IXUSR:
+            raise ValueError("worker runtime uv must be executable")
     return root
 
 

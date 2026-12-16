@@ -137,13 +137,15 @@ def test_build_workflows_pin_actions_and_limit_permissions() -> None:
             assert re.search(rf"uses: {re.escape(action)}@[0-9a-f]{{40}}", workflow)
         assert re.search(r"^permissions:\n  contents: read$", workflow, re.MULTILINE)
 
+        assert "contents: write" not in workflow and "gh release" not in workflow
+
     build = _source(".github/workflows/build.yml")
-    assert "github.event.workflow_run.event == 'push'" in build
-    assert (
-        "github.event.workflow_run.head_repository.full_name == github.repository"
-        in build
-    )
-    assert "contents: write" in _source(".github/workflows/nightly.yml")
+    assert "workflow_run:" not in build and "  push:\n    tags:" in build
+    for prefix in ("release", "prerelease"):
+        assert f"'{prefix}-[0-9]+.[0-9]+.[0-9]+'" in build
+    assert build.count("ref: ${{ github.sha }}") == 3
+    assert build.count("if-no-files-found: error") == 3
+    assert build.count("retention-days: 30") == 3
 
 
 def test_ci_uses_immutable_quality_gate_actions() -> None:

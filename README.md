@@ -166,13 +166,29 @@ mise exec -- python plugins/tools/build.py checks qa --plugin source.qqnt --exec
 <details>
 <summary>维护者构建命令、独立运行时与离线插件输入说明</summary>
 
+在目标系统上检出主仓及固定版本的插件子模块，运行以下命令。最后一行用示例标签指定版本，产物写入 `dist/`。
+
+```sh
+git submodule update --init --recursive
+mise install --locked python uv node npm
+mise run setup
+mise run build-frontend
+mise run build -- --tag prerelease-0.8.0
+```
+
+Linux 需先按工作流安装系统库，并将最后一行换成 `mise exec -- uv sync --locked --group build`、`mise exec -- uv pip install PyGObject`、`mise exec -- uv run --no-sync --group build python scripts/build.py --tag prerelease-0.8.0`，以保留额外安装的 GTK 绑定。
+
+推送 `release-X.Y.Z` 或 `prerelease-X.Y.Z` 标签会触发 [Build](.github/workflows/build.yml)。三段均为十进制数字，安装版本取 `X.Y.Z`，完成后恢复源码。两个渠道使用相同的数字版本，同号预发布版不会收到同号正式版的升级提示。手动运行 Build 并选择分支时使用源码版本，同时执行托管运行器上的安装或启动检查。
+
+在 Actions → Build → 对应运行 → Artifacts 下载五份归档，保留期设为 30 天，受仓库策略限制。Windows x64 提供安装 EXE，Linux x86_64 和 aarch64 各提供 AppImage、deb、rpm，macOS arm64 和 x86_64 各提供 DMG。解压后在 GitHub Releases 选择原标签，手动上传安装包，预发布时勾选 **Set as a pre-release**。Build 和 Nightly 都只上传 Actions 产物。
+
 在目标操作系统上运行 `mise run build`，任务会自动加载含 PyInstaller 的 `build` 依赖组。默认打包携带独立插件运行时；若只需要基础图库，可运行 `mise run build -- --base-only`。Windows 冻结打包需要 CMake 和 Visual Studio C++ 构建工具，生成安装程序还需 Inno Setup 的 `ISCC.exe`；Linux 另需 PyGObject，完整系统依赖与步骤见 [Build 工作流](.github/workflows/build.yml)。
 
 [Build](.github/workflows/build.yml) 与 [Nightly](.github/workflows/nightly.yml) 工作流默认按 `mise.lock` 组装独立运行时。若使用预制运行时，需同时提供 `WORKER_RUNTIME_<平台>_URL` 和 `WORKER_RUNTIME_<平台>_SHA256`，平台键包括 `WINDOWS_X64`、`LINUX_X86_64`、`LINUX_AARCH64`、`MACOS_ARM64`、`MACOS_X86_64`。对应 HTTPS ZIP 根目录须包含 `runtime.json` 及完整库存文件，Unix 解释器须保留可执行权限。
 
 [插件工作流](.github/workflows/plugins.yml) 读取 `PLUGIN_INPUT_URL` / `PLUGIN_INPUT_SHA256`（夜间构建读取 `NIGHTLY_PLUGIN_INPUT_URL` / `NIGHTLY_PLUGIN_INPUT_SHA256`）。离线归档根目录的 `revision` 必须填写工作流检出的**主仓完整提交号**（该提交同时锁定 SDK 与插件子模块），每个目标目录下须包含 `<插件 ID>/<tag>/payload.lock.json`、同级 `wheelhouse/` 及锁文件引用的许可文件。
 
-构建产物可在 GitHub Actions 页面获取。正式版与夜间预览版使用独立发布渠道，真实安装升级、桌面交互与外设连接需单独验收，不以构建产物或静态检查替代。
+自动组装按平台校验 CPython 和 uv 的归档摘要，将带 `venv` 的完整 Python、标准库、SDK3、uv 和 Windows 原生启动器打入独立的 `worker-runtime`。预制运行时用于标签构建时也须声明 `managed_environment` 并带可执行的 uv。无需复制开发机 `.venv`。插件单独分发，离线 ZIP 自带依赖，托管插件安装时由内置 Python 和 uv 创建独立环境，下载依赖可能需要联网。
 
 </details>
 

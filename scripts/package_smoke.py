@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import plistlib
 import re
 from dataclasses import dataclass, replace
@@ -65,7 +66,7 @@ class ArtifactContract:
 def _contracts(version, channel="stable"):
     nightly = channel == "nightly"
     artifact_version = "nightly" if nightly else version
-    updater_selectable = not nightly
+    updater_selectable = channel == "stable"
     macos_bundle_id = _macos_bundle_id()
     resources = ("src/resources/icon.png",)
     contracts = {
@@ -146,6 +147,10 @@ def _contracts(version, channel="stable"):
 
 
 def _version():
+    if tag := os.environ.get("OHMYMEME_BUILD_TAG"):
+        from scripts.build import build_version_for_tag
+
+        return build_version_for_tag(tag)
     match = re.search(r'__version__\s*=\s*"([^"]+)"', VERSION_FILE.read_text("utf-8"))
     if not match:
         raise ContractViolation("package version is missing")
@@ -211,7 +216,10 @@ def _validate_source_contracts():
         ("OhMyMeme-v${APP_VERSION}-x86_64.AppImage", linux),
         ("OhMyMeme-v${APP_VERSION}-amd64.deb", linux),
         ('RPM_ARCH="x86_64"', linux),
-        ('mv "${packages[0]}" "$DIST_DIR/OhMyMeme-v${APP_VERSION}-${RPM_ARCH}.rpm"', linux),
+        (
+            'mv "${packages[0]}" "$DIST_DIR/OhMyMeme-v${APP_VERSION}-${RPM_ARCH}.rpm"',
+            linux,
+        ),
     )
     for value, source in required:
         if value not in source:
@@ -247,6 +255,8 @@ def _validate_source_contracts():
 
 
 def contract_report(target=None, channel="stable"):
+    if os.environ.get("OHMYMEME_BUILD_TAG", "").startswith("prerelease-"):
+        channel = "prerelease"
     version = _version()
     contracts = _contracts(version, channel)
     selected = [contracts[target]] if target else list(contracts.values())

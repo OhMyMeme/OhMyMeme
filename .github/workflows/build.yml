@@ -1,21 +1,21 @@
 name: Build
 
 on:
-  workflow_run:
-    workflows: ["Check"]
-    types:
-      - completed
-    branches: [main]
+  push:
+    tags:
+      - 'release-[0-9]+.[0-9]+.[0-9]+'
+      - 'prerelease-[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
+
+env:
+  OHMYMEME_BUILD_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
 permissions:
   contents: read
 
-# 只有 main 上 push 触发的 Check 成功才构建；PR/fork 的 workflow_run 一律跳过，
-# 因为下面的 checkout 使用 head_sha，不能对未合并的分叉代码产出构建物。
 jobs:
   build-windows:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository) }}
+    if: ${{ !github.event.deleted }}
     runs-on: windows-2022
     steps:
       - name: Provide unzip for mise on Windows
@@ -27,7 +27,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           submodules: true
-          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
+          ref: ${{ github.sha }}
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
         with:
           install_args: --locked node python
@@ -41,17 +41,15 @@ jobs:
         run: |
           mise exec -- npm ci
           mise exec -- npm run build
-      - name: Build with PyInstaller
-        env:
-          OHMYMEME_WORKER_RUNTIME_URL: ${{ vars.WORKER_RUNTIME_WINDOWS_X64_URL }}
-          OHMYMEME_WORKER_RUNTIME_SHA256: ${{ vars.WORKER_RUNTIME_WINDOWS_X64_SHA256 }}
-        run: uv run --no-sync --locked --group build python scripts/build.py --windows --arch x86_64 --build-only
       - name: Install InnoSetup
         run: |
           choco install innosetup --no-progress
           echo "ISCC_DIR=C:\Program Files (x86)\Inno Setup 6\ISCC.exe" | Out-File -FilePath $env:GITHUB_ENV -Append
       - name: Build installer
-        run: uv run --no-sync --locked --group build python scripts/build.py --installer-only
+        env:
+          OHMYMEME_WORKER_RUNTIME_URL: ${{ vars.WORKER_RUNTIME_WINDOWS_X64_URL }}
+          OHMYMEME_WORKER_RUNTIME_SHA256: ${{ vars.WORKER_RUNTIME_WINDOWS_X64_SHA256 }}
+        run: uv run --no-sync --locked --group build python scripts/build.py --windows --arch x86_64
       - name: Package contract smoke
         run: python -m scripts.package_smoke --contract-only --target windows-x64
       - name: Verify Windows installer lifecycle
@@ -63,7 +61,7 @@ jobs:
           if ([Runtime.InteropServices.RuntimeInformation]::OSArchitecture -ne 'X64') {
             throw 'Expected a Windows x64 runner'
           }
-          $version = python -c "import runpy; print(runpy.run_path('src/ohmymeme/__init__.py')['__version__'])"
+          $version = python -c "from scripts.build import build_version_for_tag; import os; print(build_version_for_tag(os.environ.get('OHMYMEME_BUILD_TAG')))"
           if ($LASTEXITCODE -ne 0 -or $version -notmatch '^\d+(\.\d+)+$') { throw 'Invalid build version' }
           $setup = (Get-Item -LiteralPath "dist/OhMyMeme-$version-setup.exe").FullName
           $builtExe = (Get-Item -LiteralPath 'dist/OhMyMeme/OhMyMeme.exe').FullName
@@ -175,12 +173,15 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: OhMyMeme-Windows
+          name: OhMyMeme-${{ env.OHMYMEME_BUILD_TAG || github.sha }}-Windows-x64
+          if-no-files-found: error
+          retention-days: 30
           path: dist/OhMyMeme-*-setup.exe
 
   build-linux:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository) }}
+    if: ${{ !github.event.deleted }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: x86_64
@@ -196,7 +197,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           submodules: true
-          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
+          ref: ${{ github.sha }}
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
         with:
           install_args: --locked node python
@@ -230,7 +231,7 @@ jobs:
           DEB_ARCH: ${{ matrix.deb_arch }}
         run: |
           export LC_ALL=C
-          version=$(python -c "import runpy; print(runpy.run_path('src/ohmymeme/__init__.py')['__version__'])")
+          version=$(python -c "from scripts.build import build_version_for_tag; import os; print(build_version_for_tag(os.environ.get('OHMYMEME_BUILD_TAG')))")
           [[ $(uname -m) == "$EXPECTED_ARCH" ]]
           case "$EXPECTED_ARCH" in
             x86_64) machine='Advanced Micro Devices X86-64' ;;
@@ -292,15 +293,18 @@ jobs:
       - name: Upload artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: OhMyMeme-Linux-${{ matrix.arch }}
+          name: OhMyMeme-${{ env.OHMYMEME_BUILD_TAG || github.sha }}-Linux-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 30
           path: |
             dist/OhMyMeme-v*-${{ matrix.arch }}.AppImage
             dist/OhMyMeme-v*-${{ matrix.deb_arch }}.deb
             dist/OhMyMeme-v*-${{ matrix.arch }}.rpm
 
   build-macos:
-    if: ${{ github.event_name == 'workflow_dispatch' || (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push' && github.event.workflow_run.head_repository.full_name == github.repository) }}
+    if: ${{ !github.event.deleted }}
     strategy:
+      fail-fast: false
       matrix:
         include:
           - arch: arm64
@@ -314,7 +318,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           submodules: true
-          ref: ${{ github.event.workflow_run.head_sha || github.ref }}
+          ref: ${{ github.sha }}
       - uses: jdx/mise-action@c2a87611a18de5b3828c5652fe268e992400cb5c
         with:
           install_args: --locked node python
@@ -342,7 +346,7 @@ jobs:
         env:
           EXPECTED_ARCH: ${{ matrix.arch }}
         run: |
-          version=$(python -c "import runpy; print(runpy.run_path('src/ohmymeme/__init__.py')['__version__'])")
+          version=$(python -c "from scripts.build import build_version_for_tag; import os; print(build_version_for_tag(os.environ.get('OHMYMEME_BUILD_TAG')))")
           [[ $(uname -m) == "$EXPECTED_ARCH" ]]
           dmg="$(pwd -P)/dist/OhMyMeme-v$version-$EXPECTED_ARCH.dmg"
           [[ $(realpath "$dmg") == "$dmg" && -f "$dmg" ]]
@@ -379,5 +383,7 @@ jobs:
       - name: Upload artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: OhMyMeme-macOS-${{ matrix.arch }}
+          name: OhMyMeme-${{ env.OHMYMEME_BUILD_TAG || github.sha }}-macOS-${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 30
           path: dist/OhMyMeme-v*-${{ matrix.arch }}.dmg

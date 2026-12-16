@@ -5,6 +5,8 @@ import json
 import shutil
 import stat
 import sys
+import tarfile
+import tomllib
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -339,6 +341,13 @@ def test_build_includes_native_files_without_collect(build_script, tmp_path):
     kind, module = build_script
     root = runtime_fixture(tmp_path)
     before = tree_bytes(root)
+    if kind == "pyinstaller":
+        # 标签构建必须支持托管环境，普通离线构建仍可使用旧库存。
+        with pytest.raises(ValueError, match="runtime with uv"):
+            module.build_pyinstaller(
+                target="Windows", worker_runtime=root, require_managed=True
+            )
+        module.clean.assert_not_called()
     assert call_build(kind, module, worker_runtime=root) == "0.0.0"
     command = module._run_bounded.call_args.args[0]
     host_root = "OhMyMeme/_internal" if kind == "pyinstaller" else "__main__.dist"
@@ -504,22 +513,181 @@ def test_configured_runtime_without_archive_keeps_existing_build_input(
 
 
 @pytest.mark.parametrize(
-    "system, machine, suffix",
+    "system, machine, suffix, platform_key",
     [
-        ("Windows", "AMD64", "win_amd64"),
-        ("Linux", "x86_64", "linux_x86_64"),
-        ("Linux", "aarch64", "linux_aarch64"),
-        ("Darwin", "arm64", "macosx_aarch64"),
-        ("Darwin", "x86_64", "macosx_x86_64"),
+        ("Windows", "AMD64", "win_amd64", "windows-x64"),
+        ("Linux", "x86_64", "linux_x86_64", "linux-x64"),
+        ("Linux", "aarch64", "linux_aarch64", "linux-arm64"),
+        ("Darwin", "arm64", "macosx_aarch64", "macos-arm64"),
+        ("Darwin", "x86_64", "macosx_x86_64", "macos-x64"),
     ],
 )
-def test_locked_runtime_matches_distribution(system, machine, suffix):
+def test_locked_runtime_matches_distribution(system, machine, suffix, platform_key):
     # 直接核对仓库工具锁能覆盖每个发行架构。
     lock, url = worker_runtime_input.runtime_input(system, machine)
+    tools = tomllib.loads((worker_runtime_input.ROOT / "mise.lock").read_text("utf-8"))[
+        "tools"
+    ]
+    uv = lock["managed_environment"]["uv"]
+    uv_platform = tools["uv"][0]["platforms." + platform_key]
     assert lock["target_tag"] == "cp312-cp312-" + suffix
     assert url.endswith("/" + lock["artifact"]["filename"])
     assert len(bytes.fromhex(lock["artifact"]["sha256"])) == 32
     assert ("aarch64" if suffix.endswith("aarch64") else "x86_64") in url
+    assert uv["version"] == tools["uv"][0]["version"]
+    assert uv["filename"] == ("uv.exe" if system == "Windows" else "uv")
+    assert uv["source"] == {
+        "url": uv_platform["url"],
+        "sha256": uv_platform["checksum"].removeprefix("sha256:"),
+    }
+
+
+def write_tar(archive_path, files):
+    with tarfile.open(archive_path, "w:gz") as archive:
+        for name, data in files.items():
+            member = tarfile.TarInfo(name)
+            member.size = len(data)
+            member.mode = 0o755
+            archive.addfile(member, io.BytesIO(data))
+
+
+@pytest.mark.parametrize(
+    "system,machine",
+    [
+        ("Windows", "AMD64"),
+        ("Linux", "x86_64"),
+        ("Linux", "aarch64"),
+        ("Darwin", "x86_64"),
+        ("Darwin", "arm64"),
+    ],
+)
+def test_automatic_runtime_materializes_locked_uv(
+    tmp_path, monkeypatch, system, machine
+):
+    lock, url = worker_runtime_input.runtime_input(system, machine)
+    work = tmp_path / "work"
+    work.mkdir()
+    stdlib, native = lock["stdlib_paths"]
+    license_name = (
+        "python/LICENSE.txt" if system == "Windows" else stdlib + "/LICENSE.txt"
+    )
+    cpython = tmp_path / lock["artifact"]["filename"]
+    write_tar(
+        cpython,
+        {
+            lock["executable"]: b"synthetic interpreter",
+            stdlib + "/venv/__init__.py": b"synthetic venv",
+            native + "/extension": b"synthetic native extension",
+            license_name: b"synthetic Python license evidence",
+        },
+    )
+    lock["artifact"]["sha256"] = worker_runtime_input._sha(cpython)
+    declaration = lock["managed_environment"]["uv"]
+    source = declaration["source"]
+    uv_archive = tmp_path / source["url"].rsplit("/", 1)[-1]
+    if system == "Windows":
+        with zipfile.ZipFile(uv_archive, "w") as archive:
+            archive.writestr("uv.exe", b"synthetic uv")
+            archive.writestr("uvx.exe", b"unneeded")
+    else:
+        base = uv_archive.name.removesuffix(".tar.gz")
+        write_tar(
+            uv_archive, {base + "/uv": b"synthetic uv", base + "/uvx": b"unneeded"}
+        )
+    source["sha256"] = worker_runtime_input._sha(uv_archive)
+    commit = "c" * 40
+    license_content = b"synthetic uv license evidence\n"
+    license_digest = hashlib.sha256(license_content).hexdigest()
+    license_files = [("MIT", "LICENSE-MIT"), ("Apache-2.0", "LICENSE-APACHE")]
+    monkeypatch.setattr(
+        worker_runtime_input,
+        "UV_LICENSES",
+        {
+            declaration["version"]: (
+                commit,
+                tuple((*item, license_digest) for item in license_files),
+            ),
+        },
+    )
+    downloads = {url: cpython.read_bytes(), source["url"]: uv_archive.read_bytes()}
+    for _, name in license_files:
+        downloads[f"https://raw.githubusercontent.com/astral-sh/uv/{commit}/{name}"] = (
+            license_content
+        )
+    opener = Mock()
+    opener.open.side_effect = lambda url, timeout: io.BytesIO(downloads[url])
+    monkeypatch.setattr(worker_runtime_input, "build_opener", lambda *_: opener)
+    monkeypatch.setattr(worker_runtime_input, "ROOT", tmp_path)
+    project = Path(__file__).resolve().parents[2]
+    shutil.copytree(project / "plugins/tools", tmp_path / "plugins/tools")
+    shutil.copy(project / "LICENSE", tmp_path)
+    launcher = tmp_path / "synthetic-launcher.exe"
+    image = bytearray(88)
+    image[:2] = b"MZ"
+    image[60:64] = (64).to_bytes(4, "little")
+    image[64:68] = b"PE\0\0"
+    image[68:70] = (0x8664).to_bytes(2, "little")
+    launcher.write_bytes(image)
+    build_launcher = Mock(return_value=launcher)
+    monkeypatch.setattr(worker_runtime_input, "_launcher", build_launcher)
+
+    root = worker_runtime_input.assemble_runtime(work, lock, url, True)
+    assert validate_runtime_bundle(root, system) == root
+    document = json.loads((root / "runtime.json").read_text("utf-8"))
+    assert document["managed_environment"]["python"] == document["executable"]
+    relative = document["managed_environment"]["uv"]
+    assert relative == "tools/" + declaration["filename"]
+    assert (root / relative).read_bytes() == b"synthetic uv"
+    assert list((root / "tools").iterdir()) == [root / relative]
+    for entry in declaration["licenses"]:
+        assert (root / "licenses" / entry["path"]).read_bytes() == license_content
+    assert build_launcher.call_count == (system == "Windows")
+    assert ("launcher" in document) == (system == "Windows")
+
+
+def test_uv_rejects_bad_archive_digest_before_extraction(tmp_path, monkeypatch):
+    lock, _ = worker_runtime_input.runtime_input("Windows", "AMD64")
+    opener = Mock()
+    opener.open.return_value = io.BytesIO(b"unexpected archive")
+    monkeypatch.setattr(worker_runtime_input, "ROOT", tmp_path)
+    monkeypatch.setattr(worker_runtime_input, "build_opener", lambda *_: opener)
+    extract = Mock()
+    monkeypatch.setattr(worker_runtime_input, "_extract_uv", extract)
+    with pytest.raises(ValueError, match="archive SHA-256 mismatch"):
+        worker_runtime_input._prepare_uv(tmp_path, lock["managed_environment"]["uv"])
+    extract.assert_not_called()
+
+
+@pytest.mark.parametrize("windows", [True, False])
+@pytest.mark.parametrize("failure", ["link", "duplicate", "wrong_path"])
+def test_uv_archive_requires_one_regular_member(tmp_path, windows, failure):
+    name = "uv.exe" if windows else "release/uv"
+    if windows:
+        path = tmp_path / "release.zip"
+        with zipfile.ZipFile(path, "w") as archive:
+            member = zipfile.ZipInfo("../uv.exe" if failure == "wrong_path" else name)
+            if failure == "link":
+                member.create_system = 3
+                member.external_attr = (stat.S_IFLNK | 0o777) << 16
+            archive.writestr(member, b"uv member")
+            if failure == "duplicate":
+                archive.writestr(name.upper(), b"duplicate")
+    else:
+        path = tmp_path / "release.tar.gz"
+        with tarfile.open(path, "w:gz") as archive:
+            member = tarfile.TarInfo("../uv" if failure == "wrong_path" else name)
+            member.size = 2
+            if failure == "link":
+                member.type = tarfile.SYMTYPE
+                member.linkname = "../outside"
+                member.size = 0
+            archive.addfile(member, io.BytesIO(b"uv"))
+            if failure == "duplicate":
+                archive.addfile(member, io.BytesIO(b"uv"))
+    target = tmp_path / ("uv.exe" if windows else "uv")
+    with pytest.raises(ValueError, match="one regular uv executable"):
+        worker_runtime_input._extract_uv(path, target)
+    assert not target.exists()
 
 
 def test_auto_runtime_is_temporary_and_explicit_path_wins(monkeypatch, tmp_path):
@@ -560,9 +728,19 @@ def test_source_runtime_reuses_only_complete_current_cache(monkeypatch, tmp_path
     prepare = worker_runtime_input.prepare_source_runtime
     root = prepare()
     assert prepare() == root and builder.call_count == 1
+    old_lock = json.loads((root / "runtime.lock").read_text("utf-8"))
+    del old_lock["managed_environment"]
+    write_json(root / "runtime.lock", old_lock)
+    inventory = json.loads((root / "inventory.json").read_text("utf-8"))
+    inventory["files"]["runtime.lock"] = worker_runtime_input._sha(
+        root / "runtime.lock"
+    )
+    write_json(root / "inventory.json", inventory)
+    assert worker_runtime_input._cache_matches(root)
+    assert prepare() == root and builder.call_count == 2
     (root / "inventory.json").write_bytes(b"{")
     prepare()
-    assert builder.call_count == 2
+    assert builder.call_count == 3
     (sdk / "bootstrap.py").write_bytes(b"updated")
     builder.side_effect = OSError("offline")
     with pytest.raises(OSError, match="offline"):
@@ -570,14 +748,14 @@ def test_source_runtime_reuses_only_complete_current_cache(monkeypatch, tmp_path
     assert worker_runtime_input._cache_matches(root)
     builder.side_effect = assemble
     prepare()
-    assert builder.call_count == 4
+    assert builder.call_count == 5
     (root / "runtime.lock").unlink()
     prepare()
-    assert builder.call_count == 5
+    assert builder.call_count == 6
     custom = tmp_path / "src/worker-runtime"
     custom.mkdir()
     write_json(custom / "runtime.json", {"revision": "manual"})
-    assert prepare() == custom and builder.call_count == 5
+    assert prepare() == custom and builder.call_count == 6
 
 
 def test_runtime_https_redirect_rejects_downgrade():

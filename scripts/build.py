@@ -14,9 +14,11 @@ Usage:
     python scripts/build.py --build-only     # build only, skip installer
     python scripts/build.py --package deb    # Linux package type: all|appimage|deb|rpm
     python scripts/build.py --lang en        # force English output
-    python scripts/build.py --worker-runtime <locked-runtime-dir>  # explicit sidecar tree
+    python scripts/build.py --worker-runtime <locked-runtime-dir>
+    python scripts/build.py --tag release-1.2.3
 """
 
+import json
 import os
 import platform
 import re
@@ -111,6 +113,39 @@ def L(key, *args):
     return msg
 
 
+def build_version_for_tag(tag):
+    # 各平台安装包使用数字版本，渠道由 Git 标签和 Actions 产物名区分。
+    if not tag:
+        return get_version()
+    match = re.fullmatch(r"(?:release|prerelease)-([0-9]+\.[0-9]+\.[0-9]+)", tag)
+    if not match:
+        raise ValueError("expected release-X.Y.Z or prerelease-X.Y.Z")
+    return match.group(1)
+
+
+def check_tag_packages(target, version, arch, package):
+    # 上传多种格式时，缺少任意一种都应使构建失败。
+    if target == "Windows":
+        names = [f"OhMyMeme-{version}-setup.exe"]
+    elif target == "Darwin":
+        names = [f"OhMyMeme-v{version}-{get_macos_arch(arch)}.dmg"]
+    else:
+        machine = arch or platform.machine().lower()
+        cpu = "aarch64" if machine in ("aarch64", "arm64") else "x86_64"
+        deb = "arm64" if cpu == "aarch64" else "amd64"
+        formats = {
+            "appimage": f"{cpu}.AppImage", "deb": f"{deb}.deb", "rpm": f"{cpu}.rpm"
+        }
+        names = [
+            f"OhMyMeme-v{version}-{suffix}" for kind, suffix in formats.items()
+            if package in ("all", kind)
+        ]
+    for name in names:
+        path = BUILD_DIR / name
+        if not path.is_file() or not path.stat().st_size:
+            raise FileNotFoundError(f"Missing or empty package: {path}")
+
+
 def set_version(v: str):
     """临时改写 ohmymeme/__init__.py 的 __version__（nightly 构建用，构建后恢复）"""
     init_py = PACKAGE_DIR / "__init__.py"
@@ -193,12 +228,18 @@ def _windows_dpi_manifest():
         return manifest.toxml()
 
 
-def build_pyinstaller(target=None, worker_runtime=None, arch=None):
+def build_pyinstaller(
+    target=None, worker_runtime=None, arch=None, *, require_managed=False
+):
     # 显式工件必须在清理输出、前端构建或调用冻结工具之前静态校验。
     runtime = None
     if worker_runtime is not None:
         target = target or platform.system()
         runtime = validate_build_runtime(worker_runtime, target, arch)
+        if require_managed:
+            document = json.loads((runtime / "runtime.json").read_text("utf-8"))
+            if not document.get("managed_environment"):
+                raise ValueError("tag builds require a runtime with uv")
         if any(runtime.is_relative_to(path.resolve()) for path in _compiler_cleanup_paths()):
             raise ValueError("worker runtime overlaps build cleanup paths")
     check_pyinstaller()
@@ -556,6 +597,8 @@ def build_macos_packages(version, filename_version=None, arch=None):
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="OhMyMeme build script (PyInstaller)")
+    parser.add_argument("--tag", default=os.environ.get("OHMYMEME_BUILD_TAG") or None,
+                        help="release-X.Y.Z or prerelease-X.Y.Z")
     parser.add_argument("--lang", choices=["zh", "en"], default=None,
                         help="Output language (auto-detect: zh locally, en on GitHub Actions)")
     parser.add_argument(
@@ -591,6 +634,18 @@ if __name__ == "__main__":
                               help="Build for macOS (.app + .dmg)")
     parser.set_defaults(target_windows=False, target_linux=False, target_macos=False)
     args = parser.parse_args()
+    if args.tag is not None:
+        if not args.tag or any(
+            (args.version, args.nightly, args.base_only, args.installer_only)
+        ):
+            parser.error(
+                "--tag requires a versioned build without --version, --nightly, "
+                "--base-only or --installer-only"
+            )
+        try:
+            args.version = build_version_for_tag(args.tag)
+        except ValueError as error:
+            parser.error(str(error))
     if args.base_only and (
         args.installer_only or os.environ.get("OHMYMEME_WORKER_RUNTIME_URL")
         or os.environ.get("OHMYMEME_WORKER_RUNTIME_SHA256")
@@ -620,6 +675,8 @@ if __name__ == "__main__":
         target = platform.system()
 
     # --- version override / nightly ---
+    if args.tag and target == "Windows" and not args.build_only and not find_iscc():
+        parser.error("Windows tag packages require Inno Setup (ISCC.exe)")
     base_version = get_version()
     build_version = base_version
     if args.nightly:
@@ -634,9 +691,11 @@ if __name__ == "__main__":
     # nightly / 指定版本时临时改写 __init__.py，构建后恢复
     patched = build_version != base_version
     if patched:
-        set_version(build_version)
-
+        metadata = PACKAGE_DIR / "__init__.py"
+        original = metadata.read_bytes()
     try:
+        if patched:
+            set_version(build_version)
         if args.installer_only:
             if target == "Windows":
                 build_installer(app_version, target=target, filename_version=build_version)
@@ -650,7 +709,8 @@ if __name__ == "__main__":
         else:
             with configured_runtime(args.worker_runtime, automatic=not args.base_only) as runtime:
                 version = build_pyinstaller(
-                    target=target, worker_runtime=runtime, arch=args.arch
+                    target=target, worker_runtime=runtime, arch=args.arch,
+                    require_managed=bool(args.tag),
                 )
             if args.build_only:
                 pass
@@ -660,6 +720,8 @@ if __name__ == "__main__":
                 build_linux_packages(version, args.package, pkg_version=app_version, arch=args.arch)
             elif target == "Darwin":
                 build_macos_packages(version, filename_version=build_version, arch=args.arch)
+        if args.tag and not args.build_only:
+            check_tag_packages(target, build_version, args.arch, args.package)
     finally:
         if patched:
-            set_version(base_version)
+            metadata.write_bytes(original)

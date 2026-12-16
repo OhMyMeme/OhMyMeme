@@ -152,35 +152,3 @@ jobs:
         with:
           name: nightly-macos-${{ matrix.arch }}
           path: dist/OhMyMeme-v*-${{ matrix.arch }}.dmg
-
-  publish-nightly:
-    if: ${{ github.repository == 'OhMyMeme/OhMyMeme' }}
-    needs: [nightly-windows, nightly-linux, nightly-macos]
-    runs-on: ubuntu-24.04
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
-        with:
-          path: artifacts
-          merge-multiple: true
-      - name: Publish nightly release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh release delete nightly --repo OhMyMeme/OhMyMeme --yes 2>/dev/null || true
-          gh release create nightly --repo OhMyMeme/OhMyMeme --prerelease --pin \
-            --title "Nightly Build ($(date -u +'%Y-%m-%d'))" \
-            --notes "$(cat <<'EOF'
-          # 非正式版（Nightly Build）
-
-          > **注意：这是非正式测试版本，仅供开发者和高级用户测试使用！**
-          >
-          > - 可能存在未知 Bug 或未完成功能，请勿用于生产环境
-          > - 不代表最终发布质量，功能与界面可能随时变动
-          > - 软件内的更新检查 **不会** 提示此版本，请勿将其用于日常更新路径
-          >
-          > 正式版请从 [Releases](https://github.com/OhMyMeme/OhMyMeme/releases) 下载。
-          EOF
-          )"
-          gh release upload nightly --repo OhMyMeme/OhMyMeme artifacts/* --clobber
