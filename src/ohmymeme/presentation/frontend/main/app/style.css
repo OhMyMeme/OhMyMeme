@@ -113,6 +113,11 @@ body {
   margin: 0;
 }
 
+/* 从任务栏恢复时按钮仍有焦点，鼠标移开后使用普通背景。 */
+#titlebar .titlebar__actions > :is(.icon-btn, .title-btn):focus:not(:hover):not(:active):not(.on) {
+  background-color: var(--n-color);
+}
+
 #titlebar .icon-btn.on {
   background: var(--blue-a3);
 }
