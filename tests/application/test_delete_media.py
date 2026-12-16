@@ -76,6 +76,59 @@ def test_interrupted_stage_recovers_idempotently(removal):
     assert all(db.get_by_id(mid) for mid in ids)
 
 
+@pytest.mark.parametrize("committed", [False, True])
+def test_interrupted_folder_delete_recovers_by_database_state(removal, committed):
+    # 模拟目录已回收、数据库提交前后分别中断，重建日志对象再恢复。
+    assets, db, _, _, journal, _ = removal
+    group = db.create_collection("pets")
+    folder = assets.cache_dir / "pets"
+    (folder / "empty").mkdir(parents=True)
+    (folder / "cat.png").write_bytes(b"cat")
+    item = db.add_meme("cat.png", rel_path="pets")
+    record = journal.prepare_collection(group, "pets")
+    journal.stage(record)
+    if committed:
+        journal.commit_collection(record)
+    else:
+        (folder / "empty").rmdir()
+        folder.rmdir()
+    restarted = DeleteJournal(assets, db, lambda: None)
+    assert restarted.recover() is committed
+    assert restarted.recover() is False
+    assert not list(assets.cache_dir.glob(".delete-*.tmp"))
+    assert (db.get_by_id(item) is None) is committed
+    if committed:
+        assert not folder.exists()
+    else:
+        assert (folder / "empty").is_dir()
+        assert (folder / "cat.png").read_bytes() == b"cat"
+
+
+@pytest.mark.parametrize("committed", [False, True])
+def test_interrupted_leaf_move_preserves_both_same_named_files(removal, committed):
+    # 根目录已有 a.png，恢复应准确区分原图与避让后的文件。
+    assets, db, _, _, journal, _ = removal
+    group = db.create_collection("pets")
+    folder = assets.cache_dir / "pets"
+    folder.mkdir()
+    (folder / "a.png").write_bytes(b"cat")
+    item = db.add_meme("a.png", rel_path="pets", file_hash="cat")
+    db.add_to_collection(item, group)
+    record = journal.prepare_collection(group, "pets", keep=True)
+    journal.stage(record)
+    if committed:
+        journal.commit_collection(record)
+    else:
+        folder.rmdir()
+    assert DeleteJournal(assets, db, lambda: None).recover() is committed
+    assert (assets.cache_dir / "a.png").read_bytes() == b"a.png"
+    row = db.get_by_id(item)
+    assert row["rel_path"] == ("" if committed else "pets")
+    assert db.meme_collection_ids(item) == ([] if committed else [group])
+    assert (assets.cache_dir / row["rel_path"] / row["filename"]).read_bytes() == b"cat"
+    assert not journal.path.exists()
+
+
 def test_interrupted_after_db_commit_rolls_forward(removal):
     # 提交后、清理前中断按 ID 缺失前滚，不通过文件名猜测。
     assets, db, gate, ids, journal, catalog = removal

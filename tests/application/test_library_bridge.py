@@ -53,6 +53,59 @@ def _add(container, name, rel_path=""):
     return container.db.add_meme(name, original_name=name, rel_path=rel_path)
 
 
+def test_delete_tree_uses_exact_directory_and_removes_nested_media(bridge):
+    # 文件归属按目录判断，覆盖未建立成员关联、同名前缀和空子目录。
+    container, _, _, api, _ = bridge
+    db = container.db
+    root = container.assets.cache_dir
+    top = db.create_collection("猫_%")
+    child = db.create_collection("小猫", top)
+    first = _add(container, "one.png", "猫_%")
+    second = _add(container, "two.png", "猫_%/小猫")
+    other = _add(container, "two.png", "猫_%副本")
+    (root / "猫_%/空目录").mkdir()
+    db.add_to_collection(first, top)
+    db.toggle_favorite(second)
+    assert api.delete_collection_tree(top, "猫_%副本")["status"] == "error"
+    assert api.delete_collection_tree(-4, "")["status"] == "error"
+    assert api.delete_collection_tree(top, "猫_%")["data"] is True
+    assert not (root / "猫_%").exists()
+    assert (root / "猫_%副本/two.png").is_file()
+    assert set(db.get_by_ids([first, second, other])) == {other}
+    assert not {top, child}.intersection(row[0] for row in db.get_collections())
+
+
+@pytest.mark.parametrize("failure", ["foreign_file", "database"])
+def test_delete_tree_rolls_back_directories_and_files(bridge, monkeypatch, failure):
+    # 子目录已移除后失败，空目录和表情一起恢复。
+    container, _, _, api, _ = bridge
+    db = container.db
+    group = db.create_collection("pets")
+    item = _add(container, "dog.png", "pets/dogs")
+    folder = container.assets.cache_dir / "pets"
+    (folder / "empty").mkdir()
+    if failure == "foreign_file":
+        (folder / "notes.txt").write_text("keep", encoding="utf-8")
+    else:
+        monkeypatch.setattr(db, "delete_collection_tree", Mock(side_effect=OSError))
+    assert api.delete_collection_tree(group, "pets")["status"] == "error"
+    assert (folder / "dogs/dog.png").read_bytes() == b"image"
+    assert (folder / "empty").is_dir()
+    assert db.get_by_id(item)["rel_path"] == "pets/dogs"
+    if failure == "foreign_file":
+        assert (folder / "notes.txt").read_text(encoding="utf-8") == "keep"
+
+
+def test_delete_empty_tree(bridge):
+    # 没有媒体记录也应删除目录和分组。
+    container, _, _, api, _ = bridge
+    group = container.db.create_collection("empty")
+    folder = container.assets.cache_dir / "empty"
+    folder.mkdir(parents=True)
+    assert api.delete_collection_tree(group, "empty")["data"] is True
+    assert not folder.exists()
+
+
 def test_gallery_pages_project_favorites_in_the_sql_query(bridge):
     container, _, _, api, _ = bridge
     conn = container.db._get_conn()

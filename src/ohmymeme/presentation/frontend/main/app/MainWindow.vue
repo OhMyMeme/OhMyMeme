@@ -1248,10 +1248,8 @@ const folderCards = computed(() => {
   return find(state.collections)
 })
 
-// 面包屑：当前分组从「全部」到自身的祖先链
-const breadcrumb = computed(() => {
-  const root = { id: null, name: '全部' }
-  if (!state.activeCollection) return [root]
+// 面包屑和删除确认共用从顶层到目标分组的完整路径。
+function collectionTrail(id: number) {
   const walk = (items: any[], target: number, trail: any[]): any[] | null => {
     for (const c of items) {
       if (c.id === target) return [...trail, c]
@@ -1262,7 +1260,12 @@ const breadcrumb = computed(() => {
     }
     return null
   }
-  return [root, ...(walk(state.collections, state.activeCollection, []) ?? [])]
+  return walk(state.collections, id, []) ?? []
+}
+
+const breadcrumb = computed(() => {
+  const root = { id: null, name: '全部' }
+  return [root, ...(state.activeCollection ? collectionTrail(state.activeCollection) : [])]
 })
 
 function onBreadcrumbClick(id: number | null) {
@@ -1626,6 +1629,35 @@ function onSidebarContext(event: MouseEvent | KeyboardEvent) {
   ctx.show([{ action: 'new-collection', label: '新建分组' }], {}, x, y)
 }
 
+// 由宿主一次处理整个目录，避免前端预先移动成员导致取消或失败后归属改变。
+async function deleteFolder(id: number) {
+  const trail = collectionTrail(id)
+  const node = trail.at(-1)
+  if (id <= 0 || !node) return
+  const path = trail.map(item => item.name).join('/')
+  const choice = await confirmDialog.value?.openFolder(path, !!node.children?.length)
+  if (!choice || windowUnmounted) return
+  const deleted = await (choice === 'permanent'
+    ? api('delete_collection_tree', id, path)
+    : api('delete_collection', id)).catch(() => false)
+  if (windowUnmounted) return
+  if (deleted !== true) {
+    message.error('删除分组失败，请检查目录中是否有其他文件或文件被占用，重新扫描后重试')
+    return
+  }
+  const refreshed = await refreshCollections().catch(() => false)
+  if (windowUnmounted) return
+  if (findCollectionNode([node], state.activeCollection)) {
+    const parent = trail.at(-2)?.id
+    const fallback = choice === 'keep' && findCollectionNode(state.collections, -4) ? -4 : null
+    setActiveCollection(parent && findCollectionNode(state.collections, parent) ? parent : fallback)
+  } else {
+    await refreshViewport()
+  }
+  if (choice === 'permanent') await refreshTags().catch(() => false)
+  if (!refreshed) message.warning('分组已删除，请重新扫描以刷新分组列表')
+}
+
 async function onCtxAction(action: string) {
   ctx.hide()
   const t = ctx.trigger.value
@@ -1728,31 +1760,9 @@ async function onCtxAction(action: string) {
       if (name && name !== folderName) { await api('rename_collection', folderId, name); refreshCollections() }
       break
     }
-    case 'delete-collection': {
-      if (await confirmAsk('删除分组', '确定删除这个分组吗？')) {
-        // 先移除组内表情到上层，再删组
-        const parent = findParentCollection(state.collections, folderId)
-        const members = (await api('search_memes', '', [], folderId, 0, 9999)) || []
-        for (const mm of members) {
-          if (parent) await api('add_to_existing_collection', mm.id, parent.id)
-        }
-        await api('delete_collection', folderId)
-        if (state.activeCollection === folderId) setActiveCollection(parent ? parent.id : -4)
-        refreshCollections(); search()
-      }
-      break
-    }
+    case 'delete-collection':
     case 'delete-folder': {
-      if (await confirmAsk('删除小分组', '确定删除小分组「' + folderName + '」？分组内表情包将移回上层分组。')) {
-        const parent = findParentCollection(state.collections, folderId)
-        const members = (await api('search_memes', '', [], folderId, 0, 9999)) || []
-        for (const mm of members) {
-          if (parent) await api('add_to_existing_collection', mm.id, parent.id)
-        }
-        await api('delete_collection', folderId)
-        if (state.activeCollection === folderId) setActiveCollection(parent ? parent.id : -4)
-        refreshCollections(); search()
-      }
+      await deleteFolder(folderId)
       break
     }
     case 'clear-recent': {

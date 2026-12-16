@@ -233,7 +233,25 @@ def test_delete_collection_moves_members_to_parent_and_removes_dir(tmp_path):
     assert not (cache_dir / "pets" / "dogs").exists()
     assert (cache_dir / "pets" / "two.png").is_file()
     assert db.get_by_id(nested)["rel_path"] == "pets"
-    assert child not in _group_ids(db).values()
+    assert db.meme_collection_ids(nested) == [parent]
+    assert db.get_child_collections(parent) == []
+    assert [row["id"] for row in db.search(collection_id=parent)] == [nested]
+
+
+def test_delete_top_level_collection_moves_members_to_uncategorized(tmp_path):
+    cache_dir, db, _mover, service = _service(tmp_path)
+    group = db.create_collection("pets")
+    member = _place(cache_dir, db, "pets", "one.png", "h1")
+    db.add_to_collection(member, group)
+
+    assert service.delete_collection(group) is True
+
+    assert not (cache_dir / "pets").exists()
+    assert (cache_dir / "one.png").read_bytes() == b"content-h1"
+    assert db.get_by_id(member)["rel_path"] == ""
+    assert db.meme_collection_ids(member) == []
+    assert group not in _group_ids(db).values()
+    assert [row["id"] for row in db.search(uncategorized_only=True)] == [member]
 
 
 def test_delete_collection_with_subdirectory_is_rejected_and_rolled_back(tmp_path):
@@ -248,11 +266,78 @@ def test_delete_collection_with_subdirectory_is_rejected_and_rolled_back(tmp_pat
     # When: the parent group is deleted while its child directory remains
     result = service.delete_collection(parent)
 
-    # Then: the member file is restored and the group survives
+    # Then: both groups and the member survive
     assert result is False
     assert (cache_dir / "pets" / "one.png").is_file()
     assert db.get_by_id(member)["rel_path"] == "pets"
     assert parent in _group_ids(db).values()
+    assert db.get_child_collections(parent)[0]["id"] == sub["id"]
+
+
+def test_delete_collection_rejects_child_group_without_directory(tmp_path):
+    cache_dir, db, _mover, service = _service(tmp_path)
+    parent = db.create_collection("pets")
+    child = db.create_collection("dogs", parent)
+    member = _place(cache_dir, db, "pets", "one.png", "h1")
+    db.add_to_collection(member, parent)
+
+    assert service.delete_collection(parent) is False
+
+    assert (cache_dir / "pets" / "one.png").is_file()
+    assert db.meme_collection_ids(member) == [parent]
+    assert db.get_child_collections(parent)[0]["id"] == child
+
+
+def test_delete_collection_never_moves_same_name_from_another_folder(tmp_path):
+    # 本组原图缺失时，其他目录的同名文件必须留在原位。
+    cache, db, _, service = _service(tmp_path)
+    group = db.create_collection("pets")
+    member = _place(cache, db, "pets", "one.png", "missing")
+    db.add_to_collection(member, group)
+    (cache / "pets/one.png").unlink()
+    _place(cache, db, "other", "one.png", "other")
+    assert service.delete_collection(group) is False
+    assert (cache / "other/one.png").read_bytes() == b"content-other"
+    assert db.meme_collection_ids(member) == [group]
+
+
+def test_delete_collection_with_untracked_file_rolls_back_moves(tmp_path):
+    cache_dir, db, _mover, service = _service(tmp_path)
+    group = db.create_collection("pets")
+    member = _place(cache_dir, db, "pets", "one.png", "h1")
+    db.add_to_collection(member, group)
+    untracked = cache_dir / "pets" / "notes.txt"
+    untracked.write_text("notes", encoding="utf-8")
+
+    assert service.delete_collection(group) is False
+
+    assert untracked.read_text(encoding="utf-8") == "notes"
+    assert (cache_dir / "pets" / "one.png").is_file()
+    assert not (cache_dir / "one.png").exists()
+    assert db.get_by_id(member)["rel_path"] == "pets"
+    assert db.meme_collection_ids(member) == [group]
+    assert group in _group_ids(db).values()
+
+
+def test_delete_collection_database_failure_rolls_back_membership_and_files(tmp_path):
+    cache_dir, db, _mover, service = _service(tmp_path)
+    parent = db.create_collection("pets")
+    child = db.create_collection("dogs", parent)
+    member = _place(cache_dir, db, "pets/dogs", "one.png", "h1")
+    db.add_to_collection(member, child)
+    with db.write_unit() as conn:
+        conn.execute(
+            "CREATE TRIGGER fail_group_delete BEFORE DELETE ON collections "
+            "BEGIN SELECT RAISE(ABORT, 'fixture'); END"
+        )
+
+    assert service.delete_collection(child) is False
+
+    assert (cache_dir / "pets" / "dogs" / "one.png").read_bytes() == b"content-h1"
+    assert not (cache_dir / "pets" / "one.png").exists()
+    assert db.get_by_id(member)["rel_path"] == "pets/dogs"
+    assert db.meme_collection_ids(member) == [child]
+    assert db.get_child_collections(parent)[0]["id"] == child
 
 
 def test_remove_from_collection_moves_file_back_to_root(tmp_path):

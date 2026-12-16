@@ -1401,6 +1401,7 @@ export interface MainBridgeApi {
   delete_all_cloud(target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   delete_all_local(): Promise<BridgeResult<JsonObjectModel>>;
   delete_collection(collection_id: number): Promise<BridgeResult<boolean>>;
+  delete_collection_tree(collection_id: number, directory: string): Promise<BridgeResult<boolean>>;
   delete_meme(meme_id: number): Promise<BridgeResult<boolean>>;
   delete_memes(meme_ids: Array<number>): Promise<BridgeResult<JsonValue>>;
   download_original_image(url: string): Promise<BridgeResult<JsonValue>>;

@@ -42,14 +42,22 @@ class DeleteMedia:
         except Exception as error:
             return {"ok": False, "error": str(error)}
 
-    def _delete(self, ids):
+    def delete_collection_tree(self, collection_id, directory):
+        # 永久删除必须显式指定正 ID 和用户确认的完整目录。
+        return self._delete([], (collection_id, directory))["ok"]
+
+    def _delete(self, ids, collection=None):
         # marker 的数据库精确身份决定恢复方向，不以异常猜提交。
         with self._gate.mutation("library.delete_memes") as lease:
             self._journal.recover()
             all_records = ids is None
             if all_records:
                 ids = self._all_ids()
-            record = self._journal.prepare(ids)
+            record = (
+                self._journal.prepare_collection(*collection)
+                if collection
+                else self._journal.prepare(ids)
+            )
             if record is None:
                 if all_records:
                     self._catalog.delete_all_metadata(lease)
@@ -61,7 +69,9 @@ class DeleteMedia:
             manifest_built = False
             try:
                 self._journal.stage(record)
-                if all_records:
+                if collection:
+                    self._journal.commit_collection(record)
+                elif all_records:
                     self._catalog.delete_all_metadata(lease)
                 else:
                     manifest_built = (

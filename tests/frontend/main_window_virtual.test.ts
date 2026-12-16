@@ -289,18 +289,24 @@ async function setupMainWindow(
   handlers: Record<string, BridgeHandler>,
   range: [number, number],
   startupDelay = 300,
+  realFolders = false,
 ): Promise<{ wrapper: VueWrapper; state: any; model: any; calls: Call[] }> {
   mockVirtua.range = range
   const calls = installBridge(handlers)
   vi.resetModules()
   const model = (await import('../../src/ohmymeme/presentation/frontend/main/features/memes/useMemes')).useMemes()
   const MainWindow = (await import('../../src/ohmymeme/presentation/frontend/main/app/MainWindow.vue')).default
+  const stubs: Record<string, boolean> = { ...CHILD_STUBS }
+  if (realFolders) {
+    delete stubs['CollectionTreeNode']
+    delete stubs['ConfirmDialog']
+  }
   const wrapper = mount(
     { render: () => h(NMessageProvider, null, { default: () => h(NDialogProvider, null, { default: () => h(MainWindow as any) }) }) },
     {
       attachTo: document.body,
       global: {
-        stubs: CHILD_STUBS,
+        stubs,
       },
     },
   )
@@ -473,6 +479,49 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     delete (globalThis as any).pywebview
     vi.unstubAllGlobals()
     vi.useRealTimers()
+  })
+
+  it.each(['cancel', 'keep', 'permanent', 'failure'])('sidebar folder deletion: %s', async choice => {
+    const handlers = baseHandlers(() => [])
+    const child = { id: 5, name: '小猫', count: 1 }
+    const parent = { id: 4, name: '宠物', count: 1, children: [child] }
+    handlers['get_collections'] = () => [parent]
+    handlers['get_child_collections'] = () => []
+    handlers['delete_collection'] = handlers['delete_collection_tree'] = () => {
+      if (choice === 'failure') throw new Error('operation_failed')
+      handlers['get_collections'] = () => choice === 'keep' ? [{ ...parent, children: [] }] : []
+      return true
+    }
+    const { wrapper, state, calls } = await setupMainWindow(handlers, [0, 0], 300, true)
+    wrappers.push(wrapper)
+    state.activeCollection = 5
+    await flush()
+    calls.length = 0
+    const nested = choice === 'permanent'
+    await wrapper.get(nested ? '#tree .tree-row' : '#tree .tree-children .tree-row').trigger('contextmenu')
+    await flush()
+    const menu = wrapper.getComponent({ name: 'ContextMenu' })
+    expect(menu.props('items')).toContainEqual(expect.objectContaining({ action: 'delete-collection' }))
+    menu.vm.$emit('action', 'delete-collection')
+    await flush()
+    const box = document.querySelector<HTMLElement>('.confirm-dialog-box')!
+    expect(box.textContent).toContain(nested ? '「宠物」' : '「宠物/小猫」')
+    const confirm = box.querySelector<HTMLButtonElement>('button:not(.confirm-dialog-cancel)')!
+    expect(confirm.disabled).toBe(nested)
+    if (nested) {
+      box.querySelector<HTMLElement>('.n-checkbox')!.click()
+      await nextTick()
+      expect(confirm.textContent).toContain('永久删除')
+    }
+    if (choice === 'cancel') box.querySelector<HTMLButtonElement>('.confirm-dialog-cancel')!.click()
+    else confirm.click()
+    await flush()
+    expect(calls.filter(call => call.method.startsWith('delete_'))).toEqual(choice === 'cancel' ? [] : [
+      nested ? { method: 'delete_collection_tree', args: [4, '宠物'] } : { method: 'delete_collection', args: [5] },
+    ])
+    expect(calls.some(call => call.method === 'add_to_existing_collection')).toBe(false)
+    expect(state.activeCollection).toBe(nested ? null : choice === 'keep' ? 4 : 5)
+    if (choice === 'failure') expect(document.body.textContent).toContain('删除分组失败')
   })
 
   it('keeps the scrolled grid mounted while width changes and restores the same slot after reversal', async () => {

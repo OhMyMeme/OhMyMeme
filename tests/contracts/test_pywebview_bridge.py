@@ -144,6 +144,7 @@ MAIN_METHODS = (
     "reorder_collections",
     "reorder_collection_members",
     "delete_collection",
+    "delete_collection_tree",
     "rename_collection",
     "create_subcollection",
     "record_meme_use",

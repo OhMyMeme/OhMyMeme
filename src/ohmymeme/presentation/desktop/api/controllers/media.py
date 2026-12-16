@@ -42,6 +42,10 @@ class MediaController:
         # 批量删除保留输入去重及实际删除计数。
         return self._deletion.delete_many(meme_ids)
 
+    def delete_collection_tree(self, collection_id, directory):
+        # 永久删除与普通移出分组分开，防止旧调用误删媒体。
+        return self._deletion.delete_collection_tree(collection_id, directory)
+
     def delete_all_local(self):
         # 清空图库及派生元数据由持久删除用例协调。
         return self._deletion.delete_all()

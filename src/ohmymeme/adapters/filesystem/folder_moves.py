@@ -12,6 +12,7 @@ from ohmymeme.adapters.filesystem.assets import (
     locate_in,
     resolve_in,
 )
+from ohmymeme.adapters.filesystem.delete_journal import DeleteJournal
 from ohmymeme.domain.paths import collection_rel_path
 
 logger = logging.getLogger(__name__)
@@ -153,6 +154,23 @@ class FolderMover:
 
     def collection_rel_path(self, collection_id) -> str:
         return collection_rel_path(self._db.get_collections(), collection_id)
+
+    def delete_leaf(self, collection_id):
+        # 移到上一级目录后一次提交归属，应用服务负责正常路径的清单重建。
+        assets = self._assets or AssetPaths(self._cache_dir.parent, self._cache_dir)
+        journal = DeleteJournal(assets, self._db, lambda: None)
+        record = None
+        try:
+            record = journal.prepare_collection(
+                collection_id, self.collection_rel_path(collection_id), keep=True
+            )
+            journal.stage(record)
+            journal.commit_collection(record)
+        except (OSError, RuntimeError, sqlite3.Error):
+            logger.exception("删除分组失败")
+            if record is None:
+                return False
+        return journal.recover(manifest_already_built=True)
 
     def rename_duplicate(self, filename, meme_id, rel_path, file_hash) -> bool:
         # 原位改名和数据库更新成对执行，失败尽力回滚。

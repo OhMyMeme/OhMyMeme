@@ -21,6 +21,7 @@ _FALSE_IS_FAILURE = frozenset(
         "reorder_collections",
         "reorder_collection_members",
         "delete_collection",
+        "delete_collection_tree",
         "rename_collection",
         "record_meme_use",
         "remove_from_recent",

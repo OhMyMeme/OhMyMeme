@@ -464,36 +464,10 @@ class LibraryService(LibraryQueries):
         self._folder_mover.remove_dir(rel)
 
     def _delete_collection_dir(self, collection_id: int) -> bool:
-        # 直接成员移回父目录后删除空目录；目录非空（含子目录）则回滚
-        rel = self._folder_mover.collection_rel_path(collection_id)
-        if not rel:
+        # 只允许移出叶组，文件与元数据的提交由同一份日志保护。
+        if self._persistence.get_child_collections(collection_id):
             return False
-        parent_rel = self._folder_mover.parent_rel_path(collection_id)
-        rows = self._persistence.search(
-            "", (), (collection_id,), False, False, 0, 999999
-        )
-        members = [row.id for row in rows if (row.rel_path or "") == rel]
-        moves = []
-        try:
-            if members:
-                if self._folder_mover.ensure_dir(parent_rel) is not None:
-                    return False
-                result = self._folder_mover.move_memes(members, parent_rel)
-                failed = set(result["failed"])
-                moves.extend(
-                    (meme_id, rel) for meme_id in members if meme_id not in failed
-                )
-                if failed:
-                    self._rollback_moves(moves)
-                    return False
-            if self._folder_mover.remove_dir(rel) is not None:
-                self._rollback_moves(moves)
-                return False
-            self._persistence.delete_collection(collection_id)
-            return True
-        except (OSError, LibraryPersistenceError):
-            self._rollback_moves(moves)
-            return False
+        return self._folder_mover.delete_leaf(collection_id)
 
     def _rename_collection_dir(self, collection_id: int, new_name: str) -> bool:
         # 目录原子改名后改分组名并更新子树 rel_path 前缀，任一步失败回滚

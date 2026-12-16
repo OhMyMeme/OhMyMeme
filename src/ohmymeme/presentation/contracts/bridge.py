@@ -500,6 +500,7 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "reorder_collections",
         "reorder_collection_members",
         "delete_collection",
+        "delete_collection_tree",
         "rename_collection",
         "record_meme_use",
         "remove_from_recent",
@@ -584,6 +585,7 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
             integer_list,
         ),
         "delete_collection": (integer,),
+        "delete_collection_tree": (integer, string),
         "rename_collection": (
             integer,
             string,

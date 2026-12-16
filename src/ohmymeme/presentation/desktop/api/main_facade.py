@@ -49,6 +49,7 @@ _MEDIA_METHODS = (
     MediaController.start_native_drag,
     MediaController.delete_meme,
     MediaController.delete_memes,
+    MediaController.delete_collection_tree,
     MediaController.delete_all_local,
 )
 
@@ -273,6 +274,10 @@ class MainBridgeFacade(FacadeBase):
 
     def delete_collection(self, collection_id: int) -> bool:
         return self._call("delete_collection", (collection_id,), False)
+
+    def delete_collection_tree(self, collection_id: int, directory: str) -> bool:
+        # 仅将确认的分组身份交给持久删除用例。
+        return self._call("delete_collection_tree", (collection_id, directory), False)
 
     def rename_collection(self, collection_id: int, new_name: str) -> bool:
         return self._call("rename_collection", (collection_id, new_name), False)

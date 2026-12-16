@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
 from ohmymeme.domain.collation import natural_key
-from ohmymeme.domain.paths import is_safe_dir, is_safe_filename
+from ohmymeme.domain.paths import collection_rel_path, is_safe_dir, is_safe_filename
 
 from .connection import register_collation, transaction
 from .repository import SqliteMemeQuery, SqliteMemeRepository
@@ -317,6 +317,35 @@ class MemeDB:
                 perceptual_hash=perceptual_hash,
                 rel_path=rel_path,
             )
+
+    def collection_tree_ids(self, directory):
+        # 目录是归属真源，精确匹配路径段，分组名中的 % 和 _ 均为普通字符。
+        rows = self._get_conn().execute(
+            "SELECT id FROM memes WHERE rel_path = ? OR instr(rel_path, ?) = 1 "
+            "ORDER BY id",
+            (directory, directory + "/"),
+        )
+        return [row[0] for row in rows]
+
+    def delete_collection_tree(self, collection_id, directory, ids):
+        # 文件已换出，在同一事务中复核成员、删除媒体和分组树。
+        with self._lock, self._write_transaction() as conn:
+            if (
+                not directory
+                or collection_rel_path(self.get_collections(), collection_id)
+                != directory
+                or ids != self.collection_tree_ids(directory)
+            ):
+                raise RuntimeError("collection_changed")
+            conn.execute(
+                "DELETE FROM memes WHERE rel_path = ? OR instr(rel_path, ?) = 1",
+                (directory, directory + "/"),
+            )
+            if not conn.execute(
+                "DELETE FROM collections WHERE id=?", (collection_id,)
+            ).rowcount:
+                raise RuntimeError("collection_changed")
+            self._prune_orphan_tags(conn)
 
     def delete_memes(self, meme_ids: List[int]):
         """批量删除表情（单锁单事务），一次性清理孤儿标签"""
@@ -740,6 +769,42 @@ class MemeDB:
                     (collection_id,),
                 )
                 conn.execute("DELETE FROM collections WHERE id=?", (collection_id,))
+
+    def delete_leaf_collection_and_reassign_members(self, collection_id, rel, entries):
+        # 文件已移动，路径、成员归属和分组记录在同一事务中提交。
+        with self._lock, self._write_transaction() as conn:
+            groups = self.get_collections()
+            if (
+                not rel
+                or collection_rel_path(groups, collection_id) != rel
+                or self.get_child_collections(collection_id)
+                or self.collection_tree_ids(rel) != [entry["id"] for entry in entries]
+            ):
+                raise RuntimeError("collection_changed")
+            parent = next(row[2] for row in groups if row[0] == collection_id)
+            for entry in entries:
+                item = entry["id"]
+                updated = conn.execute(
+                    "UPDATE memes SET rel_path=?, filename=? "
+                    "WHERE id=? AND rel_path=? AND filename=?",
+                    (
+                        rel.rpartition("/")[0],
+                        entry["destination"],
+                        item,
+                        rel,
+                        entry["filename"],
+                    ),
+                )
+                if updated.rowcount != 1:
+                    raise RuntimeError("collection_changed")
+                conn.execute("DELETE FROM meme_collections WHERE meme_id=?", (item,))
+                if parent is not None:
+                    conn.execute(
+                        "INSERT INTO meme_collections (meme_id, collection_id) "
+                        "VALUES (?, ?)",
+                        (item, parent),
+                    )
+            conn.execute("DELETE FROM collections WHERE id=?", (collection_id,))
 
     def rename_collection(self, collection_id: int, new_name: str):
         if not is_safe_filename(new_name):
