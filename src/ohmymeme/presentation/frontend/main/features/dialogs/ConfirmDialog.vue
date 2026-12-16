@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref, nextTick } from 'vue'
 import { NModal, NButton, NCheckbox } from 'naive-ui'
+import { Folder } from '@lucide/vue'
 import { trapTabFocus } from '../../../shared/focus'
 
 const visible = ref(false)
@@ -49,7 +50,7 @@ function onShowChange(show: boolean) {
 
 // 每次打开默认永久删除，勾选仅删除分组时保留原图。
 async function openFolder(path: string, nested: boolean) {
-  const confirmed = await open('删除分组', `删除分组「${path}」？`, { hasChildren: nested })
+  const confirmed = await open('删除分组', path, { hasChildren: nested })
   return confirmed ? (keepImages.value ? 'keep' : 'permanent') : null
 }
 
@@ -59,6 +60,7 @@ defineExpose({ open, openFolder })
 <template>
   <NModal
     :show="visible"
+    :auto-focus="!folder"
     :close-on-esc="false"
     :theme-overrides="{ boxShadow: 'none' }"
     transform-origin="center"
@@ -68,6 +70,7 @@ defineExpose({ open, openFolder })
     <div
       ref="boxEl"
       class="confirm-dialog-box"
+      :class="{ 'folder-dialog': folder }"
       role="dialog"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
@@ -77,19 +80,21 @@ defineExpose({ open, openFolder })
     >
       <div id="confirm-dialog-title" class="confirm-dialog-title">{{ title }}</div>
       <div id="confirm-dialog-message" class="confirm-dialog-message">
-        {{ message }}
         <template v-if="folder">
-          <div><NCheckbox v-model:checked="keepImages">仅删除分组</NCheckbox></div>
-          <div aria-live="polite">
-            <template v-if="!keepImages">将永久删除该分组及所有子分组中的表情和本地原图，无法撤销。</template>
+          <div class="folder-path"><Folder :size="17" aria-hidden="true" /><bdi>{{ message }}</bdi></div>
+          <div id="folder-effect" aria-live="polite" aria-atomic="true">
+            <template v-if="!keepImages">将永久删除{{ hasChildren ? '该分组及子分组' : '该分组' }}中的所有表情和本地原图，<strong>无法撤销。</strong></template>
             <template v-else-if="hasChildren">如需保留表情，请先移出或删除子分组。</template>
             <template v-else>表情将移到上一级目录，原图会保留。</template>
           </div>
         </template>
+        <template v-else>{{ message }}</template>
       </div>
       <div class="confirm-dialog-actions">
-        <NButton type="error" :disabled="hasChildren && keepImages" @click="close(true)">{{ folder ? (keepImages ? '仅删除分组' : '永久删除') : '确定' }}</NButton>
+        <NCheckbox v-if="folder" v-model:checked="keepImages" aria-describedby="folder-effect">仅删除分组</NCheckbox>
+        <NButton v-else type="error" @click="close(true)">确定</NButton>
         <NButton class="confirm-dialog-cancel" @click="close(false)">取消</NButton>
+        <NButton v-if="folder" :type="keepImages ? 'primary' : 'error'" :disabled="hasChildren && keepImages" @click="close(true)">{{ keepImages ? '仅删除分组' : '永久删除' }}</NButton>
       </div>
     </div>
   </NModal>
@@ -123,5 +128,50 @@ defineExpose({ open, openFolder })
   display: flex;
   gap: 8px;
   justify-content: flex-end;
+}
+
+.folder-dialog {
+  box-sizing: border-box;
+  width: min(416px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow: auto;
+  padding: 20px;
+}
+
+.folder-dialog .confirm-dialog-title {
+  font-size: 17px;
+  line-height: 24px;
+  margin-bottom: 14px;
+}
+
+.folder-path {
+  display: grid;
+  grid-template-columns: 17px minmax(0, 1fr);
+  align-items: start;
+  gap: 9px;
+  padding: 10px 12px;
+  margin-bottom: 12px;
+  background: var(--gray-3);
+  border-radius: 6px;
+  font-size: 14px;
+  line-height: 21px;
+}
+
+.folder-path svg { margin-top: 2px; }
+.folder-path bdi { color: var(--gray-12); overflow-wrap: anywhere; }
+#folder-effect { min-height: 3.2em; text-wrap: pretty; }
+#folder-effect strong { color: var(--red-11); font-weight: 500; white-space: nowrap; }
+
+.folder-dialog .confirm-dialog-actions {
+  align-items: center;
+  flex-wrap: wrap;
+  padding-top: 16px;
+  border-top: 1px solid var(--gray-6);
+}
+
+.folder-dialog .n-checkbox { margin-right: auto; }
+
+@media (max-width: 380px) {
+  .folder-dialog .n-checkbox { flex-basis: 100%; margin-bottom: 6px; }
 }
 </style>

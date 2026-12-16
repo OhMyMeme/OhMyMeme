@@ -505,7 +505,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     menu.vm.$emit('action', 'delete-collection')
     await flush()
     const box = document.querySelector<HTMLElement>('.confirm-dialog-box')!
-    expect(box.textContent).toContain(nested ? '「宠物」' : '「宠物/小猫」')
+    expect(box.querySelector('.folder-path')?.textContent).toBe(nested ? '宠物' : '宠物/小猫')
     const confirm = box.querySelector<HTMLButtonElement>('button:not(.confirm-dialog-cancel)')!
     const checkbox = box.querySelector<HTMLElement>('.n-checkbox')!
     expect(checkbox.textContent).toContain('仅删除分组')
