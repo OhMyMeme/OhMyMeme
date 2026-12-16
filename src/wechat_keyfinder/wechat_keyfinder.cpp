@@ -1054,6 +1054,7 @@ std::optional<WechatRawKey> find_wechat_key_masked_linux(
 
   auto started = std::chrono::steady_clock::now();
   const std::size_t step = (cfg.scan_chunk_size > 128) ? (cfg.scan_chunk_size - 128) : cfg.scan_chunk_size;
+  const std::size_t overlap = cfg.scan_chunk_size - step;
   std::optional<WechatRawKey> found;
   bool read_any = false;
   int read_errno = 0;
@@ -1065,8 +1066,7 @@ std::optional<WechatRawKey> find_wechat_key_masked_linux(
       break;
     }
     const std::size_t region_size = static_cast<std::size_t>(reg.end - reg.start);
-    for (std::size_t offset = 0; offset < region_size && scanned < cfg.max_cipher_scan_bytes;
-         offset += step) {
+    for (std::size_t offset = 0; offset < region_size && scanned < cfg.max_cipher_scan_bytes;) {
       if (std::chrono::duration_cast<std::chrono::seconds>(
               std::chrono::steady_clock::now() - started).count() >= 30) {
         break;
@@ -1082,6 +1082,7 @@ std::optional<WechatRawKey> find_wechat_key_masked_linux(
           read_errno = err;
           if (!read_any) break;
         }
+        offset += step;
         continue;
       }
       read_any = true;
@@ -1090,6 +1091,8 @@ std::optional<WechatRawKey> find_wechat_key_masked_linux(
       buffer.resize(static_cast<std::size_t>(n));
       found = scan_buffer_for_masked_key(buffer, salt_ascii, first_page, cfg);
       if (found) break;
+      const std::size_t read_bytes = static_cast<std::size_t>(n);
+      offset += (read_bytes > overlap) ? (read_bytes - overlap) : 1;
     }
     if (found) break;
     if (!read_any && (read_errno == EPERM || read_errno == EACCES)) break;
@@ -1314,8 +1317,10 @@ int main(int argc, char** argv) {
 #endif
     for (pid_t candidate : pids) {
       pid = candidate;
-      auto key = find_wechat_key_masked_linux(candidate, db_path, cfg, scanned,
+      std::size_t proc_scanned = 0;
+      auto key = find_wechat_key_masked_linux(candidate, db_path, cfg, proc_scanned,
                                               opened_any, last_errno);
+      scanned += proc_scanned;
       if (module_base == 0) {
         module_base = find_wechat_module_base_linux(candidate);
       }

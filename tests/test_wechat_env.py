@@ -457,9 +457,20 @@ def test_linux_find_wechat_root_flatpak(tmp_path, monkeypatch):
     _mock_linux(monkeypatch, frozen=False)
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "missing_cfg"))
-    fp_wx = tmp_path / ".var" / "app" / "com.tencent.WeChat" / "data" / "xwechat_files"
+    fp_wx = tmp_path / ".var" / "app" / "com.tencent.WeChat" / "xwechat_files"
     fp_wx.mkdir(parents=True)
     assert wechat_probe._find_wechat_root() == str(fp_wx)
+
+
+def test_linux_find_wechat_root_prefers_directory_with_account(tmp_path, monkeypatch):
+    """前面的空目录不应遮住后续含账号的微信目录"""
+    _mock_linux(monkeypatch, frozen=False)
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "missing_cfg"))
+    (tmp_path / "Documents" / "xwechat_files").mkdir(parents=True)
+    home_wx = tmp_path / "xwechat_files"
+    _make_account(home_wx, "wxid_one")
+    assert wechat_probe._find_wechat_root() == str(home_wx)
 
 
 def test_linux_bundled_binary_resolved_from_meipass(tmp_path, monkeypatch):

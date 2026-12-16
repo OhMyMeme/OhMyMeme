@@ -5,6 +5,7 @@
 """
 
 import importlib.util
+import sys
 from pathlib import Path
 
 import pytest
@@ -74,6 +75,7 @@ def test_finds_helper_at_nested_path(tmp_path, monkeypatch, build_mod):
     assert build_mod.verify_keyfinder_bundle() is True
 
 
+@pytest.mark.skipif(sys.platform != "linux", reason="真实执行 Unix 脚本仅在 Linux 运行")
 def test_linux_wellformed_executable_bundle_passes(tmp_path, monkeypatch, build_mod):
     """Linux 下 helper 存在且 --help 返回 0 时校验通过"""
     monkeypatch.setattr(build_mod, "IS_WINDOWS", False)
@@ -83,7 +85,7 @@ def test_linux_wellformed_executable_bundle_passes(tmp_path, monkeypatch, build_
         monkeypatch,
         build_mod,
         name="wechat_keyfinder",
-        payload=b"#!/bin/sh\nexit 0\n",
+        payload=b'#!/bin/sh\n[ "$1" = "--help" ]\n',
     )
     helper.chmod(0o755)
     assert build_mod.verify_keyfinder_bundle() is True

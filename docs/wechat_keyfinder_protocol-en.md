@@ -12,8 +12,8 @@ reports version information in its PE resources so the file is not an unsigned,
 metadata-less binary. There is no OpenSSL dependency — the required SHA-512
 primitives are implemented in-tree:
 
-- Windows (MSVC): `cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -A x64`
-- Linux (GCC/Clang): `cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -DCMAKE_BUILD_TYPE=Release`
+- Windows (MSVC): `cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -A x64`, then run `cmake --build build/wechat_keyfinder --config Release`; the binary is at `build/wechat_keyfinder/Release/wechat_keyfinder.exe`
+- Linux (GCC/Clang): `cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -DCMAKE_BUILD_TYPE=Release`, then run `cmake --build build/wechat_keyfinder --config Release`; the binary is at `build/wechat_keyfinder/wechat_keyfinder`
 
 Python calls it via subprocess with command-line arguments and reads JSON from stdout.
 

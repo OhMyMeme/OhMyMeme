@@ -8,8 +8,8 @@
 
 该二进制**打包在安装程序内**（运行时无下载），Windows 下在 PE 资源中报告版本信息，使文件不是无签名、无元数据的二进制。无 OpenSSL 依赖 —— 所需的 SHA-512 原语在源码内自包含实现：
 
-- Windows（MSVC）：`cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -A x64`
-- Linux（GCC/Clang）：`cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -DCMAKE_BUILD_TYPE=Release`
+- Windows（MSVC）：`cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -A x64`，再执行 `cmake --build build/wechat_keyfinder --config Release`，产物位于 `build/wechat_keyfinder/Release/wechat_keyfinder.exe`
+- Linux（GCC/Clang）：`cmake -S src/wechat_keyfinder -B build/wechat_keyfinder -DCMAKE_BUILD_TYPE=Release`，再执行 `cmake --build build/wechat_keyfinder --config Release`，产物位于 `build/wechat_keyfinder/wechat_keyfinder`
 
 Python 通过子进程以命令行参数调用它，并从 stdout 读取 JSON。
 

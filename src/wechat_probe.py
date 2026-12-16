@@ -325,6 +325,7 @@ def _find_wechat_root():
             home / "Documents" / "xwechat_files",
             home / "文档" / "xwechat_files",
             home / "xwechat_files",
+            home / ".var" / "app" / "com.tencent.WeChat" / "xwechat_files",
             home / ".var" / "app" / "com.tencent.WeChat" / "data" / "xwechat_files",
             home
             / ".var"
@@ -336,14 +337,17 @@ def _find_wechat_root():
     else:
         return ""
     seen = set()
+    existing = []
     for p in candidates:
         key = str(p)
         if key in seen:
             continue
         seen.add(key)
         if p.is_dir():
-            return key
-    return ""
+            existing.append(key)
+            if _find_account_dirs(key):
+                return key
+    return existing[0] if existing else ""
 
 
 def _find_account_dirs(root):

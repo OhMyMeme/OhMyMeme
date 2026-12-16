@@ -2069,7 +2069,7 @@ async function startWechatImport() {
         } else if (s.error_code === 'no_key') {
           errMsg += '；请确认微信已登录且为支持的版本';
         } else if (s.error_code === 'process_open_failed') {
-          errMsg += '；读取微信进程内存权限不足，Linux 下可尝试临时执行 sudo sysctl kernel.yama.ptrace_scope=0';
+          errMsg += '；读取微信进程内存权限不足，Linux 下需临时调整 kernel.yama.ptrace_scope（会放宽同用户进程的隔离）：先用 sysctl kernel.yama.ptrace_scope 记录原值，再执行 sudo sysctl kernel.yama.ptrace_scope=0，导入完成后用 sudo sysctl kernel.yama.ptrace_scope=<原值> 恢复';
         }
         el.textContent = '导入失败: ' + errMsg + errCode;
         el.className = 'error';
