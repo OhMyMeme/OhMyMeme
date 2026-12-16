@@ -209,6 +209,36 @@ describe('基础设置不依赖固定投影或扩展状态', () => {
     expect(fetcher.mock.calls.every(([url]) => url.startsWith('/api/extensions'))).toBe(true)
   })
 
+  it('clears a bound hotkey from the input and shows the button again after rebinding', async () => {
+    const { store } = await loadFresh()
+    const calls = bridgeStub()
+    const WorkspacePanels = (await import('../../src/ohmymeme/presentation/frontend/settings-vue/app/WorkspacePanels.vue')).default
+    mountTracked({ render: () => h(NMessageProvider, null, () => h(NDialogProvider, null, () =>
+      h(WorkspacePanels, { panel: 'settings' }))) }, { attachTo: document.body, global: { stubs: { Transition: false } } })
+    await flushPromises()
+    const input = document.querySelector('#s-hotkey')
+    const clear = () => document.querySelector('button[aria-label="清除快捷键"]')
+    input.focus()
+    input.click()
+    await nextTick()
+    clear().dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }))
+    clear().click()
+    await flushPromises()
+    expect(input.value).toBe('无快捷键')
+    expect(clear()).toBeNull()
+    expect(document.activeElement).toBe(input)
+    expect(store.dirty.value).toBe(true)
+    expect(calls.some(c => c.method === 'save_settings')).toBe(false)
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }))
+    await flushPromises()
+    expect(calls.find(c => c.method === 'save_settings')?.args[0]).toMatchObject({ hotkey: 'none' })
+    input.click()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', ctrlKey: true, bubbles: true }))
+    await nextTick()
+    expect(input.value).toBe('Ctrl+K')
+    expect(clear()).not.toBeNull()
+  })
+
   it('uses independent masked panels and routes settings close through the dirty confirmation', async () => {
     const { store } = await loadFresh()
     const calls = bridgeStub()

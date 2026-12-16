@@ -4,14 +4,25 @@ let pendingGithubTokenUpdate: Promise<Record<string, unknown>> | null = null
 </script>
 
 <script setup lang="ts">
-import { ref, onMounted, onUnmounted } from 'vue'
+import { ref, nextTick, onMounted, onUnmounted } from 'vue'
 import { NCheckbox, NSelect, NInput, NButton } from 'naive-ui'
+import { X } from '@lucide/vue'
 import { extensionRequest } from '../../../shared/extension-state'
 import { api } from '../../shared/bridge'
 import { settings, markDirty, showToast } from '../../shared/store'
 
 // 快捷键捕获：点击输入框后在捕获阶段监听下一组组合键（契约对齐原 startHotkeyCapture）
 const capturing = ref(false)
+const hotkeyInput = ref<InstanceType<typeof NInput> | null>(null)
+
+// 清除按钮只修改设置草稿，焦点留在快捷键输入框。
+function clearHotkey() {
+  stopHotkeyCapture()
+  settings.hotkey = 'none'
+  markDirty()
+  void nextTick(() => hotkeyInput.value?.focus())
+}
+
 // 离开输入框时取消录制，不更改原有设置。
 function stopHotkeyCapture() {
   capturing.value = false
@@ -182,14 +193,23 @@ onUnmounted(() => {
 <template>
   <div class="section">
     <div class="form-group">
-      <label>全局快捷键</label>
+      <label for="s-hotkey">全局快捷键</label>
       <NInput
+        ref="hotkeyInput"
         readonly
         :value="capturing ? '按下组合键，Esc 清除' : settings.hotkey === 'none' ? '无快捷键' : (settings.hotkey || '')"
         :input-props="{ id: 's-hotkey' }"
         @click="startHotkeyCapture"
         @blur="stopHotkeyCapture"
-      />
+      >
+        <template #suffix>
+          <NButton
+            v-if="settings.hotkey && settings.hotkey !== 'none'"
+            quaternary circle size="tiny" title="清除快捷键" aria-label="清除快捷键"
+            @mousedown.stop.prevent @click.stop="clearHotkey"
+          ><X :size="16" aria-hidden="true" /></NButton>
+        </template>
+      </NInput>
     </div>
     <div class="check-row">
       <NCheckbox :checked="settings.hotkey_show_at_mouse === true" @update:checked="(v) => { settings.hotkey_show_at_mouse = v; markDirty() }">
