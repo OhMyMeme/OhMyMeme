@@ -7,7 +7,7 @@ const visible = ref(false)
 const title = ref('')
 const message = ref('')
 const folder = ref(false)
-const permanent = ref(false)
+const keepImages = ref(false)
 const hasChildren = ref(false)
 const boxEl = ref<HTMLElement | null>(null)
 
@@ -17,7 +17,7 @@ let resolveFn: ((v: boolean) => void) | null = null
 function open(t: string, msg: string, options?: { hasChildren: boolean }): Promise<boolean> {
   if (resolveFn) { resolveFn(false); resolveFn = null }
   folder.value = !!options
-  permanent.value = false
+  keepImages.value = false
   hasChildren.value = !!options?.hasChildren
   title.value = t
   message.value = msg
@@ -47,10 +47,10 @@ function onShowChange(show: boolean) {
   if (!show) close(false)
 }
 
-// 每次打开均默认保留表情，包含子分组时禁止隐式合并目录。
+// 每次打开默认永久删除，勾选仅删除分组时保留原图。
 async function openFolder(path: string, nested: boolean) {
   const confirmed = await open('删除分组', `删除分组「${path}」？`, { hasChildren: nested })
-  return confirmed ? (permanent.value ? 'permanent' : 'keep') : null
+  return confirmed ? (keepImages.value ? 'keep' : 'permanent') : null
 }
 
 defineExpose({ open, openFolder })
@@ -79,16 +79,16 @@ defineExpose({ open, openFolder })
       <div id="confirm-dialog-message" class="confirm-dialog-message">
         {{ message }}
         <template v-if="folder">
-          <div><NCheckbox v-model:checked="permanent">永久删除分组及子分组中的所有表情</NCheckbox></div>
+          <div><NCheckbox v-model:checked="keepImages">仅删除分组</NCheckbox></div>
           <div aria-live="polite">
-            <template v-if="permanent">本地原图也会被删除，无法撤销。</template>
+            <template v-if="!keepImages">将永久删除该分组及所有子分组中的表情和本地原图，无法撤销。</template>
             <template v-else-if="hasChildren">如需保留表情，请先移出或删除子分组。</template>
             <template v-else>表情将移到上一级目录，原图会保留。</template>
           </div>
         </template>
       </div>
       <div class="confirm-dialog-actions">
-        <NButton type="error" :disabled="hasChildren && !permanent" @click="close(true)">{{ folder ? (permanent ? '永久删除' : '仅删除分组') : '确定' }}</NButton>
+        <NButton type="error" :disabled="hasChildren && keepImages" @click="close(true)">{{ folder ? (keepImages ? '仅删除分组' : '永久删除') : '确定' }}</NButton>
         <NButton class="confirm-dialog-cancel" @click="close(false)">取消</NButton>
       </div>
     </div>

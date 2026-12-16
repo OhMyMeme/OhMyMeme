@@ -507,17 +507,24 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     const box = document.querySelector<HTMLElement>('.confirm-dialog-box')!
     expect(box.textContent).toContain(nested ? '「宠物」' : '「宠物/小猫」')
     const confirm = box.querySelector<HTMLButtonElement>('button:not(.confirm-dialog-cancel)')!
-    expect(confirm.disabled).toBe(nested)
-    if (nested) {
-      box.querySelector<HTMLElement>('.n-checkbox')!.click()
+    const checkbox = box.querySelector<HTMLElement>('.n-checkbox')!
+    expect(checkbox.textContent).toContain('仅删除分组')
+    expect(checkbox.getAttribute('aria-checked')).toBe('false')
+    expect(confirm.disabled).toBe(false)
+    expect(confirm.textContent).toContain('永久删除')
+    expect(box.textContent).toContain('无法撤销')
+    if (choice === 'keep' || choice === 'cancel') {
+      checkbox.click()
       await nextTick()
-      expect(confirm.textContent).toContain('永久删除')
+      expect(confirm.textContent).toContain('仅删除分组')
+      expect(box.textContent).toContain('原图会保留')
     }
     if (choice === 'cancel') box.querySelector<HTMLButtonElement>('.confirm-dialog-cancel')!.click()
     else confirm.click()
     await flush()
     expect(calls.filter(call => call.method.startsWith('delete_'))).toEqual(choice === 'cancel' ? [] : [
-      nested ? { method: 'delete_collection_tree', args: [4, '宠物'] } : { method: 'delete_collection', args: [5] },
+      choice === 'keep' ? { method: 'delete_collection', args: [5] }
+        : { method: 'delete_collection_tree', args: nested ? [4, '宠物'] : [5, '宠物/小猫'] },
     ])
     expect(calls.some(call => call.method === 'add_to_existing_collection')).toBe(false)
     expect(state.activeCollection).toBe(nested ? null : choice === 'keep' ? 4 : 5)
