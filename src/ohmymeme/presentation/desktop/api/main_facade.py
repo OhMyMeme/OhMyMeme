@@ -95,6 +95,7 @@ _WINDOW_METHODS = (
     WindowController.open_project_page,
     WindowController.resize_main_window,
     WindowController.start_window_resize,
+    WindowController.minimize_window,
     WindowController.hide_window,
     WindowController.set_modal_open,
     WindowController.refresh_memes,
@@ -517,6 +518,10 @@ class MainBridgeFacade(FacadeBase):
     def set_modal_open(self, opened: bool):
         # 主页面弹窗状态。
         return self._call("set_modal_open", (opened,), None)
+
+    def minimize_window(self):
+        # 标题栏最小化按钮使用独立窗口动作。
+        return self._call("minimize_window", (), False)
 
     def hide_window(self):
         return self._call("hide_window", (), None)

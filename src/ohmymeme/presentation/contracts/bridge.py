@@ -732,7 +732,12 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
     if not settings_surface:
         specs["save_gallery_sort"] = _spec(_BOOL, False, _JSON_OBJECT)
         specs["animation_index_status"] = _spec(_JSON_OBJECT, {}, boolean)
-        for name in {"open_project_page", "resize_main_window", "start_window_resize"}:
+        for name in {
+            "open_project_page",
+            "minimize_window",
+            "resize_main_window",
+            "start_window_resize",
+        }:
             specs[name] = _spec(_BOOL, False, *argument_map.get(name, empty))
         specs["preview_collection_delete"] = _spec(
             TypeAdapter(CollectionDeletePreviewResult), None, integer, string

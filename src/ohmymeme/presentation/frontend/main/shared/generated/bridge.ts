@@ -1477,6 +1477,7 @@ export interface MainBridgeApi {
   import_memes(): Promise<BridgeResult<JsonObjectModel>>;
   is_favorite(meme_id: number): Promise<BridgeResult<boolean>>;
   log(msg: string, level?: string): Promise<BridgeResult<null>>;
+  minimize_window(): Promise<BridgeResult<boolean>>;
   move_window(dx: number, dy: number): Promise<BridgeResult<null>>;
   open_project_page(): Promise<BridgeResult<boolean>>;
   open_settings(): Promise<BridgeResult<boolean>>;

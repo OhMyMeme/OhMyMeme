@@ -675,6 +675,20 @@ def test_discard_cancels_hotkey_that_has_left_pending_slot(
         worker.join(2)
 
 
+def test_minimize_keeps_taskbar_window_restorable(window_ui):
+    # 模拟任务栏恢复，窗口应继续可见且不会沿用上次快捷键会话。
+    ui = window_ui
+    ui._visible = ui._hotkey_session = True
+    window = ui._window
+    window.minimize.side_effect = lambda: setattr(window.native, "WindowState", "Minimized")
+    assert ui._pywebview.minimize_window()
+    ui._on_main_window_minimized()
+    assert not ui.is_visible and not ui._hotkey_session
+    window.hide.assert_not_called()
+    window.native.WindowState = "Normal"
+    assert ui.is_visible
+
+
 @pytest.mark.parametrize("late_event", [False, True])
 def test_minimized_toggle_uses_native_state_and_keeps_valid_request(
     monkeypatch, window_ui, late_event

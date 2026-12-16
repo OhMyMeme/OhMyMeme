@@ -79,6 +79,8 @@ class Window(Protocol):
 
     def resize(self, width: int, height: int) -> None: ...
 
+    def minimize(self) -> None: ...
+
     def create_file_dialog(
         self,
         dialog_kind: str,
@@ -599,6 +601,18 @@ class PyWebViewAdapter:
         except (OSError, webbrowser.Error) as error:
             logger.debug("open project page: %s", error)
             return False
+
+    def minimize_window(self):
+        # 由系统保留任务栏入口，现有最小化事件负责结束显示会话。
+        window = self.main_window()
+        if window is None:
+            return False
+        try:
+            window.minimize()
+        except Exception as error:
+            logger.debug("minimize main window: %s", error)
+            return False
+        return True
 
     def resize_main_window(self, width, height):
         # pywebview 使用逻辑像素，边界与创建窗口时一致。

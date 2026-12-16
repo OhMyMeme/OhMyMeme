@@ -912,6 +912,20 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(calls.some(c => c.method === 'hide_window')).toBe(false)
   })
 
+  it('minimizes from the titlebar without hiding the window', async () => {
+    const handlers = baseHandlers(() => makeRange(1, 2))
+    handlers['minimize_window'] = () => true
+    handlers['hide_window'] = () => null
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    await wrapper.get('#titlebar [aria-label="最小化窗口"]').trigger('click')
+    await flush()
+    const actions = () => calls.filter(c => ['minimize_window', 'hide_window'].includes(c.method)).map(c => c.method)
+    expect(actions()).toEqual(['minimize_window'])
+    await wrapper.get('#titlebar [aria-label="隐藏窗口"]').trigger('click')
+    expect(actions()).toEqual(['minimize_window', 'hide_window'])
+  })
+
   it('opens settings and plugins in the main view and dispatches the fixed project link', async () => {
     const handlers = baseHandlers(() => makeRange(1, 2))
     handlers['get_settings'] = () => ({ hotkey: 'Ctrl+Alt+N' })

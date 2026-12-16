@@ -21,6 +21,10 @@ class WindowController:
         # 页面只报告弹层状态，不直接控制全局监听器。
         self._adapter.set_modal_open(opened)
 
+    def minimize_window(self):
+        # 请求系统最小化主窗口。
+        return self._adapter.minimize_window()
+
     def hide_window(self):
         # 隐藏主窗口。
         self._hide()

@@ -178,6 +178,7 @@ MAIN_METHODS = (
     "reset_settings",
     "move_window",
     "start_window_drag",
+    "minimize_window",
     "hide_window",
     "set_modal_open",
     "open_project_page",

@@ -31,7 +31,7 @@ import { api } from '../shared/bridge'
 import { extensionRows, useConnectionState, useExtensionState } from '../../shared/extension-state'
 import { menuTasks } from '../../shared/extension-menu-tasks'
 import { NButton, NInput, NTag, NSpin, NDropdown, NModal, NSpace, useMessage, type DropdownDividerOption, type DropdownGroupOption, type DropdownOption, type DropdownRenderOption } from 'naive-ui'
-import { ArrowUpDown, ArrowUp, ChevronRight, X, Heart, Folder, ImagePlus, Check, Ellipsis, Cloud, CloudUpload, CloudDownload, RefreshCw, Puzzle, Settings } from '@lucide/vue'
+import { ArrowUpDown, ArrowUp, ChevronRight, Minus, X, Heart, Folder, ImagePlus, Check, Ellipsis, Cloud, CloudUpload, CloudDownload, RefreshCw, Puzzle, Settings } from '@lucide/vue'
 
 // naive-ui 根入口未导出 DropdownMixedOption（2.45.3），按联合等价声明本地别名
 type DropdownMixedOption = DropdownOption | DropdownGroupOption | DropdownDividerOption | DropdownRenderOption
@@ -1593,6 +1593,12 @@ function closeTitleMenuOnEscape(event: KeyboardEvent) {
   document.getElementById('title-more')?.focus()
 }
 
+// 保留系统任务栏入口，失败时让用户在原窗口重试。
+async function minimizeWindow() {
+  const ok = await api('minimize_window').catch(() => false)
+  if (!ok && !windowUnmounted) showToast('窗口最小化失败，请重试')
+}
+
 function hideWindow() {
   api('hide_window')
 }
@@ -2519,7 +2525,8 @@ watch(folderCards, () => {
             </template>
           </NButton>
         </NDropdown>
-        <NButton class="title-btn close-btn" quaternary aria-label="隐藏窗口" @click="hideWindow()"><X :size="16" /></NButton>
+        <NButton class="title-btn" quaternary title="最小化" aria-label="最小化窗口" @click="minimizeWindow"><Minus :size="16" aria-hidden="true" /></NButton>
+        <NButton class="title-btn close-btn" quaternary title="隐藏窗口" aria-label="隐藏窗口" @click="hideWindow()"><X :size="16" /></NButton>
       </div>
     </header>
 
