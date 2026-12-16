@@ -906,11 +906,12 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     const command = { id: 'tool', point: 'menu.item', label: '同名工具', action: action.id }
     const notEligible = { id: 'required', point: 'menu.item', label: '需要输入参数', action: required.id }
     const view = { id: 'tool', point: 'menu.item', label: '同名工具', view: { kind: 'iframe', entry: 'ui/index.html', assets_root: 'ui' }, actions: [] }
-    const first = { id: 'first.tool', schema_version: 3, version: '1', can_use: true, effective_enabled: true,
-      descriptor: { actions: [action, required], contributes: [command, notEligible] }, point_projection: { points: [command, notEligible].map(row => ({ ...row, renderer: 'menus', execution: 'request' })) } }
-    const second = { id: 'second.tool', schema_version: 3, version: '1', can_use: true, effective_enabled: true, generation: 1,
+    const commands = [command, { ...command, id: 'another', label: '另一个工具' }, notEligible]
+    const first = { id: 'first.tool', label: '工具', schema_version: 3, version: '1', can_use: true, effective_enabled: true,
+      descriptor: { actions: [action, required], contributes: commands }, point_projection: { points: commands.map(row => ({ ...row, renderer: 'menus', execution: 'request' })) } }
+    const second = { id: 'second.tool', label: '工具面板', schema_version: 3, version: '1', can_use: true, effective_enabled: true, generation: 1,
       descriptor: { actions: [], contributes: [view] }, point_projection: { points: [{ ...view, renderer: 'menus' }] } }
-    let plugins = [first, second]
+    let plugins = [first, second, { ...first, id: 'third.tool', label: '同步' }]
     const fetcher = vi.fn(async (url: string, _options?: RequestInit) => {
       const data = url === '/api/extensions' ? { api_version: 3, plugins }
         : url.endsWith('/settings') ? { values: {}, migration_required: [] }
@@ -923,7 +924,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     const { NDropdown } = await import('naive-ui')
     const menu = wrapper.findComponent(NDropdown)
     const tools = () => menu.props('options')?.find(option => option.key === 'extension-tools')?.['children'] as { label: string; key: string }[] | undefined
-    expect(tools()?.map(row => row.label)).toEqual(['同名工具（first.tool）', '同名工具（second.tool）'])
+    expect(tools()?.map(row => row.label)).toEqual(['工具面板（first.tool）', '工具面板（second.tool）', '同步面板（third.tool）'])
     await enableSortMode(wrapper)
     const more = wrapper.get('#title-more')
     const pressKey = (target: EventTarget, key: string, repeat = false) => target.dispatchEvent(new KeyboardEvent('keydown', { key, repeat, bubbles: true, cancelable: true }))
@@ -956,6 +957,11 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
 
     const [firstTool, secondTool] = tools()!
     menu.vm.$emit('select', firstTool!.key)
+    await flush()
+    const buttons = [...document.querySelectorAll<HTMLButtonElement>('.menu-panel-actions button')]
+    expect(buttons.map(button => button.textContent?.trim())).toEqual(['另一个工具', '同名工具'])
+    expect(fetcher.mock.calls.some(([url]) => url.endsWith('/invoke'))).toBe(false)
+    buttons[1]!.click()
     await flush()
     expect(fetcher.mock.calls.find(([url]) => url === '/api/extensions/first.tool/invoke')?.[1]?.body).toBe(JSON.stringify({ action: 'run', arguments: {} }))
     menu.vm.$emit('select', secondTool!.key)
@@ -1191,7 +1197,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     const { wrapper, calls, state } = await setupMainWindow(handlers, [0, 1])
     wrappers.push(wrapper)
     const { NDropdown } = await import('naive-ui')
-    expect((wrapper.findComponent(NDropdown).props('options') as { key?: string }[]).some(option => option.key === 'sync_upload')).toBe(true)
+    expect((wrapper.findComponent(NDropdown).props('options') as { key?: string }[]).some(option => option.key === 'sync_panel')).toBe(true)
     expect(calls.some(call => call.method === 'run_auto_sync')).toBe(false)
     expect(calls.map(call => call.method)).toEqual(expect.arrayContaining(['rescan_cache', 'search_memes', 'get_tags', 'get_collections']))
     expect(state.total).toBe(12)
@@ -1455,8 +1461,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     const { NDropdown } = await import('naive-ui')
     const menu = wrapper.findComponent(NDropdown)
     const keys = (menu.props('options') as { key?: string }[]).map(option => option.key)
-    expect(keys.includes('sync_upload')).toBe(usable && declared)
-    expect(keys.includes('sync_download')).toBe(usable && declared)
+    expect(keys.filter(key => key?.startsWith('sync_'))).toEqual(usable && declared ? ['sync_panel'] : [])
     expect(calls.some(call => call.method === 'run_auto_sync')).toBe(usable && declared)
     expect(calls.some(call => call.method === 'rescan_cache')).toBe(true)
   })
@@ -1477,15 +1482,24 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     wrappers.push(wrapper)
     const { NDropdown } = await import('naive-ui')
     const menu = wrapper.findComponent(NDropdown)
-    expect((menu.props('options') as { key?: string }[]).some(option => option.key === 'sync_upload')).toBe(true)
+    expect(menu.props('options')).toContainEqual(expect.objectContaining({ key: 'sync_panel', label: '同步面板' }))
     expect(calls.some(call => call.method === 'run_auto_sync')).toBe(false)
 
-    menu.vm.$emit('select', 'sync_upload')
+    menu.vm.$emit('select', 'sync_panel')
+    await flush()
+    const actions = () => [...document.querySelectorAll<HTMLButtonElement>('.menu-panel-actions button')]
+    expect(actions().map(button => button.textContent?.trim())).toEqual(['上传到远端', '从远端下载'])
+    expect(calls.some(call => call.method.startsWith('sync_'))).toBe(false)
+    actions()[0]!.click()
     await flush()
     const key = JSON.stringify([target.plugin_id, target.service_id])
     expect(calls.filter(call => call.method.startsWith('sync_'))).toEqual([
       { method: 'sync_preview', args: ['push', false, key] }, { method: 'sync_push', args: [false, 'bound', key] },
     ])
+    expect(menu.props('options')?.filter(option => String(option.key).startsWith('sync_'))).toHaveLength(1)
+    menu.vm.$emit('select', 'sync_panel')
+    await flush()
+    expect(actions().at(-1)?.textContent).toContain('查看上次同步结果')
   })
 
   it('moves a mounted card to an absolute slot and persists the full window', async () => {

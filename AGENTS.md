@@ -294,7 +294,7 @@ tests/
 - 远端路径: `{root}/memes/`, `{root}/meme-index.json`
 - 同步进度：`SyncService` 实例持有 `SyncStatus`，锁内更新并返回深拷贝快照，`get_sync_progress()` 供 JS 轮询；无模块级兼容状态或全局配置/数据库回退。传输线程显式接收同一操作上下文
 - `push()`/`pull()` 内循环中更新 files_done/bytes_done/current_file 等字段
-- 前端通过 `shared/useSyncRun.ts` 发起同步。展开进度时每 300ms 轮询 `get_sync_progress()`，显示当前文件、百分比与速度。从主窗口更多菜单可重开当前进度或最近一次结果。
+- 前端通过 `shared/useSyncRun.ts` 发起同步。展开进度时每 300ms 轮询 `get_sync_progress()`，显示当前文件、百分比与速度。「更多 → 同步面板」统一承载上传、下载、进度或最近一次结果和连接重试。`menu.item` 在「更多 → 扩展工具」按插件 ID 合并为一个「插件名面板」，单一 iframe 可直达，动作仍按贡献身份分派。
 - 手动同步预览绑定方向、清理选项、连接、缓存根和清单。启用删除或存在已知覆盖时需要用户确认。执行在写租约内复核计划，发现变化要求重新预览。四个设置项控制进度和完成弹窗是否主动显示。`sync_auto_remove_local` 独立控制启动下载的本地清理，旧配置默认保留本地独有文件。「检查文件名差异」只读，不保存设置草稿。
 - **同步分层**：`application/sync/service.py` 负责准入、owner/lease 与排空；`push.py`、`pull.py` 是算法主体，`transfer.py` 负责独立连接、push worker 屏障和心跳；`plan.py` 负责计划，`status.py` 管实例进度，`cancellation.py` 管协作取消
 - `sync_threads` 为每个服务的上传并发数（默认 3，范围 1–8）。六项策略经 `/api/extensions/connections/policy` 保存，四项进度与完成提示由基础设置保存。

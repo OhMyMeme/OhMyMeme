@@ -28,8 +28,8 @@ import type { Meme } from '../shared/types'
 import { api } from '../shared/bridge'
 import { extensionRows, useConnectionState, useExtensionState } from '../../shared/extension-state'
 import { menuTasks } from '../../shared/extension-menu-tasks'
-import { NButton, NInput, NTag, NSpin, NDropdown, useMessage, type DropdownDividerOption, type DropdownGroupOption, type DropdownOption, type DropdownRenderOption } from 'naive-ui'
-import { ArrowUpDown, ArrowUp, ChevronRight, X, Heart, Folder, ImagePlus, Check, Ellipsis, CloudUpload, CloudDownload, RefreshCw, Puzzle, Settings } from '@lucide/vue'
+import { NButton, NInput, NTag, NSpin, NDropdown, NModal, NSpace, useMessage, type DropdownDividerOption, type DropdownGroupOption, type DropdownOption, type DropdownRenderOption } from 'naive-ui'
+import { ArrowUpDown, ArrowUp, ChevronRight, X, Heart, Folder, ImagePlus, Check, Ellipsis, Cloud, CloudUpload, CloudDownload, RefreshCw, Puzzle, Settings } from '@lucide/vue'
 
 // naive-ui 根入口未导出 DropdownMixedOption（2.45.3），按联合等价声明本地别名
 type DropdownMixedOption = DropdownOption | DropdownGroupOption | DropdownDividerOption | DropdownRenderOption
@@ -52,7 +52,8 @@ const connectionState = useConnectionState()
 const extensions = useExtensionState()
 const extensionMenu = ref<InstanceType<typeof ExtensionSlot> | null>(null)
 const extensionTools = computed(() => extensionRows(extensions, 'menus'))
-const extensionToolOpen = computed(() => extensionMenu.value?.opened === true)
+const menuPanel = ref<string | null>(null)
+const extensionToolOpen = computed(() => menuPanel.value !== null || extensionMenu.value?.opened === true)
 const titleMenuOpen = ref(false)
 const canAutoSync = computed(() => connectionState.targets.value.some(row => row.policy?.sync_auto_fetch_index || row.policy?.sync_auto_sync))
 const canSyncManually = computed(() => connectionState.targets.value.length > 0)
@@ -1392,12 +1393,38 @@ function onImportDone() {
 const syncRun = useSyncOverlay(onSyncDone)
 provide(pluginSyncKey, { connections: connectionState, run: syncRun })
 
-function syncUpload() {
-  void syncRun.start('push', connectionState.targets.value)
-}
+const hasSyncStatus = computed(() => syncRun.busy.value || !!syncRun.view.doneTitle)
+const showSyncPanel = computed(() => canSyncManually.value || hasSyncStatus.value || !!connectionState.failure.value)
 
-function syncDownload() {
-  void syncRun.start('pull', connectionState.targets.value)
+// 同一插件只占一个菜单位置，面板内保留原有贡献顺序和调用身份。
+const toolPanels = computed(() => {
+  const groups = new Map<string, typeof extensionTools.value>()
+  for (const row of extensionTools.value) {
+    const key = `panel:${row.plugin.id}`
+    const rows = groups.get(key)
+    if (rows) rows.push(row)
+    else groups.set(key, [row])
+  }
+  const panels = Array.from(groups, ([key, rows]) => {
+    const plugin = rows[0]!.plugin
+    const name = plugin.label?.trim() || plugin.id
+    return { key, rows, id: plugin.id, label: name.endsWith('面板') ? name : `${name}面板` }
+  })
+  return panels.map(panel => ({ ...panel, label: panel.label === '同步面板' || panels.some(other => other !== panel && other.label === panel.label)
+    ? `${panel.label}（${panel.id}）` : panel.label }))
+})
+const currentToolPanel = computed(() => toolPanels.value.find(panel => panel.key === menuPanel.value))
+const menuPanelTitle = computed(() => menuPanel.value === 'sync_panel' ? '同步面板' : currentToolPanel.value?.label ?? '扩展面板')
+
+// 切换到后续弹窗之前关闭入口面板，执行时复核当前可用动作。
+function runPanelAction(key: string) {
+  const sync = menuPanel.value === 'sync_panel'
+  if (!sync && !currentToolPanel.value?.rows.some(row => row.key === key)) return
+  menuPanel.value = null
+  if (!sync) void extensionMenu.value?.activate(key)
+  else if (key === 'retry') void connectionState.refreshAll()
+  else if (key === 'status') syncRun.reopen()
+  else if ((key === 'push' || key === 'pull') && canSyncManually.value) void syncRun.start(key, connectionState.targets.value)
 }
 
 function onSyncDone() {
@@ -1437,20 +1464,14 @@ async function rescanCache() {
 // 标题栏「更多」菜单：同步 / 维护 / 应用三类，非同类之间以分割线分隔
 const titleMenuOptions = computed<DropdownMixedOption[]>(() => [
   { label: '导入表情包', key: 'import', icon: () => h(ImagePlus, { size: 16 }) },
-  ...(extensionTools.value.length ? [{ label: '扩展工具', key: 'extension-tools', icon: () => h(Puzzle, { size: 16 }),
-    children: extensionTools.value.map(({ key, plugin, contribution }) => ({ key,
-      label: extensionTools.value.some(item => item.key !== key && item.contribution.label === contribution.label)
-        ? `${contribution.label}（${plugin.id}${extensionTools.value.some(item => item.key !== key && item.plugin === plugin && item.contribution.label === contribution.label) ? ` / ${contribution.id}` : ''}）` : contribution.label,
-    })),
+  ...(toolPanels.value.length ? [{ label: '扩展工具', key: 'extension-tools', icon: () => h(Puzzle, { size: 16 }),
+    children: toolPanels.value.map(({ key, label }) => ({ key, label })),
   }] : []),
   ...(menuTasks.size ? [{ label: '扩展任务', key: 'extension-tasks' }] : []),
-  ...(canSyncManually.value ? [
-  { label: '上传到远端', key: 'sync_upload', disabled: syncRun.busy.value, icon: () => h(CloudUpload, { size: 16 }) },
-  { label: '从远端下载', key: 'sync_download', disabled: syncRun.busy.value, icon: () => h(CloudDownload, { size: 16 }) },
+  ...(showSyncPanel.value ? [
+    { label: '同步面板', key: 'sync_panel', icon: () => h(Cloud, { size: 16 }) },
+    { type: 'divider' as const, key: 'menu-divider-sync' },
   ] : []),
-  ...(syncRun.busy.value || syncRun.view.doneTitle ? [{ label: '查看同步进度或结果', key: 'sync_reopen' }] : []),
-  ...(canSyncManually.value || syncRun.busy.value || syncRun.view.doneTitle ? [{ type: 'divider' as const, key: 'menu-divider-sync' }] : []),
-  ...(connectionState.failure.value ? [{ label: '连接状态加载失败，重试', key: 'plugins_retry', icon: () => h(RefreshCw, { size: 16 }) }] : []),
   { label: rescanPending.value ? '正在扫描…' : '重新扫描', key: 'rescan', disabled: rescanPending.value, icon: () => h(RefreshCw, { size: 16 }) },
   { type: 'divider', key: 'menu-divider-rescan' },
   { label: '插件', key: 'plugins', icon: () => h(Puzzle, { size: 16 }) },
@@ -1460,20 +1481,20 @@ const titleMenuOptions = computed<DropdownMixedOption[]>(() => [
 function onTitleMenuSelect(key: string | number) {
   titleMenuOpen.value = false
   const action = String(key)
-  if (action === 'sync_upload') syncUpload()
-  else if (action === 'sync_download') syncDownload()
-  else if (action === 'sync_reopen') syncRun.reopen()
-  else if (action === 'plugins_retry') void connectionState.refreshAll()
+  if (action === 'sync_panel' || action.startsWith('panel:')) {
+    const panel = toolPanels.value.find(item => item.key === action)
+    if (!panel && !(action === 'sync_panel' && showSyncPanel.value)) return
+    document.getElementById('title-more')?.focus()
+    const only = panel?.rows.length === 1 ? panel.rows[0] : undefined
+    if (only?.contribution.view) void extensionMenu.value?.activate(only.key)
+    else menuPanel.value = action
+  }
   else if (action === 'rescan') rescanCache()
   else if (action === 'import') showImportMenu()
   else if (action === 'plugins' || action === 'settings') openPanel(action)
   else if (action === 'extension-tasks') {
     document.getElementById('title-more')?.focus()
     extensionMenu.value?.openTasks()
-  }
-  else if (action.startsWith('extension:')) {
-    document.getElementById('title-more')?.focus()
-    void extensionMenu.value?.activate(action)
   }
 }
 
@@ -2608,6 +2629,25 @@ watch(folderCards, () => {
   <WorkspacePanels :panel="activePanel" @close="activePanel = null" />
   <CollectionBuilder />
   <ImportMenu v-model:make-group="importMakeGroup" :visible="importVisible" :pending="importPending" @close="closeImport" @local="importLocal" @folder="importFolder" @clipboard="importClipboard" />
+  <NModal :show="menuPanel !== null" preset="card" :title="menuPanelTitle" :aria-label="menuPanelTitle" style="width: min(360px, 95vw)" @update:show="!$event && (menuPanel = null)">
+    <NSpace vertical class="menu-panel-actions" style="max-height: 65vh; overflow: auto">
+      <template v-if="menuPanel === 'sync_panel'">
+        <template v-if="canSyncManually">
+          <NButton block :disabled="syncRun.busy.value" @click="runPanelAction('push')"><template #icon><CloudUpload :size="16" /></template>上传到远端</NButton>
+          <NButton block :disabled="syncRun.busy.value" @click="runPanelAction('pull')"><template #icon><CloudDownload :size="16" /></template>从远端下载</NButton>
+        </template>
+        <NButton v-if="hasSyncStatus" block @click="runPanelAction('status')">{{ syncRun.busy.value ? '查看同步进度' : '查看上次同步结果' }}</NButton>
+        <NButton v-if="connectionState.failure.value" block @click="runPanelAction('retry')">连接状态加载失败，重试</NButton>
+        <span v-if="!showSyncPanel">暂无可用连接，请检查插件设置。</span>
+      </template>
+      <template v-else-if="currentToolPanel">
+        <NButton v-for="row in currentToolPanel.rows" :key="row.key" block @click="runPanelAction(row.key)">
+          {{ row.contribution.label }}<template v-if="currentToolPanel.rows.some(other => other !== row && other.contribution.label === row.contribution.label)">（{{ row.contribution.id }}）</template>
+        </NButton>
+      </template>
+      <span v-else>插件已不可用，请关闭面板后重新选择。</span>
+    </NSpace>
+  </NModal>
   <ExtensionSlot ref="extensionMenu" slot="menus" menu-only @feedback="showToast" />
   <SyncOverlay v-bind="syncRun.view" @hide-progress="syncRun.hideProgress" @hide-done="syncRun.view.doneVisible = false" @cancel-warning="syncRun.confirm(false)" @confirm-warning="syncRun.confirm(true)" @cancel-targets="syncRun.cancelTargets" @confirm-targets="syncRun.confirmTargets" />
   <TagEditor ref="tagEditor" />
