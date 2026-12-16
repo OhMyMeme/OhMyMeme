@@ -2092,10 +2092,11 @@ async function onDrop(e: DragEvent) {
 // Naive UI 将弹层传送到 body，关闭后可能保留空容器。
 let modalOpen = false
 let modalObserver: MutationObserver | undefined
-let modalSync = Promise.resolve()
+let syncingModal = false
+let modalRetry: ReturnType<typeof setTimeout> | undefined
 // 只处理弹窗节点的增删，跳过图库虚拟行和进度文本更新。
 function modalChanged(record: MutationRecord) {
-  if (record.target === document.body || record.target instanceof HTMLDialogElement) return true
+  if (record.target === document.body || (record.target instanceof Element && record.target.matches('dialog'))) return true
   for (const nodes of [record.addedNodes, record.removedNodes]) {
     for (const node of nodes) {
       if (node instanceof Element && node.matches('.n-modal-mask, .n-modal-container, dialog')) return true
@@ -2105,14 +2106,32 @@ function modalChanged(record: MutationRecord) {
 }
 
 function syncModalState(force = false) {
-  const opened = !windowUnmounted && !!document.querySelector('.n-modal-mask, dialog[open]')
+  const opened = !windowUnmounted && !!(activePanel.value || importVisible.value || extensionToolOpen.value || document.querySelector('.n-modal-mask, dialog[open]'))
   if (!force && modalOpen === opened) return
   modalOpen = opened
-  // 串行通知宿主，避免快速开关时旧状态后到。
-  modalSync = modalSync.then(async () => {
-    await api('set_modal_open', opened)
-  }).catch(() => { console.warn('弹窗快捷键状态同步失败') })
+  void publishModalState()
 }
+
+// 立即发送首次变化，等待期间合并到最新状态，通信失败时只重试当前状态。
+async function publishModalState(attempt = 0) {
+  if (syncingModal) return
+  clearTimeout(modalRetry)
+  syncingModal = true
+  const opened = modalOpen
+  try {
+    await api('set_modal_open', opened)
+  } catch {
+    if (!windowUnmounted && opened === modalOpen && attempt < 3) {
+      modalRetry = setTimeout(() => void publishModalState(attempt + 1), 200 * (attempt + 1))
+    } else if (!windowUnmounted && opened === modalOpen) console.warn('弹窗快捷键状态同步失败')
+  } finally {
+    syncingModal = false
+    if (opened !== modalOpen) void publishModalState()
+  }
+}
+
+// 设置等主面板在挂载遮罩之前就暂停热键，退场期间仍由遮罩保护。
+watch([activePanel, importVisible, extensionToolOpen], () => syncModalState(), { flush: 'sync' })
 
 // ESC：右键菜单 → 活动框选/排序手势 → 整理模式 → 隐藏窗口。
 function onDocKeydown(e: KeyboardEvent) {
@@ -2186,6 +2205,7 @@ onUnmounted(() => {
   // 先置卸载门禁：阻止进行中的异步续体再触碰模型（search/ensureRange 会重建生命周期）
   windowUnmounted = true
   modalObserver?.disconnect()
+  clearTimeout(modalRetry)
   syncModalState()
   windowDrag = null
   retryTicket += 1

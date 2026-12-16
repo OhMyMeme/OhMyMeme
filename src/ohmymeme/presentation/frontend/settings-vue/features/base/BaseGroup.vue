@@ -16,16 +16,28 @@ const capturing = ref(false)
 function stopHotkeyCapture() {
   capturing.value = false
   window.removeEventListener('keydown', captureHotkey, true)
+  window.removeEventListener('keyup', finishEscape, true)
+  window.removeEventListener('blur', stopHotkeyCapture)
+}
+
+// 清空后等 Esc 松开，防止长按重复事件关闭设置。
+function finishEscape(e: KeyboardEvent) {
+  if (e.key === 'Escape') stopHotkeyCapture()
 }
 
 function startHotkeyCapture() {
   if (capturing.value) return
   capturing.value = true
   window.addEventListener('keydown', captureHotkey, true)
+  window.addEventListener('blur', stopHotkeyCapture)
 }
 
 // 录制优先于弹窗 Escape 和 Ctrl+Enter，避免关闭设置或触发保存。
 function captureHotkey(e: KeyboardEvent) {
+  if (!capturing.value && (e.key !== 'Escape' || !e.repeat)) {
+    stopHotkeyCapture()
+    return
+  }
   e.preventDefault()
   e.stopImmediatePropagation()
   if (e.repeat || ['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return
@@ -37,7 +49,10 @@ function captureHotkey(e: KeyboardEvent) {
   parts.push(e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key)
   settings.hotkey = e.key === 'Escape' ? 'none' : parts.join('+')
   markDirty()
-  stopHotkeyCapture()
+  if (e.key === 'Escape') {
+    capturing.value = false
+    window.addEventListener('keyup', finishEscape, true)
+  } else stopHotkeyCapture()
 }
 
 const copyModeOptions = [
