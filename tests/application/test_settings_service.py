@@ -74,6 +74,14 @@ def test_settings_when_reset_then_custom_cache_root_survives_and_platform_autost
     assert auto_start == [False]
 
 
+def test_disabled_hotkey_survives_reload(tmp_path):
+    # 显式禁用与缺少配置不同，重启后不能恢复默认组合键。
+    path = tmp_path / "config.json"
+    settings = Settings(Config(path, tmp_path / "data"), lambda: False, lambda _: None)
+    settings.save_settings({"hotkey": "none"})
+    assert Config(path, tmp_path / "data").get("hotkey") == "none"
+
+
 def test_rejected_hotkey_leaves_other_settings_unchanged_and_unchanged_hotkey_saves(tmp_path):
     config = Config(tmp_path / "config.json", tmp_path / "data")
     config.save()

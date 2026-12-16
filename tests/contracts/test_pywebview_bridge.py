@@ -175,6 +175,7 @@ MAIN_METHODS = (
     "move_window",
     "start_window_drag",
     "hide_window",
+    "set_modal_open",
     "open_project_page",
     "resize_main_window",
     "start_window_resize",
@@ -460,6 +461,7 @@ def test_default_file_dialog_arguments_are_pywebview_compatible(kind, monkeypatc
         ):
             # 与安装的 pywebview 一样首先检查目录，再核对默认字符串参数。
             os.path.exists(directory)
+            assert adapter.dialog_open()
             assert isinstance(save_filename, str)
             calls.append((dialog_type, directory, multiple, save_filename, file_types))
             return ("selected",)
@@ -470,6 +472,7 @@ def test_default_file_dialog_arguments_are_pywebview_compatible(kind, monkeypatc
     )
     adapter = pywebview_adapter.PyWebViewAdapter(runtime)
     assert adapter.file_dialog("main", kind) == ("selected",)
+    assert not adapter.dialog_open()
     assert calls == [(kind, "", False, "", ())]
 
 

@@ -253,8 +253,9 @@ def test_windows_explicit_altgr_only_matches_right_alt(listener_factory, monkeyp
         hotkey.unregister()
 
 
+@pytest.mark.parametrize("target", ["B", "none"])
 def test_rebind_keeps_listener_and_discards_pending_old_activation(
-    listener_factory, monkeypatch
+    listener_factory, monkeypatch, target
 ):
     listeners, _ = listener_factory
     activated = threading.Semaphore(0)
@@ -274,13 +275,24 @@ def test_rebind_keeps_listener_and_discards_pending_old_activation(
         a, b = KeyCode("a", 17), KeyCode("b")
         listener.on_press(a, False)
         assert not hotkey.change(
-            "Ctrl+Bogus", lambda: pytest.fail("invalid key"), on_commit=activated.release
+            "Ctrl+Bogus",
+            lambda: pytest.fail("invalid key"),
+            on_commit=activated.release,
         )
         assert not activated.acquire(blocking=False)
-        assert hotkey.change("B", lambda: None, on_commit=activated.release)
+        committed = []
+        assert hotkey.change(
+            target, lambda: committed.append(target), on_commit=activated.release
+        )
         assert activated.acquire(blocking=False)
+        assert committed == [target]
         unblock.set()
         assert not activated.acquire(timeout=0.05)
+        if target == "none":
+            listener.on_release(a, False)
+            listener.on_press(a, False)
+            assert not activated.acquire(timeout=0.03)
+            assert hotkey.change("B", lambda: None)
         listener.on_press(b, False)
         assert activated.acquire(timeout=1)
         assert listeners == [listener]
@@ -289,7 +301,8 @@ def test_rebind_keeps_listener_and_discards_pending_old_activation(
         hotkey.unregister()
 
 
-def test_failure_to_persist_preserves_active_matcher(listener_factory):
+@pytest.mark.parametrize("target", ["B", "none"])
+def test_failure_to_persist_preserves_active_matcher(listener_factory, target):
     listeners, _ = listener_factory
     fired = threading.Event()
 
@@ -300,7 +313,9 @@ def test_failure_to_persist_preserves_active_matcher(listener_factory):
     assert hotkey.register("A", fired.set)
     try:
         with pytest.raises(ValueError, match="disk full"):
-            hotkey.change("B", fail)
+            hotkey.change(
+                target, fail, on_commit=lambda: pytest.fail("uncommitted hotkey")
+            )
         listeners[0].on_press(KeyCode("b"), False)
         assert not fired.wait(timeout=0.03)
         listeners[0].on_press(KeyCode("a"), False)
@@ -335,7 +350,10 @@ def test_change_restarts_dead_listener_and_failed_save_keeps_committed_matcher(
         hotkey.unregister()
 
 
-def test_shutdown_disables_activation_while_persist_is_blocked(listener_factory):
+@pytest.mark.parametrize("target", ["B", "none"])
+def test_shutdown_disables_activation_while_persist_is_blocked(
+    listener_factory, target
+):
     listeners, _ = listener_factory
     hotkey = platform_hotkey.GlobalHotkey()
     activated = threading.Event()
@@ -355,7 +373,11 @@ def test_shutdown_disables_activation_while_persist_is_blocked(listener_factory)
         closed.set()
 
     save_thread = threading.Thread(
-        target=lambda: results.append(hotkey.change("B", persist))
+        target=lambda: results.append(
+            hotkey.change(
+                target, persist, on_commit=lambda: results.append("committed")
+            )
+        )
     )
     close_thread = threading.Thread(target=close)
     save_thread.start()
@@ -553,6 +575,51 @@ def test_missing_linux_backend_logs_reason(monkeypatch, caplog):
     assert not hotkey.register("A", lambda: pytest.fail("X11 unavailable"))
     assert "pynput X11 键盘监听不可用" in caplog.text
     hotkey.unregister()
+
+
+def test_register_disabled_without_backend_then_enable(listener_factory, monkeypatch):
+    listeners, _ = listener_factory
+    backend = sys.modules["pynput"]
+    monkeypatch.setitem(sys.modules, "pynput", None)
+    hotkey = platform_hotkey.GlobalHotkey()
+    fired = threading.Event()
+    assert hotkey.register("none", fired.set)
+    try:
+        assert not listeners
+        assert hotkey._worker is None
+        assert hotkey._monitor_worker is None
+        monkeypatch.setitem(sys.modules, "pynput", backend)
+        assert hotkey.change("A", lambda: None)
+        listeners[0].on_press(KeyCode("a"), False)
+        assert fired.wait(timeout=1)
+    finally:
+        hotkey.unregister()
+
+
+def test_disabled_hotkey_suppresses_monitor_restart(listener_factory, monkeypatch):
+    listeners, _ = listener_factory
+    hotkey = platform_hotkey.GlobalHotkey()
+    fired = threading.Event()
+    restarted = threading.Event()
+
+    def observe(_level, message):
+        if "监听线程已重启" in message:
+            restarted.set()
+
+    monkeypatch.setattr(hotkey, "_log_hotkey_event", observe)
+    assert hotkey.register("A", fired.set)
+    try:
+        assert hotkey.change("none", lambda: None)
+        listeners[0].stop()
+        assert not restarted.wait(timeout=0.05)
+        assert len(listeners) == 1
+        assert hotkey.change("B", lambda: None)
+        listeners[1].stop()
+        assert restarted.wait(timeout=1)
+        listeners[2].on_press(KeyCode("b"), False)
+        assert fired.wait(timeout=1)
+    finally:
+        hotkey.unregister()
 
 
 def test_shutdown_finishes_when_backend_stop_blocks(

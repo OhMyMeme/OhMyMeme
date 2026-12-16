@@ -1478,7 +1478,7 @@ function onTitleMenuSelect(key: string | number) {
 }
 
 function closeTitleMenuOnEscape(event: KeyboardEvent) {
-  if (event.key !== 'Escape' || !titleMenuOpen.value) return
+  if (event.key !== 'Escape' || !titleMenuOpen.value || modalOpen) return
   event.preventDefault()
   event.stopPropagation()
   titleMenuOpen.value = false
@@ -2089,9 +2089,34 @@ async function onDrop(e: DragEvent) {
   showToast('未识别到可导入的内容')
 }
 
+// Naive UI 将弹层传送到 body，关闭后可能保留空容器。
+let modalOpen = false
+let modalObserver: MutationObserver | undefined
+let modalSync = Promise.resolve()
+// 只处理弹窗节点的增删，跳过图库虚拟行和进度文本更新。
+function modalChanged(record: MutationRecord) {
+  if (record.target === document.body || record.target instanceof HTMLDialogElement) return true
+  for (const nodes of [record.addedNodes, record.removedNodes]) {
+    for (const node of nodes) {
+      if (node instanceof Element && node.matches('.n-modal-mask, .n-modal-container, dialog')) return true
+    }
+  }
+  return false
+}
+
+function syncModalState(force = false) {
+  const opened = !windowUnmounted && !!document.querySelector('.n-modal-mask, dialog[open]')
+  if (!force && modalOpen === opened) return
+  modalOpen = opened
+  // 串行通知宿主，避免快速开关时旧状态后到。
+  modalSync = modalSync.then(async () => {
+    await api('set_modal_open', opened)
+  }).catch(() => { console.warn('弹窗快捷键状态同步失败') })
+}
+
 // ESC：右键菜单 → 活动框选/排序手势 → 整理模式 → 隐藏窗口。
 function onDocKeydown(e: KeyboardEvent) {
-  if (activePanel.value || importVisible.value || extensionToolOpen.value || e.defaultPrevented) return
+  if (modalOpen || activePanel.value || importVisible.value || extensionToolOpen.value || e.defaultPrevented) return
   if (sortEnabled.value && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')
     && e.target instanceof Element && e.target.closest('#grid-wrap')) {
     e.preventDefault()
@@ -2107,6 +2132,10 @@ function onDocKeydown(e: KeyboardEvent) {
 }
 
 onMounted(() => {
+  modalObserver = new MutationObserver(records => {
+    if (records.some(modalChanged)) syncModalState()
+  })
+  modalObserver.observe(document.body, { childList: true, subtree: true, attributeFilter: ['open'] })
   document.addEventListener('dragstart', onDocDragStart)
   document.addEventListener('dragenter', onDragEnter)
   document.addEventListener('dragover', onDragOver)
@@ -2156,6 +2185,8 @@ onUnmounted(() => {
   if (startupAnimTimer) { clearTimeout(startupAnimTimer); startupAnimTimer = null }
   // 先置卸载门禁：阻止进行中的异步续体再触碰模型（search/ensureRange 会重建生命周期）
   windowUnmounted = true
+  modalObserver?.disconnect()
+  syncModalState()
   windowDrag = null
   retryTicket += 1
   window.refreshMemes = () => {}
@@ -2208,6 +2239,7 @@ function logBridgeIssue(method: string, detail = '') {
 ;(async () => {
   const initOk = await loadInitData()
   if (windowUnmounted) return
+  syncModalState(true)
   if (!initOk) {
     logBridgeIssue('get_init_data', '初始化数据重试后仍失败')
     showToast('数据加载失败，可点击「刷新」重试')

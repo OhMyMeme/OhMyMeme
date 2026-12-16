@@ -15,7 +15,7 @@ export function restoreFocus() {
 // 将 Tab 键限制在弹窗内。
 export function trapTabFocus(box: HTMLElement | null, e: KeyboardEvent) {
   if (e.key !== 'Tab' || !box) return
-  const items = box.querySelectorAll<HTMLElement>('button, input, select, textarea, [tabindex]:not([tabindex="-1"])')
+  const items = box.querySelectorAll<HTMLElement>(':is(button, input, select, textarea, [tabindex]):not(:disabled, [aria-disabled="true"], [tabindex="-1"])')
   if (!items.length) return
   const first = items[0]
   const last = items[items.length - 1]

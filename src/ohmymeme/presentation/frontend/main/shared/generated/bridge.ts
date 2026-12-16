@@ -1460,6 +1460,7 @@ export interface MainBridgeApi {
   set_collection_members(collection_id: number, meme_ids: Array<number>): Promise<BridgeResult<boolean>>;
   set_collection_members_new(name: string, meme_ids: Array<number>): Promise<BridgeResult<JsonValue>>;
   set_meme_tags(meme_id: number, tags: Array<string> | null): Promise<BridgeResult<boolean>>;
+  set_modal_open(opened: boolean): Promise<BridgeResult<JsonValue>>;
   start_download(url: string): Promise<BridgeResult<boolean>>;
   start_native_drag(meme_id: number): Promise<BridgeResult<boolean>>;
   start_window_drag(button: number, root_x: number, root_y: number): Promise<BridgeResult<boolean>>;

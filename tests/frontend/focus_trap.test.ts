@@ -24,7 +24,7 @@ describe('trapTabFocus', () => {
   })
 
   it('wraps backward from the first focusable element to the last', () => {
-    document.body.innerHTML = '<div id="box"><button id="a">a</button><button id="b">b</button></div>'
+    document.body.innerHTML = '<div id="box"><button id="a">a</button><button id="b">b</button><button disabled>删除</button></div>'
     const box = document.getElementById('box') as HTMLElement
     const first = document.getElementById('a') as HTMLButtonElement
     const last = document.getElementById('b') as HTMLButtonElement

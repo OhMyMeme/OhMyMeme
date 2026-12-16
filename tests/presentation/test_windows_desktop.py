@@ -587,6 +587,40 @@ def test_explicit_hide_invalidates_unready_toggle(window_ui):
     window.show.assert_not_called()
 
 
+def test_modal_discards_queued_hotkeys_and_keeps_tray_available(window_ui):
+    # 弹窗打开时撤销旧请求，关闭后不重放。
+    ui = window_ui
+    ui.request_hotkey_toggle()
+    assert ui._pending_toggle is not None
+    ui._pywebview.set_modal_open(True)
+    ui.request_hotkey_toggle()
+    ui.toggle_hotkey_safe()
+    assert ui._pending_toggle is None
+    ui._window.show.assert_not_called()
+    ui.request_tray_toggle()
+    assert ui._pending_toggle == (ui._window, None)
+    ui._pywebview.set_modal_open(False)
+    assert ui._pending_toggle == (ui._window, None)
+
+
+def test_native_confirmation_blocks_hotkey_until_last_dialog_closes(window_ui):
+    # 原生确认仍打开时，关闭网页弹层不能提前恢复全局热键。
+    ui = window_ui
+    ui._pywebview.set_modal_open(True)
+
+    def confirm(*_args):
+        ui._pywebview.set_modal_open(False)
+        ui.request_hotkey_toggle()
+        assert ui._pending_toggle is None
+        raise RuntimeError("cancelled")
+
+    ui._window.create_confirmation_dialog.side_effect = confirm
+    assert ui._pywebview.confirm("main", "test", "test") is None
+    assert ui._pending_toggle is None
+    ui.request_hotkey_toggle()
+    assert ui._pending_toggle is not None
+
+
 def test_discard_hotkey_releases_pending_slot_without_discarding_tray(window_ui):
     ui = window_ui
     ui.request_hotkey_toggle()

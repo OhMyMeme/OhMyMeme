@@ -775,6 +775,40 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(wrapper.get('#tree').element).toBe(tree)
   })
 
+  it('clears the hotkey with Escape without closing settings and blocks toggles through nested dialogs', async () => {
+    const handlers = baseHandlers(() => [])
+    handlers['get_settings'] = () => ({ hotkey: 'Ctrl+Alt+N' })
+    handlers['save_settings'] = () => true
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
+    wrappers.push(wrapper)
+    const modalStates = () => calls.filter(c => c.method === 'set_modal_open').map(c => c.args[0])
+    window.openSettingsPanel?.()
+    await flush()
+    expect(modalStates()).toEqual([false, true])
+    const input = document.querySelector<HTMLInputElement>('#s-hotkey')!
+    input.focus()
+    input.click()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', bubbles: true, cancelable: true }))
+    await flush()
+    expect(input.value).toBe('无快捷键')
+    expect(document.querySelector('.settings-discard-dialog')).toBeNull()
+    const close = document.querySelector<HTMLButtonElement>('.workspace-panel-close')!
+    close.click()
+    await flush()
+    document.querySelector<HTMLButtonElement>('.settings-discard-dialog button')!.click()
+    await flush()
+    expect(document.querySelectorAll('.n-modal-mask')).toHaveLength(1)
+    expect(modalStates()).toEqual([false, true])
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, bubbles: true }))
+    await flush()
+    expect(calls.find(c => c.method === 'save_settings')?.args[0]).toMatchObject({ hotkey: 'none' })
+    close.click()
+    await flush()
+    expect(document.querySelectorAll('.n-modal-mask')).toHaveLength(0)
+    expect(modalStates()).toEqual([false, true, false])
+    expect(calls.some(c => c.method === 'hide_window')).toBe(false)
+  })
+
   it('opens settings and plugins in the main view and dispatches the fixed project link', async () => {
     const handlers = baseHandlers(() => makeRange(1, 2))
     handlers['get_settings'] = () => ({ hotkey: 'Ctrl+Alt+N' })

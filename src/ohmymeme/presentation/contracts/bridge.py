@@ -612,6 +612,7 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "download_update": (string,),
         "download_original_image": (string,),
         "import_folder": (boolean,),
+        "set_modal_open": (boolean,),
         "save_settings": (settings_patch,),
         "move_window": (
             integer,
@@ -668,6 +669,7 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "get_settings",
         "reset_settings",
         "hide_window",
+        "set_modal_open",
     }:
         specs[name] = _spec(_JSON_VALUE, None, *argument_map.get(name, empty))
     for name in {

@@ -176,7 +176,7 @@ class GlobalHotkey:
         getattr(logger, level)(msg)
 
     def register(self, hotkey, callback):
-        """启动监听并设置零参数回调。"""
+        """配置全局热键及零参数回调。"""
         with self._lock:
             if self._callback is not None or self._closed.is_set():
                 return False
@@ -189,11 +189,14 @@ class GlobalHotkey:
         with self._change_lock:
             if self._closed.is_set() or self._callback is None:
                 return False
+            disabled = hotkey == "none"
+            keyboard = keys = binding = None
             try:
-                from pynput import keyboard
+                if not disabled:
+                    from pynput import keyboard
 
-                keys = _parse(keyboard, hotkey)
-                binding = self._make_binding(keyboard, keys)
+                    keys = _parse(keyboard, hotkey)
+                    binding = self._make_binding(keyboard, keys)
             except (ImportError, NotImplementedError) as error:
                 platform = (
                     "X11 键盘监听" if sys.platform.startswith("linux") else "键盘监听"
@@ -204,21 +207,26 @@ class GlobalHotkey:
                 self._log_hotkey_event("warning", f"热键验证失败: {error}")
                 return False
             with self._lock:
-                if self._closed.is_set() or not self._ensure_listener(keyboard, hotkey):
+                if self._closed.is_set():
+                    return False
+                if not disabled and not self._ensure_listener(keyboard, hotkey):
                     return False
                 if self._closed.is_set():
                     return False
             persist()
             with self._lock:
                 if not self._closed.is_set():
-                    self._registered = hotkey, keys
+                    self._registered = None if disabled else (hotkey, keys)
                     self._restart_attempts = 0
                     self._replace_binding(binding)
                     if on_commit is not None:
                         on_commit()
-                    self._log_hotkey_event(
-                        "info", f"热键匹配器已配置 (pynput): {hotkey}"
+                    message = (
+                        "全局热键已禁用"
+                        if disabled
+                        else f"热键匹配器已配置 (pynput): {hotkey}"
                     )
+                    self._log_hotkey_event("info", message)
             return True
 
     def _make_binding(self, keyboard, keys):

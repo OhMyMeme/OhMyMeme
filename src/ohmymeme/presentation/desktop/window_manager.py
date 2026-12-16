@@ -493,6 +493,8 @@ class WebUI:
     def _toggle_main(self, window, generation, *, hotkey, hotkey_gen=None):
         # 托盘与热键共用执行路径，只有热键显示时计算鼠标定位。
         with self._toggle_ready:
+            if hotkey and self._pywebview.dialog_open():
+                return
             if not self._is_current_window(window, generation, hotkey_gen):
                 return
             visible = self._visible
@@ -528,6 +530,8 @@ class WebUI:
     def _request_toggle(self, *, hotkey):
         # 首个待处理请求决定行为，合并后续触发。
         with self._toggle_ready:
+            if hotkey and self._pywebview.dialog_open():
+                return
             if self._closing_window or self._pending_toggle is not None:
                 return
             if self._window is not None:

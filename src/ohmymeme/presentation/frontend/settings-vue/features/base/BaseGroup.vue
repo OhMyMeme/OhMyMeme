@@ -12,31 +12,32 @@ import { settings, markDirty, showToast } from '../../shared/store'
 
 // 快捷键捕获：点击输入框后在捕获阶段监听下一组组合键（契约对齐原 startHotkeyCapture）
 const capturing = ref(false)
-let hotkeyHandler: ((e: KeyboardEvent) => void) | null = null
+// 离开输入框时取消录制，不更改原有设置。
+function stopHotkeyCapture() {
+  capturing.value = false
+  window.removeEventListener('keydown', captureHotkey, true)
+}
+
 function startHotkeyCapture() {
   if (capturing.value) return
   capturing.value = true
-  settings.hotkey = ''
-  hotkeyHandler = (e: KeyboardEvent) => {
-    e.preventDefault()
-    e.stopPropagation()
-    const parts: string[] = []
-    if (e.ctrlKey) parts.push('Ctrl')
-    if (e.altKey) parts.push('Alt')
-    if (e.shiftKey) parts.push('Shift')
-    if (e.metaKey) parts.push('Win')
-    const key = e.key
-    if (['Control', 'Alt', 'Shift', 'Meta'].includes(key)) return
-    let mk = key
-    if (mk === ' ') mk = 'Space'
-    if (mk.length === 1) mk = mk.toUpperCase()
-    parts.push(mk)
-    settings.hotkey = parts.join('+')
-    markDirty()
-    capturing.value = false
-    if (hotkeyHandler) { document.removeEventListener('keydown', hotkeyHandler, true); hotkeyHandler = null }
-  }
-  document.addEventListener('keydown', hotkeyHandler, true)
+  window.addEventListener('keydown', captureHotkey, true)
+}
+
+// 录制优先于弹窗 Escape 和 Ctrl+Enter，避免关闭设置或触发保存。
+function captureHotkey(e: KeyboardEvent) {
+  e.preventDefault()
+  e.stopImmediatePropagation()
+  if (e.repeat || ['Control', 'Alt', 'Shift', 'Meta'].includes(e.key)) return
+  const parts: string[] = []
+  if (e.ctrlKey) parts.push('Ctrl')
+  if (e.altKey) parts.push('Alt')
+  if (e.shiftKey) parts.push('Shift')
+  if (e.metaKey) parts.push('Win')
+  parts.push(e.key === ' ' ? 'Space' : e.key.length === 1 ? e.key.toUpperCase() : e.key)
+  settings.hotkey = e.key === 'Escape' ? 'none' : parts.join('+')
+  markDirty()
+  stopHotkeyCapture()
 }
 
 const copyModeOptions = [
@@ -159,7 +160,7 @@ onMounted(() => {
 onUnmounted(() => {
   unmounted = true
   githubTokenDraft.value = ''
-  if (hotkeyHandler) document.removeEventListener('keydown', hotkeyHandler, true)
+  stopHotkeyCapture()
 })
 </script>
 
@@ -169,9 +170,10 @@ onUnmounted(() => {
       <label>全局快捷键</label>
       <NInput
         readonly
-        :value="capturing ? '按下组合键...' : (settings.hotkey || '')"
+        :value="capturing ? '按下组合键，Esc 清除' : settings.hotkey === 'none' ? '无快捷键' : (settings.hotkey || '')"
         :input-props="{ id: 's-hotkey' }"
         @click="startHotkeyCapture"
+        @blur="stopHotkeyCapture"
       />
     </div>
     <div class="check-row">

@@ -92,6 +92,7 @@ _WINDOW_METHODS = (
     WindowController.resize_main_window,
     WindowController.start_window_resize,
     WindowController.hide_window,
+    WindowController.set_modal_open,
     WindowController.refresh_memes,
     WindowController.refresh_tags,
     WindowController.refresh_collections,
@@ -467,6 +468,10 @@ class MainBridgeFacade(FacadeBase):
 
     def start_window_resize(self, button: int, root_x: int, root_y: int) -> bool:
         return self._call("start_window_resize", (button, root_x, root_y), False)
+
+    def set_modal_open(self, opened: bool):
+        # 主页面弹窗状态。
+        return self._call("set_modal_open", (opened,), None)
 
     def hide_window(self):
         return self._call("hide_window", (), None)

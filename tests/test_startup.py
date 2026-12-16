@@ -392,6 +392,7 @@ def _start_fake_webui(monkeypatch, tmp_path, silent_start):
 
     def create_window(*args, **kwargs):
         window = _FakeWindow()
+        window.events = types.SimpleNamespace()
         created.append((window, kwargs))
         return window
 

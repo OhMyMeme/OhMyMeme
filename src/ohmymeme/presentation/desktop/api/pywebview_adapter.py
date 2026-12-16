@@ -5,6 +5,7 @@ import threading
 import webbrowser
 from collections.abc import Sequence
 from concurrent.futures import Future, TimeoutError
+from contextlib import contextmanager
 from platform import system
 from typing import Literal, Protocol
 
@@ -124,6 +125,8 @@ class PyWebViewAdapter:
         self._host = host
         self._dialog_guard = threading.Lock()
         self._active_dialogs: set[int] = set()
+        self._native_dialogs = 0
+        self._modal_open = False
         self._focus_ready = threading.Condition()
         self._pending_focus = None
         self._focus_worker_started = False
@@ -374,6 +377,40 @@ class PyWebViewAdapter:
             self._pending_focus = None
             self._focus_ready.notify_all()
 
+    def dialog_open(self):
+        # 网页弹层与原生对话框可以重叠，最后一层关闭才恢复热键。
+        with self._dialog_guard:
+            return (
+                self._modal_open
+                or self._native_dialogs > 0
+                or bool(self._active_dialogs)
+            )
+
+    def set_modal_open(self, opened):
+        # 只同步页面弹层，原生对话框独立计数。
+        with self._dialog_guard:
+            self._modal_open = opened
+        if opened:
+            self._discard_hotkey()
+
+    def _discard_hotkey(self):
+        # 离开对话框后不得重放先前排队的显隐请求。
+        discard = getattr(self._host, "discard_pending_hotkey_toggle", None)
+        if discard is not None:
+            discard()
+
+    @contextmanager
+    def _native_dialog(self):
+        # 原生调用失败或用户取消时也释放本层。
+        with self._dialog_guard:
+            self._native_dialogs += 1
+        try:
+            self._discard_hotkey()
+            yield
+        finally:
+            with self._dialog_guard:
+                self._native_dialogs -= 1
+
     def file_dialog(
         self,
         role: WindowRole,
@@ -394,6 +431,7 @@ class PyWebViewAdapter:
                 return None
             self._active_dialogs.add(window_id)
         try:
+            self._discard_hotkey()
             if system() == "Windows":
                 native = getattr(window, "native", None)
                 hwnd = int(native.Handle.ToInt64()) if native is not None else 0
@@ -628,7 +666,8 @@ class PyWebViewAdapter:
             return False
         if system() == "Windows":
             try:
-                return windows_permission_dialog(getattr(window, "native"), request)
+                with self._native_dialog():
+                    return windows_permission_dialog(getattr(window, "native"), request)
             except Exception:
                 logger.exception("无法打开插件权限窗口")
                 raise RuntimeError("dialog_unavailable") from None
@@ -640,7 +679,8 @@ class PyWebViewAdapter:
         if window is None:
             return None
         try:
-            return bool(window.create_confirmation_dialog(title, message))
+            with self._native_dialog():
+                return bool(window.create_confirmation_dialog(title, message))
         except (AttributeError, RuntimeError, TypeError):
             return None
 

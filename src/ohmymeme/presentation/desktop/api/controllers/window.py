@@ -17,6 +17,10 @@ class WindowController:
         # 关闭设置窗口。
         self._close_settings()
 
+    def set_modal_open(self, opened):
+        # 页面只报告弹层状态，不直接控制全局监听器。
+        self._adapter.set_modal_open(opened)
+
     def hide_window(self):
         # 隐藏主窗口。
         self._hide()
