@@ -57,6 +57,7 @@ function submitTargets() {
       <div id="sync-preview-title" class="sync-title">{{ preview.direction === 'push' ? '确认上传到远端' : '确认从远端下载' }}</div>
       <div class="sync-warning-text">
         <div>对象存储连接：{{ preview.label || preview.target }}</div>
+        <div v-if="preview.migration_version">将先在本机备份远端 v{{ preview.migration_version }} 索引，再升级到 v5。旧版收藏和标签仅保留在备份中，旧客户端可能无法读取新索引。</div>
         <div>待比较文件 {{ preview.transfer_candidates }} 个</div>
         <div>已知可能覆盖{{ preview.direction === 'push' ? '远端' : '本地' }}文件 {{ preview.replace_count }} 个</div>
         <div>计划删除{{ preview.direction === 'push' ? '远端' : '本地' }}独有文件 {{ preview.delete_count }} 个</div>

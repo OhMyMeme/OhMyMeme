@@ -101,16 +101,31 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
     final_manifest_committed = False
     final_manifest_attempted = False
     heartbeat_manifest_committed = False
+    migration_overwrites = set()
     failed = []
     try:
         planning.check()
         backend = ctx.backend_factory()
         backend.connect()
         planning.check()
+        migration = {}
         remote_data = plan.fetch_push_index(
-            backend, root, cfg, verify_missing=preview or approval is not None
+            backend,
+            root,
+            cfg,
+            verify_missing=preview or approval is not None,
+            migration=migration,
         )
+        if migration and not preview and approval is None:
+            raise SyncError("请先预览上传并确认升级远端索引。")
         remote = plan.index_memes(remote_data)
+        if migration:
+            migration_overwrites = {
+                entry["filename"]
+                for entry in local["memes"]
+                if entry["filename"] in remote
+                and remote[entry["filename"]]["sha256"] != entry["sha256"]
+            }
         remote_collections = (remote_data or {}).get("collections", [])
         if preview or approval is not None:
             unindexed = {entry["filename"] for entry in local["memes"]} - remote.keys()
@@ -129,6 +144,11 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
             scope, to_delete = plan.transfer_scope(
                 ctx, "push", delete_remote, local, remote_data, existing
             )
+            if migration:
+                scope["migration_version"] = migration["version"]
+                scope["approval"] = plan.scope_digest(
+                    ctx.scope_key, scope["approval"], migration["filename"]
+                )
             if preview:
                 return scope
             plan.validate_scope(
@@ -143,6 +163,9 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
         planning.check()
         if approval is not None:
             ctx.begin_write()
+        if migration:
+            plan.backup_remote_index(cfg, migration)
+            planning.check()
         backend.ensure_remote_dir(root)
         chunks = plan._chunk_list(local["memes"], min(workers, total))
         aggregated = {
@@ -207,7 +230,8 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                 for key in ("failed", "confirmed"):
                     aggregated[key].extend(result[key])
                 if (
-                    not token.cancelled
+                    not migration
+                    and not token.cancelled
                     and not token.expired
                     and time.monotonic() - heartbeat_at >= HEARTBEAT_INTERVAL
                 ):
@@ -301,6 +325,13 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
         temporary = None
         try:
             if kept:
+                if migration:
+                    data["collections"] = transfer.heartbeat_data(
+                        local,
+                        {entry["filename"]: entry for entry in kept},
+                        names,
+                        remote_collections=remote_collections,
+                    )["collections"]
                 data["memes"] = [
                     {**entry, "sort_order": i}
                     for i, entry in enumerate([*data["memes"], *kept])
@@ -366,6 +397,11 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
         if (
             backend is not None
             and aggregated is not None
+            and (
+                not migration
+                or deleted
+                or not migration_overwrites.isdisjoint(aggregated["confirmed"])
+            )
             and not final_manifest_committed
         ):
             try:

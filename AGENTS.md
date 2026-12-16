@@ -402,7 +402,7 @@ tests/
 
 ### Sync pull 集合合并
 - `_apply_remote_collections` 是兼容/LAN 的并集辅助入口；生产 `_pull_with_commit` 改由 `MemeDB.apply_remote_pull_metadata` 单事务更新本次表情的目录/排序和唯一归属，无关本地表情与分组保留，不再把两条路径混称为同一个提交实现
-- 远端 manifest 中的 `collections` 用文件名关联（非 ID），跨设备稳定；每个表情带 `dir`，pull 落盘以此为准，旧 v2/v3 必须先经离线迁移工具转换
+- 远端 manifest 中的 `collections` 用文件名关联（非 ID），跨设备稳定。每个表情带 `dir`，pull 落盘以此为准。旧 v2/v3 可通过手动上传预览确认后迁移。
 - `_apply_remote_order` 按远端 manifest 的 `memes` 顺序重排本地 `sort_order`（`reorder_memes`），确保 pull 后本地显示顺序与云端一致，再次 push 不致覆盖云端排序
 
 ### 排序同步闭环
@@ -414,7 +414,7 @@ tests/
 - `Container` 用实例 `_manifest_lock`（RLock）序列化数据库投影与发布；`application/library/manifest.py` 消费显式注入的图库和 `ports/manifest.py` 文件能力，`adapters/filesystem/manifest_store.py` 接收原子写实现。写入使用目标目录独占临时文件 + fsync + replace，失败只清本次临时文件；格式实现位于 `domain/manifest.py`。
 - `build()` 递归遍历嵌套分组树，空手工分组自动 `delete_collection`；`derived=1` 的空派生分组豁免保留（用户目录不因空而被删）
 - 空派生叶子仅豁免 DB 删除，仍跳过 manifest 序列化；本地迁移保留空目录不代表远端同步支持空目录
-- manifest 当前只读写 `version: 5`：每个表情带 `dir`（POSIX 相对路径，根 `""`）和唯一 `sort_order`，同 `filename` 只声明一次（最深 `rel_path`、并列取最小 id）；缺 `dir` 拒绝，未知字段宽容。旧数据仅走离线工具；push 对旧 v4 远端有独立转换，不作为通用解析兼容。
+- manifest 当前只读写 `version: 5`：每个表情带 `dir`（POSIX 相对路径，根 `""`）和唯一 `sort_order`，同 `filename` 只声明一次（最深 `rel_path`、并列取最小 id）；缺 `dir` 拒绝，未知字段宽容。手动 push 可单向升级远端 v2、v3、v4，预览绑定原始字节摘要，写前备份到 `data_dir/sync-index-backups/`。v2/v3 以数组位置补齐缺失顺序，旧标签和收藏只保留在备份。回退见 README。
 - 远端 manifest 中的 `collections` 以嵌套格式存储（`name`/`filenames`/`children`）；v2/v3 不在运行期自动转换，非法 `dir` 报 `unsafe_dir` 拒绝整份 manifest。旧客户端不能保证读 v5，不据格式代码声称发布验收完成
 
 ### 自定义排序

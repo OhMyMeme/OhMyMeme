@@ -16,6 +16,17 @@ const keys = targets.map(connectionKey)
 beforeEach(() => { mocks.api.mockReset(); mocks.info.mockReset() })
 
 describe('presentation feature flows', () => {
+  it('requires confirmation for migration even without deletions or replacements', async () => {
+    mocks.api.mockImplementation(async (method: string) => method === 'sync_preview'
+      ? { direction: 'push', approval: 'bound', migration_version: 3, delete_count: 0, replace_count: 0 } : {})
+    const sync = useSyncOverlay(vi.fn())
+    const run = sync.start('push', targets.slice(0, 1))
+    await vi.waitFor(() => expect(sync.view.preview?.migration_version).toBe(3))
+    sync.confirm(false)
+    await run
+    expect(mocks.api.mock.calls.some(([method]) => method === 'sync_push')).toBe(false)
+  })
+
   it('passes the selected folder grouping option and refreshes on success', async () => {
     mocks.api.mockResolvedValue({ ok: true, imported: 2 })
     const imported = vi.fn()

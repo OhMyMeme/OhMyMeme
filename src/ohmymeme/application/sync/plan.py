@@ -60,7 +60,9 @@ def index_memes(data):
     }
 
 
-def fetch_push_index(bk, remote_root, config, *, verify_missing=False, required=False):
+def fetch_push_index(
+    bk, remote_root, config, *, verify_missing=False, required=False, migration=None
+):
     # 推送预览需要保留完整规范清单，包括分组和排序。
     cfg = config
     remote_path = remote_root.rstrip("/") + "/" + REMOTE_INDEX
@@ -86,7 +88,7 @@ def fetch_push_index(bk, remote_root, config, *, verify_missing=False, required=
         raw_bytes = tmp.read_bytes()
         if required:
             return ManifestService().parse_json(raw_bytes, strict_hash=True).to_data()
-        return _parse_push_index(raw_bytes)
+        return _parse_push_index(raw_bytes, migration)
     except SyncError as error:
         if required:
             raise SyncError(
@@ -102,33 +104,63 @@ def fetch_push_index(bk, remote_root, config, *, verify_missing=False, required=
             tmp.unlink()
 
 
-def _parse_push_index(raw):
-    # 仅 push 可显式将旧远端 v4 投影为 v5；常规解析器始终拒绝旧版。
+def _parse_push_index(raw, migration=None):
+    # 仅上传计划允许迁移旧清单，普通读取仍要求 v5。
     try:
         data = strict_json_parse(raw)
     except (ValueError, UnicodeDecodeError) as error:
         raise ManifestValidationError("invalid_json") from error
-    if (
-        isinstance(data, dict)
-        and type(data.get("version")) is int
-        and data["version"] == 4
+    version = data.get("version") if isinstance(data, dict) else None
+    if isinstance(data, dict) and (
+        type(version) is not int or version not in (2, 3, 4, 5)
     ):
+        label = f"v{version}" if type(version) is int else "缺少有效的版本号"
+        raise SyncError(
+            f"远端索引{label}，支持迁移 v2 至 v4 或读取 v5。请核对 meme-index.json。"
+        )
+    if version in (2, 3, 4):
+        if version < 4 and migration is None:
+            raise SyncError(f"远端索引为 v{version}，请先手动上传并确认升级。")
+        if not isinstance(data.get("memes"), list):
+            raise ManifestValidationError("memes_not_list")
         data = {**data, "version": 5}
-        memes = data.get("memes", [])
-        if isinstance(memes, list):
-            dirs = _remote_dir_map(data)
-            data["memes"] = [
-                (
-                    {
-                        **entry,
-                        "dir": entry.get("dir", dirs.get(entry.get("filename"), "")),
-                    }
-                    if isinstance(entry, dict)
-                    else entry
-                )
-                for entry in memes
-            ]
+        dirs = _remote_dir_map(data)
+        for index, entry in enumerate(data["memes"]):
+            if not isinstance(entry, dict):
+                raise ManifestValidationError("entry_not_object")
+            name = entry.get("filename")
+            if not isinstance(name, str):
+                raise ManifestValidationError("unsafe_filename")
+            entry.setdefault("dir", dirs.get(name, ""))
+            if version < 4:
+                entry.setdefault("sort_order", index)
+        if migration is not None:
+            digest = hashlib.sha256(raw).hexdigest()
+            migration.update(
+                version=version, raw=raw, filename=f"v{version}-{digest}.json"
+            )
     return ManifestService().parse_data(data, strict_hash=True).to_data()
+
+
+def backup_remote_index(config, migration):
+    # 保留原始字节，包括 v5 不投影的旧标签和收藏。
+    directory = config.data_dir / "sync-index-backups"
+    try:
+        directory.mkdir(exist_ok=True)
+        stream = tempfile.NamedTemporaryFile(dir=directory, delete=False)
+        temporary = Path(stream.name)
+        try:
+            with stream:
+                stream.write(migration["raw"])
+                stream.flush()
+                os.fsync(stream.fileno())
+            temporary.replace(directory / migration["filename"])
+        finally:
+            temporary.unlink(missing_ok=True)
+    except OSError as error:
+        raise SyncError(
+            "无法备份旧版远端索引，已停止上传。请检查本地数据目录权限和空间。"
+        ) from error
 
 
 def scope_digest(key, *values):

@@ -13,6 +13,7 @@ export interface SyncPreview {
   transfer_candidates: number
   delete_count: number
   replace_count: number
+  migration_version?: number
   approval: string
   error?: string
   label?: string
@@ -129,7 +130,7 @@ export function useSyncRun(call: Call, readSettings: () => SyncSettings | Promis
       if (!preview?.approval || preview.direction !== direction) {
         return { error: preview?.error || '无法读取同步预览' }
       }
-      if (ownsRequest || preview.delete_count > 0 || preview.replace_count > 0 || (!target && remove)) {
+      if (ownsRequest || preview.migration_version || preview.delete_count > 0 || preview.replace_count > 0 || (!target && remove)) {
         stopProgress()
         const approved = await new Promise<boolean>(resolve => {
           awaitingConfirmation = resolve

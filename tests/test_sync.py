@@ -489,7 +489,7 @@ class TestSyncPush(unittest.TestCase):
         local = json.loads((self.data_dir / INDEX_FILENAME).read_text(encoding="utf-8"))
         self.assertEqual({m["filename"] for m in local["memes"]}, {"b.png", "c.png"})
 
-    def test_push_converts_v4_remote_and_publishes_v5(self):
+    def test_push_requires_approval_before_upgrading_v4(self):
         old = _entry("old.png", sort_order=0)
         old.pop("dir")
         self.fake_backend.manifest_content = json.dumps({
@@ -497,14 +497,9 @@ class TestSyncPush(unittest.TestCase):
             "memes": [old],
             "collections": [{"name": "old", "filenames": ["old.png"]}],
         })
-        result = sync.push()
-        self.assertTrue(result["committed"])
-        self.assertFalse(result["partial"])
-        payload = self.fake_backend.manifest_payload
-        self.assertEqual(payload["version"], 5)
-        entries = {item["filename"]: item for item in payload["memes"]}
-        self.assertEqual(entries["old.png"]["dir"], "old")
-        self.assertIn("test.png", entries)
+        with self.assertRaisesRegex(SyncError, "确认升级"):
+            sync.push()
+        self.assertFalse((self.data_dir / "sync-index-backups").exists())
 
     def test_push_delete_failure_keeps_remote_in_manifest(self):
         """delete_remote=True 且删除失败（复核仍在）→ 远端 manifest 保留该文件"""

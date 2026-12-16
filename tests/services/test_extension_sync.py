@@ -274,6 +274,81 @@ def assert_drained(harness):
         assert snapshot.inventory.config_leases == 0
 
 
+@pytest.mark.parametrize("version", [2, 3, 4])
+def test_upload_migration_backs_up_exact_preview_before_publish(harness, version):
+    local_files(harness, {"local.png": b"one"})
+    old = manifest({"b.png": b"two", "a.png": b"three"})
+    old["version"] = version
+    for entry in old["memes"]:
+        entry.pop("dir")
+        if version < 4:
+            entry.pop("sort_order")
+    group = {"name": "cats", "filenames": ["b.png", "a.png"]}
+    old["collections"] = [group] if version == 2 else [
+        {"name": "pets", "filenames": [], "children": [group]}
+    ]
+    key = "/" + plan.REMOTE_INDEX
+    original = json.dumps(old).encode()
+    harness.host.remote[key] = original
+    backups = harness.cfg.data_dir / "sync-index-backups"
+    preview = harness.sync.preview("push", False)
+    assert preview["migration_version"] == version
+    assert not backups.exists()
+    harness.host.remote[key] = original + b" "
+    assert harness.sync.push(False, approval=preview["approval"])["outcome"] == "failed"
+    assert not backups.exists()
+    harness.host.remote[key] = original
+    result = harness.sync.push(False, approval=preview["approval"])
+    assert result["committed"], result
+    assert [file.read_bytes() for file in backups.iterdir()] == [original]
+    published = json.loads(harness.host.remote[key])
+    assert published["version"] == 5
+    assert [item["filename"] for item in published["memes"]] == ["local.png", "b.png", "a.png"]
+    assert published["memes"][1]["dir"] == ("cats" if version == 2 else "pets/cats")
+    assert published["collections"][0]["name"] == old["collections"][0]["name"]
+
+
+def test_migration_backup_failure_prevents_all_uploads(harness):
+    local_files(harness, {"local.png": b"one"})
+    key = "/" + plan.REMOTE_INDEX
+    harness.host.remote[key] = b'{"version":3,"memes":[]}'
+    preview = harness.sync.preview("push", False)
+    (harness.cfg.data_dir / "sync-index-backups").touch()
+    result = harness.sync.push(False, approval=preview["approval"])
+    assert result["outcome"] == "failed"
+    assert "备份" in result["error"]
+    assert not {method for _, method, _, _ in harness.host.calls} & {"upload_file", "delete_file", "ensure_remote_dir"}
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_failed_migration_updates_index_only_for_confirmed_overwrites(harness, overwrite):
+    local_files(harness, {"one.png": b"one", "two.png": b"two"})
+    key = "/" + plan.REMOTE_INDEX
+    old = manifest({"one.png": b"old"} if overwrite else {})
+    old["version"] = 3
+    if overwrite:
+        harness.host.remote["/memes/one.png"] = b"old"
+    original = json.dumps(old).encode()
+    harness.host.remote[key] = original
+    preview = harness.sync.preview("push", False)
+
+    # 第一张上传成功，第二张失败。
+    def fail_second(_session, method, arguments):
+        if method == "upload_file" and arguments["key"] == "/memes/two.png":
+            return False
+        return NotImplemented
+
+    harness.host.on_call = fail_second
+    result = harness.sync.push(False, approval=preview["approval"])
+    assert result["errors"]
+    assert harness.host.remote["/memes/one.png"] == b"one"
+    if overwrite:
+        published = json.loads(harness.host.remote[key])
+        assert [row["sha256"] for row in published["memes"]] == [hashlib.sha256(b"one").hexdigest()]
+    else:
+        assert harness.host.remote[key] == original
+
+
 def test_directional_preview_binds_option_and_both_manifests(harness):
     local_files(harness, {"local.png": b"one", "shared.png": b"local content"})
     remote = {"cloud.png": b"two", "shared.png": b"remote content"}
