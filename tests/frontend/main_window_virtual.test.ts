@@ -482,13 +482,16 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     vi.useRealTimers()
   })
 
-  it.each(['cancel', 'keep', 'permanent', 'failure', 'preview failure'])('sidebar folder deletion: %s', async choice => {
-    const handlers = baseHandlers(() => [])
+  it.each(['cancel', 'keep', 'permanent', 'active', 'other', 'failure', 'preview failure'])('sidebar folder deletion: %s', async choice => {
+    const handlers = baseHandlers(() => makeRange(50, 1))
     const child = { id: 5, name: '小猫', count: 1 }
     const parent = { id: 4, name: '宠物', count: 1, children: [child] }
-    handlers['get_collections'] = () => [parent]
+    const first = { id: 9, name: '风景', count: 1 }
+    const last = { id: 2, name: '旅行', count: 1 }
+    const fixed = { id: -2, name: '收藏夹', count: 1 }
+    handlers['get_collections'] = () => [parent, first, last]
     handlers['get_child_collections'] = () => []
-    const nested = choice === 'permanent'
+    const nested = ['permanent', 'active', 'other'].includes(choice)
     const target = nested ? [4, '宠物'] : [5, '宠物/小猫']
     const confirmation = deferred<{ ok: boolean; error?: string }>()
     const scan = deferred<unknown>()
@@ -497,7 +500,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     handlers['confirm_collection_delete'] = () => confirmation.promise
     const { wrapper, state, calls } = await setupMainWindow(handlers, [0, 0], 300, true)
     wrappers.push(wrapper)
-    state.activeCollection = 5
+    state.activeCollection = choice === 'active' ? 4 : choice === 'other' ? 2 : 5
     await flush()
     calls.length = 0
     await wrapper.get(nested ? '#tree .tree-row' : '#tree .tree-children .tree-row').trigger('contextmenu')
@@ -555,7 +558,9 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
       if (choice === 'failure') {
         confirmation.resolve({ ok: false, error: '目录内容已变化，请重新预览。' })
       } else {
-        handlers['get_collections'] = () => choice === 'keep' ? [{ ...parent, children: [] }] : []
+        handlers['get_collections'] = () => choice === 'permanent' ? [fixed]
+          : choice === 'keep' ? [fixed, { ...parent, children: [] }, first, last] : [fixed, first, last]
+        handlers['search_memes'] = args => makeRange(Number(args[2] ?? 1) * 10, 1)
         confirmation.resolve({ ok: true })
       }
     }
@@ -565,7 +570,17 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     ])
     expect(calls.some(call => call.method.startsWith('delete_'))).toBe(false)
     expect(calls.some(call => call.method === 'add_to_existing_collection')).toBe(false)
-    expect(state.activeCollection).toBe(nested ? null : choice === 'keep' ? 4 : 5)
+    const selected = new Map<string, number | null>([
+      ['active', first.id], ['other', last.id], ['permanent', null], ['keep', parent.id],
+    ])
+    const expected = selected.has(choice) ? selected.get(choice) : child.id
+    expect(state.activeCollection).toBe(expected)
+    if (selected.has(choice)) {
+      expect(calls.filter(call => call.method === 'search_memes').map(call => call.args[2])).toEqual([expected])
+      expect(slotCard(0)?.dataset['memeId']).toBe(String((expected ?? 1) * 10))
+      const active = [first, last, parent].find(group => group.id === expected)
+      if (active) expect(wrapper.get('#tree .tree-row.active').text()).toContain(active.name)
+    }
     if (choice === 'failure') {
       expect(box.querySelector('[role="alert"]')?.textContent).toBe('目录内容已变化，请重新预览。')
       handlers['preview_collection_delete'] = () => ({ ...scanned, token: 'fresh' })

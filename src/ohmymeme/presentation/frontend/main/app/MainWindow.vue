@@ -1640,9 +1640,9 @@ async function deleteFolder(id: number) {
   const refreshed = await refreshCollections().catch(() => false)
   if (windowUnmounted) return
   if (findCollectionNode([node], state.activeCollection)) {
-    const parent = trail.at(-2)?.id
-    const fallback = choice === 'keep' && findCollectionNode(state.collections, -4) ? -4 : null
-    setActiveCollection(parent && findCollectionNode(state.collections, parent) ? parent : fallback)
+    // 按侧栏顺序切换，列表刷新失败时也不能重新选中已删除的顶层分组。
+    state.activeCollection = customCollections.value.find(group => group.id !== id)?.id ?? null
+    await search()
   } else {
     await refreshViewport()
   }
