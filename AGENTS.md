@@ -362,7 +362,7 @@ tests/
   1. 按 `(rel_path, filename)` 查 DB (`has_meme_filename`) 跳过已存在
   2. SHA-256 哈希（64KB 分块）
   3. 按哈希查 DB (`get_by_hash`) 跳过重复内容
-- **双重去重** — `(rel_path, filename)` 去重防止每次启动重复注册（同目录同名才算重复，不同分组下同名文件互不顶掉），哈希去重防止同图不同名重复。扫描负责登记新文件（含 `rel_path`）；`rescan_cache` 在扫描后追加「收敛旧多对多 → 重建目录派生分组」
+- **双重去重** — `(rel_path, filename)` 已登记文件跳过。`register_existing_path` 对未登记候选复用准入结果，重复副本须核对已登记原图实际路径和 SHA-256 后由 `ImportFiles.quarantine` 移至 `data_dir/scan-quarantine/duplicates`，可识别的超尺寸或超字节上限图片移至 `oversized`。不同盘时使用图库同级的 `<图库文件夹名>-scan-quarantine`，只做同盘改名。保留相对目录并避让重名，普通外部导入不移动源文件。扫描后继续收敛旧多对多并重建目录派生分组。
 - `_do_import`（拖入/导入对话框）同样有哈希去重，且文件重命名为 `{hash[:16]}{ext}`
 - **导入去重的当前证据**：`application/imports/service.py::ImageImportService` 通过共享 `LibraryWriteGate` 租约、哈希查询、原子文件仓储和导入 journal 协调写入；`tests/application/test_import_service.py` 有并发同图单条记录用例。DB 仍保留 `perceptual_hash` 列/访问方法，但当前源码没有旧文档所述 `_perceptual_hash`、相似候选回填与 `SimilarImportDialog` 完整交互接线，不把历史 pHash 功能或已不存在的测试文件当作现行保证。
 - **导入限制**：最长边 2560px / 20MiB 的公共图库准入不能因插件迁移绕过；本地导入、扫描、同步接收和扩展 `library.import@1` 最终仍经宿主校验/去重。插件可以有更窄的来源格式策略，但不替代 sink 校验；跳过超限文件并返回计数/原因。

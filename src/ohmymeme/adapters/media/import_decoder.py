@@ -10,6 +10,7 @@ from PIL import Image
 
 from ohmymeme.adapters.media.gif_stego import decode_bytes
 from ohmymeme.domain.import_policy import (
+    MAX_IMAGE_BYTES,
     check_dimensions,
     extension_for_magic,
     is_stego_gif,
@@ -44,6 +45,21 @@ def decode_stego(data: bytes) -> bytes | None:
 class ImportDecoder:
     def __init__(self, stego_decoder: Callable[[bytes], bytes | None] = decode_stego):
         self._stego_decoder = stego_decoder
+
+    def is_oversized(self, data):
+        # 仅识别可以读取图片头的超限文件，普通解码失败不作超限处理。
+        if not extension_for_magic(data):
+            return False
+        try:
+            with Image.open(io.BytesIO(data)) as image:
+                return (
+                    len(data) > MAX_IMAGE_BYTES
+                    or check_dimensions(*image.size)[1] == "too_large"
+                )
+        except Image.DecompressionBombError:
+            return True
+        except (OSError, SyntaxError, ValueError):
+            return False
 
     def validate(self, data: bytes, original_name: str) -> ValidatedImage | None:
         # 载体和还原结果分别通过同一准入规则。

@@ -340,6 +340,61 @@ def test_register_existing_path_uses_the_same_manifest_transaction(tmp_path):
     assert calls == [True]
 
 
+def test_scan_preserves_only_copy_and_avoids_quarantine_collisions(tmp_path):
+    # 旧记录不证明原图存在；重名隔离文件不能被后续扫描覆盖。
+    service, root = _service(tmp_path)
+    image = _png_bytes()
+    service.import_bytes(ImportBytes(image, "original.png"))
+    original = next(root.glob("*.png"))
+    source = root / "copy.png"
+    source.write_bytes(image)
+    request = ImportPath(source, source.name)
+    original.unlink()
+    assert not service.register_existing_path(request).quarantined
+    assert source.read_bytes() == image
+    original.write_bytes(b"changed")
+    assert not service.register_existing_path(request).quarantined
+    original.write_bytes(image)
+    for _ in range(2):
+        source.write_bytes(image)
+        assert service.register_existing_path(request).quarantined == "duplicates"
+        assert not source.exists()
+    moved = tmp_path / "scan-quarantine/duplicates"
+    assert (moved / "copy.png").read_bytes() == image
+    assert (moved / "copy-1.png").read_bytes() == image
+
+
+def test_scan_quarantine_failure_preserves_original(tmp_path, monkeypatch):
+    # 移动受阻时不能丢失超限图，也不能中断下一个文件的导入。
+    from ohmymeme.adapters.filesystem import import_files
+
+    def deny_move(source, target):
+        raise PermissionError("busy")
+
+    monkeypatch.setattr(import_files, "_move_preserving_original", deny_move)
+    service, root = _service(tmp_path)
+    large = root / "large.png"
+    data = _png_bytes(2561, 1)
+    large.write_bytes(data)
+    assert not service.register_existing_path(ImportPath(large, large.name)).quarantined
+    assert large.read_bytes() == data
+    small = root / "small.png"
+    small.write_bytes(_png_bytes())
+    assert service.register_existing_path(ImportPath(small, small.name)).imported_ids
+
+
+def test_scan_quarantine_preserves_external_import_source(tmp_path):
+    # 外部拖放、文件夹导入均不能移动原始文件。
+    service, _ = _service(tmp_path)
+    external = tmp_path / "large.png"
+    data = _png_bytes(2561, 1)
+    external.write_bytes(data)
+    request = ImportPath(external, external.name)
+    assert service.import_path(request).rejected == 1
+    assert not service.register_existing_path(request).quarantined
+    assert external.read_bytes() == data
+
+
 def test_register_existing_paths_in_subdirectories_keep_same_basename(tmp_path):
     # Given: two different images sharing a basename in separate cache subdirectories
     db = FakeDb()

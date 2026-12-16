@@ -11,6 +11,7 @@ class ImportBytes:
 class ImportResult:
     imported_ids: tuple[int, ...]
     rejected: int
+    quarantined: str = ""
 
 
 @dataclass(frozen=True, slots=True)

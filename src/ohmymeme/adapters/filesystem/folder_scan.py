@@ -72,12 +72,20 @@ class FolderScanner:
                 for name in directories
                 if name != "thumbnails"
                 and is_safe_dir(f"{rel}/{name}" if rel else name)
+                and not (Path(current) / name).is_symlink()
+                and not (Path(current) / name).is_junction()
             ]
-            for filename in files:
+            # 同名 WebP 先处理；若已被隔离，再允许 GIF 在本轮进入扫描。
+            for filename in sorted(
+                files, key=lambda name: name.lower().endswith(".gif")
+            ):
                 path = Path(current) / filename
                 extension = path.suffix.lower()
-                if extension not in allowed or (
-                    extension == ".gif" and path.with_suffix(".webp").is_file()
+                if (
+                    extension not in allowed
+                    or path.is_symlink()
+                    or not path.is_file()
+                    or (extension == ".gif" and path.with_suffix(".webp").is_file())
                 ):
                     continue
                 yield path, filename, rel

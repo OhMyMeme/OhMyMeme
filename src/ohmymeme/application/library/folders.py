@@ -271,9 +271,10 @@ class FolderSyncService:
                 else self._config.cache_dir
             )
             changed = False
+            isolated = {}
             try:
                 added = (
-                    scan(cache_dir, lease)
+                    scan(cache_dir, lease, isolated)
                     if scan == self.scan_root
                     else scan(cache_dir) if scan is not None else 0
                 )
@@ -290,9 +291,12 @@ class FolderSyncService:
                     self._manifest_pending = False
                     if not added and not summary:
                         summary = {"manifest_published": 1}
+                summary.update(isolated)
                 return added, summary
             finally:
-                if lease is not None and (changed or self._manifest_pending):
+                if lease is not None and (
+                    changed or isolated or self._manifest_pending
+                ):
                     lease.commit()
 
     def _has_changes(self, summary):
@@ -322,7 +326,7 @@ class FolderSyncService:
             logger.warning("缓存扫描隐写解码失败: %s", error)
             return None
 
-    def scan_root(self, cache_dir, lease=None):
+    def scan_root(self, cache_dir, lease=None, isolated=None):
         # 调用方已准入；整个扫描固定一个根与一个 raw import service。
         if not self._scanner.is_directory(cache_dir):
             return 0
@@ -340,6 +344,9 @@ class FolderSyncService:
                     ImportPath(path, filename), lease
                 )
                 added += len(result.imported_ids)
+                reason = getattr(result, "quarantined", "")
+                if isolated is not None and reason:
+                    isolated[reason] = isolated.get(reason, 0) + 1
                 self._manifest_pending |= bool(result.imported_ids)
             except Exception as error:
                 failures.append(error)

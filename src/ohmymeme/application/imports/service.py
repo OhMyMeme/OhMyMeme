@@ -41,6 +41,7 @@ class _MutationCoordinator(Protocol):
 
 class ImportDecoderPort(Protocol):
     def validate(self, data: bytes, original_name: str) -> ValidatedImage | None: ...
+    def is_oversized(self, data: bytes) -> bool: ...
 
 
 class ImageImportService:
@@ -74,16 +75,29 @@ class ImageImportService:
             return self._register_existing_path_locked(request)
         with self._mutation_coordinator.mutation("library.import.scan") as lease:
             result = self._register_existing_path_locked(request)
-            if result.imported_ids:
+            if result.imported_ids or result.quarantined:
                 lease.commit()
             return result
 
     def _register_existing_path_locked(self, request: ImportPath) -> ImportResult:
-        validated = self._validate_path(request)
-        if validated is None:
+        # 扫描只移出可确认的重复或超限图片，用户从图库外导入的源文件不参与。
+        data = self._files.read_path(request.path)
+        if data is None:
             return ImportResult((), 1)
+        validated = self._decoder.validate(data, request.original_name)
+        if validated is None:
+            if self._decoder.is_oversized(data) and self._files.quarantine(
+                request.path, data, "oversized"
+            ):
+                return ImportResult((), 1, "oversized")
+            return ImportResult((), 1)
+        existing = self._metadata.get_by_hash(validated.file_hash)
+        if existing is not None:
+            if self._files.quarantine(request.path, data, "duplicates", existing):
+                return ImportResult((), 0, "duplicates")
+            return ImportResult((), 0)
         rel_path = self._files.relative_dir(request.path)
-        result = self._import_batch_locked((request,), rel_path=rel_path)
+        result = self._import_batch_locked((), rel_path=rel_path, scanned=validated)
         if result.imported_ids:
             self._files.remove_source(
                 request.path,
@@ -112,10 +126,11 @@ class ImageImportService:
         requests: Sequence[ImportRequest],
         cancelled: Callable[[], bool] | None = None,
         rel_path: str = "",
+        scanned: ValidatedImage | None = None,
     ) -> ImportResult:
         rejected = 0
         manifest_snapshot = self._files.manifest_snapshot()
-        validated_requests = []
+        validated_requests = [scanned] if scanned is not None else []
         seen_hashes = set()
         for request in requests:
             validated = self._validate(request)

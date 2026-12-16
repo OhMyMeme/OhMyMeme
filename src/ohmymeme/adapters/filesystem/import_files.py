@@ -1,8 +1,26 @@
+import hashlib
+import logging
 import os
 
 from ohmymeme.adapters.filesystem.atomic_repository import AtomicFileRepository
 from ohmymeme.adapters.filesystem.journal import atomic_json_write
-from ohmymeme.domain.paths import is_safe_dir
+from ohmymeme.domain.paths import is_safe_dir, is_safe_filename
+
+logger = logging.getLogger(__name__)
+
+
+def _move_preserving_original(source, target):
+    # 只做同盘改名。POSIX 先独占预留目标名，Windows 原生拒绝覆盖。
+    if os.name == "nt":
+        source.rename(target)
+        return
+    with target.open("xb") as reserved:
+        try:
+            source.rename(target)
+        except OSError:
+            if os.path.samestat(os.fstat(reserved.fileno()), target.lstat()):
+                target.unlink()
+            raise
 
 
 class ImportFiles:
@@ -32,6 +50,74 @@ class ImportFiles:
             return path.read_bytes()
         except OSError:
             return None
+
+    def quarantine(self, path, data, reason, original=None):
+        # 单文件占用、只读或磁盘故障时保留源文件，让其余文件继续重建。
+        try:
+            return self._quarantine(path, data, reason, original)
+        except OSError:
+            logger.warning("扫描隔离失败，保留原图 %s", path, exc_info=True)
+            return False
+
+    def _quarantine(self, path, data, reason, original):
+        # 限定扫描来源和隔离目录，重复项必须还有一份经哈希核实的库内原图。
+        root = self.cache_dir.resolve()
+        if reason not in ("duplicates", "oversized") or not is_safe_filename(path.name):
+            return False
+        if path.is_symlink() or not path.resolve().is_relative_to(root):
+            return False
+        rel = self.relative_dir(path)
+        if path.parent.resolve() != root / rel:
+            return False
+        if reason == "duplicates":
+            if not original:
+                return False
+            kept = self._assets.resolve(
+                original["filename"], original.get("rel_path") or ""
+            )
+            if (
+                kept is None
+                or not kept.is_file()
+                or kept.is_symlink()
+                or kept.resolve() == path.resolve()
+                or not kept.resolve().is_relative_to(root)
+            ):
+                return False
+            with kept.open("rb") as stream:
+                if (
+                    hashlib.file_digest(stream, "sha256").hexdigest()
+                    != original["file_hash"]
+                ):
+                    return False
+        destination = self.data_dir.resolve()
+        name = "scan-quarantine"
+        if destination.stat().st_dev != root.stat().st_dev:
+            destination = root.parent
+            name = f"{root.name}-scan-quarantine"
+        for segment in (name, reason, *rel.split("/")):
+            if not segment:
+                continue
+            destination /= segment
+            if (
+                destination.is_symlink()
+                or destination.is_junction()
+                or destination.resolve().is_relative_to(root)
+            ):
+                raise OSError("unsafe_scan_quarantine")
+            destination.mkdir(exist_ok=True)
+        if path.is_symlink() or path.read_bytes() != data:
+            return False
+        target = destination / path.name
+        index = 0
+        while True:
+            try:
+                _move_preserving_original(path, target)
+                break
+            except FileExistsError:
+                index += 1
+                target = destination / f"{path.stem}-{index}{path.suffix}"
+        logger.info("扫描移出图片 %s -> %s", path, target)
+        return True
 
     def relative_dir(self, path):
         # 缓存根外或非法目录回退到根目录。

@@ -54,6 +54,34 @@ def _add(container, name, rel_path=""):
     return container.db.add_meme(name, original_name=name, rel_path=rel_path)
 
 
+def test_rescan_moves_only_confirmed_duplicates_and_oversized_images(bridge):
+    # 启动、监听和手动重扫复用同一条管线，隔离目录不能被下一轮扫回。
+    container, owner, _, api, _ = bridge
+    owner.rescan_cache = lambda: WebUI.rescan_cache(owner)
+    root = container.assets.cache_dir
+    root.mkdir(exist_ok=True)
+    Image.new("RGB", (3, 2)).save(root / "original.png")
+    assert api.rescan_cache()["data"] is True
+    original = next(root.glob("*.png"))
+    data = original.read_bytes()
+    folder = root / "pets"
+    folder.mkdir()
+    (folder / "copy.png").write_bytes(data)
+    Image.new("RGB", (2561, 2)).save(folder / "large.png")
+    large = (folder / "large.png").read_bytes()
+    (folder / "broken.png").write_bytes(b"broken")
+    added, summary = container.folders.scan_and_rebuild()
+    assert added == 0 and summary["duplicates"] == summary["oversized"] == 1
+    quarantine = container.assets.data_dir / "scan-quarantine"
+    assert (quarantine / "duplicates/pets/copy.png").read_bytes() == data
+    assert (quarantine / "oversized/pets/large.png").read_bytes() == large
+    assert [p.name for p in folder.iterdir()] == ["broken.png"]
+    assert original.read_bytes() == data
+    assert api.rescan_cache()["data"] is True
+    assert len(list(quarantine.rglob("*.png"))) == 2
+    assert container.db.count() == 1
+
+
 def test_delete_preview_and_confirm_use_physical_count(bridge):
     # 经过真实契约验证预览、过期拒绝、子目录删除和缓存失效。
     container, owner, _, api, _ = bridge
