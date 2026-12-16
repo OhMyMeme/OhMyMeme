@@ -119,6 +119,8 @@ PLUGIN_METHODS = (
 MAIN_METHODS = (
     "search_memes",
     "count_memes",
+    "save_gallery_sort",
+    "animation_index_status",
     "get_tags",
     "get_meme_tags",
     "set_meme_tags",

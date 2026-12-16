@@ -173,6 +173,12 @@ class ImageImportService:
             self._write_import_journal(record)
 
             def values(entry, validated):
+                # 已落盘的文件与识别结果一起记录，供后续重扫复核。
+                version = (
+                    self._files.file_version(entry["filename"], rel_path)
+                    if validated.is_animated is not None
+                    else None
+                )
                 return dict(
                     filename=entry["filename"],
                     file_hash=validated.file_hash,
@@ -183,6 +189,8 @@ class ImageImportService:
                     original_name=validated.original_name,
                     from_stego=validated.from_stego,
                     rel_path=rel_path,
+                    is_animated=validated.is_animated if version is not None else None,
+                    animation_file_version=version,
                 )
 
             if not self._metadata.has_events:

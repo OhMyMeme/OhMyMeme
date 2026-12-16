@@ -8,7 +8,7 @@
 
 2026-11-10 当前授权：连续完成 W1–W8，按 [架构重构方案 §25](docs/architecture-redesign-2026-11.md#25-w1w8-全量实施2026-11-10) 规划、实施、验证与阶段提交；不推送或发布。目标为 domain/ports/application/adapters/composition/presentation 六层，不能仅搬目录、增加过渡基线或完成局部切片就勾选整阶段。
 
-用户允许必要的公共平台、DB、协议、存储及十包自身实现变更，每项须有实际消费方、恢复说明和测试。当前 SDK3、数据库 schema v4、manifest 运行期 v5-only；远端扁平布局及 LAN v1 保持。旧数据通过写前备份的独立离线工具单向迁移，不恢复兼容代理；SDK2 包须升级。
+用户允许必要的公共平台、DB、协议、存储及十包自身实现变更，每项须有实际消费方、恢复说明和测试。当前 SDK3、数据库 schema v5、manifest 运行期 v5-only；远端扁平布局及 LAN v1 保持。已核验的 v4 图库自动增量升级，其他旧数据通过写前备份的独立离线工具单向迁移，不恢复兼容代理；SDK2 包须升级。
 
 默认只运行合成单元、隔离 QA 和测试 worker 子进程，不启动真实应用、GUI、浏览器、设备或业务服务。2026-12-13 用户单独授权的隔离 Windows WebView2 验收和弹窗处理见 §26.8。历史 GUI 授权与旧验证只作追溯，不沿用为后续运行授权。源码原型、native 原语、静态库存和 CI 定义都不是发布批准，保持 `release_verified: false`。
 
@@ -418,6 +418,7 @@ tests/
 - 远端 manifest 中的 `collections` 以嵌套格式存储（`name`/`filenames`/`children`）；v2/v3 不在运行期自动转换，非法 `dir` 报 `unsafe_dir` 拒绝整份 manifest。旧客户端不能保证读 v5，不据格式代码声称发布验收完成
 
 ### 自定义排序
+- [图库排序与筛选](docs/gallery-sort-filter.md) 由 `GalleryControls.vue` 调整，`gallery_sort` 仅存本机。SQLite 在分页前应用规则，筛选和特殊排序暂停手排。`AnimationIndex` 按需分批识别旧图片，未知值不参与动静筛选。不要把浏览优先级写回手排或同步清单。
 - 整理模式下，在可排序视图勾选一枚表情，可通过卡片右键菜单的「前移一位」「后移一位」或网格内的 Alt+↑、Alt+↓ 调整顺序。相邻槽位按需加载，提交两个表情的原位互换。保存成功后保留选择并播报新位置，旧查询结果不得覆盖新视图。
 - `memes.sort_order` 字段存储全局展示顺序；前端可拖拽排序在全部/未分类视图走全局 `sort_order`，正 ID 分组（含子分组）内成员顺序存 `meme_collections.sort_order`（与 `canReorder()` 资格一致：未搜索、未按标签筛选）
 - **分页与虚拟化**：后端 `offset`/`limit` 与初始化 200 条保持不变（`frontend/main/features/memes/useMemes.ts`）；`useMemes` 使用每页 200 项、常规最多 2000 项的连续已加载槽位区间 `[lo,hi)`，`slots` 长度为 `total`，区间外为 `undefined`。相邻滚动按页扩展并向视口反方向裁剪，远跳直接接管目标附近窗口；过期响应按查询/窗口代次丢弃，失败保留成功缓存并有限退避重试。MainWindow 使用 `virtua/vue` 的行级 `Virtualizer`，`#grid-wrap` 为唯一滚动容器并关闭 `overflow-anchor`，`#meme-grid` 外层保留；folder-grid 不虚拟化并纳入 `startMargin`，未加载槽位为同尺寸静态骨架。footer 显示共 N 项及加载/失败状态，保留 `aria-live="polite"`；失败按钮经 `retryRange` 在当前查询代次重放分页、首屏、初始化或计数失败，不清选择、不额外 search。`#grid-wrap` 的 `scrollTop` 超过两倍 `clientHeight` 时显示可键盘聚焦的回顶按钮：使用 `VirtualizerHandle.scrollTo(0)` 包含 folder 头块，handle 暂缺或滚动调用异常时仅归零仍挂载的滚动容器；框选/排序 armed/active 与保存期间禁用重试与回顶，按钮避开底部整理工具栏且不参与虚拟布局；无 `.grid-spacer`/顺序追加分支。尺寸硬约束：表情卡等宽等高，列数由 `ResizeObserver` 按容器宽/最小卡宽 112px/间隙 10px 推导并以未变换布局尺寸校准，行距 = 卡高 + 10px；更改卡片/名字/图片尺寸须同步检查虚拟化与槽位数学。

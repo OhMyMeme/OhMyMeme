@@ -25,7 +25,7 @@ _REMOVED_KEYS = {
     "settings_window_width",
     "settings_window_height",
 }
-_LOCAL_CONFIG_KEYS = {"window_width", "window_height", "sync_policies"}
+_LOCAL_CONFIG_KEYS = {"window_width", "window_height", "sync_policies", "gallery_sort"}
 _CONFIG_LOCKS = {}
 _CONFIG_LOCKS_GUARD = threading.Lock()
 _DIRECTORY_RECHECK_SECONDS = 5

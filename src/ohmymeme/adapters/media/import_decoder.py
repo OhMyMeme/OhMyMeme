@@ -21,6 +21,40 @@ from ohmymeme.domain.imports import ValidatedImage
 logger = logging.getLogger(__name__)
 
 
+def _animation_frames(image):
+    # APNG 的默认预览图不参与动画播放。
+    if image.format not in ("GIF", "PNG", "WEBP"):
+        return False
+    try:
+        image.seek(2 if image.info.get("default_image") else 1)
+    except EOFError:
+        return False
+    image.load()
+    return True
+
+
+def _try_animation_frames(image):
+    # 损坏的后续帧保持未知，首帧的既有导入准入规则照常执行。
+    try:
+        return _animation_frames(image)
+    except (OSError, SyntaxError, ValueError, IndexError, Image.DecompressionBombError):
+        return None
+
+
+def inspect_animation(path):
+    # 补齐时限制实际文件开销，且缺失或无法读取的文件继续保持未知。
+    try:
+        if path.stat().st_size > MAX_IMAGE_BYTES:
+            return None
+        with Image.open(path) as image:
+            if not check_dimensions(*image.size)[0]:
+                return None
+            image.load()
+            return _try_animation_frames(image)
+    except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
+        return None
+
+
 def decode_desktop_stego(data: bytes) -> bytes | None:
     # 桌面入口延续对检测与解码异常的容错。
     try:
@@ -85,6 +119,7 @@ class ImportDecoder:
             image.file_hash,
             image.original_name,
             1,
+            image.is_animated,
         )
 
     def _validate_data(self, data: bytes, original_name: str) -> ValidatedImage | None:
@@ -101,6 +136,7 @@ class ImportDecoder:
                 if not check_dimensions(width, height)[0]:
                     return None
                 image.load()
+                animated = _try_animation_frames(image)
         except (OSError, SyntaxError, ValueError, Image.DecompressionBombError):
             return None
         return ValidatedImage(
@@ -111,4 +147,5 @@ class ImportDecoder:
             hashlib.sha256(data).hexdigest(),
             Path(original_name).stem,
             0,
+            animated,
         )

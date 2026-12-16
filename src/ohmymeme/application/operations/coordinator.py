@@ -57,6 +57,7 @@ _MUTEX_GROUPS: Final = MappingProxyType(
         TaskKind.CACHE_RESCAN: "library",
         TaskKind.BACKUP_CREATE: "library",
         TaskKind.BACKUP_RESTORE: "library",
+        TaskKind.ANIMATION_INDEX: "library.animation_index",
     }
 )
 

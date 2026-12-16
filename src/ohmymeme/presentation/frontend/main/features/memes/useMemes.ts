@@ -1,4 +1,5 @@
 import { reactive } from 'vue'
+import { defaultGalleryOptions, hasGalleryQuery, hasFilters, type GalleryOptions } from './galleryOptions'
 import { api, bridgeReady } from '../../shared/bridge'
 import { setReadiness } from '../../../shared/bridge/client'
 import type { Meme } from '../../shared/types'
@@ -12,6 +13,7 @@ type QuerySnapshot = {
   keyword: string
   tags: string[]
   collectionId: number | null
+  options: GalleryOptions | null
 }
 
 // 一次窗口需求：缺失页全部有结果（成功或失败）后统一结算提交
@@ -52,6 +54,8 @@ const state = reactive({
   selectedIds: new Set<number>(),
   allTags: [] as string[],
   searchQuery: '',
+  gallery: defaultGalleryOptions(),
+  unfilteredTotal: null as number | null,
   total: 0,
   slots: [] as (Meme | undefined)[],
   lo: 0,
@@ -118,12 +122,14 @@ export function useMemes() {
       keyword: state.searchQuery,
       tags: [...state.activeTags].sort(),
       collectionId: state.activeCollection,
+      options: hasGalleryQuery(state.gallery) || (state.activeCollection === -3 && (state.searchQuery || state.activeTags.size)) ? state.gallery : null,
     }
   }
 
   // 两个快照是否描述同一筛选
   function sameSnapshot(a: QuerySnapshot, b: QuerySnapshot): boolean {
     return a.keyword === b.keyword
+      && a.options === b.options
       && a.collectionId === b.collectionId
       && a.tags.length === b.tags.length
       && a.tags.every((tag, index) => tag === b.tags[index])
@@ -141,7 +147,7 @@ export function useMemes() {
     if (existing) return existing
     const tracked = (async () => {
       try {
-        const result = await api('search_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId, page * MEME_PAGE, MEME_PAGE)
+        const result = await api('search_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId, page * MEME_PAGE, MEME_PAGE, ...snapshot.options ? [snapshot.options] : [])
         return normalizeItems(result)
       } catch {
         return null
@@ -342,7 +348,7 @@ export function useMemes() {
     const snapshot = demand.snapshot
     if (!snapshotMatchesCurrent(snapshot)) return false
     if (refreshCount) {
-      const countResult = await api('count_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId)
+      const countResult = await countMatches(snapshot)
       if (disposed || demand.life !== lifeGen || demand.gen !== state.rangeGen) return false
       if (typeof countResult === 'number' && Number.isInteger(countResult) && countResult >= 0 && countResult !== state.total) {
         applyTotalChange(countResult)
@@ -699,13 +705,20 @@ export function useMemes() {
     return true
   }
 
+  // 首屏、刷新及失败重试共用同一套条件。
+  function countMatches(snapshot: QuerySnapshot) {
+    return api('count_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId, ...snapshot.options ? [snapshot.options] : [])
+  }
+
   // 同条件刷新及其重试优先读取视口所在页，新查询从第 0 页开始。
   async function runSeed(gen: number, snapshot: QuerySnapshot, life: number): Promise<boolean> {
     const invalidation = rangeInvalidationGen
     const page = state.refreshPage ?? 0
-    const [countResult, pageResult] = await Promise.all([
-      api('count_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId).catch(() => null),
+    const [countResult, pageResult, baseCount] = await Promise.all([
+      countMatches(snapshot).catch(() => null),
       fetchPage(snapshot, page),
+      snapshot.options && hasFilters(snapshot.options.filters)
+        ? countMatches({ ...snapshot, options: defaultGalleryOptions() }).catch(() => null) : null,
     ])
     if (disposed || life !== lifeGen || gen !== state.queryGen) return true
     // 失效（拖拽保存前 invalidateRangeRequests）后到达的种子结果整体丢弃：不提交窗口、不登记失败、不续排；
@@ -745,6 +758,7 @@ export function useMemes() {
     for (let i = 0; i < count; i++) slots[start + i] = pageResult[i]
     state.slots = slots
     state.total = seedTotal
+    state.unfilteredTotal = baseCount
     state.lo = start
     state.hi = start + count
     state.loading = false
@@ -765,7 +779,7 @@ export function useMemes() {
   }
 
   // 显式查询：推进代次、清选择与重试，清空不同查询的活动缓存后重新种子加载
-  async function search(visibleSlot?: number): Promise<boolean> {
+  async function search(visibleSlot?: number, preserveSelection = false): Promise<boolean> {
     if (disposed) {
       // 重新挂载后的显式查询开启新生命周期；旧生命周期在途写入由 lifeGen 校验拒绝
       disposed = false
@@ -786,7 +800,7 @@ export function useMemes() {
     state.refreshPage = sameView && visibleSlot !== undefined ? Math.floor(visibleSlot / MEME_PAGE) : null
     state.queryGen += 1
     state.rangeGen += 1
-    state.selectedIds = new Set<number>()
+    if (!preserveSelection || !sameView) state.selectedIds = new Set<number>()
     state.loading = true
     state.loadError = false
     syncRangeLoading()
@@ -803,7 +817,7 @@ export function useMemes() {
   // 初始化 count 失败的退避重读：成功后按总数变化处理（登记/清理/续排均须上下文与失效代次仍有效）
   async function refreshCountAfterInit(gen: number, snapshot: QuerySnapshot, life: number, invalidation: number): Promise<boolean> {
     if (disposed || life !== lifeGen || gen !== state.queryGen || invalidation !== rangeInvalidationGen || !snapshotMatchesCurrent(snapshot)) return false
-    const countResult = await api('count_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId)
+    const countResult = await countMatches(snapshot)
     if (disposed || life !== lifeGen || gen !== state.queryGen || invalidation !== rangeInvalidationGen || !snapshotMatchesCurrent(snapshot)) return false
     if (typeof countResult === 'number' && Number.isInteger(countResult) && countResult >= 0) {
       clearRetry()
@@ -847,7 +861,7 @@ export function useMemes() {
       const initCollections = data?.['collections']
       if (data && Array.isArray(initMemes) && Array.isArray(initCollections)) {
         const seedItems = normalizeItems(initMemes) ?? []
-        const countResult = await api('count_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId).catch(() => null)
+        const countResult = await countMatches(snapshot).catch(() => null)
         if (disposed || life !== lifeGen) return false
         // 异步返回后写状态前统一校验上下文：旧初始化不得写入新查询的元数据/窗口
         if (gen !== state.queryGen || !snapshotMatchesCurrent(snapshot)) return true
@@ -858,6 +872,11 @@ export function useMemes() {
         state.collections = [...initCollections]
         state.showStartupAnimation = data['show_startup_animation'] !== false
         state.startupBgColor = (data['startup_bg_color'] as string) || '#000000'
+        const saved = data['gallery_sort'] as Omit<GalleryOptions, 'filters'> | undefined
+        if (saved) {
+          state.gallery = { ...saved, filters: defaultGalleryOptions().filters }
+          snapshot.options = hasGalleryQuery(state.gallery) ? state.gallery : null
+        }
         const countOk = typeof countResult === 'number' && Number.isInteger(countResult) && countResult >= 0
         const total = countOk ? (countResult as number) : seedItems.length
         const slots = new Array<Meme | undefined>(total).fill(undefined)
@@ -1076,7 +1095,7 @@ export function useMemes() {
     const gen = state.queryGen
     const snapshot = snapshotQuery()
     try {
-      const result = await api('search_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId, 0, 999999)
+      const result = await api('search_memes', snapshot.keyword, snapshot.tags, snapshot.collectionId, 0, 999999, ...snapshot.options ? [snapshot.options] : [])
       if (disposed || life !== lifeGen || gen !== state.queryGen || !snapshotMatchesCurrent(snapshot)) return false
       if (!Array.isArray(result)) return false
       const ids = new Set<number>()
@@ -1093,7 +1112,7 @@ export function useMemes() {
 
   function canReorder(): boolean {
     const q = state.searchQuery.trim()
-    if (q || state.activeTags.size > 0) return false
+    if (q || state.activeTags.size > 0 || hasGalleryQuery(state.gallery)) return false
     // 全部/未分类/正 ID 分组可排序；收藏夹/最近使用（-2/-3）不可排
     return state.activeCollection === null || state.activeCollection === -4 || state.activeCollection > 0
   }

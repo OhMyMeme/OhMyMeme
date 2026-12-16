@@ -23,3 +23,4 @@ class ValidatedImage:
     file_hash: str
     original_name: str
     from_stego: int
+    is_animated: bool | None = None

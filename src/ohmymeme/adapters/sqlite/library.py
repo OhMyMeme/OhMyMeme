@@ -9,6 +9,7 @@ from ohmymeme.ports.library import (
     LibraryCollectionRow,
     LibraryMemeRow,
     LibraryPersistenceError,
+    LibraryQueryOptions,
 )
 
 from .store import MemeDB
@@ -55,6 +56,8 @@ class MemeDbLibraryPort:
         uncategorized_only: bool,
         offset: int,
         limit: int,
+        *,
+        options: LibraryQueryOptions | None = None,
     ) -> tuple[LibraryMemeRow, ...]:
         collection_id = list(collection_ids) if collection_ids else None
         rows = self._database.search(
@@ -66,6 +69,7 @@ class MemeDbLibraryPort:
             offset=offset,
             limit=limit,
             include_favorite=True,
+            options=options,
         )
         return tuple(self._meme(row) for row in rows)
 
@@ -77,6 +81,8 @@ class MemeDbLibraryPort:
         collection_ids: Sequence[int],
         favorite_only: bool,
         uncategorized_only: bool,
+        *,
+        options: LibraryQueryOptions | None = None,
     ) -> int:
         collection_id = list(collection_ids) if collection_ids else None
         return self._database.count(
@@ -85,18 +91,38 @@ class MemeDbLibraryPort:
             collection_id=collection_id,
             favorite_only=favorite_only,
             uncategorized_only=uncategorized_only,
+            options=options,
         )
 
     @_translate
-    def get_recent(self, limit: int, offset: int) -> tuple[LibraryMemeRow, ...]:
-        return tuple(
-            self._meme(row)
-            for row in self._database.get_recent(limit, offset, include_favorite=True)
+    def get_recent(
+        self,
+        limit: int,
+        offset: int,
+        *,
+        keyword: str = "",
+        tags: Sequence[str] = (),
+        options: LibraryQueryOptions | None = None,
+    ) -> tuple[LibraryMemeRow, ...]:
+        rows = self._database.get_recent(
+            limit,
+            offset,
+            include_favorite=True,
+            keyword=keyword,
+            tags=tags,
+            options=options,
         )
+        return tuple(self._meme(row) for row in rows)
 
     @_translate
-    def count_recent(self) -> int:
-        return self._database.count_recent()
+    def count_recent(
+        self,
+        *,
+        keyword: str = "",
+        tags: Sequence[str] = (),
+        options: LibraryQueryOptions | None = None,
+    ) -> int:
+        return self._database.count_recent(keyword=keyword, tags=tags, options=options)
 
     @_translate
     def get_all_tags(self) -> tuple[str, ...]:
@@ -226,4 +252,7 @@ class MemeDbLibraryPort:
             mime_type=row.get("mime_type") or "",
             rel_path=row.get("rel_path") or "",
             favorited=bool(row.get("favorited")),
+            is_animated=(
+                None if row.get("is_animated") is None else bool(row["is_animated"])
+            ),
         )

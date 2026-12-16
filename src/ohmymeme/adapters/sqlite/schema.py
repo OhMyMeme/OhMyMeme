@@ -2,6 +2,16 @@
 
 import sqlite3
 
+ANIMATION_COLUMNS = (
+    ("memes", "is_animated", "INTEGER CHECK (is_animated IN (0, 1))"),
+    ("memes", "animation_file_version", "TEXT"),
+)
+ANIMATION_TRIGGER = """CREATE TRIGGER IF NOT EXISTS invalidate_meme_animation
+    AFTER UPDATE OF file_hash ON memes WHEN OLD.file_hash IS NOT NEW.file_hash
+    BEGIN
+        UPDATE memes SET is_animated=NULL, animation_file_version=NULL WHERE id=NEW.id;
+    END"""
+
 
 class UnknownDatabaseSchema(sqlite3.DatabaseError):
     """持久化格式不属于当前或支持的历史数据库。"""
@@ -41,6 +51,8 @@ FINAL_COLUMNS = {
             "rel_path",
             "created_at",
             "updated_at",
+            "is_animated",
+            "animation_file_version",
         }
     ),
     "tags": frozenset({"id", "name"}),
@@ -99,7 +111,9 @@ SCHEMA = (
         perceptual_hash TEXT DEFAULT NULL,
         rel_path TEXT NOT NULL DEFAULT '',
         created_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
-        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime'))
+        updated_at TEXT NOT NULL DEFAULT (datetime('now','localtime')),
+        is_animated INTEGER CHECK (is_animated IN (0, 1)),
+        animation_file_version TEXT
     )""",
     """CREATE TABLE IF NOT EXISTS tags (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -169,6 +183,7 @@ MIGRATIONS = (
     ("collections", "sort_order", "INTEGER DEFAULT 0"),
     ("collections", "derived", "INTEGER DEFAULT 0"),
     ("meme_collections", "sort_order", "INTEGER DEFAULT 0"),
+    *ANIMATION_COLUMNS,
 )
 INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_memes_hash ON memes(file_hash)",

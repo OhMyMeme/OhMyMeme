@@ -9,10 +9,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ohmymeme.domain.paths import is_safe_dir, is_safe_filename
+from ohmymeme.ports.library import LibraryQueryOptions
 
 from .connection import configure, connect, register_collation, transaction
 from .ownership import DatabaseLease
 from .schema import (
+    ANIMATION_COLUMNS,
+    ANIMATION_TRIGGER,
     FINAL_COLUMNS,
     INDEXES,
     MIGRATIONS,
@@ -27,10 +30,33 @@ _MIGRATION_RETRY_SECONDS = 0.05
 
 # 库身份与 schema 指纹：迁移工具和运行期用它判断新旧，0 一律视为旧库
 APPLICATION_ID = 0x4F4D4D31
-SCHEMA_VERSION = 4
+SCHEMA_VERSION = 5
+_V4_FINGERPRINT = "0f6376900a603a19c1d24bb94503f6df95e966fa9126f43bb0ea792e176d56ca"
 SCHEMA_FINGERPRINT = hashlib.sha256(
-    ("\n".join(SCHEMA) + "\n" + "\n".join(INDEXES)).encode("utf-8")
+    ("\n".join((*SCHEMA, *INDEXES, ANIMATION_TRIGGER))).encode("utf-8")
 ).hexdigest()
+
+_GALLERY_FLAGS = {
+    "animated": "m.is_animated",
+    "favorite": "EXISTS(SELECT 1 FROM favorites f WHERE f.meme_id = m.id)",
+    "tagged": "EXISTS(SELECT 1 FROM meme_tags mt WHERE mt.meme_id = m.id)",
+    "grouped": "EXISTS(SELECT 1 FROM meme_collections mc WHERE mc.meme_id = m.id)",
+}
+_GALLERY_SORTS = {
+    "time": "m.created_at",
+    "name": (
+        "COALESCE(NULLIF(m.original_name, ''), m.filename) COLLATE PORTABLE_IDENTITY"
+    ),
+    "size": "m.file_size",
+}
+_GALLERY_DIRECTIONS = {"asc": "ASC", "desc": "DESC"}
+_GALLERY_FORMAT = """CASE
+    WHEN lower(m.filename) LIKE '%.gif' THEN 'gif'
+    WHEN lower(m.filename) LIKE '%.webp' THEN 'webp'
+    WHEN lower(m.filename) LIKE '%.png' THEN 'png'
+    WHEN lower(m.filename) LIKE '%.jpg' OR lower(m.filename) LIKE '%.jpeg' THEN 'jpeg'
+    ELSE 'other'
+END"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,6 +69,8 @@ class SqliteMemeQuery:
     offset: int = 0
     limit: int = 100
     include_favorite: bool = False
+    recent_only: bool = False
+    options: LibraryQueryOptions | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,6 +91,7 @@ class MemeRecord:
     updated_at: str
     rel_path: str
     favorited: bool | None = None
+    is_animated: bool | None = None
 
     def legacy_row(self) -> dict[str, int | str | None]:
         row = {
@@ -84,6 +113,8 @@ class MemeRecord:
         }
         if self.favorited is not None:
             row["favorited"] = int(self.favorited)
+        if self.is_animated is not None:
+            row["is_animated"] = int(self.is_animated)
         return row
 
 
@@ -118,24 +149,28 @@ class SqliteMemeRepository:
 
     def _open_locked(self, migrate: bool) -> None:
         connection = self.connection()
-        tables, legacy = self._read_database_format(connection)
+        tables, legacy, incremental = self._read_database_format(connection)
         if legacy and not migrate:
             raise UnknownDatabaseSchema("database requires offline migration")
         if tables and not migrate:
-            self._verify_schema(connection)
+            self._verify_schema(connection, incremental)
             self._verify_portable_paths(connection)
             row = connection.execute(
                 "SELECT value FROM schema_meta WHERE key='fingerprint'"
             ).fetchone()
-            if row is None or row[0] != SCHEMA_FINGERPRINT:
+            expected = _V4_FINGERPRINT if incremental else SCHEMA_FINGERPRINT
+            if row is None or row[0] != expected:
                 raise UnknownDatabaseSchema("database schema fingerprint mismatch")
         for attempt in range(_MIGRATION_ATTEMPTS):
             try:
                 configure(connection)
                 if migrate or not tables:
                     self._upgrade(connection)
+                elif incremental:
+                    self._upgrade_animation(connection)
                 else:
                     connection.execute(PAGE_INDEX)
+                    connection.execute(ANIMATION_TRIGGER)
                 self._opened = True
                 return
             except sqlite3.OperationalError as error:
@@ -158,10 +193,11 @@ class SqliteMemeRepository:
             raise UnknownDatabaseSchema("database application identity mismatch")
         if not tables and version:
             raise UnknownDatabaseSchema("empty database has unexpected identity")
+        incremental = application_id == APPLICATION_ID and version == 4
         legacy = bool(tables) and (
-            application_id != APPLICATION_ID or version != SCHEMA_VERSION
+            application_id != APPLICATION_ID or version not in (4, SCHEMA_VERSION)
         )
-        return tables, legacy
+        return tables, legacy, incremental
 
     def needs_legacy_migration(self) -> bool:
         """只读识别受支持的旧库，调用方负责数据库租约。"""
@@ -173,7 +209,7 @@ class SqliteMemeRepository:
             self._database_path.resolve().as_uri() + "?mode=ro", uri=True
         )
         try:
-            _, legacy = self._read_database_format(connection)
+            _, legacy, _ = self._read_database_format(connection)
             if legacy:
                 self._verify_legacy_columns(connection)
             return legacy
@@ -257,35 +293,72 @@ class SqliteMemeRepository:
             self._lease.release()
 
     def search(self, query: SqliteMemeQuery) -> tuple[MemeRecord, ...]:
-        where, parameters = self._where(query, "m")
+        return tuple(
+            self._record(row, query.include_favorite) for row in self.search_rows(query)
+        )
+
+    def search_rows(self, query: SqliteMemeQuery):
+        # 最近使用的兼容接口仍返回原始列及其 SQLite 值。
+        where, parameters = self._where(query)
         fields = "m.*"
         if query.include_favorite:
-            fields += (
-                ", EXISTS(SELECT 1 FROM favorites f WHERE f.meme_id = m.id) "
-                "AS favorited"
-            )
-        statement = f"SELECT {fields} FROM memes m WHERE " + " AND ".join(where)
-        if query.collection_ids:
-            statement += (
-                " ORDER BY (SELECT mc.sort_order FROM meme_collections mc "
-                "WHERE mc.meme_id = m.id AND mc.collection_id = ?) ASC, "
-                "m.updated_at DESC, m.id ASC LIMIT ? OFFSET ?"
-            )
-            parameters.extend((query.collection_ids[0], query.limit, query.offset))
-        else:
-            statement += (
-                " ORDER BY m.sort_order ASC, m.updated_at DESC, m.id ASC "
-                "LIMIT ? OFFSET ?"
-            )
-            parameters.extend((query.limit, query.offset))
-        rows = self.connection().execute(statement, parameters)
-        return tuple(self._record(row, query.include_favorite) for row in rows)
+            fields += f", {_GALLERY_FLAGS['favorite']} AS favorited"
+        source = self._query_source(query)
+        order = self._order(query, parameters)
+        statement = (
+            f"SELECT {fields} FROM {source} WHERE {' AND '.join(where)} "
+            f"ORDER BY {order} LIMIT ? OFFSET ?"
+        )
+        parameters.extend((query.limit, query.offset))
+        return self.connection().execute(statement, parameters)
 
     def count(self, query: SqliteMemeQuery) -> int:
-        where, parameters = self._where(query, "")
-        statement = "SELECT COUNT(*) FROM memes WHERE " + " AND ".join(where)
+        where, parameters = self._where(query)
+        source = self._query_source(query)
+        statement = f"SELECT COUNT(*) FROM {source} WHERE " + " AND ".join(where)
         row = self.connection().execute(statement, parameters).fetchone()
         return int(row[0]) if row is not None else 0
+
+    @staticmethod
+    def _query_source(query):
+        # 最近使用在列表和计数中使用相同的关联。
+        if query.recent_only:
+            return "memes m JOIN recent_uses r ON r.meme_id = m.id"
+        return "memes m"
+
+    @staticmethod
+    def _order(query, parameters):
+        # 优先项依次生效，参数顺序与 SQL 中的占位符一致。
+        if query.recent_only:
+            return "r.used_at DESC, r.meme_id DESC"
+
+        fields = []
+        options = query.options
+        if options is not None:
+            for field, value in options.priorities:
+                flag = _GALLERY_FLAGS[field]
+                if field == "animated":
+                    fields.append(
+                        f"CASE WHEN {flag} IS NULL THEN 2 "
+                        f"WHEN {flag} = ? THEN 0 ELSE 1 END"
+                    )
+                else:
+                    fields.append(f"({flag} = ?) DESC")
+                parameters.append(int(value))
+            if options.mode != "custom":
+                column = _GALLERY_SORTS[options.mode]
+                direction = _GALLERY_DIRECTIONS[options.direction]
+                return ", ".join([*fields, f"{column} {direction}", "m.id ASC"])
+
+        if query.collection_ids:
+            fields.append(
+                "(SELECT mc.sort_order FROM meme_collections mc "
+                "WHERE mc.meme_id = m.id AND mc.collection_id = ?) ASC"
+            )
+            parameters.append(query.collection_ids[0])
+        else:
+            fields.append("m.sort_order ASC")
+        return ", ".join([*fields, "m.updated_at DESC", "m.id ASC"])
 
     def _upgrade(self, connection: sqlite3.Connection) -> None:
         with transaction(connection):
@@ -299,6 +372,18 @@ class SqliteMemeRepository:
                 connection.execute(statement)
             self._verify_schema(connection)
             connection.execute(PAGE_INDEX)
+            connection.execute(ANIMATION_TRIGGER)
+            self._stamp_schema(connection)
+
+    def _upgrade_animation(self, connection: sqlite3.Connection) -> None:
+        # v4 只新增可空列和派生索引维护规则，事务内发布新版本。
+        with transaction(connection):
+            for table, column, definition in ANIMATION_COLUMNS:
+                connection.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                )
+            connection.execute(PAGE_INDEX)
+            connection.execute(ANIMATION_TRIGGER)
             self._stamp_schema(connection)
 
     @staticmethod
@@ -377,12 +462,14 @@ class SqliteMemeRepository:
         if unknown:
             raise UnknownDatabaseSchema(f"unknown database tables: {sorted(unknown)}")
 
-    def _verify_schema(self, connection: sqlite3.Connection) -> None:
+    def _verify_schema(self, connection: sqlite3.Connection, v4=False) -> None:
         if self._table_names(connection) != TABLES:
             raise UnknownDatabaseSchema(
                 "database table set does not match final schema"
             )
         for table, expected in FINAL_COLUMNS.items():
+            if v4 and table == "memes":
+                expected = expected - {column for _, column, _ in ANIMATION_COLUMNS}
             columns = frozenset(
                 row[1] for row in connection.execute(f"PRAGMA table_info({table})")
             )
@@ -420,17 +507,18 @@ class SqliteMemeRepository:
             str(row["updated_at"]),
             str(row["rel_path"]),
             bool(row["favorited"]) if include_favorite else None,
+            None if row["is_animated"] is None else bool(row["is_animated"]),
         )
 
     @staticmethod
-    def _where(query: SqliteMemeQuery, alias: str) -> tuple[list[str], list[int | str]]:
-        prefix = f"{alias}." if alias else ""
-        where = [f"COALESCE({prefix}stego_of_hash, '') = ''"]
+    def _where(query: SqliteMemeQuery) -> tuple[list[str], list[int | str]]:
+        # 浏览与计数使用同样的搜索、作用域和图库筛选交集。
+        where = ["COALESCE(m.stego_of_hash, '') = ''"]
         parameters: list[int | str] = []
         if query.keyword:
             where.append(
-                f"({prefix}filename LIKE ? OR {prefix}original_name LIKE ? OR "
-                f"{prefix}id IN (SELECT mt.meme_id FROM meme_tags mt "
+                "(m.filename LIKE ? OR m.original_name LIKE ? OR "
+                "m.id IN (SELECT mt.meme_id FROM meme_tags mt "
                 "JOIN tags t ON t.id = mt.tag_id WHERE t.name LIKE ?))"
             )
             keyword = f"%{query.keyword}%"
@@ -438,7 +526,7 @@ class SqliteMemeRepository:
         if query.tags:
             placeholders = ",".join("?" for _ in query.tags)
             where.append(
-                f"{prefix}id IN (SELECT mt.meme_id FROM meme_tags mt "
+                "m.id IN (SELECT mt.meme_id FROM meme_tags mt "
                 f"JOIN tags t ON t.id = mt.tag_id WHERE t.name IN ({placeholders}) "
                 "GROUP BY mt.meme_id HAVING COUNT(DISTINCT t.id) = ?)"
             )
@@ -447,15 +535,22 @@ class SqliteMemeRepository:
         if query.collection_ids:
             placeholders = ",".join("?" for _ in query.collection_ids)
             where.append(
-                f"{prefix}id IN (SELECT meme_id FROM meme_collections "
+                "m.id IN (SELECT meme_id FROM meme_collections "
                 f"WHERE collection_id IN ({placeholders}))"
             )
             parameters.extend(query.collection_ids)
         if query.favorite_only:
-            where.append(f"{prefix}id IN (SELECT meme_id FROM favorites)")
+            where.append("m.id IN (SELECT meme_id FROM favorites)")
         if query.uncategorized_only:
-            where.append(
-                "NOT EXISTS (SELECT 1 FROM meme_collections "
-                f"WHERE meme_id = {prefix}id)"
-            )
+            where.append(f"NOT {_GALLERY_FLAGS['grouped']}")
+        if (options := query.options) is not None:
+            for field in ("animated", "favorite", "tagged"):
+                value = getattr(options, field)
+                if value is not None:
+                    where.append(f"{_GALLERY_FLAGS[field]} = ?")
+                    parameters.append(int(value))
+            if options.formats:
+                placeholders = ",".join("?" for _ in options.formats)
+                where.append(f"{_GALLERY_FORMAT} IN ({placeholders})")
+                parameters.extend(options.formats)
         return where, parameters

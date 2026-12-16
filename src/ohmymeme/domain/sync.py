@@ -12,6 +12,7 @@ class TaskKind(StrEnum):
     CACHE_RESCAN = "cache.rescan"
     BACKUP_CREATE = "backup.create"
     BACKUP_RESTORE = "backup.restore"
+    ANIMATION_INDEX = "library.animation_index"
 
 
 class TaskState(StrEnum):

@@ -272,6 +272,8 @@ def original_v4_database(tmp_path):
         for statement in (*SCHEMA, *INDEXES):
             if "idx_memes_page" not in statement:
                 connection.execute(statement)
+        connection.execute("ALTER TABLE memes DROP COLUMN animation_file_version")
+        connection.execute("ALTER TABLE memes DROP COLUMN is_animated")
         connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
         connection.execute("PRAGMA user_version=4")
         # 固定使用新增分页索引前的 HEAD 指纹。
@@ -288,6 +290,7 @@ def original_v4_database(tmp_path):
 
 def test_original_v4_opens_and_uses_page_index(original_v4_database):
     repository = SqliteMemeRepository(original_v4_database)
+    assert not repository.needs_legacy_migration()
     statements = []
     for _ in range(2):
         repository.open()
@@ -299,7 +302,14 @@ def test_original_v4_opens_and_uses_page_index(original_v4_database):
             finally:
                 connection.set_trace_callback(None)
             assert [row.filename for row in page] == ["original.png"]
-            assert connection.execute("PRAGMA user_version").fetchone()[0] == 4
+            assert (
+                connection.execute("PRAGMA user_version").fetchone()[0]
+                == SCHEMA_VERSION
+            )
+            assert (
+                connection.execute("SELECT is_animated FROM memes").fetchone()[0]
+                is None
+            )
             plan = connection.execute(f"EXPLAIN QUERY PLAN {statements[-1]}")
             assert any("idx_memes_page" in row[3] for row in plan)
         finally:

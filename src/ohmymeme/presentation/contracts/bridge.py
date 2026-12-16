@@ -363,6 +363,7 @@ class BridgeInitData(BridgeModel):
     collections: list[Collection]
     show_startup_animation: bool
     startup_bg_color: str
+    gallery_sort: JsonObject | None = None
 
 
 class MemeList(RootModel[list[Meme]]):
@@ -563,6 +564,7 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
     boolean_or_none: TypeAdapter[bool | None] = TypeAdapter(bool | None)
     string_or_none: TypeAdapter[str | None] = TypeAdapter(str | None)
     settings_patch = TypeAdapter(SettingsPatch)
+    gallery_options: TypeAdapter[JsonObject | None] = TypeAdapter(JsonObject | None)
     empty: tuple[BridgeAdapter, ...] = ()
     argument_map: dict[str, tuple[BridgeAdapter, ...]] = {
         "search_memes": (
@@ -571,8 +573,9 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
             integer_or_none,
             integer,
             integer,
+            gallery_options,
         ),
-        "count_memes": (string, string_list_or_none, integer_or_none),
+        "count_memes": (string, string_list_or_none, integer_or_none, gallery_options),
         "get_meme_tags": (integer,),
         "set_meme_tags": (integer, string_list_or_none),
         "get_meme_path": (integer,),
@@ -727,6 +730,8 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
     for name in settings_objects:
         specs[name] = _spec(_JSON_OBJECT, {"ok": False}, *argument_map.get(name, empty))
     if not settings_surface:
+        specs["save_gallery_sort"] = _spec(_BOOL, False, _JSON_OBJECT)
+        specs["animation_index_status"] = _spec(_JSON_OBJECT, {}, boolean)
         for name in {"open_project_page", "resize_main_window", "start_window_resize"}:
             specs[name] = _spec(_BOOL, False, *argument_map.get(name, empty))
         specs["preview_collection_delete"] = _spec(

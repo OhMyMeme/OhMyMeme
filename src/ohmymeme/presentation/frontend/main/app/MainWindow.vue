@@ -4,6 +4,8 @@ import { pluginSyncKey } from '../../shared/plugin-sync'
 import { Virtualizer } from 'virtua/vue'
 import type { VirtualizerHandle } from 'virtua/vue'
 import { useMemes } from '../features/memes/useMemes'
+import GalleryControls from '../features/memes/GalleryControls.vue'
+import { defaultGalleryOptions, gallerySort, hasGalleryQuery, type GalleryOptions } from '../features/memes/galleryOptions'
 import { useDragSort, type DragDirection, type DragDropResult, type PointerSample, type ScrollFrame } from '../features/sorting/useDragSort'
 import { applyMarqueeSelection, buildDropOrder, gridSlotIndex, normalizeMarqueeRect, rectIntersects, type GridGeometry, type RectLike } from '../features/sorting/gridInteraction'
 import { useContextMenu, type MenuItem } from '../features/dialogs/useContextMenu'
@@ -397,10 +399,10 @@ function onVirtualScroll() {
 }
 
 // 同条件更新保留容器的实时滚动位置，不在请求结束时写回旧坐标。
-function refreshViewport() {
+function refreshViewport(preserveSelection = false) {
   const top = gridWrapRef.value?.scrollTop ?? 0
   const row = clampRow((top - startMargin.value) / rowPitch.value, rowCount.value)
-  return search(row * cols.value)
+  return search(row * cols.value, preserveSelection)
 }
 
 function onVirtualScrollEnd() {
@@ -760,6 +762,87 @@ function maybeShowUpdate(upd: UpdateInfo | null) {
 }
 
 const sortEnabled = ref(false)
+const galleryOpen = ref(false)
+// 卡片和拖拽预览共用动画格式标识。
+function animationLabel(meme: Meme) {
+  if (meme.is_gif) return 'GIF'
+  return /\.a?png$/i.test(meme.filename) ? 'APNG' : 'WebP'
+}
+
+const animationProgress = ref('')
+const animationRetry = ref(false)
+const animationRefreshPending = ref(false)
+const selectingAll = ref(false)
+const needsAnimation = computed(() => state.gallery.filters.animated !== null ||
+  (state.activeCollection !== -3 && state.gallery.priorities.some(rule => rule.enabled && rule.field === 'animated')))
+let animationTimer: ReturnType<typeof setTimeout> | undefined
+let animationRequest = 0
+let savingSort = Promise.resolve()
+
+// 新条件替换整个快照，旧页和延迟完成的全选无法混入新结果。
+function changeGallery(options: GalleryOptions) {
+  if (gridActionBusy.value || windowUnmounted) return
+  const sort = gallerySort(options)
+  const save = JSON.stringify(gallerySort(state.gallery)) !== JSON.stringify(sort)
+  state.gallery = { ...sort, filters: { ...options.filters, formats: [...options.filters.formats] } }
+  clearTimeout(searchTimer)
+  void search()
+  if (save) {
+    savingSort = savingSort.then(async () => {
+      const ok = await api('save_gallery_sort', sort).catch(() => false)
+      if (!ok && !windowUnmounted) message.warning('排序仅在本次打开时生效，未能保存到本机。')
+    })
+  }
+}
+
+// 仅在需要动画属性时启动补齐，完成后重取当前视口。
+async function updateAnimationIndex(start: boolean) {
+  clearTimeout(animationTimer)
+  const ticket = ++animationRequest
+  animationRetry.value = false
+  if (!needsAnimation.value || !state.ready || windowUnmounted) {
+    animationProgress.value = ''
+    return
+  }
+  const status = await api('animation_index_status', start).catch(() => null)
+  if (windowUnmounted || ticket !== animationRequest || !needsAnimation.value) return
+  if (!status || typeof status !== 'object' || Array.isArray(status)) {
+    animationProgress.value = '动图识别失败'
+    animationRetry.value = true
+    return
+  }
+  if (status['running']) {
+    animationProgress.value = `正在识别动图，还剩 ${status['remaining']} 项`
+    animationTimer = setTimeout(() => void updateAnimationIndex(false), 750)
+    return
+  }
+  animationProgress.value = Number(status['remaining']) > 0 ? `${status['remaining']} 项未能识别` : ''
+  animationRetry.value = Number(status['remaining']) > 0
+  if (Number(status['processed']) > 0) animationRefreshPending.value = true
+}
+
+watch([needsAnimation, () => state.ready], () => void updateAnimationIndex(true))
+
+// 标签逐项清除，格式保留同组中的其他选择。
+const filterChips = computed(() => {
+  const filters = state.gallery.filters
+  const chips: { label: string; remove: () => void }[] = []
+  const labels = { animated: ['静图', '动图'], favorite: ['未收藏', '已收藏'], tagged: ['无标签', '有标签'] } as const
+  for (const key of ['animated', 'favorite', 'tagged'] as const) {
+    if (filters[key] === null) continue
+    chips.push({ label: labels[key][filters[key] ? 1 : 0], remove: () => changeGallery({ ...state.gallery, filters: { ...filters, [key]: null } }) })
+  }
+  for (const format of filters.formats) {
+    const label = format === 'other' ? '其他格式' : format === 'webp' ? 'WebP' : format.toUpperCase()
+    chips.push({ label, remove: () => changeGallery({ ...state.gallery, filters: { ...filters, formats: filters.formats.filter(f => f !== format) } }) })
+  }
+  return chips
+})
+
+// 清空会话条件时保持排序规则、搜索词与分组。
+function clearGalleryFilters() {
+  changeGallery({ ...state.gallery, filters: defaultGalleryOptions().filters })
+}
 const selectedSlot = computed(() => {
   if (state.selectedIds.size !== 1) return -1
   const { start, items } = loadedSlice()
@@ -1227,7 +1310,7 @@ onMounted(() => {
   // 兜底：动画未完成时最多 6s 后移除遮罩，避免卡死界面
   startupAnimTimer = setTimeout(dismissStartupAnim, 6000)
   // 后端 evaluate_js 刷新入口（设置保存/同步后由 webui.py 调用）
-  window.refreshMemes = () => { void refreshViewport() }
+  window.refreshMemes = () => { void refreshViewport(); void updateAnimationIndex(true) }
   window.refreshTags = refreshTags
   window.refreshCollections = refreshCollections
   window.openSettingsPanel = () => openPanel('settings')
@@ -1319,6 +1402,7 @@ async function quickFavorite(meme: Meme) {
   if (ok === null || ok === undefined) return
   meme.favorited = ok
   await refreshCollections()
+  if (state.gallery.filters.favorite !== null || state.gallery.priorities.some(rule => rule.enabled && rule.field === 'favorite')) void refreshViewport()
   if (!ok && state.activeCollection === -2) {
     const fav = state.collections.find((c: any) => c.id === -2)
     if (!fav || fav.count === 0) setActiveCollection(-4)
@@ -1385,6 +1469,7 @@ function showImportMenu() {
 }
 
 function onImportDone() {
+  void updateAnimationIndex(true)
   search()
   refreshTags()
   refreshCollections()
@@ -1428,6 +1513,7 @@ function runPanelAction(key: string) {
 }
 
 function onSyncDone() {
+  void updateAnimationIndex(true)
   refreshViewport()
   refreshTags()
   refreshCollections()
@@ -1450,6 +1536,7 @@ async function rescanCache() {
       showToast('重新扫描失败，请重试')
       return
     }
+    void updateAnimationIndex(true)
     const refreshed = await Promise.allSettled([refreshViewport(), refreshCollections(), refreshTags()])
     if (windowUnmounted) return
     const complete = refreshed.every(result => result.status === 'fulfilled' && result.value !== false)
@@ -1830,8 +1917,9 @@ async function batchDelete() {
 
 // 全选：按当前查询全量选择（仅取 id 集合，失败不改动现有选择）
 async function selectAllResults() {
-  if (state.total === 0) return
-  const ok = await selectAll()
+  if (state.total === 0 || selectingAll.value) return
+  selectingAll.value = true
+  const ok = await selectAll().finally(() => { selectingAll.value = false })
   if (ok) showToast(`已全选 ${state.selectedIds.size} 项`)
   else showToast('全选失败，请重试')
 }
@@ -2066,7 +2154,7 @@ async function onDrop(e: DragEvent) {
   if (uri) {
     try {
       const r = (await api('download_original_image', uri)) as { ok?: boolean; error?: string } | null
-      if (r?.ok) { showToast('导入成功'); search(); refreshCollections(); return }
+      if (r?.ok) { showToast('导入成功'); onImportDone(); return }
       showToast(r?.error || '导入失败')
       return
     } catch (_) {
@@ -2092,7 +2180,7 @@ async function onDrop(e: DragEvent) {
     }
     try {
       const res = await fetch('/api/upload/', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ files: [{ name: file.name, data: b64 }] }) })
-      if (res.ok) { showToast('导入成功'); search(); refreshCollections() }
+      if (res.ok) { showToast('导入成功'); onImportDone() }
       else { showToast('导入失败：服务器返回错误') }
     } catch (_) {
       showToast('导入失败：网络或服务异常')
@@ -2119,7 +2207,7 @@ function modalChanged(record: MutationRecord) {
 }
 
 function syncModalState(force = false) {
-  const opened = !windowUnmounted && !!(activePanel.value || importVisible.value || extensionToolOpen.value || document.querySelector('.n-modal-mask, dialog[open]'))
+  const opened = !windowUnmounted && !!(galleryOpen.value || activePanel.value || importVisible.value || extensionToolOpen.value || document.querySelector('.n-modal-mask, dialog[open]'))
   if (!force && modalOpen === opened) return
   modalOpen = opened
   void publishModalState()
@@ -2144,7 +2232,7 @@ async function publishModalState(attempt = 0) {
 }
 
 // 设置等主面板在挂载遮罩之前就暂停热键，退场期间仍由遮罩保护。
-watch([activePanel, importVisible, extensionToolOpen], () => syncModalState(), { flush: 'sync' })
+watch([galleryOpen, activePanel, importVisible, extensionToolOpen], () => syncModalState(), { flush: 'sync' })
 
 // ESC：右键菜单 → 活动框选/排序手势 → 整理模式 → 隐藏窗口。
 function onDocKeydown(e: KeyboardEvent) {
@@ -2217,6 +2305,7 @@ onUnmounted(() => {
   if (startupAnimTimer) { clearTimeout(startupAnimTimer); startupAnimTimer = null }
   // 先置卸载门禁：阻止进行中的异步续体再触碰模型（search/ensureRange 会重建生命周期）
   windowUnmounted = true
+  clearTimeout(animationTimer)
   modalObserver?.disconnect()
   clearTimeout(modalRetry)
   syncModalState()
@@ -2296,7 +2385,10 @@ function logBridgeIssue(method: string, detail = '') {
       }
     }
     // 初始化失败时跳过后台 search：它会清掉 init 失败描述与错误入口，改为等待用户点击重试走 loadInitData
-    if (initOk) await refreshViewport()
+    if (initOk) {
+      void updateAnimationIndex(true)
+      await refreshViewport()
+    }
     if (windowUnmounted) return
     await refreshTags()
     if (windowUnmounted) return
@@ -2319,8 +2411,15 @@ function logBridgeIssue(method: string, detail = '') {
   updateInterval = setInterval(checkUpdateAndPrompt, 24 * 60 * 60 * 1000)
 })()
 
-// 切换分组/标签/搜索词时滚动复位（窗口/cache 代次变化不触发）
-const browseKey = computed(() => (state.activeCollection ?? 'all') + '|' + state.searchQuery + '|' + [...state.activeTags].sort().join(','))
+// 后台识别不打断框选、全选和批量操作。
+watch([animationRefreshPending, gridActionBusy, selectingAll, needsAnimation], () => {
+  if (!animationRefreshPending.value || gridActionBusy.value || selectingAll.value) return
+  animationRefreshPending.value = false
+  if (needsAnimation.value && !windowUnmounted) void refreshViewport(true)
+})
+
+// 切换浏览条件时滚动复位，窗口缓存换代不触发。
+const browseKey = computed(() => JSON.stringify([state.activeCollection, state.searchQuery, [...state.activeTags].sort(), state.gallery]))
 watch([() => state.searchQuery, () => [...state.activeTags].sort().join(',')], () => {
   clearCollectionFade()
   pendingCollectionEnter = undefined
@@ -2465,8 +2564,19 @@ watch(folderCards, () => {
           <div v-if="virtualReady" class="grid-foot grid-status" aria-live="polite" role="status" aria-atomic="true">
             <template v-if="state.loading || state.rangeLoading">加载中…</template>
             <NButton v-else-if="state.loadError" id="grid-retry" class="grid-retry" text size="small" aria-label="重新加载表情包" :disabled="retryDisabled" @click="retryFailedRange">加载失败，点击重试</NButton>
+            <template v-else-if="filterChips.length && state.unfilteredTotal !== null">{{ state.total }} / {{ state.unfilteredTotal }} 项</template>
             <template v-else>共 {{ state.total }} 项</template>
           </div>
+          <GalleryControls :options="state.gallery" :recent="state.activeCollection === -3" :disabled="!state.ready || gridActionBusy" @change="changeGallery" @open-change="galleryOpen = $event" />
+        </div>
+        <div v-if="filterChips.length || animationProgress || (sortEnabled && hasGalleryQuery(state.gallery))" class="gallery-conditions">
+          <NButton v-for="chip in filterChips" :key="chip.label" size="tiny" secondary type="primary" :disabled="gridActionBusy" :aria-label="`移除筛选 ${chip.label}`" @click="chip.remove">
+            {{ chip.label }}<X :size="12" aria-hidden="true" />
+          </NButton>
+          <NButton v-if="filterChips.length" text size="tiny" :disabled="gridActionBusy" @click="clearGalleryFilters">清空筛选</NButton>
+          <span v-if="animationProgress" role="status">{{ animationProgress }}</span>
+          <NButton v-if="animationRetry" text size="tiny" @click="updateAnimationIndex(true)">重新识别</NButton>
+          <span v-if="sortEnabled && hasGalleryQuery(state.gallery)">恢复默认排序并清空筛选后可拖动表情</span>
         </div>
 
         <div v-if="state.allTags.length" id="tagbar">
@@ -2577,7 +2687,7 @@ watch(folderCards, () => {
                         </template>
                       </NButton>
                       <span v-if="entry.meme.from_stego" class="gif-badge stego-badge">隐写导入</span>
-                      <span v-else-if="entry.meme.is_animated" class="gif-badge">{{ entry.meme.is_gif ? 'GIF' : 'WebP' }}</span>
+                      <span v-else-if="entry.meme.is_animated" class="gif-badge">{{ animationLabel(entry.meme) }}</span>
                       <span class="meme-name">{{ entry.meme.name }}</span>
                     </div>
                     <div v-else class="meme-card skeleton" aria-hidden="true"></div>
@@ -2594,8 +2704,14 @@ watch(folderCards, () => {
               <path d="M3 7a2 2 0 0 1 2-2h4l2 3h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>
               <path d="M8.5 13.5h7M8.5 16.5h4.5"/>
             </svg>
-            <div class="text">还没有表情包</div>
-            <NButton class="btn btn-primary" type="primary" @click="showImportMenu()">导入表情包</NButton>
+            <template v-if="filterChips.length">
+              <div class="text">没有符合条件的表情包</div>
+              <NButton type="primary" @click="clearGalleryFilters">清空筛选</NButton>
+            </template>
+            <template v-else>
+              <div class="text">还没有表情包</div>
+              <NButton class="btn btn-primary" type="primary" @click="showImportMenu()">导入表情包</NButton>
+            </template>
           </div>
 
         </div>
@@ -2677,7 +2793,7 @@ watch(folderCards, () => {
         <img :src="memeSrc(layer.meme)" alt="" draggable="false">
         <span v-if="state.selectedIds.has(layer.meme.id)" class="select-badge"><Check :size="12" /></span>
         <span v-if="layer.meme.from_stego" class="gif-badge stego-badge">隐写导入</span>
-        <span v-else-if="layer.meme.is_animated" class="gif-badge">{{ layer.meme.is_gif ? 'GIF' : 'WebP' }}</span>
+        <span v-else-if="layer.meme.is_animated" class="gif-badge">{{ animationLabel(layer.meme) }}</span>
         <span class="meme-name">{{ layer.meme.name }}</span>
       </template>
     </div>

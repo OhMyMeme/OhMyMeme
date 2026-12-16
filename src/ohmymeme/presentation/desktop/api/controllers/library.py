@@ -1,20 +1,62 @@
+from ohmymeme.application.library_queries import validate_gallery_options
+
+
+def _validate_sort(preferences):
+    # 保存完整的四项规则，拒绝把会话筛选写入偏好。
+    validate_gallery_options(preferences)
+    if not isinstance(preferences, dict) or preferences.keys() != {
+        "mode",
+        "direction",
+        "priorities",
+    }:
+        raise ValueError("invalid_gallery_sort")
+    rules = preferences["priorities"]
+    if len(rules) != 4 or len({rule["field"] for rule in rules}) != 4:
+        raise ValueError("invalid_gallery_priorities")
+
+
 class LibraryController:
     """将图库 Bridge 调用交给已装配的图库用例。"""
 
-    def __init__(self, catalog, startup_bg_color):
+    def __init__(self, catalog, startup_bg_color, config=None, animation_index=None):
         # 初始化投影所需的显示值与图库用例显式注入。
         self._catalog = catalog
         self._startup_bg_color = startup_bg_color
+        self._config = config
+        self._animation_index = animation_index
 
     def search_memes(
-        self, keyword="", tags=None, collection_id=None, offset=0, limit=200
+        self,
+        keyword="",
+        tags=None,
+        collection_id=None,
+        offset=0,
+        limit=200,
+        options=None,
     ):
         # 查询分页。
-        return self._catalog.search_memes(keyword, tags, collection_id, offset, limit)
+        args = (keyword, tags, collection_id, offset, limit)
+        if options is None:
+            return self._catalog.search_memes(*args)
+        return self._catalog.search_memes(*args, options=options)
 
-    def count_memes(self, keyword="", tags=None, collection_id=None):
+    def count_memes(self, keyword="", tags=None, collection_id=None, options=None):
         # 统计查询结果。
-        return self._catalog.count_memes(keyword, tags, collection_id)
+        if options is None:
+            return self._catalog.count_memes(keyword, tags, collection_id)
+        return self._catalog.count_memes(keyword, tags, collection_id, options=options)
+
+    def save_gallery_sort(self, preferences):
+        # 原子保存本机排序偏好。
+        _validate_sort(preferences)
+        self._config.save_patch({"gallery_sort": preferences})
+        return True
+
+    def animation_index_status(self, start=False):
+        # 查询进度时不重复发起扫描。
+        if start:
+            return self._animation_index.start()
+        return self._animation_index.status()
 
     def get_tags(self):
         # 查询标签。
@@ -29,8 +71,14 @@ class LibraryController:
         return self._catalog.set_meme_tags(meme_id, tags)
 
     def get_init_data(self):
-        # 附带显示背景投影初始化数据。
-        return self._catalog.get_init_data(self._startup_bg_color)
+        # 首屏与后续分页使用相同偏好，损坏的本地配置回到默认顺序。
+        preferences = self._config.get("gallery_sort") if self._config else None
+        try:
+            _validate_sort(preferences)
+        except ValueError:
+            return self._catalog.get_init_data(self._startup_bg_color)
+        data = self._catalog.get_init_data(self._startup_bg_color, options=preferences)
+        return {**data, "gallery_sort": preferences}
 
     def toggle_favorite(self, meme_id):
         # 切换收藏。

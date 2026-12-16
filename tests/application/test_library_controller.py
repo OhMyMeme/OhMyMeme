@@ -62,6 +62,29 @@ def test_init_projection_and_default_query_arguments():
     catalog.search_collections.assert_called_once_with("")
 
 
+def test_gallery_preferences_restart_without_session_filters(tmp_path):
+    # 保存的排序由首屏查询直接使用，禁止持久化临时筛选。
+    from ohmymeme.adapters.config_store import Config
+
+    path = tmp_path / "config.json"
+    catalog = Mock()
+    catalog.get_init_data.return_value = {"memes": []}
+    options = {
+        "mode": "size", "direction": "asc",
+        "priorities": [
+            {"field": field, "value": True, "enabled": field == "animated"}
+            for field in ("favorite", "animated", "grouped", "tagged")
+        ],
+    }
+    controller = LibraryController(catalog, "black", Config(path))
+    assert controller.save_gallery_sort(options)
+    with pytest.raises(ValueError):
+        controller.save_gallery_sort({**options, "filters": {"animated": True}})
+    restored = LibraryController(catalog, "black", Config(path))
+    assert restored.get_init_data()["gallery_sort"] == options
+    catalog.get_init_data.assert_called_once_with("black", options=options)
+
+
 def test_facade_binds_controller_and_maps_exception_to_envelope():
     # 控制器异常由 facade 统一转换，不泄漏异常内容。
     catalog = Mock()

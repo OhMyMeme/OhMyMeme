@@ -10,7 +10,72 @@ from ohmymeme.ports.library import (
     LibraryCollectionRow,
     LibraryMemeRow,
     LibraryPersistencePort,
+    LibraryQueryOptions,
 )
+
+
+def validate_gallery_options(options):
+    """校验图库选项，返回规范化的查询条件。"""
+    if options is None:
+        return None
+    if not isinstance(options, dict) or options.keys() - {
+        "mode",
+        "direction",
+        "priorities",
+        "filters",
+    }:
+        raise ValueError("invalid_gallery_options")
+    mode = options.get("mode", "custom")
+    direction = options.get("direction", "desc")
+    if not isinstance(mode, str) or mode not in ("custom", "time", "name", "size"):
+        raise ValueError("invalid_gallery_sort_mode")
+    if not isinstance(direction, str) or direction not in ("asc", "desc"):
+        raise ValueError("invalid_gallery_sort_direction")
+
+    rules = options.get("priorities", [])
+    if not isinstance(rules, list):
+        raise ValueError("invalid_gallery_priorities")
+    priorities = []
+    seen = set()
+    for rule in rules:
+        if not isinstance(rule, dict) or rule.keys() != {"field", "value", "enabled"}:
+            raise ValueError("invalid_gallery_priority")
+        field, value, enabled = rule["field"], rule["value"], rule["enabled"]
+        if (
+            not isinstance(field, str)
+            or field not in ("animated", "favorite", "tagged", "grouped")
+            or type(value) is not bool
+            or type(enabled) is not bool
+        ):
+            raise ValueError("invalid_gallery_priority")
+        if field not in seen and enabled:
+            priorities.append((field, value))
+        seen.add(field)
+
+    filters = options.get("filters", {})
+    flags = ("animated", "favorite", "tagged")
+    if not isinstance(filters, dict) or filters.keys() - {*flags, "formats"}:
+        raise ValueError("invalid_gallery_filters")
+    for field in flags:
+        value = filters.get(field)
+        if value is not None and type(value) is not bool:
+            raise ValueError("invalid_gallery_filter")
+    formats = filters.get("formats", [])
+    if not isinstance(formats, list) or any(
+        not isinstance(item, str) or item not in ("gif", "webp", "png", "jpeg", "other")
+        for item in formats
+    ):
+        raise ValueError("invalid_gallery_formats")
+
+    return LibraryQueryOptions(
+        mode=mode,
+        direction=direction,
+        priorities=tuple(priorities),
+        animated=filters.get("animated"),
+        favorite=filters.get("favorite"),
+        tagged=filters.get("tagged"),
+        formats=tuple(dict.fromkeys(formats)),
+    )
 
 
 class LibraryPreferencesPort(Protocol):
@@ -74,18 +139,32 @@ class LibraryQueries:
         collection_id: int | None = None,
         offset: int = 0,
         limit: int = 200,
+        options=None,
     ) -> list[BridgeMeme]:
+        query_options = validate_gallery_options(options)
+        query_tags = tuple(tags or ())
         if collection_id == -3:
-            rows = self._persistence.get_recent(limit, offset)
+            # 省略图库选项的旧调用沿用最近使用的无筛选查询。
+            if query_options is None:
+                rows = self._persistence.get_recent(limit, offset)
+            else:
+                rows = self._persistence.get_recent(
+                    limit,
+                    offset,
+                    keyword=keyword,
+                    tags=query_tags,
+                    options=query_options,
+                )
         else:
             rows = self._persistence.search(
                 keyword,
-                tuple(tags or ()),
+                query_tags,
                 self._collection_filter(collection_id),
                 collection_id == -2,
                 collection_id == -4,
                 offset,
                 limit,
+                options=query_options,
             )
         auto_play = self._preferences.get("auto_play_gif", True)
         hover_play = self._preferences.get("hover_to_play", False)
@@ -96,15 +175,23 @@ class LibraryQueries:
         keyword: str = "",
         tags: Sequence[str] | None = None,
         collection_id: int | None = None,
+        options=None,
     ) -> int:
+        query_options = validate_gallery_options(options)
+        query_tags = tuple(tags or ())
         if collection_id == -3:
-            return self._persistence.count_recent()
+            if query_options is None:
+                return self._persistence.count_recent()
+            return self._persistence.count_recent(
+                keyword=keyword, tags=query_tags, options=query_options
+            )
         return self._persistence.count(
             keyword,
-            tuple(tags or ()),
+            query_tags,
             self._collection_filter(collection_id),
             collection_id == -2,
             collection_id == -4,
+            options=query_options,
         )
 
     def get_tags(self) -> list[str]:
@@ -156,9 +243,9 @@ class LibraryQueries:
             )
         return system + self._collection_tree()
 
-    def get_init_data(self, startup_bg_color: str) -> LibraryInitData:
+    def get_init_data(self, startup_bg_color: str, options=None) -> LibraryInitData:
         return {
-            "memes": self.search_memes(limit=200),
+            "memes": self.search_memes(limit=200, options=options),
             "tags": self.get_tags(),
             "collections": self.get_collections(),
             "show_startup_animation": self._preferences.get(
@@ -258,9 +345,15 @@ class LibraryQueries:
     def _meme_dto(self, row: LibraryMemeRow, auto_play, hover_play) -> BridgeMeme:
         lowered = row.filename.lower()
         is_gif = row.mime_type.endswith("gif") or lowered.endswith(".gif")
-        animated = is_gif
-        if not is_gif and lowered.endswith(".webp") and self._is_animated is not None:
-            animated = self._is_animated(row)
+        animated = row.is_animated
+        if animated is None:
+            animated = is_gif
+            if (
+                not is_gif
+                and lowered.endswith(".webp")
+                and self._is_animated is not None
+            ):
+                animated = self._is_animated(row)
         return {
             "id": row.id,
             "filename": row.filename,

@@ -26,7 +26,7 @@ def old_database(path):
     conn.close()
 
 
-def test_v2_needs_offline_migration_then_opens_with_v4(tmp_path):
+def test_v2_needs_offline_migration_then_opens_with_current_schema(tmp_path):
     path = tmp_path / "memes.db"
     old_database(path)
     with pytest.raises(UnknownDatabaseSchema, match="offline migration"):
@@ -38,7 +38,7 @@ def test_v2_needs_offline_migration_then_opens_with_v4(tmp_path):
     try:
         assert db.get_by_hash("old") is not None
         version = db._get_conn().execute("PRAGMA user_version").fetchone()[0]
-        assert version == SCHEMA_VERSION == 4
+        assert version == SCHEMA_VERSION
     finally:
         db.close()
 
@@ -107,7 +107,7 @@ def test_v4_fingerprint_mismatch_fails_closed(tmp_path):
         MemeDB(path)
 
 
-def test_restore_candidate_upgrades_v2_to_v4(tmp_path):
+def test_restore_candidate_upgrades_v2_to_current_schema(tmp_path):
     source = tmp_path / "old.db"
     old_database(source)
     db = MemeDB(tmp_path / "active.db")
@@ -115,7 +115,7 @@ def test_restore_candidate_upgrades_v2_to_v4(tmp_path):
         db.prepare_restore_source(str(source))
         conn = sqlite3.connect(source)
         try:
-            assert conn.execute("PRAGMA user_version").fetchone()[0] == 4
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
             assert conn.execute("SELECT count(*) FROM event_outbox").fetchone()[0] == 0
             assert conn.execute("SELECT count(*) FROM memes").fetchone()[0] == 1
         finally:

@@ -84,7 +84,8 @@ def _service(tmp_path, db=None, fail_manifest=False):
 
 def test_import_bytes_creates_validated_file_row_and_manifest(tmp_path):
     # Given: valid image bytes and an empty cache/database
-    service, cache_dir = _service(tmp_path)
+    db = FakeDb()
+    service, cache_dir = _service(tmp_path, db)
 
     # When: importing bytes through the application service
     result = service.import_bytes(ImportBytes(_png_bytes(), "example.png"))
@@ -93,6 +94,9 @@ def test_import_bytes_creates_validated_file_row_and_manifest(tmp_path):
     assert result.imported_ids == (1,)
     assert result.rejected == 0
     assert len(list(cache_dir.iterdir())) == 1
+    row = next(iter(db.rows.values()))
+    assert row["is_animated"] is False
+    assert row["animation_file_version"]
 
 
 def test_import_bytes_returns_duplicate_without_mutation(tmp_path):

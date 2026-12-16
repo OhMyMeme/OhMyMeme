@@ -238,6 +238,7 @@ class FolderSyncService:
         decode_stego=None,
         converge_names=None,
         converge_members=None,
+        invalidate_animation=None,
     ) -> None:
         self._config = config
         self._db = db
@@ -249,6 +250,7 @@ class FolderSyncService:
         self._stego_decoder = decode_stego
         self._converge_names = converge_names
         self._converge_members = converge_members
+        self._invalidate_animation = invalidate_animation
         self._manifest_pending = False
 
     def rebuild(self) -> dict:
@@ -291,6 +293,10 @@ class FolderSyncService:
                     self._manifest_pending = False
                     if not added and not summary:
                         summary = {"manifest_published": 1}
+                if self._invalidate_animation is not None:
+                    invalidated = self._invalidate_animation()
+                    if invalidated:
+                        summary["animation_invalidated"] = invalidated
                 summary.update(isolated)
                 return added, summary
             finally:

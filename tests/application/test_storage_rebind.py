@@ -96,6 +96,20 @@ def test_rebind_requires_existing_owned_lease(storage, tmp_path):
     assert container.assets.cache_dir == tmp_path / "new"
 
 
+def test_rebind_publishes_root_when_animation_cache_write_fails(storage, tmp_path, monkeypatch):
+    # 派生标记写入失败不能阻止已提交的配置切换。
+    import sqlite3
+
+    container, _, _ = storage
+    container.config.set("cache_dir", str(tmp_path / "new"))
+    failure = Mock(side_effect=sqlite3.OperationalError("busy"))
+    monkeypatch.setattr(container.db, "invalidate_animation_rows", failure)
+    with container.remote_mutations.mutation("test") as lease:
+        container.rebind_storage(lease)
+    failure.assert_called_once()
+    assert container.assets.cache_dir == tmp_path / "new"
+
+
 def test_storage_switch_waits_for_existing_raw_import(storage, tmp_path, monkeypatch):
     # 非协调导入由既有导入锁排空，迁移不会把临时文件和终态拆到两个根。
     container, webui, api = storage

@@ -55,6 +55,7 @@ def test_generated_window_contract_includes_real_arguments_and_results():
         "collection_id",
         "offset",
         "limit",
+        "options",
     ]
     assert main["search_memes"]["result"]["type"] == "array"
     assert settings["save_settings"]["result"]["type"] == "boolean"

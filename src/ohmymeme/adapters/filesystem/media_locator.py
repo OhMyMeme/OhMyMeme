@@ -42,6 +42,22 @@ def _locate_nested(root, filename):
     return None
 
 
+def media_file_version(path):
+    # 保留替换和原位写入都会改变的文件标识，便于重扫时丢弃旧识别结果。
+    if path is None:
+        return None
+    try:
+        info = path.lstat()
+    except OSError:
+        return None
+    if not S_ISREG(info.st_mode):
+        return None
+    return (
+        f"{info.st_dev}:{info.st_ino}:{info.st_size}:"
+        f"{info.st_mtime_ns}:{info.st_ctime_ns}"
+    )
+
+
 class WebPAnimation:
     _CACHE_SIZE = 20_000
 

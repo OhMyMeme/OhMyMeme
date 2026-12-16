@@ -15,6 +15,8 @@ from .shared import _STARTUP_BG_COLOR
 _LIBRARY_METHODS = (
     LibraryController.search_memes,
     LibraryController.count_memes,
+    LibraryController.save_gallery_sort,
+    LibraryController.animation_index_status,
     LibraryController.get_tags,
     LibraryController.get_meme_tags,
     LibraryController.set_meme_tags,
@@ -119,7 +121,12 @@ class MainBridgeFacade(FacadeBase):
         self._system = webui._container.create_system_controller(webui)
         self._window = webui._container.create_window_controller(webui, "main")
         self._bindings = {}
-        self._library = LibraryController(catalog, _STARTUP_BG_COLOR)
+        self._library = LibraryController(
+            catalog,
+            _STARTUP_BG_COLOR,
+            webui._cfg,
+            getattr(webui._container, "animation_index", None),
+        )
         self._bindings.update(
             {
                 method.__name__: method.__get__(self._library, LibraryController)
@@ -190,14 +197,30 @@ class MainBridgeFacade(FacadeBase):
         self._sync = webui._container.sync
 
     def search_memes(
-        self, keyword="", tags=None, collection_id=None, offset=0, limit=200
+        self,
+        keyword="",
+        tags=None,
+        collection_id=None,
+        offset=0,
+        limit=200,
+        options=None,
     ):
         return self._call(
-            "search_memes", (keyword, tags, collection_id, offset, limit), []
+            "search_memes", (keyword, tags, collection_id, offset, limit, options), []
         )
 
-    def count_memes(self, keyword="", tags=None, collection_id=None) -> int:
-        return self._call("count_memes", (keyword, tags, collection_id), 0)
+    def count_memes(
+        self, keyword="", tags=None, collection_id=None, options=None
+    ) -> int:
+        return self._call("count_memes", (keyword, tags, collection_id, options), 0)
+
+    def save_gallery_sort(self, preferences):
+        # 保存本机展示顺序。
+        return self._call("save_gallery_sort", (preferences,), False)
+
+    def animation_index_status(self, start=False):
+        # 查询后台动图识别进度。
+        return self._call("animation_index_status", (start,), {})
 
     def get_tags(self) -> list:
         return self._call("get_tags", (), [])

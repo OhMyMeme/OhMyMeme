@@ -140,8 +140,9 @@ class MemeDB:
         cur = conn.execute(
             """INSERT INTO memes
                (filename, file_hash, width, height, file_size, mime_type,
-                original_name, stego_of_hash, from_stego, perceptual_hash, rel_path)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                 original_name, stego_of_hash, from_stego, perceptual_hash, rel_path,
+                 is_animated, animation_file_version)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 filename,
                 values.get("file_hash", ""),
@@ -154,6 +155,8 @@ class MemeDB:
                 values.get("from_stego", 0),
                 ph_hex,
                 rel_path,
+                values.get("is_animated"),
+                values.get("animation_file_version"),
             ),
         )
         meme_id = cur.lastrowid
@@ -170,6 +173,50 @@ class MemeDB:
 
     def close(self):
         self._adapter.close()
+
+    def animation_rows(self, after_id, limit, *, known):
+        # 按主键游标遍历，跳过本轮无法读取的记录也能继续处理后续条目。
+        state = "IS NOT NULL" if known else "IS NULL"
+        return (
+            self._get_conn()
+            .execute(
+                "SELECT id, filename, rel_path, file_hash, animation_file_version "
+                f"FROM memes WHERE id>? AND is_animated {state} ORDER BY id LIMIT ?",
+                (after_id, limit),
+            )
+            .fetchall()
+        )
+
+    def unknown_animation_count(self):
+        # SQLite 内计数，轮询状态时无需打开图片。
+        return (
+            self._get_conn()
+            .execute("SELECT COUNT(*) FROM memes WHERE is_animated IS NULL")
+            .fetchone()[0]
+        )
+
+    def save_animation_rows(self, rows):
+        # 仅更新仍对应同一图片版本的未知记录，不改排序时间和其它元数据。
+        with self.write_unit() as conn:
+            cursor = conn.executemany(
+                "UPDATE memes SET is_animated=?, animation_file_version=? "
+                "WHERE id=? AND file_hash=? AND filename=? AND rel_path=? "
+                "AND is_animated IS NULL",
+                rows,
+            )
+            return cursor.rowcount
+
+    def invalidate_animation_rows(self, rows=None):
+        # 重扫按已核验的版本失效，切换存储根则撤销全部旧结果。
+        with self.write_unit() as conn:
+            statement = "UPDATE memes SET is_animated=NULL, animation_file_version=NULL"
+            if rows is None:
+                cursor = conn.execute(statement + " WHERE is_animated IS NOT NULL")
+            else:
+                cursor = conn.executemany(
+                    statement + " WHERE id=? AND animation_file_version IS ?", rows
+                )
+            return cursor.rowcount
 
     def backup_to(self, path: str):
         """WAL 一致快照：经 sqlite backup API 把当前库导出到目标文件"""
@@ -296,6 +343,8 @@ class MemeDB:
         from_stego: int = 0,
         perceptual_hash: int = None,
         rel_path: str = "",
+        is_animated: bool | None = None,
+        animation_file_version: str | None = None,
     ) -> int:
         if not is_safe_filename(filename) or not is_safe_dir(rel_path or ""):
             raise ValueError("nonportable_meme_path")
@@ -316,6 +365,8 @@ class MemeDB:
                 from_stego=from_stego,
                 perceptual_hash=perceptual_hash,
                 rel_path=rel_path,
+                is_animated=is_animated,
+                animation_file_version=animation_file_version,
             )
 
     def collection_tree_ids(self, directory):
@@ -851,6 +902,7 @@ class MemeDB:
         limit: int = 100,
         *,
         include_favorite: bool = False,
+        options=None,
     ) -> List[dict]:
         collection_ids = (
             tuple(collection_id)
@@ -866,6 +918,7 @@ class MemeDB:
             offset=offset,
             limit=limit,
             include_favorite=include_favorite,
+            options=options,
         )
         return [record.legacy_row() for record in self._adapter.search(query)]
 
@@ -876,6 +929,8 @@ class MemeDB:
         collection_id: int = None,
         favorite_only: bool = False,
         uncategorized_only: bool = False,
+        *,
+        options=None,
     ) -> int:
         collection_ids = (
             tuple(collection_id)
@@ -889,6 +944,7 @@ class MemeDB:
                 collection_ids=collection_ids,
                 favorite_only=favorite_only,
                 uncategorized_only=uncategorized_only,
+                options=options,
             )
         )
 
@@ -1373,30 +1429,31 @@ class MemeDB:
             conn.execute("DELETE FROM recent_uses")
 
     def get_recent(
-        self, limit: int = 50, offset: int = 0, *, include_favorite: bool = False
+        self,
+        limit: int = 50,
+        offset: int = 0,
+        *,
+        include_favorite: bool = False,
+        keyword="",
+        tags=(),
+        options=None,
     ) -> List[dict]:
         """按最近使用时间分页查询表情（used_at 相同时以 meme_id 稳定排序）"""
-        conn = self._get_conn()
-        fields = "m.*"
-        if include_favorite:
-            fields += (
-                ", EXISTS(SELECT 1 FROM favorites f WHERE f.meme_id = m.id) "
-                "AS favorited"
-            )
-        rows = conn.execute(
-            f"SELECT {fields} FROM memes m JOIN recent_uses r ON r.meme_id = m.id "
-            "WHERE (m.stego_of_hash IS NULL OR m.stego_of_hash = '') "
-            "ORDER BY r.used_at DESC, r.meme_id DESC LIMIT ? OFFSET ?",
-            (limit, offset),
-        ).fetchall()
-        return [dict(r) for r in rows]
+        query = SqliteMemeQuery(
+            keyword=keyword,
+            tags=tuple(tags),
+            offset=offset,
+            limit=limit,
+            include_favorite=include_favorite,
+            recent_only=True,
+            options=options,
+        )
+        return [dict(row) for row in self._adapter.search_rows(query)]
 
-    def count_recent(self) -> int:
+    def count_recent(self, *, keyword="", tags=(), options=None) -> int:
         """统计最近使用表情总数"""
-        conn = self._get_conn()
-        row = conn.execute(
-            "SELECT COUNT(*) FROM memes m "
-            "JOIN recent_uses r ON r.meme_id = m.id "
-            "WHERE (m.stego_of_hash IS NULL OR m.stego_of_hash = '')"
-        ).fetchone()
-        return row[0] if row else 0
+        return self._adapter.count(
+            SqliteMemeQuery(
+                keyword=keyword, tags=tuple(tags), recent_only=True, options=options
+            )
+        )

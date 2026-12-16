@@ -59,6 +59,18 @@ class LibraryMemeRow:
     mime_type: str
     rel_path: str = ""
     favorited: bool = False
+    is_animated: bool | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LibraryQueryOptions:
+    mode: str = "custom"
+    direction: str = "desc"
+    priorities: tuple[tuple[str, bool], ...] = ()
+    animated: bool | None = None
+    favorite: bool | None = None
+    tagged: bool | None = None
+    formats: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -91,6 +103,8 @@ class LibraryPersistencePort(Protocol):
         uncategorized_only: bool,
         offset: int,
         limit: int,
+        *,
+        options: LibraryQueryOptions | None = None,
     ) -> Sequence[LibraryMemeRow]: ...
 
     def count(
@@ -100,11 +114,27 @@ class LibraryPersistencePort(Protocol):
         collection_ids: Sequence[int],
         favorite_only: bool,
         uncategorized_only: bool,
+        *,
+        options: LibraryQueryOptions | None = None,
     ) -> int: ...
 
-    def get_recent(self, limit: int, offset: int) -> Sequence[LibraryMemeRow]: ...
+    def get_recent(
+        self,
+        limit: int,
+        offset: int,
+        *,
+        keyword: str = "",
+        tags: Sequence[str] = (),
+        options: LibraryQueryOptions | None = None,
+    ) -> Sequence[LibraryMemeRow]: ...
 
-    def count_recent(self) -> int: ...
+    def count_recent(
+        self,
+        *,
+        keyword: str = "",
+        tags: Sequence[str] = (),
+        options: LibraryQueryOptions | None = None,
+    ) -> int: ...
 
     def get_all_tags(self) -> Sequence[str]: ...
 

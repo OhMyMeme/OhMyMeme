@@ -378,6 +378,7 @@ body {
 }
 
 .breadcrumb-trail {
+  flex: 1;
   display: flex;
   align-items: center;
   gap: 2px;
@@ -388,6 +389,26 @@ body {
 }
 
 .breadcrumb-trail::-webkit-scrollbar { display: none; }
+
+.gallery-conditions {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 8px;
+  padding: 3px 12px 5px var(--main-edge-inset);
+  overflow-x: auto;
+  white-space: nowrap;
+  scrollbar-width: thin;
+  color: var(--gray-11);
+  font-size: 12px;
+}
+
+.gallery-conditions > * { flex: none; }
+
+@media (max-width: 480px) {
+  #breadcrumb { gap: 4px; flex-wrap: wrap; }
+  .grid-status { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
+}
 
 #breadcrumb .crumb {
   font-size: 12px;

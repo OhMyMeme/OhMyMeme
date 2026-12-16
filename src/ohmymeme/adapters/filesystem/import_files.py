@@ -4,6 +4,7 @@ import os
 
 from ohmymeme.adapters.filesystem.atomic_repository import AtomicFileRepository
 from ohmymeme.adapters.filesystem.journal import atomic_json_write
+from ohmymeme.adapters.filesystem.media_locator import media_file_version
 from ohmymeme.domain.paths import is_safe_dir, is_safe_filename
 
 logger = logging.getLogger(__name__)
@@ -144,6 +145,10 @@ class ImportFiles:
 
     def commit_bytes(self, data, extension, rel_path):
         return self._repository.commit_bytes(data, extension, rel_path).created
+
+    def file_version(self, filename, rel_path):
+        # 索引以已落盘文件的版本为准。
+        return media_file_version(self._assets.resolve(filename, rel_path))
 
     def manifest_snapshot(self):
         path = self._assets.manifest_path

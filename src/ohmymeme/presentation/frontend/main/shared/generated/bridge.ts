@@ -49,6 +49,9 @@ export type Id = number;
 export type Name = string;
 export type ParentId = number | null;
 export type Collections = Collection[];
+export type GallerySort = {
+  [k: string]: JsonValue;
+} | null;
 export type AutoPlayGif = boolean | null;
 export type Favorited = boolean | null;
 export type FileHash = string;
@@ -526,6 +529,7 @@ export interface Details {
  */
 export interface BridgeInitData {
   collections: Collections;
+  gallery_sort?: GallerySort;
   memes: Memes;
   show_startup_animation: ShowStartupAnimation;
   startup_bg_color: StartupBgColor;
@@ -1427,6 +1431,7 @@ export interface PluginBridgeApi {
 export interface MainBridgeApi {
   add_to_collection(meme_id: number, name: string): Promise<BridgeResult<boolean>>;
   add_to_existing_collection(meme_id: number, collection_id: number): Promise<BridgeResult<boolean>>;
+  animation_index_status(start?: boolean): Promise<BridgeResult<JsonObjectModel>>;
   apply_storage_dir(path: string, move_files?: boolean): Promise<BridgeResult<JsonObjectModel>>;
   backup_create(): Promise<BridgeResult<JsonObjectModel>>;
   backup_delete(name: string): Promise<BridgeResult<JsonObjectModel>>;
@@ -1441,7 +1446,7 @@ export interface MainBridgeApi {
   clear_recent(): Promise<BridgeResult<boolean>>;
   confirm_collection_delete(collection_id: number, directory: string, token: string, keep: boolean): Promise<BridgeResult<CollectionDeleteResult>>;
   copy_meme(meme_id: number): Promise<BridgeResult<CopyResult>>;
-  count_memes(keyword?: string, tags?: Array<string> | null, collection_id?: number | null): Promise<BridgeResult<number>>;
+  count_memes(keyword?: string, tags?: Array<string> | null, collection_id?: number | null, options?: JsonObjectModel | null): Promise<BridgeResult<number>>;
   create_subcollection(name: string, parent_id: number): Promise<BridgeResult<JsonValue>>;
   delete_all_cloud(target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   delete_all_local(): Promise<BridgeResult<JsonObjectModel>>;
@@ -1500,9 +1505,10 @@ export interface MainBridgeApi {
   resize_main_window(width: number, height: number): Promise<BridgeResult<boolean>>;
   run_auto_sync(): Promise<BridgeResult<JsonValue>>;
   run_downloaded_installer(): Promise<BridgeResult<boolean>>;
+  save_gallery_sort(preferences: JsonObjectModel): Promise<BridgeResult<boolean>>;
   save_settings(settings: SettingsPatch): Promise<BridgeResult<boolean>>;
   search_collections(keyword?: string): Promise<BridgeResult<SearchCollectionList>>;
-  search_memes(keyword?: string, tags?: Array<string> | null, collection_id?: number | null, offset?: number, limit?: number): Promise<BridgeResult<MemeList>>;
+  search_memes(keyword?: string, tags?: Array<string> | null, collection_id?: number | null, offset?: number, limit?: number, options?: JsonObjectModel | null): Promise<BridgeResult<MemeList>>;
   set_collection_members(collection_id: number, meme_ids: Array<number>): Promise<BridgeResult<boolean>>;
   set_collection_members_new(name: string, meme_ids: Array<number>): Promise<BridgeResult<JsonValue>>;
   set_meme_tags(meme_id: number, tags: Array<string> | null): Promise<BridgeResult<boolean>>;

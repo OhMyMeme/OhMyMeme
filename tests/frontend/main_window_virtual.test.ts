@@ -482,6 +482,44 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     vi.useRealTimers()
   })
 
+  it('restores priority order and scopes selection to temporary gallery filters', async () => {
+    const { defaultGalleryOptions, gallerySort } = await import('../../src/ohmymeme/presentation/frontend/main/features/memes/galleryOptions')
+    const options = defaultGalleryOptions()
+    options.priorities.reverse()
+    options.priorities.forEach(rule => { rule.enabled = rule.field === 'animated' })
+    const handlers = baseHandlers(() => makeRange(1, 3))
+    handlers['get_init_data'] = () => ({ memes: makeRange(1, 3), collections: [], tags: [], gallery_sort: gallerySort(options), show_startup_animation: false })
+    const index = deferred<unknown>()
+    handlers['animation_index_status'] = () => index.promise
+    handlers['save_gallery_sort'] = () => true
+    handlers['search_memes'] = args => (args[5] as typeof options)?.filters.animated ? makeRange(3, 1) : makeRange(1, 3)
+    handlers['count_memes'] = args => (args[3] as typeof options)?.filters.animated ? 1 : 3
+    const { wrapper, calls, state, model } = await setupMainWindow(handlers, [0, 1])
+    wrappers.push(wrapper)
+    const controls = wrapper.getComponent({ name: 'GalleryControls' })
+    expect(state.gallery).toEqual(options)
+    expect(model.canReorder()).toBe(false)
+    expect(calls.some(call => call.method === 'animation_index_status' && call.args[0] === true)).toBe(true)
+    controls.vm.$emit('change', { ...options, filters: { ...options.filters, animated: true } })
+    await flush()
+    expect(wrapper.get('.grid-status').text()).toContain('1 / 3')
+    await model.selectAll()
+    expect([...state.selectedIds]).toEqual([3])
+    const generation = state.queryGen
+    index.resolve({ running: false, remaining: 0, processed: 2 })
+    await flush()
+    expect(state.queryGen).toBe(generation + 1)
+    expect([...state.selectedIds]).toEqual([3])
+    await wrapper.get('[aria-label="移除筛选 动图"]').trigger('click')
+    await flush()
+    expect(state.total).toBe(3)
+    expect(calls.some(call => call.method === 'save_gallery_sort')).toBe(false)
+    controls.vm.$emit('change', defaultGalleryOptions())
+    await flush()
+    expect(model.canReorder()).toBe(true)
+    expect(calls.filter(call => call.method === 'save_gallery_sort').map(call => call.args)).toEqual([[gallerySort(defaultGalleryOptions())]])
+  })
+
   it.each(['cancel', 'keep', 'permanent', 'active', 'other', 'failure', 'preview failure'])('sidebar folder deletion: %s', async choice => {
     const handlers = baseHandlers(() => makeRange(50, 1))
     const child = { id: 5, name: '小猫', count: 1 }

@@ -20,10 +20,14 @@ from ohmymeme.adapters.filesystem.folder_scan import FolderScanner
 from ohmymeme.adapters.filesystem.import_files import ImportFiles
 from ohmymeme.adapters.filesystem.journal import atomic_json_write
 from ohmymeme.adapters.filesystem.manifest_store import ManifestFiles
-from ohmymeme.adapters.filesystem.media_locator import WebPAnimation
+from ohmymeme.adapters.filesystem.media_locator import WebPAnimation, media_file_version
 from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
 from ohmymeme.adapters.filesystem.storage_recovery import StorageRecovery
-from ohmymeme.adapters.media.import_decoder import ImportDecoder, decode_stego
+from ohmymeme.adapters.media.import_decoder import (
+    ImportDecoder,
+    decode_stego,
+    inspect_animation,
+)
 from ohmymeme.adapters.network.fetch_policy import FetchPolicy
 from ohmymeme.adapters.platform.hotkey import GlobalHotkey
 from ohmymeme.adapters.platform.system import is_auto_start_enabled, set_auto_start
@@ -48,6 +52,7 @@ from ohmymeme.adapters.sqlite.store import MemeDB
 from ohmymeme.application.backup import BackupService
 from ohmymeme.application.imports.service import HostImportSink, ImageImportService
 from ohmymeme.application.library import manifest
+from ohmymeme.application.library.animation import AnimationIndex
 from ohmymeme.application.library.folder_convergence import (
     converge_duplicate_names,
     converge_memberships,
@@ -315,6 +320,20 @@ class Container:
         self.recovery.recover_before_database(cache_root)
         self.db = MemeDB(self.config.db_path)
         self.assets = AssetPaths(self.config.data_dir, cache_root)
+        self._closed = False
+        self._closing = False
+        self._close_resources = None
+        self._last_shutdown = None
+        self._close_lock = threading.Lock()
+        self.operations = OperationCoordinator(self._retry_shutdown)
+        self.animation_index = AnimationIndex(
+            self.db,
+            self.assets,
+            inspect_animation,
+            media_file_version,
+            self.operations,
+            self.remote_mutations,
+        )
         self._manifest_lock = threading.RLock()
         from concurrent.futures import ThreadPoolExecutor
 
@@ -372,6 +391,7 @@ class Container:
                 self.db, folder_mover
             ),
             converge_members=lambda _root: converge_memberships(self.db, folder_mover),
+            invalidate_animation=self.animation_index.invalidate_changed,
         )
         self.settings = Settings(self.config, is_auto_start_enabled, set_auto_start)
         self.sync = SyncService(
@@ -383,12 +403,6 @@ class Container:
             self.pull_commit,
             self.assets.locate,
         )
-        self._closed = False
-        self._closing = False
-        self._close_resources = None
-        self._last_shutdown = None
-        self._close_lock = threading.Lock()
-        self.operations = OperationCoordinator(self._retry_shutdown)
         self.backups = BackupService(
             self.config,
             self.db,
@@ -634,7 +648,19 @@ class Container:
     def rebind_storage(self, lease):
         # 已持 mutation 的调用方原位发布新根；不重新 admission。
         self.remote_mutations.validate_lease(lease)
-        self.assets.rebind_cache(self.config.cache_dir)
+        cache_root = self.config.cache_dir
+        changed = self.assets.cache_dir != cache_root
+        self.assets.rebind_cache(cache_root)
+        if changed:
+            import logging
+            import sqlite3
+
+            try:
+                self.db.invalidate_animation_rows()
+            except sqlite3.Error:
+                logging.getLogger(__name__).warning(
+                    "存储目录已切换，待下次重扫复核动画标记", exc_info=True
+                )
 
     def build_manifest(self, *, prune_empty=True) -> None:
         # 串行化本实例的数据库投影与发布，保持导入和恢复立即提交
