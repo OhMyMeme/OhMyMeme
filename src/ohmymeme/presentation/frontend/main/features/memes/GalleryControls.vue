@@ -429,6 +429,7 @@ onBeforeUnmount(() => setPanel(null))
   border-radius: var(--radius);
   background: var(--gray-2);
   color: var(--gray-12);
+  font-size: 12px;
 }
 
 .gallery-controls-panel:focus-visible {
@@ -461,7 +462,6 @@ onBeforeUnmount(() => setPanel(null))
 .gallery-controls-hint {
   margin: 0;
   color: var(--gray-11);
-  font-size: 12px;
 }
 
 .gallery-priorities {
