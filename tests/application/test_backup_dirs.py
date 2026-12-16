@@ -85,6 +85,9 @@ def test_backup_packs_and_restores_nested_relative_paths(tmp_path):
     (cache / "root.png").write_bytes(b"root")
     (cache / "thumbnails").mkdir()
     (cache / "thumbnails" / "t.png").write_bytes(b"thumb")
+    staged = cache / f".delete-{'a' * 32}.tmp" / "nested" / "staged.png"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(b"staged")
 
     source = MemeDB(tmp_path / "source.db")
     try:

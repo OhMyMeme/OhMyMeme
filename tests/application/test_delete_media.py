@@ -1,6 +1,7 @@
 import sqlite3
 
 import pytest
+from PIL import Image
 
 from ohmymeme.adapters.filesystem.assets import AssetPaths
 from ohmymeme.adapters.filesystem.delete_journal import DeleteJournal
@@ -76,6 +77,113 @@ def test_interrupted_stage_recovers_idempotently(removal):
     assert all(db.get_by_id(mid) for mid in ids)
 
 
+@pytest.mark.parametrize("keep", [False, True])
+def test_confirm_includes_duplicate_and_oversized_images(removal, keep):
+    # 同名重复图和超尺寸图都保留原始字节，不能通过哈希影响其他目录。
+    assets, db, gate, _, journal, catalog = removal
+    service = DeleteMedia(catalog, gate, journal)
+    group = db.create_collection("pets")
+    root = assets.cache_dir
+    folder = root / "pets"
+    folder.mkdir()
+    Image.new("RGB", (2, 2)).save(root / "a.png")
+    duplicate = (root / "a.png").read_bytes()
+    (folder / "a.png").write_bytes(duplicate)
+    Image.new("RGB", (3000, 2)).save(folder / "big.png")
+    large = (folder / "big.png").read_bytes()
+    preview = service.preview_collection_delete(group, "pets")
+    assert preview["total"] == preview["unregistered"] == 2
+    assert service.confirm_collection_delete(group, "pets", preview["token"], keep) == {
+        "ok": True
+    }
+    assert not folder.exists()
+    assert (root / "a.png").read_bytes() == duplicate
+    assert (root / "a-1.png").exists() is keep
+    assert (root / "big.png").exists() is keep
+    if keep:
+        assert (root / "a-1.png").read_bytes() == duplicate
+        assert (root / "big.png").read_bytes() == large
+    assert not db.get_by_filename("big.png")
+
+
+def test_keep_reserves_missing_parent_record_and_rejects_late_collision(removal):
+    # 父目录缺失的 a.png 仍有记录，预留 a-1.png 后第三方也可能写入。
+    assets, db, _, _, journal, _ = removal
+    root = assets.cache_dir
+    (root / "a.png").unlink()
+    group = db.create_collection("pets")
+    folder = root / "pets"
+    folder.mkdir()
+    Image.new("RGB", (2, 2)).save(folder / "a.png")
+    token = journal.preview_collection(group, "pets")["token"]
+    record = journal.prepare_collection(group, "pets", keep=True, token=token)
+    assert record["moves"][0]["destination"] == "a-1.png"
+    (root / "a-1.png").write_bytes(b"new")
+    with pytest.raises(RuntimeError, match="delete_stage_conflict"):
+        journal.stage(record)
+    assert not journal.recover()
+    assert (root / "a-1.png").read_bytes() == b"new"
+    assert (folder / "a.png").exists() and not (root / "a.png").exists()
+
+
+def test_changed_staged_folder_rolls_back_before_commit(removal):
+    # 换出前后出现新文件也不能永久删除。
+    assets, db, _, _, journal, _ = removal
+    group = db.create_collection("pets")
+    folder = assets.cache_dir / "pets"
+    folder.mkdir()
+    record = journal.prepare_collection(group, "pets")
+    (folder / "notes.txt").write_bytes(b"keep")
+    journal.stage(record)
+    with pytest.raises(RuntimeError, match="collection_changed"):
+        journal.commit_collection(record)
+    assert not journal.recover()
+    assert (folder / "notes.txt").read_bytes() == b"keep"
+
+
+def test_preview_rejects_foreign_files_and_stale_confirmation(removal):
+    # 伪装为图片的文本和预览后新增文件均不得被换出。
+    assets, db, gate, _, journal, catalog = removal
+    service = DeleteMedia(catalog, gate, journal)
+    group = db.create_collection("pets")
+    folder = assets.cache_dir / "pets"
+    folder.mkdir()
+    token = service.preview_collection_delete(group, "pets")["token"]
+    (folder / "fake.png").write_text("notes")
+    assert "非图片" in service.preview_collection_delete(group, "pets")["error"]
+    Image.new("RGB", (1, 1)).save(folder / "fake.png")
+    assert (
+        "变化"
+        in service.confirm_collection_delete(group, "pets", token, False)["error"]
+    )
+    assert (folder / "fake.png").exists() and not journal.path.exists()
+
+
+def test_cleanup_resumes_without_touching_recreated_group(removal):
+    # 模拟数据库提交后退出，清理只处理独立凭据中的旧目录。
+    assets, db, gate, _, journal, catalog = removal
+    queued = []
+    journal = DeleteJournal(
+        assets, db, lambda: None, submit=lambda *args: queued.append(args)
+    )
+    group = db.create_collection("pets")
+    folder = assets.cache_dir / "pets"
+    folder.mkdir()
+    Image.new("RGB", (2, 2)).save(folder / "cat.png")
+    service = DeleteMedia(catalog, gate, journal)
+    token = service.preview_collection_delete(group, "pets")["token"]
+    assert service.confirm_collection_delete(group, "pets", token, False)["ok"]
+    assert queued and not journal.path.exists()
+    stage = next(assets.cache_dir.glob(".delete-*.tmp"))
+    assert (stage / "cat.png").exists()
+    folder.mkdir()
+    (folder / "cat.png").write_bytes(b"new")
+    DeleteJournal(assets, db, lambda: None).resume_cleanup()
+    assert (folder / "cat.png").read_bytes() == b"new"
+    assert not stage.exists()
+    assert not list(assets.data_dir.glob(".ohmymeme-cleanup-*.json"))
+
+
 @pytest.mark.parametrize("committed", [False, True])
 def test_interrupted_folder_delete_recovers_by_database_state(removal, committed):
     # 模拟目录已回收、数据库提交前后分别中断，重建日志对象再恢复。
@@ -89,9 +197,8 @@ def test_interrupted_folder_delete_recovers_by_database_state(removal, committed
     journal.stage(record)
     if committed:
         journal.commit_collection(record)
-    else:
-        (folder / "empty").rmdir()
-        folder.rmdir()
+    assert not folder.exists()
+    assert (assets.cache_dir / record["stage"] / "empty").is_dir()
     restarted = DeleteJournal(assets, db, lambda: None)
     assert restarted.recover() is committed
     assert restarted.recover() is False
@@ -211,7 +318,8 @@ def test_delete_across_sqlite_batches_rolls_back_all_ids(removal):
         )
         ids = [row[0] for row in conn.execute("SELECT id FROM memes ORDER BY id")]
         conn.execute(
-            f"CREATE TRIGGER abort_large_delete BEFORE DELETE ON memes WHEN OLD.id = {ids[-1]} "
+            "CREATE TRIGGER abort_large_delete BEFORE DELETE ON memes "
+            f"WHEN OLD.id = {ids[-1]} "
             "BEGIN SELECT RAISE(ABORT, 'late delete failure'); END"
         )
     with pytest.raises(sqlite3.IntegrityError, match="late delete failure"):

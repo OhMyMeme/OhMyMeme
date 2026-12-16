@@ -179,7 +179,8 @@ class Container:
                 invalidate,
                 lambda: _webview_adapter(webui).evaluate_main("refreshMemes();"),
                 storage_statistics,
-                lambda: DeleteJournal(
+                lambda: any(self.assets.data_dir.glob(".ohmymeme-cleanup-*.json"))
+                or DeleteJournal(
                     self.assets, self.db, self.build_manifest
                 ).path.exists(),
             )
@@ -254,7 +255,11 @@ class Container:
 
         files = MediaDeletion(lambda: self.assets.thumbnail_dir, forget)
         journal = DeleteJournal(
-            self.assets, self.db, self.build_manifest, files.cleanup
+            self.assets,
+            self.db,
+            self.build_manifest,
+            files.cleanup,
+            self._delete_cleanup.submit,
         )
         deletion = DeleteMedia(
             catalog,
@@ -311,14 +316,24 @@ class Container:
         self.db = MemeDB(self.config.db_path)
         self.assets = AssetPaths(self.config.data_dir, cache_root)
         self._manifest_lock = threading.RLock()
+        from concurrent.futures import ThreadPoolExecutor
+
+        self._delete_cleanup = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="delete-cleanup"
+        )
         from ohmymeme.adapters.filesystem.delete_journal import DeleteJournal
         from ohmymeme.adapters.filesystem.media_deletion import MediaDeletion
 
         with self.remote_mutations.mutation("library.delete_recovery"):
             cleanup = MediaDeletion(lambda: self.assets.thumbnail_dir, lambda *_: None)
             journal = DeleteJournal(
-                self.assets, self.db, self.build_manifest, cleanup.cleanup
+                self.assets,
+                self.db,
+                self.build_manifest,
+                cleanup.cleanup,
+                self._delete_cleanup.submit,
             )
+            journal.resume_cleanup()
             journal.recover()
         self.events = EventStore(
             self.db, self._event_subscribers, eligible=self._event_eligible
@@ -749,6 +764,7 @@ class Container:
                 window.hide()
             return report
         self.extensions.shutdown()
+        self._delete_cleanup.shutdown()
         if resources is None:
             self.remote_mutations.close()
             return report

@@ -47,6 +47,7 @@ def test_manifest_mtimes_scan_each_directory_once_and_prefer_direct_path(
     assets = AssetPaths(tmp_path)
     root = assets.cache_dir
     locations = {
+        f".delete-{'a' * 32}.tmp/nested/missing.png": 9,
         "duplicate.png": 10,
         "nested/duplicate.png": 20,
         "nested/one.png": 30,

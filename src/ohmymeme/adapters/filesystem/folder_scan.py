@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from ohmymeme.domain.paths import is_safe_dir
+from ohmymeme.domain.paths import is_delete_stage, is_safe_dir
 
 
 class FolderScanner:
@@ -31,6 +31,8 @@ class FolderScanner:
                 continue
             kept = []
             for name in names:
+                if not rel and is_delete_stage(name):
+                    continue
                 child = f"{rel}/{name}" if rel else name
                 if (
                     name == "thumbnails"

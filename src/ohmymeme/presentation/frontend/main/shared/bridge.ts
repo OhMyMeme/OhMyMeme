@@ -1,5 +1,7 @@
 import type {
   Collection,
+  CollectionDeletePreviewResult,
+  CollectionDeleteResult,
   JsonObjectModel,
   JsonValue,
   Meme,
@@ -20,6 +22,8 @@ export type MainBridgeResults = {
   readonly get_collections: readonly Collection[]
   readonly get_child_collections: readonly Collection[]
   readonly get_collection_members: readonly JsonValue[]
+  readonly preview_collection_delete: CollectionDeletePreviewResult
+  readonly confirm_collection_delete: CollectionDeleteResult
   readonly get_meme_path: string
   readonly get_meme_paths: JsonObjectModel
   readonly sync_test: string
@@ -53,6 +57,7 @@ const objectMethods = [
   'get_download_progress', 'get_sync_progress', 'sync_push', 'sync_pull', 'sync_preview',
   'run_auto_sync', 'import_memes', 'import_folder', 'import_from_clipboard',
   'download_update', 'download_original_image',
+  'preview_collection_delete', 'confirm_collection_delete',
 ] as const
 
 function includes<T extends string>(values: readonly T[], value: string): boolean {

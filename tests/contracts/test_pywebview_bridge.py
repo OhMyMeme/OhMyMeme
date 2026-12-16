@@ -145,6 +145,8 @@ MAIN_METHODS = (
     "reorder_collection_members",
     "delete_collection",
     "delete_collection_tree",
+    "preview_collection_delete",
+    "confirm_collection_delete",
     "rename_collection",
     "create_subcollection",
     "record_meme_use",
@@ -353,6 +355,47 @@ def test_bridge_runtime_rejects_malformed_payload_without_calling_inner_service(
 
     facade = MainBridgeFacade(webui, TagInner(), Mock())
     assert facade.get_meme_tags(True)["error"]["code"] == "contract_violation"
+
+
+def test_collection_delete_bridge_preserves_preview_and_business_errors():
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from ohmymeme.presentation.desktop.api.controllers.media import MediaController
+    from ohmymeme.presentation.desktop.api.facades import MainBridgeFacade
+
+    deletion = Mock()
+    preview = {
+        "ok": True,
+        "total": 8,
+        "unregistered": 3,
+        "token": "scope",
+        "has_children": False,
+    }
+    failure = {"ok": False, "error": "目录内容已变化，请重新预览。"}
+    deletion.preview_collection_delete.side_effect = [preview, failure, {"ok": True}]
+    deletion.confirm_collection_delete.side_effect = [failure, {"ok": True}]
+    container = Mock()
+    container.create_media_controller.return_value = MediaController(
+        Mock(), Mock(), Mock(), deletion
+    )
+    webui = SimpleNamespace(_cfg=Mock(), _container=container, schedule_hide=Mock())
+    facade = MainBridgeFacade(webui, Mock(), Mock())
+    scope = (5, "宠物/小猫")
+
+    assert facade.preview_collection_delete(*scope)["data"] == preview
+    assert facade.preview_collection_delete(*scope)["data"] == failure
+    deletion.preview_collection_delete.assert_called_with(*scope)
+    malformed = facade.preview_collection_delete(*scope)
+    assert malformed["error"]["code"] == "contract_violation"
+    assert facade.confirm_collection_delete(*scope, "scope", False)["data"] == failure
+    deletion.confirm_collection_delete.assert_called_once_with(*scope, "scope", False)
+    invalid = facade.confirm_collection_delete(*scope, "scope", 1)
+    assert invalid["error"]["code"] == "contract_violation"
+    deletion.confirm_collection_delete.assert_called_once_with(*scope, "scope", False)
+    assert facade.confirm_collection_delete(*scope, "scope", True)["data"] == {
+        "ok": True
+    }
 
 
 def test_main_import_memes_projects_the_historical_result_object(monkeypatch):

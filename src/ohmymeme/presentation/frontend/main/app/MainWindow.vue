@@ -1629,22 +1629,14 @@ function onSidebarContext(event: MouseEvent | KeyboardEvent) {
   ctx.show([{ action: 'new-collection', label: '新建分组' }], {}, x, y)
 }
 
-// 由宿主一次处理整个目录，避免前端预先移动成员导致取消或失败后归属改变。
+// 弹窗确认真实文件预览后，刷新受影响的分组和图库视图。
 async function deleteFolder(id: number) {
   const trail = collectionTrail(id)
   const node = trail.at(-1)
   if (id <= 0 || !node) return
   const path = trail.map(item => item.name).join('/')
-  const choice = await confirmDialog.value?.openFolder(path, !!node.children?.length)
+  const choice = await confirmDialog.value?.openFolder(id, path)
   if (!choice || windowUnmounted) return
-  const deleted = await (choice === 'permanent'
-    ? api('delete_collection_tree', id, path)
-    : api('delete_collection', id)).catch(() => false)
-  if (windowUnmounted) return
-  if (deleted !== true) {
-    message.error('删除分组失败，请检查目录中是否有其他文件或文件被占用，重新扫描后重试')
-    return
-  }
   const refreshed = await refreshCollections().catch(() => false)
   if (windowUnmounted) return
   if (findCollectionNode([node], state.activeCollection)) {

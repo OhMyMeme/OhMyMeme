@@ -16,6 +16,7 @@ from ohmymeme.adapters.filesystem.assets import (
     is_safe_filename,
     resolve_in,
 )
+from ohmymeme.domain.paths import is_delete_stage
 from ohmymeme.ports.backup import InvalidBackupPackage
 
 BACKUP_PREFIX = "OhMyMeme-backup-"
@@ -81,13 +82,21 @@ def create_backup(directory, data_dir, cache_dir, database, tick):
     )
     final = directory / name
     root = Path(cache_dir)
-    files = [
-        path
-        for path in root.rglob("*")
-        if path.is_file()
-        and "thumbnails" not in path.relative_to(root).parts
-        and not path.name.startswith(".")
-    ]
+    files = []
+    for current, subdirs, names in root.walk():
+        subdirs[:] = [
+            name
+            for name in subdirs
+            if name != "thumbnails" and (current != root or not is_delete_stage(name))
+        ]
+        for filename in names:
+            path = current / filename
+            if (
+                filename != "thumbnails"
+                and not filename.startswith(".")
+                and path.is_file()
+            ):
+                files.append(path)
     entries = [(path.relative_to(root).as_posix(), path) for path in files]
     # 同名守卫改为相对路径去重：目录化后相对路径才是唯一身份，重复属防御性异常
     if len({relative for relative, _ in entries}) != len(entries):

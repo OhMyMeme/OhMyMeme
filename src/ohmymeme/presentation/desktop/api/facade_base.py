@@ -146,7 +146,12 @@ class FacadeBase:
         return {"ok": True, "values": host.settings.write(plugin_id, schema, patch)}
 
     def _call(
-        self, method: str, args: Sequence[JsonValue], failure: JsonValue
+        self,
+        method: str,
+        args: Sequence[JsonValue],
+        failure: JsonValue,
+        *,
+        preserve_failure: bool = False,
     ) -> JsonValue:
         try:
             contract = getattr(self, "_contract", BRIDGE_CONTRACT)
@@ -162,7 +167,11 @@ class FacadeBase:
             result = self._bindings[method](*binding_args)
             if method in _FALSE_IS_FAILURE and result is False:
                 return self._error("operation_failed")
-            if isinstance(result, dict) and result.get("ok") is False:
+            if (
+                not preserve_failure
+                and isinstance(result, dict)
+                and result.get("ok") is False
+            ):
                 return self._error("operation_failed")
             return self._success(contract.validate_output(method, result))
         except RuntimeError:

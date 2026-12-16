@@ -262,6 +262,9 @@ def test_migration_preserves_nested_relative_layout_and_plan(tmp_path):
     source = old_cache / "分组" / "sub" / "meme.png"
     source.parent.mkdir(parents=True)
     source.write_bytes(b"payload")
+    staged = old_cache / f".delete-{'a' * 32}.tmp" / "nested" / "staged.png"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(b"staged")
     destination = tmp_path / "new-cache"
 
     recovery.begin(destination, True)
@@ -286,4 +289,6 @@ def test_migration_preserves_nested_relative_layout_and_plan(tmp_path):
     )
     assert (fresh / "分组" / "sub" / "meme.png").read_bytes() == b"payload"
     assert not (fresh / "meme.png").exists()
+    assert staged.read_bytes() == b"staged"
+    assert not (fresh / staged.relative_to(old_cache).parts[0]).exists()
     assert not recovery.marker_path.exists()

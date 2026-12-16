@@ -1054,7 +1054,7 @@ def test_sorting_visual_feedback_static_contract():
     assert esc, "ESC ordering must remain locally inspectable"
     body = esc.group("body")
     escape_guard = "if (e.key !== 'Escape' || e.repeat) return"
-    assert body.index("if (activePanel.value ||") < body.index(escape_guard)
+    assert body.index("if (modalOpen || activePanel.value ||") < body.index(escape_guard)
     esc_body = body.split(escape_guard, 1)[1]
     assert esc_body.index("marqueeSession") < esc_body.index("sortEnabled.value")
     assert esc_body.index("drag.dragState.active") < esc_body.index("sortEnabled.value")

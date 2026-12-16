@@ -1,25 +1,29 @@
 <script setup lang="ts">
-import { ref, nextTick } from 'vue'
+import { ref, shallowRef, nextTick, onBeforeUnmount } from 'vue'
 import { NModal, NButton, NCheckbox } from 'naive-ui'
 import { Folder } from '@lucide/vue'
 import { trapTabFocus } from '../../../shared/focus'
+import { api } from '../../shared/bridge'
+import type { CollectionDeletePreview } from '../../shared/generated/bridge'
 
 const visible = ref(false)
 const title = ref('')
 const message = ref('')
-const folder = ref(false)
+const folder = shallowRef<{ id: number; path: string } | null>(null)
 const keepImages = ref(false)
-const hasChildren = ref(false)
+const preview = ref<CollectionDeletePreview | null>(null)
+const folderError = ref('')
+const previewing = ref(false)
+const confirming = ref(false)
 const boxEl = ref<HTMLElement | null>(null)
 
 let resolveFn: ((v: boolean) => void) | null = null
 
 // 打开确认框并返回用户选择
-function open(t: string, msg: string, options?: { hasChildren: boolean }): Promise<boolean> {
-  if (resolveFn) { resolveFn(false); resolveFn = null }
-  folder.value = !!options
-  keepImages.value = false
-  hasChildren.value = !!options?.hasChildren
+function open(t: string, msg: string, target?: { id: number; path: string }): Promise<boolean> {
+  if (confirming.value) return Promise.resolve(false)
+  close(false)
+  folder.value = target ?? null
   title.value = t
   message.value = msg
   visible.value = true
@@ -30,17 +34,26 @@ function open(t: string, msg: string, options?: { hasChildren: boolean }): Promi
 
 // 关闭并结算 Promise：确定 true，取消/Esc/遮罩 false
 function close(v: boolean) {
+  if (confirming.value) return
   visible.value = false
   if (resolveFn) { resolveFn(v); resolveFn = null }
 }
 
+onBeforeUnmount(() => {
+  confirming.value = false
+  close(false)
+})
+
 function focusCancel() {
-  boxEl.value?.querySelector<HTMLButtonElement>('.confirm-dialog-cancel')?.focus()
+  if (visible.value && !confirming.value) {
+    boxEl.value?.querySelector<HTMLButtonElement>('.confirm-dialog-cancel')?.focus()
+  }
 }
 
-// NModal 出现后默认聚焦「取消」，危险操作需显式点「确定」（不响应 Enter 自动确认）
-function onAfterEnter() {
-  focusCancel()
+// 提交期间保留容器焦点，其他状态沿用弹窗内的 Tab 顺序。
+function onBoxKeydown(event: KeyboardEvent) {
+  if (confirming.value && event.key === 'Tab') event.preventDefault()
+  else trapTabFocus(boxEl.value, event)
 }
 
 // NModal 遮罩点击等关闭统一按取消处理
@@ -48,10 +61,49 @@ function onShowChange(show: boolean) {
   if (!show) close(false)
 }
 
-// 每次打开默认永久删除，勾选仅删除分组时保留原图。
-async function openFolder(path: string, nested: boolean) {
-  const confirmed = await open('删除分组', path, { hasChildren: nested })
-  return confirmed ? (keepImages.value ? 'keep' : 'permanent') : null
+// 以当前弹窗的磁盘预览为准，忽略关闭或替换后返回的旧结果。
+async function loadFolderPreview() {
+  const target = folder.value
+  if (!visible.value || !target || previewing.value || confirming.value) return
+  previewing.value = true
+  preview.value = null
+  folderError.value = ''
+  keepImages.value = false
+  nextTick(focusCancel)
+  const result = await api('preview_collection_delete', target.id, target.path).catch(() => null)
+  if (!visible.value || folder.value !== target) return
+  previewing.value = false
+  if (result?.ok === true) preview.value = result
+  else folderError.value = result?.error || '无法预览分组中的文件。'
+}
+
+// 提交期间保留弹窗和焦点，失败时撤销旧预览。
+async function confirmFolder() {
+  const target = folder.value
+  const current = preview.value
+  const keep = keepImages.value
+  if (!visible.value || !target || !current || confirming.value || (keep && current.has_children)) return
+  confirming.value = true
+  boxEl.value?.focus()
+  const result = await api('confirm_collection_delete', target.id, target.path, current.token, keep).catch(() => null)
+  if (!visible.value || folder.value !== target) return
+  confirming.value = false
+  if (result?.ok === true) {
+    close(true)
+    return
+  }
+  preview.value = null
+  folderError.value = result?.error || '删除分组失败。'
+  nextTick(focusCancel)
+}
+
+// 每次打开从永久删除开始，成功后返回实际执行的选项。
+async function openFolder(id: number, path: string) {
+  if (visible.value) return null
+  previewing.value = false
+  const confirmed = open('删除分组', path, { id, path })
+  void loadFolderPreview()
+  return (await confirmed) ? (keepImages.value ? 'keep' : 'permanent') : null
 }
 
 defineExpose({ open, openFolder })
@@ -65,17 +117,18 @@ defineExpose({ open, openFolder })
     :theme-overrides="{ boxShadow: 'none' }"
     transform-origin="center"
     @update:show="onShowChange"
-    @after-enter="onAfterEnter"
+    @after-enter="focusCancel"
   >
     <div
       ref="boxEl"
       class="confirm-dialog-box"
       :class="{ 'folder-dialog': folder }"
       role="dialog"
+      tabindex="-1"
       aria-modal="true"
       aria-labelledby="confirm-dialog-title"
       aria-describedby="confirm-dialog-message"
-      @keydown="trapTabFocus(boxEl, $event)"
+      @keydown="onBoxKeydown"
       @keydown.esc.stop="close(false)"
     >
       <div id="confirm-dialog-title" class="confirm-dialog-title">{{ title }}</div>
@@ -83,18 +136,33 @@ defineExpose({ open, openFolder })
         <template v-if="folder">
           <div class="folder-path"><Folder :size="17" aria-hidden="true" /><bdi>{{ message }}</bdi></div>
           <div id="folder-effect" aria-live="polite" aria-atomic="true">
-            <template v-if="!keepImages">将永久删除{{ hasChildren ? '该分组及子分组' : '该分组' }}中的所有表情和本地原图，<strong>无法撤销。</strong></template>
-            <template v-else-if="hasChildren">如需保留表情，请先移出或删除子分组。</template>
-            <template v-else>表情将移到上一级目录，原图会保留。</template>
+            <div v-if="previewing">正在检查目录中的图片文件…</div>
+            <template v-if="preview">
+              <div class="folder-count">
+                {{ preview.has_children ? '本分组及子分组' : '本分组' }}实际有 {{ preview.total }} 张图片，其中 {{ preview.unregistered }} 张未入库<span v-if="preview.unregistered">（如重复或超尺寸的图片）</span>。
+              </div>
+              <div v-if="keepImages">原图会保留并移到上一级目录。</div>
+              <div v-else>将永久删除分组和以上全部图片。<strong>无法撤销。</strong></div>
+              <div v-if="preview.has_children">含子分组时无法保留原图。请先处理子分组。</div>
+            </template>
           </div>
+          <div role="status">{{ confirming ? '正在处理删除请求…' : '' }}</div>
+          <div class="folder-error" role="alert">{{ folderError }}</div>
         </template>
         <template v-else>{{ message }}</template>
       </div>
       <div class="confirm-dialog-actions">
-        <NCheckbox v-if="folder" v-model:checked="keepImages" aria-describedby="folder-effect">仅删除分组</NCheckbox>
-        <NButton v-else type="error" @click="close(true)">确定</NButton>
-        <NButton class="confirm-dialog-cancel" @click="close(false)">取消</NButton>
-        <NButton v-if="folder" :type="keepImages ? 'primary' : 'error'" :disabled="hasChildren && keepImages" @click="close(true)">{{ keepImages ? '仅删除分组' : '永久删除' }}</NButton>
+        <NCheckbox
+          v-if="preview && folder"
+          v-model:checked="keepImages"
+          :disabled="preview.has_children || confirming"
+          :aria-disabled="preview.has_children || confirming"
+          aria-describedby="folder-effect"
+        >仅删除分组</NCheckbox>
+        <NButton v-if="!folder" type="error" @click="close(true)">确定</NButton>
+        <NButton class="confirm-dialog-cancel" :disabled="confirming" @click="close(false)">取消</NButton>
+        <NButton v-if="folderError && folder" @click="loadFolderPreview">重新预览</NButton>
+        <NButton v-else-if="folder" :type="keepImages ? 'primary' : 'error'" :disabled="!preview || confirming" @click="confirmFolder">{{ keepImages ? '仅删除分组' : '永久删除' }}</NButton>
       </div>
     </div>
   </NModal>
@@ -135,6 +203,7 @@ defineExpose({ open, openFolder })
   width: min(416px, calc(100vw - 24px));
   max-height: calc(100vh - 24px);
   overflow: auto;
+  overscroll-behavior: contain;
   padding: 20px;
 }
 
@@ -159,8 +228,10 @@ defineExpose({ open, openFolder })
 
 .folder-path svg { margin-top: 2px; }
 .folder-path bdi { color: var(--gray-12); overflow-wrap: anywhere; }
-#folder-effect { min-height: 3.2em; text-wrap: pretty; }
+#folder-effect { text-wrap: pretty; }
 #folder-effect strong { color: var(--red-11); font-weight: 500; white-space: nowrap; }
+.folder-count { margin-bottom: 6px; font-variant-numeric: tabular-nums; }
+.folder-error { color: var(--red-11); overflow-wrap: anywhere; }
 
 .folder-dialog .confirm-dialog-actions {
   align-items: center;

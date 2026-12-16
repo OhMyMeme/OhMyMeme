@@ -7,7 +7,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
-from ohmymeme.domain.collation import natural_key
+from ohmymeme.domain.collation import identity_key, natural_key
 from ohmymeme.domain.paths import collection_rel_path, is_safe_dir, is_safe_filename
 
 from .connection import register_collation, transaction
@@ -320,6 +320,12 @@ class MemeDB:
 
     def collection_tree_ids(self, directory):
         # 目录是归属真源，精确匹配路径段，分组名中的 % 和 _ 均为普通字符。
+        prefix = identity_key(directory) + "/"
+        for (rel,) in self._get_conn().execute("SELECT DISTINCT rel_path FROM memes"):
+            if (identity_key(rel) + "/").startswith(prefix) and not (
+                rel + "/"
+            ).startswith(directory + "/"):
+                raise RuntimeError("collection_changed")
         rows = self._get_conn().execute(
             "SELECT id FROM memes WHERE rel_path = ? OR instr(rel_path, ?) = 1 "
             "ORDER BY id",
@@ -770,7 +776,19 @@ class MemeDB:
                 )
                 conn.execute("DELETE FROM collections WHERE id=?", (collection_id,))
 
-    def delete_leaf_collection_and_reassign_members(self, collection_id, rel, entries):
+    def directory_filenames(self, rel):
+        # 缺失原图的记录仍占用目标路径。
+        return {
+            identity_key(row[0])
+            for row in self._get_conn().execute(
+                "SELECT filename FROM memes WHERE rel_path=? COLLATE PORTABLE_IDENTITY",
+                (rel,),
+            )
+        }
+
+    def delete_leaf_collection_and_reassign_members(
+        self, collection_id, rel, entries, moves=()
+    ):
         # 文件已移动，路径、成员归属和分组记录在同一事务中提交。
         with self._lock, self._write_transaction() as conn:
             groups = self.get_collections()
@@ -782,6 +800,12 @@ class MemeDB:
             ):
                 raise RuntimeError("collection_changed")
             parent = next(row[2] for row in groups if row[0] == collection_id)
+            occupied = self.directory_filenames(rel.rpartition("/")[0])
+            for move in (*entries, *moves):
+                key = identity_key(move["destination"])
+                if key in occupied:
+                    raise RuntimeError("collection_changed")
+                occupied.add(key)
             for entry in entries:
                 item = entry["id"]
                 updated = conn.execute(

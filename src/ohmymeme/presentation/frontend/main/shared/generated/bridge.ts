@@ -77,6 +77,24 @@ export type Name2 = string;
  * via the `definition` "ChildCollectionList".
  */
 export type ChildCollectionList = ChildCollection[];
+export type CollectionDeleteError = string;
+export type CollectionDeleteFailed = false;
+export type HasChildren = boolean;
+export type CollectionDeleteSucceeded = true;
+export type CollectionDeleteToken = string;
+export type CollectionDeleteTotal = number;
+export type Unregistered = number;
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "CollectionDeletePreviewResult".
+ */
+export type CollectionDeletePreviewResult = CollectionDeletePreview | CollectionDeleteFailure;
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "CollectionDeleteResult".
+ */
+export type CollectionDeleteResult = CollectionDeleteSuccess | CollectionDeleteFailure;
+export type CollectionDeleteSucceeded1 = true;
 /**
  * Validated collection tree list.
  *
@@ -566,6 +584,32 @@ export interface BridgeInvocation {
 export interface ChildCollection {
   id: Id2;
   name: Name2;
+}
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "CollectionDeleteFailure".
+ */
+export interface CollectionDeleteFailure {
+  error: CollectionDeleteError;
+  ok: CollectionDeleteFailed;
+}
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "CollectionDeletePreview".
+ */
+export interface CollectionDeletePreview {
+  has_children: HasChildren;
+  ok: CollectionDeleteSucceeded;
+  token: CollectionDeleteToken;
+  total: CollectionDeleteTotal;
+  unregistered: Unregistered;
+}
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "CollectionDeleteSuccess".
+ */
+export interface CollectionDeleteSuccess {
+  ok: CollectionDeleteSucceeded1;
 }
 /**
  * Minimal member DTO compatible with legacy collection responses.
@@ -1395,6 +1439,7 @@ export interface MainBridgeApi {
   check_sync_status(target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   check_update(debug?: boolean, force?: boolean): Promise<BridgeResult<JsonObjectModel>>;
   clear_recent(): Promise<BridgeResult<boolean>>;
+  confirm_collection_delete(collection_id: number, directory: string, token: string, keep: boolean): Promise<BridgeResult<CollectionDeleteResult>>;
   copy_meme(meme_id: number): Promise<BridgeResult<CopyResult>>;
   count_memes(keyword?: string, tags?: Array<string> | null, collection_id?: number | null): Promise<BridgeResult<number>>;
   create_subcollection(name: string, parent_id: number): Promise<BridgeResult<JsonValue>>;
@@ -1438,6 +1483,7 @@ export interface MainBridgeApi {
   plugin_task_cancel(task_id: string): Promise<BridgeResult<PluginTaskResponse>>;
   plugin_task_get(task_id: string): Promise<BridgeResult<PluginTaskResponse>>;
   plugin_task_start(plugin_id: string, action: string, arguments_: JsonObjectModel): Promise<BridgeResult<PluginTaskResponse>>;
+  preview_collection_delete(collection_id: number, directory: string): Promise<BridgeResult<CollectionDeletePreviewResult>>;
   record_meme_use(meme_id: number): Promise<BridgeResult<boolean>>;
   refresh_collections(): Promise<BridgeResult<null>>;
   refresh_memes(): Promise<BridgeResult<null>>;

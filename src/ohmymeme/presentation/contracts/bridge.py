@@ -101,6 +101,34 @@ class JsonStringModel(RootModel[str]):
     model_config: ClassVar[ConfigDict] = ConfigDict(frozen=True, strict=True)
 
 
+class CollectionDeleteFailure(BridgeModel):
+    ok: Literal[False] = Field(title="CollectionDeleteFailed")
+    error: str = Field(min_length=1, title="CollectionDeleteError")
+
+
+class CollectionDeleteSuccess(BridgeModel):
+    ok: Literal[True] = Field(title="CollectionDeleteSucceeded")
+
+
+class CollectionDeletePreview(CollectionDeleteSuccess):
+    total: int = Field(ge=0, title="CollectionDeleteTotal")
+    unregistered: int = Field(ge=0)
+    token: str = Field(min_length=1, title="CollectionDeleteToken")
+    has_children: bool
+
+
+class CollectionDeletePreviewResult(
+    RootModel[CollectionDeletePreview | CollectionDeleteFailure]
+):
+    pass
+
+
+class CollectionDeleteResult(
+    RootModel[CollectionDeleteSuccess | CollectionDeleteFailure]
+):
+    pass
+
+
 class PluginBridgeFailure(BridgeModel):
     """Stable error envelope without exception text or input values."""
 
@@ -701,6 +729,17 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
     if not settings_surface:
         for name in {"open_project_page", "resize_main_window", "start_window_resize"}:
             specs[name] = _spec(_BOOL, False, *argument_map.get(name, empty))
+        specs["preview_collection_delete"] = _spec(
+            TypeAdapter(CollectionDeletePreviewResult), None, integer, string
+        )
+        specs["confirm_collection_delete"] = _spec(
+            TypeAdapter(CollectionDeleteResult),
+            None,
+            integer,
+            string,
+            string,
+            boolean,
+        )
     for name in {
         "move_window",
     }:
@@ -808,6 +847,8 @@ BRIDGE_SCHEMA_MODELS = (
     Tag,
     Page,
     CopyResult,
+    CollectionDeletePreviewResult,
+    CollectionDeleteResult,
     ImportResult,
     SettingsData,
     SettingsPatch,

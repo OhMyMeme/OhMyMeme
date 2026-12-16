@@ -46,6 +46,16 @@ class MediaController:
         # 永久删除与普通移出分组分开，防止旧调用误删媒体。
         return self._deletion.delete_collection_tree(collection_id, directory)
 
+    def preview_collection_delete(self, collection_id, directory):
+        # 返回磁盘预览及其确认令牌。
+        return self._deletion.preview_collection_delete(collection_id, directory)
+
+    def confirm_collection_delete(self, collection_id, directory, token, keep):
+        # 按预览身份确认删除或保留原图。
+        return self._deletion.confirm_collection_delete(
+            collection_id, directory, token, keep
+        )
+
     def delete_all_local(self):
         # 清空图库及派生元数据由持久删除用例协调。
         return self._deletion.delete_all()

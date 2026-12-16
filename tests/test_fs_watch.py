@@ -10,11 +10,50 @@ pytest.importorskip("watchdog")
 
 from ohmymeme.adapters.platform.fs_watch import (  # noqa: E402
     WatchdogFsWatcher,
+    _make_handler,
     create_fs_watcher,
+)
+from watchdog.events import (  # noqa: E402
+    DirCreatedEvent,
+    DirDeletedEvent,
+    DirModifiedEvent,
+    FileDeletedEvent,
+    FileMovedEvent,
 )
 
 # 单次回调等待超时（秒）；跨平台监听就绪存在竞态，取值放宽
 WAIT = 5.0
+
+
+def test_handler_filters_delete_stage_cleanup_and_keeps_moves_across_boundary(tmp_path):
+    calls = []
+    handler = _make_handler(tmp_path, lambda: calls.append(True))
+    root = str(tmp_path)
+    stage_name = f".delete-{'a' * 32}.tmp"
+    stage = tmp_path / stage_name
+    staged_file = str(stage / "nested" / "meme.png")
+    live_file = str(tmp_path / "live.png")
+    for event in (
+        DirCreatedEvent(str(stage)),
+        FileMovedEvent(staged_file, str(stage / "renamed.png")),
+        FileDeletedEvent(staged_file),
+        DirDeletedEvent(str(stage)),
+        DirModifiedEvent(root),
+        FileDeletedEvent(str(stage)),
+    ):
+        handler.dispatch(event)
+    assert calls == []
+
+    for event in (
+        FileMovedEvent(live_file, staged_file),
+        FileMovedEvent(staged_file, live_file),
+        FileDeletedEvent(live_file),
+        FileDeletedEvent(str(tmp_path / "live" / stage_name / "ordinary.png")),
+        FileDeletedEvent(str(tmp_path / ".delete-other.tmp" / "ordinary.png")),
+        DirDeletedEvent(root),
+    ):
+        handler.dispatch(event)
+    assert len(calls) == 6
 
 
 def _eventually(event, action):

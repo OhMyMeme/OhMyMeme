@@ -2,11 +2,19 @@ import pytest
 
 from ohmymeme.adapters.filesystem.assets import is_safe_dir as exported_is_safe_dir
 from ohmymeme.domain.paths import (
+    is_delete_stage,
     is_portable_filename,
     is_safe_dir,
     is_safe_filename,
     is_safe_relative_dir,
 )
+
+
+def test_delete_stage_matches_only_the_generated_name():
+    name = f".delete-{'a01b' * 8}.tmp"
+    assert is_delete_stage(name)
+    for other in (name.upper(), name[:-5] + ".tmp", name + "\n", f"a/{name}", None):
+        assert not is_delete_stage(other)
 
 
 def test_assets_reexports_the_shared_path_rules():

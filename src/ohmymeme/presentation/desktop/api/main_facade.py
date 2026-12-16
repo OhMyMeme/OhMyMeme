@@ -50,6 +50,8 @@ _MEDIA_METHODS = (
     MediaController.delete_meme,
     MediaController.delete_memes,
     MediaController.delete_collection_tree,
+    MediaController.preview_collection_delete,
+    MediaController.confirm_collection_delete,
     MediaController.delete_all_local,
 )
 
@@ -279,6 +281,26 @@ class MainBridgeFacade(FacadeBase):
     def delete_collection_tree(self, collection_id: int, directory: str) -> bool:
         # 仅将确认的分组身份交给持久删除用例。
         return self._call("delete_collection_tree", (collection_id, directory), False)
+
+    def preview_collection_delete(self, collection_id: int, directory: str) -> dict:
+        # 保留预览用例返回的具体失败提示。
+        return self._call(
+            "preview_collection_delete",
+            (collection_id, directory),
+            None,
+            preserve_failure=True,
+        )
+
+    def confirm_collection_delete(
+        self, collection_id: int, directory: str, token: str, keep: bool
+    ) -> dict:
+        # 保留确认用例返回的具体失败提示。
+        return self._call(
+            "confirm_collection_delete",
+            (collection_id, directory, token, keep),
+            None,
+            preserve_failure=True,
+        )
 
     def rename_collection(self, collection_id: int, new_name: str) -> bool:
         return self._call("rename_collection", (collection_id, new_name), False)

@@ -1,5 +1,8 @@
 """缓存路径规则的单一来源：文件名和相对目录。"""
 
+import re
+
+_DELETE_STAGE = re.compile(r"\.delete-[0-9a-f]{32}\.tmp")
 _MAX_DIR_SEGMENT = 64
 _MAX_DIR_LENGTH = 255
 
@@ -8,6 +11,11 @@ _RESERVED_WINDOWS_NAMES = frozenset(
     | {f"COM{index}" for index in range(1, 10)}
     | {f"LPT{index}" for index in range(1, 10)}
 )
+
+
+def is_delete_stage(name):
+    # 精确识别删除事务的暂存目录名。
+    return isinstance(name, str) and _DELETE_STAGE.fullmatch(name) is not None
 
 
 def is_safe_filename(name: object) -> bool:

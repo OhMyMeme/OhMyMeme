@@ -2,19 +2,44 @@ import json
 import os
 import uuid
 
+from ohmymeme.adapters.filesystem.collection_files import (
+    fingerprint,
+    purge,
+    snapshot,
+    stage_paths,
+)
 from ohmymeme.adapters.filesystem.journal import atomic_json_write
-from ohmymeme.domain.paths import collection_rel_path, is_safe_dir
+from ohmymeme.domain.collation import identity_key
+from ohmymeme.domain.paths import collection_rel_path, is_delete_stage, is_safe_dir
+
+
+def _file_identity(path):
+    # 文件名可以变化，移动前后仍需是同一个普通文件。
+    info = path.stat(follow_symlinks=False)
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns]
+
+
+def _move_original(source, destination, entry):
+    # 禁止覆盖预留后才出现的同名文件；POSIX 硬链接中断由恢复流程识别。
+    if "identity" in entry and _file_identity(source) != entry["identity"]:
+        raise RuntimeError("delete_identity_conflict")
+    if os.name == "nt":
+        source.rename(destination)
+    else:
+        os.link(source, destination, follow_symlinks=False)
+        source.unlink()
 
 
 class DeleteJournal:
     """图库删除的文件换出与恢复，不共享其他 journal 的阶段机。"""
 
-    def __init__(self, assets, database, rebuild_manifest, cleanup=None):
+    def __init__(self, assets, database, rebuild_manifest, cleanup=None, submit=None):
         # 数据库身份与共享资源根均由组合根提供。
         self._assets = assets
         self._database = database
         self._rebuild_manifest = rebuild_manifest
         self._cleanup = cleanup or (lambda _entries: None)
+        self._submit = submit or (lambda fn, *args: fn(*args))
 
     @property
     def path(self):
@@ -36,8 +61,8 @@ class DeleteJournal:
                 raise RuntimeError("delete_unsafe_path")
         return path
 
-    def prepare_collection(self, collection_id, directory, keep=False):
-        # 在写租约内核对用户确认的目录，记录空目录供未提交时恢复。
+    def _inventory(self, collection_id, directory, preview=False):
+        # 预览与确认复用相同的目录、数据库和文件身份投影。
         groups = self._database.get_collections()
         if (
             collection_id <= 0
@@ -45,38 +70,91 @@ class DeleteJournal:
         ):
             raise RuntimeError("collection_changed")
         root = self._directory(directory)
-        folders = []
-        if root.exists():
-            pending = [directory]
-            while pending:
-                rel = pending.pop()
-                folders.append(rel)
-                for child in self._directory(rel).iterdir():
-                    if child.is_symlink() or child.is_junction():
-                        raise RuntimeError("delete_unsafe_path")
-                    if child.is_dir():
-                        if keep:
-                            raise RuntimeError("collection_has_children")
-                        pending.append(f"{rel}/{child.name}")
-        return self.prepare(
-            self._database.collection_tree_ids(directory),
-            {"id": collection_id, "path": directory, "folders": folders, "keep": keep},
-        )
+        ids = self._database.collection_tree_ids(directory)
+        rows = self._database.get_by_ids(ids)
+        entries = []
+        registered = set()
+        for item in ids:
+            row = rows[item]
+            rel, name = row["rel_path"], row["filename"]
+            registered.add(f"{rel}/{name}".removeprefix(directory + "/"))
+            entries.append(
+                {
+                    "id": item,
+                    "filename": name,
+                    "dir": rel,
+                    "file_hash": row.get("file_hash"),
+                }
+            )
+        folders, files = snapshot(root, directory, registered, preview)
+        return {
+            "version": 3,
+            "cache_root": str(self._assets.cache_dir.resolve()),
+            "collection": {"id": collection_id, "path": directory},
+            "entries": entries,
+            "folders": folders,
+            "files": files,
+            "extra": sorted(files.keys() - registered),
+            "has_children": len(folders) > 1
+            or any(row[2] == collection_id for row in groups),
+        }
+
+    def preview_collection(self, collection_id, directory):
+        # 文件数以磁盘为准，不暴露原图路径或数据库内容。
+        record = self._inventory(collection_id, directory, preview=True)
+        return {
+            "ok": True,
+            "total": len(record["files"]),
+            "unregistered": len(record["extra"]),
+            "has_children": record["has_children"],
+            "token": fingerprint(record),
+        }
+
+    def prepare_collection(self, collection_id, directory, keep=False, token=None):
+        # 未经实际数量确认的旧入口不能删除或搬走未登记文件。
+        if self.path.exists():
+            raise RuntimeError("delete_recovery_pending")
+        record = self._inventory(collection_id, directory)
+        if (token is None and record["extra"]) or (
+            token is not None and token != fingerprint(record)
+        ):
+            raise RuntimeError("collection_changed")
+        if keep:
+            if record["has_children"]:
+                raise RuntimeError("collection_has_children")
+            group = record["collection"]
+            group.update(keep=True, folders=[directory] if record["folders"] else [])
+            return self.prepare(
+                [entry["id"] for entry in record["entries"]], group, record["extra"]
+            )
+        record["stage"] = f".delete-{uuid.uuid4().hex}.tmp"
+        atomic_json_write(self.path, record)
+        return record
 
     def commit_collection(self, record):
-        # 只回收已空的目录，其他文件或中途新增的内容会阻止提交。
+        # 换出后再次核对实际文件，防止误删预览后进入目录的内容。
         group = record["collection"]
-        for rel in reversed(group["folders"]):
-            self._directory(rel).rmdir()
         if group.get("keep"):
+            parent = self._directory(group["path"]).parent
+            for entry in record["entries"] + record["moves"]:
+                destination = parent / entry["destination"]
+                if _file_identity(destination) != entry["identity"]:
+                    raise RuntimeError("delete_identity_conflict")
+            for rel in reversed(group["folders"]):
+                self._directory(rel).rmdir()
             return self._database.delete_leaf_collection_and_reassign_members(
-                group["id"], group["path"], record["entries"]
+                group["id"], group["path"], record["entries"], record["moves"]
             )
+        stage, _ = stage_paths(self._assets.cache_dir.resolve(), record)
+        if os.path.lexists(self._directory(group["path"])) or snapshot(
+            stage, group["path"]
+        ) != (record["folders"], record["files"]):
+            raise RuntimeError("collection_changed")
         self._database.delete_collection_tree(
             group["id"], group["path"], [entry["id"] for entry in record["entries"]]
         )
 
-    def prepare(self, ids, collection=None):
+    def prepare(self, ids, collection=None, extra=()):
         # 先登记全部身份和换出目标，再允许任何文件移动。
         if self.path.exists():
             raise RuntimeError("delete_recovery_pending")
@@ -84,9 +162,15 @@ class DeleteJournal:
         ids = list(ids)
         rows = self._database.get_by_ids(ids)
         entries = []
-        reserved = set()
-        for meme_id in ids:
-            row = rows.get(meme_id)
+        reserved = (
+            self._database.directory_filenames(collection["path"].rpartition("/")[0])
+            if collection
+            else set()
+        )
+        moves = []
+        for meme_id, row in [(i, rows.get(i)) for i in ids] + [
+            (None, {"filename": name, "rel_path": collection["path"]}) for name in extra
+        ]:
             if row is None:
                 continue
             filename, directory = row["filename"], row.get("rel_path") or ""
@@ -103,17 +187,20 @@ class DeleteJournal:
                     raise RuntimeError("delete_original_missing")
                 destination = target.parent.parent / filename
                 index = 0
-                while destination in reserved or os.path.lexists(destination):
+                while identity_key(destination.name) in reserved or os.path.lexists(
+                    destination
+                ):
                     index += 1
                     destination = destination.with_name(
                         f"{target.stem}-{index}{target.suffix}"
                     )
-                reserved.add(destination)
+                reserved.add(identity_key(destination.name))
             staging = ".delete-" + uuid.uuid4().hex + ".tmp"
             stage_path = self._assets.cache_dir / staging
             if stage_path.exists():
                 raise RuntimeError("delete_stage_conflict")
-            entries.append(
+            planned = entries if meme_id is not None else moves
+            planned.append(
                 {
                     "id": meme_id,
                     "filename": filename,
@@ -124,7 +211,8 @@ class DeleteJournal:
                 }
             )
             if destination is not None:
-                entries[-1]["destination"] = destination.name
+                planned[-1]["destination"] = destination.name
+                planned[-1]["identity"] = _file_identity(target)
         if not entries and not collection:
             return None
         record = {
@@ -133,7 +221,7 @@ class DeleteJournal:
             "entries": entries,
         }
         if collection:
-            record.update(version=2, collection=collection)
+            record.update(version=2, collection=collection, moves=moves)
         atomic_json_write(self.path, record)
         return record
 
@@ -147,14 +235,7 @@ class DeleteJournal:
                 raise RuntimeError("delete_journal_invalid")
             self._directory(directory)
         stage = entry.get("stage")
-        if (
-            not isinstance(stage, str)
-            or len(stage) != 44
-            or not stage.startswith(".delete-")
-            or not stage.endswith(".tmp")
-        ):
-            raise RuntimeError("delete_journal_invalid")
-        if any(c not in "0123456789abcdef" for c in stage[8:-4]):
+        if not is_delete_stage(stage):
             raise RuntimeError("delete_journal_invalid")
         target = self._assets.resolve(entry.get("filename"), entry.get("dir"))
         if target is None:
@@ -185,12 +266,70 @@ class DeleteJournal:
     def stage(self, record):
         # 中断前后均可通过 marker 区分原位置与 staging。
         root = self._assets.cache_dir.resolve()
-        for entry in record["entries"]:
+        if record["version"] == 3:
+            stage, _ = stage_paths(root, record)
+            if os.path.lexists(stage):
+                raise RuntimeError("delete_stage_conflict")
+            if record["folders"]:
+                self._directory(record["collection"]["path"]).rename(stage)
+            return
+        for entry in record["entries"] + record.get("moves", []):
             target, stage = self._paths(record, entry, root)
             if entry["had_file"]:
                 if stage.exists() or not target.is_file():
                     raise RuntimeError("delete_stage_conflict")
-                os.replace(target, stage)
+                if record.get("collection", {}).get("keep"):
+                    _move_original(target, stage, entry)
+                else:
+                    os.replace(target, stage)
+
+    def resume_cleanup(self):
+        # 只恢复已提交事务的独立清理凭据。
+        root = self._assets.cache_dir.resolve()
+        for marker in self.path.parent.glob(".ohmymeme-cleanup-*.json"):
+            self._submit(purge, root, marker)
+
+    def _recover_tree(self, record, root):
+        # 整个目录与 SQLite 事务一一对应，新建的同名目录不能被覆盖。
+        stage, name = stage_paths(root, record)
+        group = record["collection"]
+        target = self._directory(group["path"])
+        current = collection_rel_path(self._database.get_collections(), group["id"])
+        entries = record["entries"]
+        ids = [entry["id"] for entry in entries]
+        rows = self._database.get_by_ids(ids)
+        if stage.is_symlink() or stage.is_junction():
+            raise RuntimeError("delete_stage_conflict")
+        if current:
+            if current != group["path"] or any(
+                entry["id"] not in rows
+                or any(
+                    rows[entry["id"]][key] != entry[field]
+                    for key, field in (
+                        ("filename", "filename"),
+                        ("rel_path", "dir"),
+                        ("file_hash", "file_hash"),
+                    )
+                )
+                for entry in entries
+            ):
+                raise RuntimeError("delete_identity_conflict")
+            if stage.exists():
+                if os.path.lexists(target):
+                    raise RuntimeError("delete_target_conflict")
+                stage.rename(target)
+            elif record["folders"] and not target.is_dir():
+                raise RuntimeError("delete_original_missing")
+            self.path.unlink()
+            return False
+        if rows or self._database.collection_tree_ids(group["path"]):
+            raise RuntimeError("delete_metadata_ambiguous")
+        self._rebuild_manifest()
+        self._cleanup(entries)
+        marker = self.path.with_name(name)
+        self.path.rename(marker)
+        self._submit(purge, root, marker)
+        return True
 
     def recover(self, manifest_already_built=False):
         # 以精确 ID 和原身份判定事务；歧义或冲突不清现场。
@@ -200,6 +339,8 @@ class DeleteJournal:
             record = json.load(source)
         root = self._assets.cache_dir.resolve()
         group = record.get("collection")
+        if record.get("version") == 3:
+            return self._recover_tree(record, root)
         if (
             record.get("version") != (2 if group else 1)
             or record.get("cache_root") != str(root)
@@ -227,9 +368,19 @@ class DeleteJournal:
             paths.append(self._paths(record, entry, root))
         rows = self._database.get_by_ids(list(seen))
         if group and group.get("keep"):
+            for move in record.get("moves", []):
+                paths.append(self._paths(record, move, root))
             # 只在分组已删除且每条记录都指向父目录时保留移动结果。
             current = collection_rel_path(self._database.get_collections(), group["id"])
             if not current:
+                for move, (_, destination) in zip(
+                    record["entries"] + record.get("moves", []), paths
+                ):
+                    if not destination.is_file() or (
+                        "identity" in move
+                        and _file_identity(destination) != move["identity"]
+                    ):
+                        raise RuntimeError("delete_identity_conflict")
                 parent = group["path"].rpartition("/")[0]
                 for entry, (_, destination) in zip(record["entries"], paths):
                     row = rows.get(entry["id"])
@@ -286,12 +437,24 @@ class DeleteJournal:
                 stage.unlink(missing_ok=True)
             self._cleanup(record["entries"])
         else:
-            for entry, (target, stage) in zip(record["entries"], paths):
+            for entry, (target, stage) in zip(
+                record["entries"] + record.get("moves", []), paths
+            ):
                 if stage.exists():
                     if target.exists():
+                        if (
+                            "identity" in entry
+                            and _file_identity(target) == entry["identity"]
+                        ):
+                            if os.name != "nt" and stage.samefile(target):
+                                stage.unlink()
+                            continue
                         raise RuntimeError("delete_target_conflict")
                     target.parent.mkdir(parents=True, exist_ok=True)
-                    os.replace(stage, target)
+                    if group and group.get("keep"):
+                        _move_original(stage, target, entry)
+                    else:
+                        os.replace(stage, target)
                 elif entry["had_file"] and not target.is_file():
                     raise RuntimeError("delete_original_missing")
         self.path.unlink()

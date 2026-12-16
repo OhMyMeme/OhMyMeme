@@ -300,6 +300,7 @@ async function setupMainWindow(
   if (realFolders) {
     delete stubs['CollectionTreeNode']
     delete stubs['ConfirmDialog']
+    stubs['transition'] = false
   }
   const wrapper = mount(
     { render: () => h(NMessageProvider, null, { default: () => h(NDialogProvider, null, { default: () => h(MainWindow as any) }) }) },
@@ -481,23 +482,24 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     vi.useRealTimers()
   })
 
-  it.each(['cancel', 'keep', 'permanent', 'failure'])('sidebar folder deletion: %s', async choice => {
+  it.each(['cancel', 'keep', 'permanent', 'failure', 'preview failure'])('sidebar folder deletion: %s', async choice => {
     const handlers = baseHandlers(() => [])
     const child = { id: 5, name: '小猫', count: 1 }
     const parent = { id: 4, name: '宠物', count: 1, children: [child] }
     handlers['get_collections'] = () => [parent]
     handlers['get_child_collections'] = () => []
-    handlers['delete_collection'] = handlers['delete_collection_tree'] = () => {
-      if (choice === 'failure') throw new Error('operation_failed')
-      handlers['get_collections'] = () => choice === 'keep' ? [{ ...parent, children: [] }] : []
-      return true
-    }
+    const nested = choice === 'permanent'
+    const target = nested ? [4, '宠物'] : [5, '宠物/小猫']
+    const confirmation = deferred<{ ok: boolean; error?: string }>()
+    const scan = deferred<unknown>()
+    const scanned = { ok: true, total: 8, unregistered: 3, token: 'scope', has_children: nested }
+    handlers['preview_collection_delete'] = () => scan.promise
+    handlers['confirm_collection_delete'] = () => confirmation.promise
     const { wrapper, state, calls } = await setupMainWindow(handlers, [0, 0], 300, true)
     wrappers.push(wrapper)
     state.activeCollection = 5
     await flush()
     calls.length = 0
-    const nested = choice === 'permanent'
     await wrapper.get(nested ? '#tree .tree-row' : '#tree .tree-children .tree-row').trigger('contextmenu')
     await flush()
     const menu = wrapper.getComponent({ name: 'ContextMenu' })
@@ -507,28 +509,72 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     const box = document.querySelector<HTMLElement>('.confirm-dialog-box')!
     expect(box.querySelector('.folder-path')?.textContent).toBe(nested ? '宠物' : '宠物/小猫')
     const confirm = box.querySelector<HTMLButtonElement>('button:not(.confirm-dialog-cancel)')!
+    const cancel = box.querySelector<HTMLButtonElement>('.confirm-dialog-cancel')!
+    expect(calls.filter(call => call.method === 'preview_collection_delete')).toEqual([
+      { method: 'preview_collection_delete', args: target },
+    ])
+    expect(box.textContent).toContain('正在检查目录中的图片文件')
+    expect(confirm.disabled).toBe(true)
+    expect(document.activeElement).toBe(cancel)
+    if (choice === 'preview failure') {
+      scan.resolve({ ok: false, error: '目录中有无法处理的文件。' })
+      await flush()
+      expect(box.querySelector('[role="alert"]')?.textContent).toBe('目录中有无法处理的文件。')
+      expect(box.textContent).toContain('重新预览')
+      expect(calls.some(call => call.method === 'confirm_collection_delete')).toBe(false)
+      return
+    }
+    scan.resolve(scanned)
+    await flush()
     const checkbox = box.querySelector<HTMLElement>('.n-checkbox')!
     expect(checkbox.textContent).toContain('仅删除分组')
     expect(checkbox.getAttribute('aria-checked')).toBe('false')
+    expect(checkbox.getAttribute('aria-disabled')).toBe(nested ? 'true' : 'false')
     expect(confirm.disabled).toBe(false)
     expect(confirm.textContent).toContain('永久删除')
     expect(box.textContent).toContain('无法撤销')
+    expect(box.textContent).toContain('实际有 8 张图片，其中 3 张未入库（如重复或超尺寸的图片）')
     if (choice === 'keep' || choice === 'cancel') {
       checkbox.click()
       await nextTick()
       expect(confirm.textContent).toContain('仅删除分组')
       expect(box.textContent).toContain('原图会保留')
     }
-    if (choice === 'cancel') box.querySelector<HTMLButtonElement>('.confirm-dialog-cancel')!.click()
-    else confirm.click()
+    if (choice === 'cancel') {
+      cancel.click()
+    } else {
+      confirm.click()
+      confirm.click()
+      await flush()
+      expect(confirm.disabled).toBe(true)
+      expect(cancel.disabled).toBe(true)
+      expect(box.querySelector('[role="status"]')?.textContent).toBe('正在处理删除请求…')
+      box.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+      await flush()
+      expect(document.querySelector('.confirm-dialog-box')).toBe(box)
+      if (choice === 'failure') {
+        confirmation.resolve({ ok: false, error: '目录内容已变化，请重新预览。' })
+      } else {
+        handlers['get_collections'] = () => choice === 'keep' ? [{ ...parent, children: [] }] : []
+        confirmation.resolve({ ok: true })
+      }
+    }
     await flush()
-    expect(calls.filter(call => call.method.startsWith('delete_'))).toEqual(choice === 'cancel' ? [] : [
-      choice === 'keep' ? { method: 'delete_collection', args: [5] }
-        : { method: 'delete_collection_tree', args: nested ? [4, '宠物'] : [5, '宠物/小猫'] },
+    expect(calls.filter(call => call.method === 'confirm_collection_delete')).toEqual(choice === 'cancel' ? [] : [
+      { method: 'confirm_collection_delete', args: [...target, 'scope', choice === 'keep'] },
     ])
+    expect(calls.some(call => call.method.startsWith('delete_'))).toBe(false)
     expect(calls.some(call => call.method === 'add_to_existing_collection')).toBe(false)
     expect(state.activeCollection).toBe(nested ? null : choice === 'keep' ? 4 : 5)
-    if (choice === 'failure') expect(document.body.textContent).toContain('删除分组失败')
+    if (choice === 'failure') {
+      expect(box.querySelector('[role="alert"]')?.textContent).toBe('目录内容已变化，请重新预览。')
+      handlers['preview_collection_delete'] = () => ({ ...scanned, token: 'fresh' })
+      box.querySelector<HTMLButtonElement>('button:not(.confirm-dialog-cancel)')!.click()
+      await flush()
+      expect(box.textContent).toContain('永久删除')
+      expect(calls.filter(call => call.method === 'preview_collection_delete')).toHaveLength(2)
+      expect(calls.filter(call => call.method === 'confirm_collection_delete')).toHaveLength(1)
+    }
   })
 
   it('keeps the scrolled grid mounted while width changes and restores the same slot after reversal', async () => {

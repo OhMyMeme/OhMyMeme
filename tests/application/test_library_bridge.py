@@ -41,6 +41,7 @@ def bridge(tmp_path):
     main = JsApi(owner, catalog, container.settings)
     settings = SettingsApi(owner, container.settings)
     yield container, owner, catalog, main, settings
+    container._delete_cleanup.shutdown()
     container.db.close()
     container.remote_mutations.close()
 
@@ -51,6 +52,30 @@ def _add(container, name, rel_path=""):
     parent.mkdir(parents=True, exist_ok=True)
     (parent / name).write_bytes(b"image")
     return container.db.add_meme(name, original_name=name, rel_path=rel_path)
+
+
+def test_delete_preview_and_confirm_use_physical_count(bridge):
+    # 经过真实契约验证预览、过期拒绝、子目录删除和缓存失效。
+    container, owner, _, api, _ = bridge
+    group = container.db.create_collection("pets")
+    item = _add(container, "registered.png", "pets")
+    folder = container.assets.cache_dir / "pets"
+    owner._file_cache[("pets", "registered.png")] = folder / "registered.png"
+    image = Image.new("RGB", (2, 2))
+    image.save(folder / "registered.png")
+    initial = api.preview_collection_delete(group, "pets")["data"]
+    (folder / "sub").mkdir()
+    image.save(folder / "sub/copy.png")
+    stale = api.confirm_collection_delete(group, "pets", initial["token"], False)
+    assert not stale["data"]["ok"] and "变化" in stale["data"]["error"]
+    preview = api.preview_collection_delete(group, "pets")["data"]
+    assert preview["has_children"] and preview["total"] == 2
+    assert preview["unregistered"] == 1
+    assert api.confirm_collection_delete(group, "pets", preview["token"], False)[
+        "data"
+    ]["ok"]
+    assert not folder.exists() and not owner._file_cache
+    assert container.db.get_by_id(item) is None
 
 
 def test_delete_tree_uses_exact_directory_and_removes_nested_media(bridge):

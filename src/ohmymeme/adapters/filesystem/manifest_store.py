@@ -3,6 +3,7 @@ from collections import defaultdict
 from pathlib import Path
 
 from ohmymeme.adapters.filesystem.media_locator import resolve_in
+from ohmymeme.domain.paths import is_delete_stage
 
 
 class ManifestFiles:
@@ -44,12 +45,15 @@ class ManifestFiles:
 
         directories = [root]
         while pending and directories:
-            children = entries(directories.pop())
+            directory = directories.pop()
+            children = entries(directory)
             for name in pending.keys() & children.keys():
                 mtime = self._mtime(children[name])
                 if mtime is not None:
                     mtimes.update((key, mtime) for key in pending.pop(name))
             for child in reversed(children.values()):
+                if directory == root and is_delete_stage(child.name):
+                    continue
                 try:
                     path = Path(child.path)
                     if child.is_dir(follow_symlinks=False) and not path.is_junction():

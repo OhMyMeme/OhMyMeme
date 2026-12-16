@@ -61,6 +61,18 @@ def test_scanner_rejects_link_and_unsafe_directory(tmp_path, monkeypatch):
     assert skipped == 2
 
 
+def test_cache_scan_excludes_root_delete_stage(tmp_path):
+    staged = tmp_path / f".delete-{'a' * 32}.tmp" / "nested" / "staged.png"
+    staged.parent.mkdir(parents=True)
+    staged.touch()
+    live = tmp_path / "live.png"
+    live.touch()
+
+    scanner = FolderScanner()
+    assert scanner.snapshot(tmp_path) == ({""}, {("", live.name): str(live)}, 0)
+    assert list(scanner.import_candidates(tmp_path)) == [(live, live.name, "")]
+
+
 def test_persistence_translates_only_sqlite_errors():
     import sqlite3
 

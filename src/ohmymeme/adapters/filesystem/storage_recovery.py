@@ -9,7 +9,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from ohmymeme.adapters.filesystem.journal import atomic_json_write
-from ohmymeme.domain.paths import is_safe_dir
+from ohmymeme.domain.paths import is_delete_stage, is_safe_dir
 
 _MARKER_NAME = ".ohmymeme-storage-recovery.json"
 _LOCK_NAME = ".ohmymeme-storage-recovery.lock"
@@ -182,10 +182,19 @@ class StorageRecovery:
             self._clear_record()
             return True
 
+    @staticmethod
+    def _source_paths(source_root):
+        # 迁移计划跳过删除暂存目录及其所有内容。
+        for current, subdirs, names in source_root.walk():
+            if current == source_root:
+                subdirs[:] = [name for name in subdirs if not is_delete_stage(name)]
+            for name in (*subdirs, *names):
+                yield current / name
+
     def _plan_entries(self, source_root, target_root):
         # 文件计划继续保持既有格式；缩略图不属于本地原图迁移。
         entries = []
-        for source in source_root.rglob("*"):
+        for source in self._source_paths(source_root):
             if (
                 not source.is_file()
                 or _LOCK_NAME in source.name
@@ -212,7 +221,7 @@ class StorageRecovery:
     def _plan_dirs(self, source_root, target_root):
         # optional dirs 只服务本地迁移，包含空分组与非空分组的父目录。
         directories = []
-        for source in source_root.rglob("*"):
+        for source in self._source_paths(source_root):
             relative = source.relative_to(source_root)
             if (
                 not source.is_dir()

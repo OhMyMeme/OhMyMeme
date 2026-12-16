@@ -1,9 +1,9 @@
+import os
 from functools import lru_cache
-from glob import escape
 from pathlib import Path
 from stat import S_ISREG
 
-from ohmymeme.domain.paths import is_safe_dir, is_safe_filename
+from ohmymeme.domain.paths import is_delete_stage, is_safe_dir, is_safe_filename
 
 
 def resolve_in(cache_dir: str | Path, filename: str, rel_path: str = "") -> Path | None:
@@ -30,9 +30,15 @@ def locate_in(cache_dir: str | Path, filename: str, rel_path: str = "") -> Path 
 
 def _locate_nested(root, filename):
     # 方括号是合法文件名字符，递归回退时按字面量匹配。
-    for candidate in root.rglob(escape(filename)):
-        if candidate.is_file():
-            return candidate
+    expected = os.path.normcase(filename)
+    for directory, subdirs, files in root.walk():
+        if directory == root:
+            subdirs[:] = [name for name in subdirs if not is_delete_stage(name)]
+        for name in files:
+            if os.path.normcase(name) == expected:
+                candidate = directory / name
+                if candidate.is_file():
+                    return candidate
     return None
 
 

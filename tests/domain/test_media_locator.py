@@ -70,3 +70,15 @@ def test_webp_fallback_reuses_existing_path_and_prefers_direct_files(
     assert animated(row) is True
     row.filename = "../cache/moved/" + name
     assert animated(row) is False
+
+
+def test_recursive_lookup_excludes_root_delete_stage(tmp_path):
+    staged = tmp_path / f".delete-{'a' * 32}.tmp" / "nested" / "meme.png"
+    staged.parent.mkdir(parents=True)
+    staged.write_bytes(b"staged")
+    assert locate_in(tmp_path, staged.name, "old") is None
+
+    visible = tmp_path / ".delete-other.tmp" / staged.name
+    visible.parent.mkdir()
+    visible.write_bytes(b"visible")
+    assert locate_in(tmp_path, visible.name, "old") == visible

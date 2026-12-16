@@ -1,7 +1,11 @@
 """文件系统实时监控 - 基于 watchdog 的目录监听适配器"""
 
 import logging
+import os
 import threading
+from pathlib import Path
+
+from ohmymeme.domain.paths import is_delete_stage
 
 logger = logging.getLogger(__name__)
 
@@ -9,9 +13,24 @@ logger = logging.getLogger(__name__)
 _JOIN_TIMEOUT = 5.0
 
 
-def _make_handler(on_change):
+def _make_handler(root, on_change):
     """惰性导入 watchdog 并构造把任意事件转发给 on_change 的处理器"""
     from watchdog.events import FileSystemEventHandler
+
+    root = Path(os.path.abspath(root))
+
+    def affects_cache(path, root_modified):
+        # 暂存区可能已经移除，按事件路径判断，无需访问磁盘。
+        if not path:
+            return False
+        try:
+            relative = Path(os.path.abspath(os.fsdecode(path))).relative_to(root)
+        except ValueError:
+            return True
+        if not relative.parts:
+            # 部分后端在子项增删后额外派发根目录修改事件。
+            return not root_modified
+        return not is_delete_stage(relative.parts[0])
 
     class _ChangeHandler(FileSystemEventHandler):
         """把所有文件系统事件粗粒度转发给回调"""
@@ -19,7 +38,11 @@ def _make_handler(on_change):
         def on_any_event(self, event):
             """任一事件都触发一次回调（不做 debounce，交给消费方）"""
             try:
-                on_change()
+                root_modified = event.is_directory and event.event_type == "modified"
+                if affects_cache(event.src_path, root_modified) or affects_cache(
+                    event.dest_path, root_modified
+                ):
+                    on_change()
             except Exception as e:
                 logger.warning("文件系统变化回调异常: %s", e)
 
@@ -55,7 +78,7 @@ class WatchdogFsWatcher:
             from watchdog.observers import Observer
 
             observer = Observer()
-            observer.schedule(_make_handler(on_change), str(root), recursive=True)
+            observer.schedule(_make_handler(root, on_change), str(root), recursive=True)
             observer.daemon = True
             observer.start()
         except Exception as e:
