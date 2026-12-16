@@ -33,6 +33,7 @@ scripts/check_contract.py
 
 # 打包输出
 *.exe
+src/wechat_keyfinder/wechat_keyfinder
 *.AppImage
 *.deb
 *.rpm
