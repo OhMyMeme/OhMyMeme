@@ -63,7 +63,7 @@ def test_show_and_paste_without_activation(windows):
     window.focus = True
     assert focus.show(window)
     assert not window.focus
-    api.show.assert_called_once_with(SEARCH[0], window.native, True)
+    api.show.assert_called_once_with(SEARCH[0], window.native, True, topmost=True)
     api.set_foreground.assert_not_called()
     window.show.assert_not_called()
     window.native.webview.Focus.assert_not_called()
@@ -290,6 +290,25 @@ def test_native_snapshot_accepts_cross_thread_child_and_rechecks_foreground(
     api._is_child.assert_called_once_with(TARGET[0], FOCUS[0])
     api.foreground.side_effect = [TARGET[0], SEARCH[0]]
     assert api.external_target() is None
+
+
+def test_reopen_restores_z_order_without_activating_or_moving(windows):
+    # 模拟同一窗体重复呼出、关闭置顶及进入搜索，核对原生调用顺序。
+    focus, window, api, state = windows
+    api.show.side_effect = module._WindowsFocus.show.__get__(api)
+    api._is_visible.return_value = True
+    events = []
+    api._show_window.side_effect = lambda *args: events.append(args)
+    api._set_window_pos.side_effect = lambda *args: events.append(args) or True
+    hwnd = SEARCH[0]
+    for enabled, order in ((True, -1), (True, -1), (False, -2)):
+        events.clear()
+        assert focus.show(window, topmost=enabled)
+        assert events == [(hwnd, 8), (hwnd, order, 0, 0, 0, 0, 0x13)]
+        assert state.foreground == TARGET[0]
+    events.clear()
+    assert focus.activate(window)
+    assert events == [(hwnd, 8)]
 
 
 def test_native_mouse_activate_preserves_click_and_removes_subclass():

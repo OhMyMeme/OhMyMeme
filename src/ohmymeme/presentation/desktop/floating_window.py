@@ -221,7 +221,8 @@ class FloatingWindow:
             self.layout.prepare(self.window)
             self.visible = True
             try:
-                if not self.focus.show(self.window):
+                topmost = self.cfg.get("floating_topmost", True)
+                if not self.focus.show(self.window, topmost=topmost):
                     raise RuntimeError("floating_window_show_failed")
             except Exception:
                 self._hide(self.session)

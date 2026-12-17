@@ -33,9 +33,12 @@ def test_toggle_reuses_window_revokes_old_actions_and_never_hides_main(panel):
     floating, api = panel
     first = api.floating_init()
     assert "password" not in first["settings"]
+    floating.focus.show.assert_called_once_with(floating.window, topmost=True)
     floating.toggle()
     assert not api.floating_init()["visible"]
+    floating.cfg["floating_topmost"] = False
     floating.toggle()
+    floating.focus.show.assert_called_with(floating.window, topmost=False)
     assert api.floating_action(first["session"], "send", 1) == "failed"
     assert api.floating_action(floating.session, "default", 1) == "ok"
     floating.focus.deliver.assert_called_once_with(

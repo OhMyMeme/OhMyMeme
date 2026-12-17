@@ -11,6 +11,9 @@ logger = logging.getLogger(__name__)
 _GWL_EXSTYLE = -20
 _WS_EX_NOACTIVATE = 0x08000000
 _SW_SHOWNA = 8
+_HWND_TOPMOST = -1
+_HWND_NOTOPMOST = -2
+_SWP_KEEP_BOUNDS_NOACTIVATE = 0x0001 | 0x0002 | 0x0010  # NOSIZE | NOMOVE | NOACTIVATE
 _WM_MOUSEACTIVATE = 0x0021
 _WM_NCDESTROY = 0x0082
 _MA_NOACTIVATE = 3
@@ -76,6 +79,7 @@ class _WindowsFocus:
         user = ctypes.WinDLL("user32", use_last_error=True)
         controls = ctypes.WinDLL("comctl32", use_last_error=True)
         hwnd = wintypes.HWND
+        int_ = ctypes.c_int
         uint = wintypes.UINT
         bool_ = wintypes.BOOL
         long = wintypes.LONG
@@ -102,6 +106,9 @@ class _WindowsFocus:
             user, "SetWindowLongW", long, hwnd, ctypes.c_int, long
         )
         self._show_window = self._bind(user, "ShowWindow", bool_, hwnd, ctypes.c_int)
+        self._set_window_pos = self._bind(
+            user, "SetWindowPos", bool_, hwnd, hwnd, int_, int_, int_, int_, uint
+        )
         self._is_visible = self._bind(user, "IsWindowVisible", bool_, hwnd)
         self._key_state = self._bind(
             user, "GetAsyncKeyState", ctypes.c_short, ctypes.c_int
@@ -217,12 +224,23 @@ class _WindowsFocus:
         return True
 
     # 保持 SW_SHOWNA 的 WM_SHOWWINDOW 通知，让 WinForms 同步 Visible。
-    def show(self, hwnd, native, no_activate):
+    def show(self, hwnd, native, no_activate, *, topmost=None):
         if not self.activation_mode(hwnd, native, no_activate):
             return False
         # ShowWindow 返回先前的可见性，显示结果须另外查询。
         self._show_window(hwnd, _SW_SHOWNA)
-        return bool(self._is_visible(hwnd))
+        if not self._is_visible(hwnd):
+            return False
+        # 复用隐藏窗时在显示后重新设置层级，保留外部输入焦点和跨屏定位。
+        if topmost is not None:
+            order = _HWND_TOPMOST if topmost else _HWND_NOTOPMOST
+            if not self._set_window_pos(
+                hwnd, order, 0, 0, 0, 0, _SWP_KEEP_BOUNDS_NOACTIVATE
+            ):
+                logger.warning(
+                    "悬浮窗层级设置失败，WinError=%s", ctypes.get_last_error()
+                )
+        return True
 
     # 只在无激活模式拦截鼠标激活，在 HWND 销毁时移除子类。
     def _mouse_activate(self, hwnd, message, wparam, lparam, subclass_id, owner):
@@ -270,7 +288,7 @@ class FloatingFocus:
             self._search_window = None
 
     # 显示普通窗口或切换到 Windows 的无激活模式。
-    def show(self, window):
+    def show(self, window, *, topmost=True):
         if system() != "Windows":
             window.show()
             return True
@@ -278,7 +296,7 @@ class FloatingFocus:
         # WinForms 的 Activated 回调也使用 pywebview 的 focus 标志。
         def show(api, native, hwnd):
             window.focus = False
-            return api.show(hwnd, native, True)
+            return api.show(hwnd, native, True, topmost=topmost)
 
         return self._on_window_thread(window, show)
 
