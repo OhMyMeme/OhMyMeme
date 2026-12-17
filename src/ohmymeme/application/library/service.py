@@ -475,7 +475,7 @@ class LibraryService(LibraryQueries):
             return {"ok": False, "error": "名称包含非法字符"}
         try:
             if self._persistence.collection_exists(name):
-                return {"ok": False, "error": "同名分组已存在，请从下拉框选择已有分组"}
+                return {"ok": False, "error": "同名分组已存在，请换个名称"}
             target_ids = [int(x) for x in dict.fromkeys(meme_ids)]
             collection_id = self._persistence.create_collection(
                 name, derived=not target_ids and self._folder_mover is not None
@@ -563,10 +563,19 @@ class LibraryService(LibraryQueries):
 
     def _apply_subcollection(self, name: str, parent_id: int) -> NewCollectionResult:
         # 创建子分组行并确保目录存在
-        collection_id = self._persistence.create_collection(name, parent_id)
+        if self._persistence.collection_exists(name, parent_id):
+            return {"ok": False, "error": "同名分组已存在，请换个名称"}
+        collection_id = self._persistence.create_collection(
+            name, parent_id, derived=self._folder_mover is not None
+        )
         if collection_id < 0:
             return {"ok": False}
-        if not self._ensure_collection_dir(collection_id):
+        try:
+            ready = self._ensure_collection_dir(collection_id)
+        except (OSError, LibraryPersistenceError):
+            ready = False
+        if not ready:
+            self._persistence.delete_collection(collection_id)
             return {"ok": False, "error": "无法创建分组目录"}
         return {"ok": True, "id": collection_id}
 

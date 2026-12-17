@@ -216,6 +216,20 @@ def test_empty_collection_created_for_sidebar_is_directory_backed(tmp_path):
     assert (cache_dir / "empty").is_dir()
     assert result["id"] in db.derived_collection_ids()
 
+    # 等待拖入图片的空子组也需要在首次扫描前保留。
+    parent = result["id"]
+    child = service.create_subcollection("kitten", parent)
+    assert child["ok"] and child["id"] in db.derived_collection_ids()
+    assert not service.create_subcollection("KITTEN", parent)["ok"]
+    assert _group_ids(db)["kitten"] == child["id"]
+
+    # 同名文件阻止建目录时，不留下无效的拖放目标。
+    occupied = cache_dir / "empty" / "occupied"
+    occupied.write_bytes(b"keep")
+    assert not service.create_subcollection("occupied", parent)["ok"]
+    assert not db.collection_exists("occupied", parent)
+    assert occupied.read_bytes() == b"keep"
+
 
 def test_invalid_group_names_are_rejected(tmp_path):
     # Given: a meme and group names which cannot be single directory segments

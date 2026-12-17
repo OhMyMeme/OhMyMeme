@@ -95,7 +95,7 @@ def test_library_when_duplicate_depth_mutation_and_manifest_faults_then_legacy_r
     reordered = service.reorder_memes([meme])
 
     # Then: duplicates/depth preserve bridge values and a manifest failure never claims success
-    assert duplicate == {"ok": False, "error": "同名分组已存在，请从下拉框选择已有分组"}
+    assert duplicate == {"ok": False, "error": "同名分组已存在，请换个名称"}
     assert depth_error == {"ok": False, "error": "最大支持1层小分组"}
     assert reordered is False
     assert manifest_calls == ["called"]
