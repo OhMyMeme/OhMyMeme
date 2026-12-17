@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
 from ohmymeme.domain.collation import identity_key
-from ohmymeme.domain.manifest import INDEX_FILENAME
+from ohmymeme.domain.manifest import INDEX_FILENAME, required_manifest_version
 from ohmymeme.ports.pull_commit import PullCommitError
 
 from . import plan, transfer
@@ -35,13 +35,23 @@ def _finish_index(ctx, backend, manifest_file, remote_index):
 
 # 收尾快照只保留已确认上传和未确认删除的远端项。
 def _finish_snapshot(
-    ctx, backend, remote_index, local, remote, confirmed, deleted, remote_collections
+    ctx,
+    backend,
+    remote_index,
+    local,
+    remote,
+    confirmed,
+    deleted,
+    remote_collections,
+    *,
+    remote_version=5,
 ):
     data = transfer.heartbeat_data(
         local,
         {name: entry for name, entry in remote.items() if name not in deleted},
         confirmed,
         remote_collections=remote_collections,
+        remote_version=remote_version,
     )
     with tempfile.TemporaryDirectory(
         prefix=".remote-final-", dir=ctx.config.data_dir
@@ -77,6 +87,9 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
         if not local.get("memes"):
             raise SyncError("local manifest is empty, nothing to push")
     total = len(local["memes"])
+    local_version = required_manifest_version(
+        local["memes"], local.get("collections", [])
+    )
     size = 0
     paths = {}
     if not preview:
@@ -87,7 +100,9 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
             pass
         for entry in local["memes"]:
             planning.check()
-            file = ctx.locate_file(entry["filename"], paths.get(entry["filename"], ""))
+            file = ctx.locate_file(
+                entry["filename"], paths.get(entry["filename"], entry.get("dir", ""))
+            )
             if file is not None and file.exists():
                 size += file.stat().st_size
         ctx.status.reset("upload", total, size)
@@ -96,6 +111,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
     aggregated = None
     remote = {}
     remote_collections = ()
+    remote_version = 5
     deleted = set()
     completed = None
     final_manifest_committed = False
@@ -109,13 +125,13 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
         backend.connect()
         planning.check()
         migration = {}
-        remote_data = plan.fetch_push_index(
-            backend,
-            root,
-            cfg,
-            verify_missing=preview or approval is not None,
-            migration=migration,
-        )
+        fetch_kwargs = {
+            "verify_missing": preview or approval is not None,
+            "migration": migration,
+        }
+        if local_version == 6:
+            fetch_kwargs["target_version"] = local_version
+        remote_data = plan.fetch_push_index(backend, root, cfg, **fetch_kwargs)
         if migration and not preview and approval is None:
             raise SyncError("请先预览上传并确认升级远端索引。")
         remote = plan.index_memes(remote_data)
@@ -127,6 +143,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                 and remote[entry["filename"]]["sha256"] != entry["sha256"]
             }
         remote_collections = (remote_data or {}).get("collections", [])
+        remote_version = (remote_data or {}).get("version", 5)
         if preview or approval is not None:
             unindexed = {entry["filename"] for entry in local["memes"]} - remote.keys()
             existing = set()
@@ -146,8 +163,12 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
             )
             if migration:
                 scope["migration_version"] = migration["version"]
+                scope["target_version"] = local_version
                 scope["approval"] = plan.scope_digest(
-                    ctx.scope_key, scope["approval"], migration["filename"]
+                    ctx.scope_key,
+                    scope["approval"],
+                    migration["filename"],
+                    local_version,
                 )
             if preview:
                 return scope
@@ -155,6 +176,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                 approval, scope["approval"], "上传范围已变化，请重新预览"
             )
         else:
+            plan.check_push_names(plan.index_memes(local), remote)
             to_delete = (
                 remote.keys() - {entry["filename"] for entry in local["memes"]}
                 if delete_remote
@@ -244,6 +266,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                         aggregated["confirmed"],
                         cfg.data_dir,
                         remote_collections=remote_collections,
+                        remote_version=remote_version,
                     )
                     heartbeat_manifest_committed |= published is True
                     heartbeat_at = time.monotonic()
@@ -313,8 +336,21 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
         if approval is None:
             ctx.build_manifest()
             data = ctx.load_manifest()
+            if (
+                remote_data
+                and remote_version == 5
+                and required_manifest_version(
+                    data["memes"], data.get("collections", [])
+                )
+                == 6
+            ):
+                raise SyncError("本地分组已变化，请重新预览并确认升级远端索引。")
         else:
-            data = local.copy()
+            data = {
+                "version": local_version,
+                "memes": list(local["memes"]),
+                "collections": list(local.get("collections", [])),
+            }
         names = {entry["filename"] for entry in data["memes"]}
         kept = [
             entry
@@ -325,18 +361,17 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
         temporary = None
         try:
             if kept:
-                if migration:
-                    data["collections"] = transfer.heartbeat_data(
-                        local,
-                        {entry["filename"]: entry for entry in kept},
-                        names,
-                        remote_collections=remote_collections,
-                    )["collections"]
-                data["memes"] = [
-                    {**entry, "sort_order": i}
-                    for i, entry in enumerate([*data["memes"], *kept])
-                ]
-            if kept or approval is not None:
+                data = transfer.merge_kept_manifest(
+                    data,
+                    kept,
+                    remote_collections,
+                    remote_version=remote_version,
+                )
+            else:
+                data["version"] = required_manifest_version(
+                    data["memes"], data.get("collections", [])
+                )
+            if kept or approval is not None or data["version"] != local.get("version"):
                 fd, name = tempfile.mkstemp(
                     prefix=".remote-merged-", suffix=".json", dir=str(cfg.data_dir)
                 )
@@ -358,6 +393,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                         aggregated["confirmed"],
                         deleted,
                         remote_collections,
+                        remote_version=remote_version,
                     )
                     published = True
                 else:
@@ -415,6 +451,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                         aggregated["confirmed"],
                         deleted,
                         remote_collections,
+                        remote_version=remote_version,
                     )
                     if ctx.token.cancelled:
                         final_manifest_committed = True
@@ -436,6 +473,7 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
                         aggregated["confirmed"],
                         cfg.data_dir,
                         remote_collections=remote_collections,
+                        remote_version=remote_version,
                     )
                     heartbeat_manifest_committed |= published is True
             except Exception as failure:

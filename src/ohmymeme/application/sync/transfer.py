@@ -7,7 +7,11 @@ import tempfile
 from pathlib import Path
 
 from ohmymeme.domain.collation import identity_key
-from ohmymeme.domain.manifest import ManifestService, ManifestValidationError
+from ohmymeme.domain.manifest import (
+    ManifestService,
+    ManifestValidationError,
+    required_manifest_version,
+)
 
 from . import plan
 from .backends import SyncError, close_backend
@@ -163,8 +167,10 @@ def push_worker(ctx, token, entries, remote_root, remote_memes, rel_paths):
         lease.worker_done()
 
 
-def heartbeat_data(local, remote_memes, confirmed, *, remote_collections=()):
-    # 远端既有项原位更新，已确认的新增项按本地清单顺序追加。
+def heartbeat_data(
+    local, remote_memes, confirmed, *, remote_collections=(), remote_version=5
+):
+    # 远端既有项原位更新，已确认的新增项按本地清单顺序追加，按需决定 v5/v6。
     names = set(confirmed)
     confirmed_local = {
         entry["filename"]: entry
@@ -179,22 +185,62 @@ def heartbeat_data(local, remote_memes, confirmed, *, remote_collections=()):
     known = {entry["filename"] for entry in entries}
 
     collections = _merge_collections(
-        _complete_groups(remote_collections, remote_memes.values()),
-        _complete_groups(local.get("collections", []), local["memes"]),
+        _complete_groups(
+            remote_collections, remote_memes.values(), version=remote_version
+        ),
+        _complete_groups(
+            local.get("collections", []),
+            local["memes"],
+            version=local.get("version", 5),
+        ),
         known,
         confirmed_local,
     )
+    version = required_manifest_version(entries, collections)
     return (
         ManifestService()
-        .parse_data({"version": 5, "memes": entries, "collections": collections})
+        .parse_data({"version": version, "memes": entries, "collections": collections})
         .to_data()
     )
 
 
-def _complete_groups(collections, entries):
-    # v5 允许只声明 dir，缺失的成员按下拉时的全局位置补齐。
+def merge_kept_manifest(local, kept, remote_collections=(), *, remote_version=5):
+    # 完整上传保留未删远端项：本地成员保持本地顺序，远端独有项保留原有分组归属。
+    entries = [
+        {**entry, "sort_order": i} for i, entry in enumerate([*local["memes"], *kept])
+    ]
+    kept_map = {entry["filename"]: entry for entry in kept}
+    kept_names = set(kept_map)
+    local_names = {entry["filename"] for entry in local["memes"]}
+    local_groups = _complete_groups(
+        local.get("collections", []),
+        local["memes"],
+        version=local.get("version", 5),
+    )
+    remote_groups = _complete_groups(
+        remote_collections, kept_map.values(), version=remote_version
+    )
+    collections = _merge_kept_collections(
+        local_groups, remote_groups, local_names, kept_names
+    )
+    version = required_manifest_version(entries, collections)
+    return (
+        ManifestService()
+        .parse_data({"version": version, "memes": entries, "collections": collections})
+        .to_data()
+    )
+
+
+def _complete_groups(collections, entries, *, version=5):
+    # v5 允许只声明 dir，缺失的成员按列表顺序补齐；v6 仅以显式 collections 为准。
     groups = {}
     roots = []
+    entries = list(entries)
+    spelling = {identity_key(row["filename"]): row["filename"] for row in entries}
+    locations = {
+        identity_key(row["filename"]): identity_key(row.get("dir", ""))
+        for row in entries
+    }
 
     def copy_groups(items, parent, target):
         # 为显式成员保留组内位置，不修改原清单。
@@ -202,16 +248,23 @@ def _complete_groups(collections, entries):
             path = (*parent, identity_key(item["name"]))
             group = {
                 "name": item["name"],
-                "filenames": list(item.get("filenames", [])),
+                "filenames": [
+                    spelling[key]
+                    for name in item.get("filenames", [])
+                    if (key := identity_key(name)) in spelling
+                    and (version == 6 or locations[key] == "/".join(path))
+                ],
                 "children": [],
             }
             target.append(group)
-            order = {name: i for i, name in enumerate(group["filenames"])}
-            groups[path] = group, order
+            seen = set(group["filenames"])
+            groups[path] = group, seen
             copy_groups(item.get("children", []), path, group["children"])
 
     copy_groups(collections, (), roots)
-    for index, entry in enumerate(entries):
+    if version == 6:
+        return roots
+    for entry in entries:
         if not entry.get("dir"):
             continue
         path = ()
@@ -220,20 +273,18 @@ def _complete_groups(collections, entries):
             path = (*path, identity_key(part))
             if path not in groups:
                 group = {"name": part, "filenames": [], "children": []}
-                groups[path] = group, {}
+                groups[path] = group, set()
                 target.append(group)
-            group, order = groups[path]
+            group, seen = groups[path]
             target = group["children"]
         name = entry["filename"]
-        if name not in order:
+        if name not in seen:
             group["filenames"].append(name)
-            order[name] = index
-    for group, order in groups.values():
-        group["filenames"].sort(key=order.__getitem__)
+            seen.add(name)
     return roots
 
 
-# 以远端组树为起点，只应用已确认条目的本地归属和已确认的删除。
+# 以远端组树为起点，只应用已确认条目的本地归属、组内顺序和已确认的删除。
 def _merge_collections(remote, local, known, confirmed):
     remote_groups = {identity_key(group["name"]): group for group in remote}
     local_groups = {identity_key(group["name"]): group for group in local}
@@ -241,17 +292,23 @@ def _merge_collections(remote, local, known, confirmed):
     for key in remote_groups | local_groups:
         remote_group = remote_groups.get(key, {})
         local_group = local_groups.get(key, {})
-        local_members = local_group.get("filenames", [])
+        local_members = [
+            name
+            for name in local_group.get("filenames", [])
+            if name in confirmed and name in known
+        ]
         local_names = set(local_members)
-        filenames = [
+        kept_remote = [
             name
             for name in remote_group.get("filenames", [])
             if name in known and (name not in confirmed or name in local_names)
         ]
-        retained = set(filenames)
-        filenames.extend(
-            name for name in local_members if name in confirmed and name not in retained
-        )
+        # 新成员也参与本地顺序，未确认的远端项留在原槽位。
+        reordered = iter(local_members)
+        filenames = [
+            next(reordered) if name in local_names else name for name in kept_remote
+        ]
+        filenames.extend(reordered)
         children = _merge_collections(
             remote_group.get("children", []),
             local_group.get("children", []),
@@ -269,6 +326,40 @@ def _merge_collections(remote, local, known, confirmed):
     return merged
 
 
+# 以本地组树为起点保留本地顺序，再并入未删远端独有项的原有分组与顺序。
+def _merge_kept_collections(local, remote, local_names, kept_names):
+    local_groups = {identity_key(group["name"]): group for group in local}
+    remote_groups = {identity_key(group["name"]): group for group in remote}
+    merged = []
+    for key in local_groups | remote_groups:
+        local_group = local_groups.get(key, {})
+        remote_group = remote_groups.get(key, {})
+        filenames = [
+            name for name in local_group.get("filenames", []) if name in local_names
+        ]
+        retained = set(filenames)
+        filenames.extend(
+            name
+            for name in remote_group.get("filenames", [])
+            if name in kept_names and name not in retained
+        )
+        children = _merge_kept_collections(
+            local_group.get("children", []),
+            remote_group.get("children", []),
+            local_names,
+            kept_names,
+        )
+        if filenames or children:
+            group = {
+                "name": (local_group or remote_group)["name"],
+                "filenames": filenames,
+            }
+            if children:
+                group["children"] = children
+            merged.append(group)
+    return merged
+
+
 def publish_heartbeat(
     backend,
     remote_path,
@@ -278,12 +369,17 @@ def publish_heartbeat(
     data_dir,
     *,
     remote_collections=(),
+    remote_version=5,
 ):
     # 心跳失败不阻断传输，临时文件只由创建者回收。
     temporary = None
     try:
         data = heartbeat_data(
-            local, remote_memes, confirmed, remote_collections=remote_collections
+            local,
+            remote_memes,
+            confirmed,
+            remote_collections=remote_collections,
+            remote_version=remote_version,
         )
         fd, name = tempfile.mkstemp(
             prefix=".manifest-heartbeat-", suffix=".json", dir=str(data_dir)

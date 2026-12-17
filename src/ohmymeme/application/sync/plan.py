@@ -61,7 +61,14 @@ def index_memes(data):
 
 
 def fetch_push_index(
-    bk, remote_root, config, *, verify_missing=False, required=False, migration=None
+    bk,
+    remote_root,
+    config,
+    *,
+    verify_missing=False,
+    required=False,
+    migration=None,
+    target_version=None,
 ):
     # 推送预览需要保留完整规范清单，包括分组和排序。
     cfg = config
@@ -88,7 +95,7 @@ def fetch_push_index(
         raw_bytes = tmp.read_bytes()
         if required:
             return ManifestService().parse_json(raw_bytes, strict_hash=True).to_data()
-        return _parse_push_index(raw_bytes, migration)
+        return _parse_push_index(raw_bytes, migration, target_version=target_version)
     except SyncError as error:
         if required:
             raise SyncError(
@@ -104,19 +111,19 @@ def fetch_push_index(
             tmp.unlink()
 
 
-def _parse_push_index(raw, migration=None):
-    # 仅上传计划允许迁移旧清单，普通读取仍要求 v5。
+def _parse_push_index(raw, migration=None, *, target_version=None):
+    # 仅上传计划允许迁移旧清单，普通读取支持 v5 与 v6。
     try:
         data = strict_json_parse(raw)
     except (ValueError, UnicodeDecodeError) as error:
         raise ManifestValidationError("invalid_json") from error
     version = data.get("version") if isinstance(data, dict) else None
     if isinstance(data, dict) and (
-        type(version) is not int or version not in (2, 3, 4, 5)
+        type(version) is not int or version not in (2, 3, 4, 5, 6)
     ):
         label = f"v{version}" if type(version) is int else "缺少有效的版本号"
         raise SyncError(
-            f"远端索引{label}，支持迁移 v2 至 v4 或读取 v5。请核对 meme-index.json。"
+            f"远端索引{label}，支持迁移 v2 至 v4 或读取 v5/v6。请核对 meme-index.json。"
         )
     if version in (2, 3, 4):
         if version < 4 and migration is None:
@@ -139,6 +146,9 @@ def _parse_push_index(raw, migration=None):
             migration.update(
                 version=version, raw=raw, filename=f"v{version}-{digest}.json"
             )
+    elif version == 5 and target_version == 6 and migration is not None:
+        digest = hashlib.sha256(raw).hexdigest()
+        migration.update(version=5, raw=raw, filename=f"v5-{digest}.json")
     return ManifestService().parse_data(data, strict_hash=True).to_data()
 
 
@@ -179,6 +189,13 @@ def pull_deletions(local, remote, remove_local):
     }
 
 
+def check_push_names(src, dst):
+    # 不区分大小写的存储可能让删除别名同时删除刚上传的原图。
+    remote_by_identity = {identity_key(name): name for name in dst}
+    if any(remote_by_identity.get(identity_key(name), name) != name for name in src):
+        raise SyncError("远端索引含同身份但拼写不同的文件，请先下载并复核文件名")
+
+
 def transfer_scope(
     ctx, direction, option, local, remote, replacements=(), *, local_removals=()
 ):
@@ -189,11 +206,7 @@ def transfer_scope(
         deleted = sorted(local_removals)
         replaced = replacements
     else:
-        remote_by_identity = {identity_key(name): name for name in dst}
-        if any(
-            remote_by_identity.get(identity_key(name), name) != name for name in src
-        ):
-            raise SyncError("远端索引含同身份但拼写不同的文件，请先下载并复核文件名")
+        check_push_names(src, dst)
         deleted = sorted(dst.keys() - src.keys()) if option else []
         replaced = sorted(
             set(replacements)

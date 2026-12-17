@@ -105,6 +105,7 @@ def _pull_with_commit(
     planning.check()
     try:
         projection = ManifestService().parse_data(remote_data, strict_hash=True)
+        projection.validate_disk_memberships()
     except ManifestValidationError as error:
         raise SyncError("远端 manifest 解析失败: %s" % error) from error
     remote_data = projection.to_data()

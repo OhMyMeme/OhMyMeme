@@ -4,6 +4,7 @@ import logging
 import os
 from collections import defaultdict
 
+from ohmymeme.domain.collation import identity_key
 from ohmymeme.domain.manifest import (
     ManifestService,
     ManifestValidationError,
@@ -21,13 +22,22 @@ def _derived_collection_ids(db):
     return set() if reader is None else set(reader())
 
 
-def _build_collection_tree(db, by_parent, empty_ids, derived_ids, parent_id=None):
+def _build_collection_tree(
+    db, by_parent, empty_ids, derived_ids, winners, parent_id=None
+):
     items = []
     for cid, cname in by_parent.get(parent_id, ()):
         member_rows = db.search(collection_id=cid, limit=999999)
-        filenames = list(dict.fromkeys(mr["filename"] for mr in member_rows))
+        filenames = list(
+            dict.fromkeys(
+                row["filename"]
+                for row in member_rows
+                if row["filename"] in winners
+                and winners[row["filename"]] == row.get("id")
+            )
+        )
         children = _build_collection_tree(
-            db, by_parent, empty_ids, derived_ids, parent_id=cid
+            db, by_parent, empty_ids, derived_ids, winners, parent_id=cid
         )
         if not filenames and not children:
             if not member_rows and cid not in derived_ids:
@@ -71,15 +81,16 @@ def _guard_duplicate_names(order, selected):
     # 防御：重名收敛失败时同名多行只声明最深/最小 id 一条，避免远端扁平目录互相覆盖
     winners: dict[str, tuple[str, str]] = {}
     for key in order:
-        name = key[1]
+        name = identity_key(key[1])
         winner = winners.get(name)
         if winner is None:
             winners[name] = key
         elif _pick_deeper(selected[key], selected[winner]):
             winners[name] = key
-    for name in {key[1] for key in order if key != winners[key[1]]}:
-        logger.warning("manifest 同名未收敛，仅声明一条: %s", name)
-    return [key for key in order if key == winners[key[1]]]
+    for key in order:
+        if key != winners[identity_key(key[1])]:
+            logger.warning("manifest 同名未收敛，仅声明一条: %s", key[1])
+    return [key for key in order if key == winners[identity_key(key[1])]]
 
 
 def build(db: ManifestPersistencePort, files: ManifestFilesPort, *, prune_empty=True):
@@ -119,7 +130,8 @@ def build(db: ManifestPersistencePort, files: ManifestFilesPort, *, prune_empty=
     by_parent = defaultdict(list)
     for cid, name, parent_id, _ in db.get_collections():
         by_parent[parent_id].append((cid, name))
-    collections = _build_collection_tree(db, by_parent, empty_ids, derived_ids)
+    winners = {key[1]: selected[key].get("id") for key in order}
+    collections = _build_collection_tree(db, by_parent, empty_ids, derived_ids, winners)
     version = required_manifest_version(memes, collections)
     data = {"version": version, "memes": memes, "collections": collections}
     try:

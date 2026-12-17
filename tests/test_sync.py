@@ -1329,6 +1329,144 @@ class TestSyncPush(unittest.TestCase):
             "test.png",
         ]
 
+    def test_v5_parent_rollup_does_not_upgrade_kept_or_heartbeat(self):
+        # v5 的父组汇总不是独立成员，不能触发未审批的升级。
+        entry = dict(_entry("old.png", sort_order=0), dir="A/B")
+        groups = [{"name": "A", "filenames": ["OLD.PNG"], "children": [
+            {"name": "B", "filenames": ["old.png"]}
+        ]}]
+        local = {"version": 5, "memes": [], "collections": []}
+        for data in (
+            transfer.heartbeat_data(local, {"old.png": entry}, [], remote_collections=groups),
+            transfer.merge_kept_manifest(local, [entry], groups),
+        ):
+            assert data["version"] == 5
+            assert data["collections"][0]["filenames"] == []
+            assert data["collections"][0]["children"][0]["filenames"] == ["old.png"]
+
+    def test_heartbeat_reorders_confirmed_items_and_preserves_multi_group_v6(self):
+        remote = {
+            "r1.png": dict(_entry("r1.png", sort_order=0), dir="pack-a"),
+            "a.png": dict(_entry("a.png", sort_order=1), dir="pack-a"),
+            "r2.png": dict(_entry("r2.png", sort_order=2), dir="pack-a"),
+            "b.png": dict(_entry("b.png", sort_order=3), dir="pack-a"),
+        }
+        remote_collections = [
+            {"name": "pack-a", "filenames": ["r1.png", "a.png", "r2.png", "b.png"]},
+            {"name": "pack-b", "filenames": ["r1.png", "a.png"]},
+        ]
+        local = {
+            "version": 6,
+            "memes": [
+                dict(_entry("b.png", sort_order=0), dir="pack-a"),
+                dict(_entry("a.png", sort_order=1), dir="pack-a"),
+                dict(_entry("new.png", sort_order=2), dir="pack-b"),
+            ],
+            "collections": [
+                {"name": "pack-a", "filenames": ["b.png", "a.png", "new.png"]},
+                {"name": "pack-b", "filenames": ["new.png", "b.png"]},
+            ],
+        }
+
+        snapshot = transfer.heartbeat_data(
+            local,
+            remote,
+            ["a.png", "b.png", "new.png"],
+            remote_collections=remote_collections,
+            remote_version=6,
+        )
+
+        assert snapshot["version"] == 6
+        assert snapshot["collections"] == [
+            {
+                "name": "pack-a",
+                "filenames": ["r1.png", "b.png", "r2.png", "a.png", "new.png"],
+            },
+            {
+                "name": "pack-b",
+                "filenames": ["r1.png", "new.png", "b.png"],
+            },
+        ]
+
+    def test_heartbeat_keeps_inserted_first_member_and_remote_spelling(self):
+        # 本地首位新增成员，远端保留项的分组引用使用不同大小写。
+        remote = {name: dict(_entry(name, sort_order=i), dir="a")
+                  for i, name in enumerate(("old.png", "keep.png"))}
+        local = {
+            "version": 5,
+            "memes": [dict(_entry("new.png", sort_order=0), dir="a"), dict(remote["old.png"], sort_order=1)],
+            "collections": [{"name": "a", "filenames": ["new.png", "old.png"]}],
+        }
+        groups = [{"name": "a", "filenames": ["old.png", "keep.png"]},
+                  {"name": "b", "filenames": ["KEEP.PNG"]}]
+        result = transfer.heartbeat_data(
+            local, remote, ["old.png", "new.png"], remote_collections=groups, remote_version=6
+        )
+        assert result["collections"][0]["filenames"] == ["new.png", "keep.png", "old.png"]
+        assert result["collections"][1]["filenames"] == ["keep.png"]
+        assert result["version"] == 6
+
+    def test_push_keeps_remote_only_multi_group_collections_without_migration(self):
+        # 本地单组 v5 上传到远端 v6 且 delete_remote=False 时，保留远端独有文件的多组归属并维持 v6。
+        self._set_local_memes([{"filename": "local.png"}])
+        local = {
+            "version": 5,
+            "memes": [dict(_entry("local.png", sort_order=0), dir="pack-a")],
+            "collections": [{"name": "pack-a", "filenames": ["local.png"]}],
+        }
+        (self.data_dir / INDEX_FILENAME).write_text(json.dumps(local), encoding="utf-8")
+        self.fake_db.rows = [
+            {
+                "id": 1,
+                "filename": "local.png",
+                "original_name": "local",
+                "file_hash": REMOTE_PNG_HASH,
+                "file_size": len(REMOTE_PNG),
+                "rel_path": "pack-a",
+            }
+        ]
+        self.fake_db.collections = [(1, "pack-a", None, 0)]
+        remote_v6 = {
+            "version": 6,
+            "memes": [dict(_entry("kept.png", sort_order=0), dir="pack-a")],
+            "collections": [
+                {"name": "pack-a", "filenames": ["kept.png"]},
+                {"name": "pack-b", "filenames": ["kept.png"]},
+            ],
+        }
+        self.fake_backend.manifest_content = json.dumps(remote_v6)
+        self.fake_backend.remote_files = {"kept.png"}
+
+        result = sync.push(delete_remote=False)
+
+        assert result["committed"] is True
+        payload = self.fake_backend.manifest_payload
+        assert payload["version"] == 6
+        assert [m["filename"] for m in payload["memes"]] == ["local.png", "kept.png"]
+        assert payload["collections"] == [
+            {"name": "pack-a", "filenames": ["local.png", "kept.png"]},
+            {"name": "pack-b", "filenames": ["kept.png"]},
+        ]
+
+    def test_merge_kept_v6_does_not_fabricate_dir_group_for_explicit_v6_entries(self):
+        local = {
+            "version": 5,
+            "memes": [dict(_entry("local.png", sort_order=0), dir="pack-a")],
+            "collections": [{"name": "pack-a", "filenames": ["local.png"]}],
+        }
+        kept = [dict(_entry("kept.png", sort_order=0), dir="pack-old")]
+        remote_collections = [{"name": "pack-b", "filenames": ["kept.png"]}]
+
+        merged = transfer.merge_kept_manifest(
+            local, kept, remote_collections, remote_version=6
+        )
+
+        assert merged["version"] == 6
+        assert merged["collections"] == [
+            {"name": "pack-a", "filenames": ["local.png"]},
+            {"name": "pack-b", "filenames": ["kept.png"]},
+        ]
+
     # ─── manifest v4 目录字段与 pull 落盘 ───
 
     def test_push_manifest_declares_directory_and_version_5(self):

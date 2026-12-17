@@ -77,6 +77,25 @@ class ManifestProjection:
     collections: tuple[ManifestCollection, ...]
     version: int = 5
 
+    def validate_disk_memberships(self):
+        # 重扫一定会登记非根目录的磁盘成员，下载前拒绝无法无损落盘的清单。
+        if self.version != 6:
+            return
+        needed = {
+            (identity_key(row.dir), identity_key(row.filename))
+            for row in self.memes
+            if row.dir
+        }
+        pending = [(group, "") for group in self.collections]
+        while pending and needed:
+            group, prefix = pending.pop()
+            path = identity_key(prefix + group.name)
+            for name in group.filenames:
+                needed.discard((path, identity_key(name)))
+            pending.extend((child, path + "/") for child in group.children)
+        if needed:
+            raise ManifestValidationError("missing_disk_membership")
+
     def to_data(self):
         return {
             "version": self.version,

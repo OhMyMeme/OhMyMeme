@@ -27,6 +27,26 @@ def test_build_uses_injected_media_and_publishes_before_pruning():
     db.delete_collection.assert_called_once_with(3)
 
 
+def test_portable_duplicate_does_not_link_losing_group_to_winner():
+    # 扁平索引只能声明一份同名原图，淘汰行的分组不能指向另一张图。
+    rows = [
+        {"id": 1, "filename": "Café.png", "rel_path": "A"},
+        {"id": 2, "filename": "Cafe\u0301.PNG", "rel_path": "B"},
+    ]
+    db, files = Mock(), Mock()
+    db.search.side_effect = lambda **kw: (
+        [rows[kw["collection_id"] - 1]] if "collection_id" in kw else rows
+    )
+    db.get_collections.return_value = [(1, "A", None, 0), (2, "B", None, 1)]
+    db.derived_collection_ids.return_value = set()
+    files.modified_times.return_value = {}
+    build(db, files)
+    data = files.publish.call_args.args[0]
+    assert data["version"] == 5
+    assert data["collections"] == [{"name": "A", "filenames": ["Café.png"]}]
+    db.delete_collection.assert_not_called()
+
+
 def test_failed_publish_does_not_prune_and_read_failure_returns_empty():
     db = Mock()
     db.search.return_value = []

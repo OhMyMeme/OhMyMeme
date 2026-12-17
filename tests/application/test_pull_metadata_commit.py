@@ -83,8 +83,8 @@ class _Backend:
         pass
 
     def file_exists(self, path):
-        # 只提供远端索引存在性
-        return str(path).endswith("meme-index.json")
+        # 已上传的原图可供后续增量比较。
+        return str(path).endswith("meme-index.json") or Path(path).name in self.files
 
     def list_files(self, path):
         return list(self.files) if path == "/memes" else ["meme-index.json"]
@@ -122,17 +122,30 @@ class _Owner:
     def close(self):
         pass
 
+    def finish_upload(self, arguments, deadline):
+        # 已上传原图后的索引收尾使用独立调用。
+        return self.call("upload_file", arguments)
+
     def call(self, method, arguments=None, timeout=60):
         arguments = arguments or {}
         if method == "file_exists":
             return self.backend.file_exists(arguments["key"])
         if method == "list_files":
             return self.backend.list_files(arguments["prefix"])
+        if method == "upload_file":
+            filename = arguments["key"].rsplit("/", 1)[-1]
+            content = (self.scope.workspace / arguments["path"]).read_bytes()
+            if filename == "meme-index.json":
+                self.backend.manifest = json.loads(content)
+            else:
+                assert filename not in self.backend.files
+                self.backend.files[filename] = content
+            return True
         if method == "download_file":
             return self.backend.download_file(
                 arguments["key"], self.scope.workspace / arguments["path"]
             )
-        assert method in {"connect", "clear_directory_cache"}
+        assert method in {"connect", "clear_directory_cache", "ensure_remote_dir"}
         return True
 
 
@@ -320,6 +333,85 @@ def test_production_pull_commits_declared_directory_and_member_order(
     ]
     assert env.db.search(collection_id=groups["A"]) == []
     assert all(len(env.db.meme_collection_ids(row["id"])) == 1 for row in rows)
+
+
+def test_shared_pull_refuses_unlisted_disk_membership_before_download(env):
+    # 未声明的物理组在重扫后会凭空出现，下载前须拒绝。
+    remote = _manifest(_png("red"))
+    remote["version"] = 6
+    remote["collections"][0]["children"] = []
+    service, host = _sync_service(env, _Backend(remote, {}))
+    try:
+        with pytest.raises(sync.SyncError, match="missing_disk_membership"):
+            service.pull(False)
+        assert env.db.count() == 0
+    finally:
+        host.coordinator.shutdown(timeout=2, child_grace=0)
+
+
+def test_shared_pull_restores_both_orders_and_checks_every_reference(env):
+    # A、B 的同图顺序相反，根目录图也可以被两组同时引用。
+    images = {"a.png": _png("blue"), "b.png": _png("green")}
+    remote = _manifest(images["a.png"])
+    remote["version"] = 6
+    remote["memes"].append(_meme("b.png", images["b.png"], "", 1))
+    parent = remote["collections"][0]
+    parent["filenames"].append("b.png")
+    parent["children"][0]["filenames"] = ["b.png", "a.png"]
+    service, host = _sync_service(env, _Backend(remote, images))
+    try:
+        assert service.pull(False)["downloaded"] == 2
+    finally:
+        host.coordinator.shutdown(timeout=2, child_grace=0)
+    saved = json.loads(env.assets.manifest_path.read_text(encoding="utf-8"))
+    assert saved["version"] == 6
+    assert saved["collections"] == remote["collections"]
+    groups = {name: cid for cid, name, _, _ in env.db.get_collections()}
+    for name, expected in (("A", ["a.png", "b.png"]), ("B", ["b.png", "a.png"])):
+        rows = env.db.search(collection_id=groups[name])
+        assert [row["filename"] for row in rows] == expected
+    assert env.db.pull_metadata_matches(remote)
+    with pytest.raises(ValueError, match="多分组"):
+        env.db.apply_remote_metadata({**remote, "version": 5})
+    assert env.db.pull_metadata_matches(remote)
+    env.db.remove_from_collection(env.db.get_by_filename("a.png")["id"], groups["A"])
+    assert not env.db.pull_metadata_matches(remote)
+    env.db.apply_remote_metadata(remote)
+    assert env.db.pull_metadata_matches(remote)
+
+
+def test_shared_push_upgrade_and_remove_one_reference_without_remote_delete(env):
+    # 用空的旧版远端验证升级和往返，禁止重复上传及误删仍在使用的原图。
+    mid, path = _existing(env, _png("red"))
+    other = env.db.create_collection("other")
+    env.db.add_to_collection(mid, other)
+    _rebuild(env)
+    backend = _Backend({"version": 5, "memes": [], "collections": []}, {})
+    service, host = _sync_service(env, backend)
+    try:
+        preview = service.preview("push", True)
+        assert preview["target_version"] == 6
+        result = service.push(True, approval=preview["approval"])
+        assert result.get("uploaded") == 1, result
+        assert result["final_manifest_committed"], result
+        assert backend.files == {"a.png": path.read_bytes()}
+        assert backend.manifest["version"] == 6
+        assert len(backend.manifest["collections"]) == 2
+        env.db.remove_from_collection(mid, other)
+        _rebuild(env)
+        preview = service.preview("pull", False)
+        assert service.pull(False, approval=preview["approval"])["committed"]
+        assert len(env.db.meme_collection_ids(mid)) == 2
+        env.db.remove_from_collection(mid, other)
+        _rebuild(env)
+        preview = service.preview("push", True)
+        assert preview["delete_count"] == 0
+        assert service.push(True, approval=preview["approval"])["final_manifest_committed"]
+        assert backend.files == {"a.png": path.read_bytes()}
+        assert backend.manifest["version"] == 5
+        assert backend.manifest["collections"] == [{"name": "old", "filenames": ["a.png"]}]
+    finally:
+        host.coordinator.shutdown(timeout=2, child_grace=0)
 
 
 def test_production_pull_reports_commit_when_cancelled_after_metadata(env, monkeypatch):

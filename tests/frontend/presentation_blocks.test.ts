@@ -110,6 +110,12 @@ describe('presentation block contracts', () => {
     expect(preview.text()).toContain('test.store')
     await preview.trigger('keydown.esc')
     expect(wrapper.emitted('cancelWarning')).toHaveLength(1)
+    await wrapper.setProps({ preview: {
+      direction: 'push', target: 'test.store', approval: 'bound', transfer_candidates: 1,
+      delete_count: 0, replace_count: 0, migration_version: 5, target_version: 6,
+    } })
+    expect(wrapper.text()).toContain('备份远端 v5 索引，再升级到 v6')
+    expect(wrapper.text()).not.toContain('收藏和标签仅保留在备份中')
   })
 
   it('offers select all for uploads and resets the choice when switching to a download', async () => {

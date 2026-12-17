@@ -12,6 +12,7 @@ import sqlite3
 import stat
 import sys
 import tempfile
+from dataclasses import replace
 from pathlib import Path
 
 from PIL import Image, UnidentifiedImageError
@@ -161,11 +162,11 @@ class PullCommitService:
                 raise
             if skipped:
                 filenames = {entry["filename"] for entry in entries}
-                projection = type(projection)(
-                    tuple(
+                projection = replace(
+                    projection,
+                    memes=tuple(
                         meme for meme in projection.memes if meme.filename in filenames
                     ),
-                    projection.collections,
                 )
             record = {
                 "version": 2,

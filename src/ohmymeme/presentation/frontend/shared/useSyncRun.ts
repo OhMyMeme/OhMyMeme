@@ -14,6 +14,7 @@ export interface SyncPreview {
   delete_count: number
   replace_count: number
   migration_version?: number
+  target_version?: number
   approval: string
   error?: string
   label?: string

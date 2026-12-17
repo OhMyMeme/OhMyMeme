@@ -349,6 +349,277 @@ def test_failed_migration_updates_index_only_for_confirmed_overwrites(harness, o
         assert harness.host.remote[key] == original
 
 
+def test_v5_to_v6_upload_migration_requires_preview_backs_up_and_preserves_kept(
+    harness,
+):
+    for name, content in (
+        ("1.png", b"one"),
+        ("2.png", b"two"),
+        ("3.png", b"three"),
+        ("4.png", b"four"),
+        ("5.png", b"five"),
+    ):
+        (harness.cfg.cache_dir / name).write_bytes(content)
+    local = {
+        "version": 6,
+        "memes": [
+            {
+                "filename": name,
+                "name": name[:-4],
+                "sha256": hashlib.sha256(content).hexdigest(),
+                "file_size": len(content),
+                "mtime": "",
+                "sort_order": index,
+                "dir": "TG/pack-a" if index < 3 else "TG/pack-b",
+            }
+            for index, (name, content) in enumerate(
+                (
+                    ("1.png", b"one"),
+                    ("2.png", b"two"),
+                    ("3.png", b"three"),
+                    ("4.png", b"four"),
+                    ("5.png", b"five"),
+                )
+            )
+        ],
+        "collections": [
+            {
+                "name": "TG",
+                "filenames": [],
+                "children": [
+                    {"name": "pack-a", "filenames": ["1.png", "2.png", "3.png"]},
+                    {"name": "pack-b", "filenames": ["4.png", "3.png", "5.png"]},
+                ],
+            }
+        ],
+    }
+    harness.write(local)
+    remote = {
+        "version": 5,
+        "memes": [
+            {
+                "filename": "remote-only.png",
+                "name": "remote-only",
+                "sha256": hashlib.sha256(b"remote").hexdigest(),
+                "file_size": 6,
+                "mtime": "",
+                "sort_order": 0,
+                "dir": "TG/pack-b",
+            }
+        ],
+        "collections": [
+            {
+                "name": "TG",
+                "filenames": [],
+                "children": [{"name": "pack-b", "filenames": ["remote-only.png"]}],
+            }
+        ],
+    }
+    key = "/" + plan.REMOTE_INDEX
+    original = json.dumps(remote).encode("utf-8")
+    harness.host.remote[key] = original
+    backups = harness.cfg.data_dir / "sync-index-backups"
+
+    with pytest.raises(SyncError, match="确认升级"):
+        harness.sync.push(False)
+    assert not backups.exists()
+
+    preview = harness.sync.preview("push", False)
+    assert preview["migration_version"] == 5
+    assert preview["target_version"] == 6
+    assert not backups.exists()
+
+    harness.host.remote[key] = original + b" "
+    assert harness.sync.push(False, approval=preview["approval"])["outcome"] == "failed"
+    assert not backups.exists()
+
+    harness.host.remote[key] = original
+    result = harness.sync.push(False, approval=preview["approval"])
+    assert result["committed"], result
+    backup_files = list(backups.iterdir())
+    assert len(backup_files) == 1
+    assert backup_files[0].name.startswith("v5-")
+    assert backup_files[0].read_bytes() == original
+    published = json.loads(harness.host.remote[key])
+    assert published["version"] == 6
+    assert [m["filename"] for m in published["memes"]] == [
+        "1.png",
+        "2.png",
+        "3.png",
+        "4.png",
+        "5.png",
+        "remote-only.png",
+    ]
+    assert published["collections"] == [
+        {
+            "name": "TG",
+            "filenames": [],
+            "children": [
+                {"name": "pack-a", "filenames": ["1.png", "2.png", "3.png"]},
+                {
+                    "name": "pack-b",
+                    "filenames": ["4.png", "3.png", "5.png", "remote-only.png"],
+                },
+            ],
+        }
+    ]
+    assert_drained(harness)
+
+
+def test_v5_to_v6_migration_backup_failure_blocks_uploads(harness):
+    local_files(harness, {"root.png": b"one"})
+    harness.write(
+        {
+            "version": 6,
+            "memes": [
+                {
+                    "filename": "root.png",
+                    "name": "root",
+                    "sha256": hashlib.sha256(b"one").hexdigest(),
+                    "file_size": 3,
+                    "mtime": "",
+                    "sort_order": 0,
+                    "dir": "",
+                }
+            ],
+            "collections": [{"name": "pack-a", "filenames": ["root.png"]}],
+        }
+    )
+    key = "/" + plan.REMOTE_INDEX
+    harness.host.remote[key] = json.dumps(manifest({})).encode("utf-8")
+    preview = harness.sync.preview("push", False)
+    assert preview["migration_version"] == 5
+    (harness.cfg.data_dir / "sync-index-backups").touch()
+    result = harness.sync.push(False, approval=preview["approval"])
+    assert result["outcome"] == "failed"
+    assert "备份" in result["error"]
+    assert not {method for _, method, _, _ in harness.host.calls} & {
+        "upload_file",
+        "delete_file",
+        "ensure_remote_dir",
+    }
+
+
+@pytest.mark.parametrize("overwrite", [False, True])
+def test_failed_v5_to_v6_migration_updates_index_only_on_confirmed_overwrite(
+    harness, overwrite
+):
+    for name, content in (("one.png", b"one"), ("two.png", b"two")):
+        (harness.cfg.cache_dir / name).write_bytes(content)
+    harness.write(
+        {
+            "version": 6,
+            "memes": [
+                {
+                    "filename": "one.png",
+                    "name": "one",
+                    "sha256": hashlib.sha256(b"one").hexdigest(),
+                    "file_size": 3,
+                    "mtime": "",
+                    "sort_order": 0,
+                    "dir": "pack-a",
+                },
+                {
+                    "filename": "two.png",
+                    "name": "two",
+                    "sha256": hashlib.sha256(b"two").hexdigest(),
+                    "file_size": 3,
+                    "mtime": "",
+                    "sort_order": 1,
+                    "dir": "pack-b",
+                },
+            ],
+            "collections": [
+                {"name": "pack-a", "filenames": ["one.png"]},
+                {"name": "pack-b", "filenames": ["one.png", "two.png"]},
+            ],
+        }
+    )
+    key = "/" + plan.REMOTE_INDEX
+    old = manifest({"one.png": b"old"} if overwrite else {})
+    if overwrite:
+        old["memes"][0]["dir"] = "pack-a"
+        old["collections"] = [{"name": "pack-a", "filenames": ["one.png"]}]
+        harness.host.remote["/memes/one.png"] = b"old"
+    original = json.dumps(old).encode("utf-8")
+    harness.host.remote[key] = original
+    preview = harness.sync.preview("push", False)
+    assert preview["migration_version"] == 5
+    assert preview["target_version"] == 6
+
+    def fail_second(_session, method, arguments):
+        if method == "upload_file" and arguments["key"] == "/memes/two.png":
+            return False
+        return NotImplemented
+
+    harness.host.on_call = fail_second
+    result = harness.sync.push(False, approval=preview["approval"])
+    assert result["errors"]
+    assert harness.host.remote["/memes/one.png"] == b"one"
+    if overwrite:
+        published = json.loads(harness.host.remote[key])
+        assert published["version"] == 6
+        assert [row["sha256"] for row in published["memes"]] == [
+            hashlib.sha256(b"one").hexdigest()
+        ]
+        assert published["collections"] == [
+            {"name": "pack-a", "filenames": ["one.png"]},
+            {"name": "pack-b", "filenames": ["one.png"]},
+        ]
+    else:
+        assert harness.host.remote[key] == original
+
+
+def test_push_downgrades_v6_remote_to_v5_when_shared_relations_removed(harness):
+    (harness.cfg.cache_dir / "3.png").write_bytes(b"three")
+    single_local = {
+        "version": 5,
+        "memes": [
+            {
+                "filename": "3.png",
+                "name": "3",
+                "sha256": hashlib.sha256(b"three").hexdigest(),
+                "file_size": 5,
+                "mtime": "",
+                "sort_order": 0,
+                "dir": "pack-b",
+            }
+        ],
+        "collections": [{"name": "pack-b", "filenames": ["3.png"]}],
+    }
+    harness.write(single_local)
+    remote_v6 = {
+        "version": 6,
+        "memes": [
+            {
+                "filename": "3.png",
+                "name": "3",
+                "sha256": hashlib.sha256(b"three").hexdigest(),
+                "file_size": 5,
+                "mtime": "",
+                "sort_order": 0,
+                "dir": "pack-a",
+            }
+        ],
+        "collections": [
+            {"name": "pack-a", "filenames": ["3.png"]},
+            {"name": "pack-b", "filenames": ["3.png"]},
+        ],
+    }
+    key = "/" + plan.REMOTE_INDEX
+    harness.host.remote[key] = json.dumps(remote_v6).encode("utf-8")
+    harness.host.remote["/memes/3.png"] = b"three"
+
+    preview = harness.sync.preview("push", True)
+    assert "migration_version" not in preview
+    result = harness.sync.push(True, approval=preview["approval"])
+    assert result["committed"]
+    published = json.loads(harness.host.remote[key])
+    assert published["version"] == 5
+    assert published["collections"] == [{"name": "pack-b", "filenames": ["3.png"]}]
+    assert_drained(harness)
+
+
 def test_directional_preview_binds_option_and_both_manifests(harness):
     local_files(harness, {"local.png": b"one", "shared.png": b"local content"})
     remote = {"cloud.png": b"two", "shared.png": b"remote content"}
