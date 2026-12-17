@@ -147,7 +147,7 @@ class ImageImportService:
                 continue
             occupied = (
                 {identity_key(n) for n in siblings.values()}
-                if not path or parent
+                if not path or parent is not None
                 else set()
             )
             candidate = name

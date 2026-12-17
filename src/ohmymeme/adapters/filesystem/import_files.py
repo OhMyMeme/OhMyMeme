@@ -1,10 +1,12 @@
 import hashlib
 import logging
 import os
+import unicodedata
 
 from ohmymeme.adapters.filesystem.atomic_repository import AtomicFileRepository
 from ohmymeme.adapters.filesystem.journal import atomic_json_write
 from ohmymeme.adapters.filesystem.media_locator import media_file_version
+from ohmymeme.domain.collation import identity_key
 from ohmymeme.domain.paths import is_safe_dir, is_safe_filename
 
 logger = logging.getLogger(__name__)
@@ -177,6 +179,15 @@ class ImportFiles:
     def validate_group_path(self, rel_path):
         # 已绑定目录在写恢复日志前检查，避免回滚时再次遇到原有链接。
         path = self._group_path(rel_path)
+        # Windows 的 Path 相等比较忽略大小写，按实际拼写检查已绑定目录。
+        if unicodedata.normalize("NFC", path.resolve().name) != unicodedata.normalize(
+            "NFC", path.name
+        ):
+            raise RuntimeError("invalid_group_path")
+        if not path.exists() and path.parent.is_dir():
+            key = identity_key(path.name)
+            if any(identity_key(p.name) == key for p in path.parent.iterdir()):
+                raise RuntimeError("invalid_group_path")
         if path.exists() and not path.is_dir():
             raise RuntimeError("invalid_group_path")
 

@@ -320,6 +320,23 @@ def test_bound_link_rejected_before_journal_and_normalized_collision(library, tm
     assert service.import_grouped_batch([item(tmp_path, "b", "blue")], names)["parent_id"]
 
 
+def test_bound_case_drift_never_blocks_later_imports(library, tmp_path):
+    # 目录被外部改名，拒绝旧身份写入后允许原名恢复并续批。
+    _, assets, service = library
+    names = ["batch", "pack"]
+    first = service.import_grouped_batch([item(tmp_path, "a", "red")], names)
+    bound = {key: first[key] for key in ("parent_id", "collection_id")}
+    target = assets.cache_dir.joinpath(*names)
+    changed = target.with_name("PACK")
+    target.rename(target.with_name("temporary")).rename(changed)
+    batch = [item(tmp_path, "b", "blue")]
+    with pytest.raises(RuntimeError, match="invalid_group_path"):
+        service.import_grouped_batch(batch, names, **bound)
+    assert service._files.read_journal() is None
+    changed.rename(target.with_name("temporary")).rename(target)
+    assert service.import_grouped_batch(batch, names, **bound)["collection_id"] == bound["collection_id"]
+
+
 def test_invalid_original_and_cancel_never_create_groups(library, tmp_path):
     db, assets, service = library
     old = item(tmp_path, "a", "blue")
