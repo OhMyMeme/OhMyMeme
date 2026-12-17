@@ -84,8 +84,8 @@ def test_busy_job_retries_without_another_event(tmp_path, monkeypatch):
 
 def test_publish_failure_retries_without_new_fs_event(tmp_path, monkeypatch):
     # manifest_pending 与 watcher 退避组合，发布失败无需新事件即可恢复。
-    from ohmymeme.application.library.folders import FolderSyncService
     from ohmymeme.adapters.filesystem.folder_scan import FolderScanner
+    from ohmymeme.application.library.folders import FolderSyncService
 
     monkeypatch.setattr(
         "ohmymeme.application.library.watch.threading.Timer", _ManualTimer
@@ -206,6 +206,40 @@ def _wait_until(predicate, timeout=2.0, interval=0.01):
             return True
         time.sleep(interval)
     return predicate()
+
+
+def test_timer_start_failure_allows_next_file_burst(tmp_path, monkeypatch):
+    # 首轮交给现有工作线程，后续事件仍能创建新定时器。
+    monkeypatch.setattr(threading, "Timer", _ManualTimer)
+    monkeypatch.setattr(_ManualTimer, "start", Mock(side_effect=[RuntimeError(), None]))
+    watch = FolderWatch(tmp_path, Mock(), Mock())
+    watch.notify()
+    assert watch._wake.is_set()
+    assert watch._debounce_timer is None
+    watch.notify()
+    assert watch._debounce_timer is not None
+
+
+def test_batch_moves_delay_one_timer_until_last_event(tmp_path, monkeypatch):
+    # 一批图片只用一个初始定时器，最后一次移动后仍保留完整去抖窗口。
+    clock = Mock(return_value=10)
+    monkeypatch.setattr("ohmymeme.application.library.watch.monotonic", clock)
+    monkeypatch.setattr(threading, "Timer", _ManualTimer)
+    watch = FolderWatch(tmp_path, Mock(), Mock())
+    watch.notify()
+    first = watch._debounce_timer
+    clock.return_value = 11
+    for _ in range(419):
+        watch.notify()
+    assert watch._debounce_timer is first
+    clock.return_value = 11.5
+    first.fire()
+    assert not watch._wake.is_set()
+    assert watch._debounce_timer.interval == 1
+    clock.return_value = 12.5
+    watch._debounce_timer.fire()
+    assert watch._wake.is_set()
+    assert watch._debounce_timer is None
 
 
 def test_debounce_merges_burst_into_single_job(tmp_path):

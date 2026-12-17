@@ -4,6 +4,7 @@ import logging
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from time import monotonic
 
 from ohmymeme.ports.fs_watch import FsWatcherPort
 
@@ -40,6 +41,7 @@ class FolderWatch:
         self._watcher = None
         self._thread = None
         self._debounce_timer = None
+        self._event_deadline = None
         self._fallback_timer = None
         self._running = False
         self._stopping = False
@@ -75,6 +77,7 @@ class FolderWatch:
             self._watcher = None
             debounce_timer = self._debounce_timer
             self._debounce_timer = None
+            self._event_deadline = None
             fallback_timer = self._fallback_timer
             self._fallback_timer = None
             thread = self._thread
@@ -109,21 +112,44 @@ class FolderWatch:
         with self._lock:
             if self._stopping:
                 return
+            # 连续搬图只延后截止时间，避免每个文件事件都创建定时线程。
+            pending = self._event_deadline is not None
+            self._event_deadline = monotonic() + self._debounce
+            if pending:
+                return
             if self._debounce_timer is not None:
                 self._debounce_timer.cancel()
-            timer = threading.Timer(self._debounce, self._on_debounce)
-            timer.daemon = True
-            self._debounce_timer = timer
-            timer.start()
+            self._schedule_debounce(self._debounce)
         logger.debug("目录变化已排入去抖队列")
 
-    def _on_debounce(self) -> None:
-        # 去抖窗口到期：清定时器并唤醒工作线程
-        with self._lock:
+    def _schedule_debounce(self, delay):
+        # 在锁内登记定时器，已取消的回调不能清除新一轮调度。
+        timer = threading.Timer(delay, lambda: self._on_debounce(timer))
+        timer.daemon = True
+        self._debounce_timer = timer
+        try:
+            timer.start()
+        except RuntimeError:
+            # 线程资源不足时交给已有工作线程，失败退避不能立即自旋。
             self._debounce_timer = None
-            if self._stopping:
+            if self._event_deadline is not None:
+                self._event_deadline = None
+                self._wake.set()
+            logger.warning("目录监控定时器启动失败", exc_info=True)
+
+    def _on_debounce(self, timer) -> None:
+        # 有新事件时只补等剩余时间，退避重试按原定时间唤醒。
+        with self._lock:
+            if self._stopping or self._debounce_timer is not timer:
                 return
-        self._wake.set()
+            if self._event_deadline is not None:
+                remaining = self._event_deadline - monotonic()
+                if remaining > 0:
+                    self._schedule_debounce(remaining)
+                    return
+                self._event_deadline = None
+            self._debounce_timer = None
+            self._wake.set()
 
     def _start_watcher(self) -> bool:
         # 创建并启动监听器；异常一律视为不可用
@@ -191,9 +217,6 @@ class FolderWatch:
                     and self._debounce_timer is None
                     and not self._wake.is_set()
                 ):
-                    timer = threading.Timer(self._retry_delay, self._on_debounce)
-                    timer.daemon = True
-                    self._debounce_timer = timer
-                    timer.start()
+                    self._schedule_debounce(self._retry_delay)
             log = logger.warning if first_failure else logger.debug
             log("目录监控任务失败（退避后重试）: %s", e)
