@@ -78,14 +78,14 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
             ctx.pull_commit.assert_ready()
         except PullCommitError as error:
             raise SyncError(str(error)) from error
+    else:
+        # 直接上传在任何远端变更前从数据库确定版本和删除范围。
+        ctx.build_manifest()
     local = ctx.load_manifest()
     if not local.get("memes"):
         if preview or approval is not None:
             raise SyncError("本地索引为空，没有可上传的表情")
-        ctx.build_manifest()
-        local = ctx.load_manifest()
-        if not local.get("memes"):
-            raise SyncError("local manifest is empty, nothing to push")
+        raise SyncError("local manifest is empty, nothing to push")
     total = len(local["memes"])
     local_version = required_manifest_version(
         local["memes"], local.get("collections", [])
@@ -333,24 +333,11 @@ def push(ctx, delete_remote=None, *, preview=False, approval=None):
         if not deleted:
             commit.check()
         ctx.coordinator.assert_generation(ctx.lease.generation)
-        if approval is None:
-            ctx.build_manifest()
-            data = ctx.load_manifest()
-            if (
-                remote_data
-                and remote_version == 5
-                and required_manifest_version(
-                    data["memes"], data.get("collections", [])
-                )
-                == 6
-            ):
-                raise SyncError("本地分组已变化，请重新预览并确认升级远端索引。")
-        else:
-            data = {
-                "version": local_version,
-                "memes": list(local["memes"]),
-                "collections": list(local.get("collections", [])),
-            }
+        data = {
+            "version": local_version,
+            "memes": list(local["memes"]),
+            "collections": list(local.get("collections", [])),
+        }
         names = {entry["filename"] for entry in data["memes"]}
         kept = [
             entry

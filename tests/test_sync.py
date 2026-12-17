@@ -489,6 +489,26 @@ class TestSyncPush(unittest.TestCase):
         local = json.loads((self.data_dir / INDEX_FILENAME).read_text(encoding="utf-8"))
         self.assertEqual({m["filename"] for m in local["memes"]}, {"b.png", "c.png"})
 
+    def test_direct_push_rejects_portable_alias_before_remote_mutation(self):
+        # 清理远端别名可能同时删除刚上传的文件。
+        self._set_local_memes([{"filename": "Café.png"}])
+        alias = "Cafe\u0301.PNG"
+        self.fake_backend.remote_memes = {alias: _entry(alias, sort_order=0)}
+        with self.assertRaisesRegex(SyncError, "同身份"):
+            sync.push(delete_remote=True)
+        self.assertFalse(self.fake_backend.upload_paths)
+        self.assertFalse(self.fake_backend.delete_calls)
+
+    def test_direct_push_rebuilds_stale_v5_before_remote_mutation(self):
+        # 磁盘索引仍为 v5，数据库已给根目录原图追加显式成员。
+        self._set_local_memes([{"filename": "local.png"}])
+        self.fake_db.collections = [(1, "pack", None, 0)]
+        self.fake_backend.remote_memes = {"old.png": _entry("old.png", sort_order=0)}
+        with self.assertRaisesRegex(SyncError, "确认升级"):
+            sync.push(delete_remote=True)
+        self.assertFalse(self.fake_backend.upload_paths)
+        self.assertFalse(self.fake_backend.delete_calls)
+
     def test_push_requires_approval_before_upgrading_v4(self):
         old = _entry("old.png", sort_order=0)
         old.pop("dir")
@@ -1163,6 +1183,13 @@ class TestSyncPush(unittest.TestCase):
 
     def test_cancelled_push_keeps_remote_nested_collection_order(self):
         self._set_local_memes([_entry(name) for name in ("new.png", "b.png", "a.png")])
+        for row in self.fake_db.rows:
+            row["rel_path"] = "parent/child"
+        self.fake_db.collections = [(1, "parent", None, 0), (2, "child", 1, 0)]
+        rows = self.fake_db.rows
+        self.fake_db.search = lambda collection_id=None, **kwargs: {
+            None: rows, 1: [], 2: [rows[1], rows[2], rows[0]],
+        }[collection_id]
         local = {
             "version": 5,
             "memes": [
@@ -1226,6 +1253,13 @@ class TestSyncPush(unittest.TestCase):
 
     def test_cancelled_push_keeps_unconfirmed_members_and_moves_confirmed_member(self):
         self._set_local_memes([_entry(name) for name in ("move.png", "pending.png")])
+        for row in self.fake_db.rows:
+            row["rel_path"] = "target"
+        self.fake_db.collections = [(1, "target", None, 0)]
+        rows = self.fake_db.rows
+        self.fake_db.search = lambda collection_id=None, **kwargs: (
+            rows[::-1] if collection_id else rows
+        )
         local = {
             "version": 5,
             "memes": [
