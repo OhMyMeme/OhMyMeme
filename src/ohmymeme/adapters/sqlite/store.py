@@ -1018,7 +1018,7 @@ class MemeDB:
             "SELECT mc.collection_id, m.id, m.filename, ROW_NUMBER() OVER ("
             "PARTITION BY mc.collection_id ORDER BY mc.sort_order, "
             "m.updated_at DESC, m.id) AS position FROM meme_collections mc "
-            "JOIN memes m ON m.id = mc.meme_id WHERE m.stego_of_hash IS NULL"
+            "JOIN memes m ON m.id = mc.meme_id WHERE COALESCE(m.stego_of_hash, '') = ''"
             ") WHERE position = 1"
         )
         return {cid: (mid, filename) for cid, mid, filename in rows}

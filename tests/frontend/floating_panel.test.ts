@@ -1,0 +1,197 @@
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import FloatingPanel from '../../src/ohmymeme/presentation/frontend/main/features/floating/FloatingPanel.vue'
+import type { FloatingGroupState } from '../../src/ohmymeme/presentation/frontend/main/features/floating/floatingBridge'
+
+enableAutoUnmount(afterEach)
+
+const items = Array.from({ length: 120 }, (_, index) => ({
+  id: index + 1,
+  filename: `image-${index + 1}.gif`,
+  original_name: `表情 ${index + 1}`,
+  favorited: false,
+  is_animated: true,
+}))
+
+function bridge(options: { windows?: boolean; visible?: boolean; settings?: Record<string, unknown> } = {}) {
+  const state = {
+    session: 20,
+    settings: options.settings ?? {},
+    pinned: false,
+    visible: options.visible ?? true,
+    windows: options.windows ?? true,
+    group_state: { fixed: [], recent: [] } as Omit<FloatingGroupState, 'last'> & { last?: number | null },
+    groups: [
+      { id: 41, name: '左', parent_id: null, cover: null, cover_filename: '' },
+      { id: 42, name: '右', parent_id: null, cover: null, cover_filename: '' },
+      { id: 43, name: '同名', parent_id: 41, cover: 1, cover_filename: 'image-1.gif' },
+      { id: 44, name: '同名', parent_id: 42, cover: 2, cover_filename: 'image-2.gif' },
+    ],
+  }
+  const api = {
+    floating_init: vi.fn(async () => ({ ...state })),
+    floating_search: vi.fn(async (_keyword: string, _group: number | null, offset: number, limit: number) => ({
+      items: items.slice(offset, offset + limit), total: items.length,
+    })),
+    floating_action: vi.fn(async (_session: number, _action: string, _id: number, _value: number) => 'ok'),
+    floating_memberships: vi.fn(async (_id: number) => [43, 44]),
+    floating_save_groups: vi.fn(async (_session: number, fixed: number[], recent: number[], last: number | null) => {
+      state.group_state = { fixed, recent, last }
+      return true
+    }),
+  }
+  Object.defineProperty(window, 'pywebview', { configurable: true, value: { api } })
+  return { state, api }
+}
+
+async function show() {
+  const wrapper = mount(FloatingPanel, { attachTo: document.body })
+  await flushPromises()
+  return wrapper
+}
+
+async function notify(name: string) {
+  window.dispatchEvent(new Event(`floating-${name}`))
+  await flushPromises()
+}
+
+afterEach(() => {
+  Reflect.deleteProperty(window, 'pywebview')
+  vi.useRealTimers()
+})
+
+describe('FloatingPanel', () => {
+  it('隐藏预载不查询，显示时初始化，远跳只装载目标附近的行', async () => {
+    const { api, state } = bridge({ visible: false })
+    const wrapper = await show()
+    expect(wrapper.find('main').exists()).toBe(false)
+    expect(api.floating_search).not.toHaveBeenCalled()
+    state.visible = true
+    await notify('show')
+    expect(api.floating_search).toHaveBeenCalledWith('', -3, 0, 50)
+    expect(wrapper.findAll('.meme-tile').length).toBeLessThan(20)
+    await wrapper.get('.meme-tile').trigger('keydown', { key: 'End' })
+    await flushPromises()
+    expect(api.floating_search).toHaveBeenCalledWith('', -3, 100, 50)
+    expect(document.activeElement?.getAttribute('data-index')).toBe('119')
+    expect(wrapper.findAll('.meme-tile').length).toBeLessThan(30)
+    await notify('hide')
+    expect(wrapper.find('main').exists()).toBe(false)
+  })
+
+  it('默认、Shift、中键和 Ctrl 使用各自的动作，菜单发送不等待 Ctrl', async () => {
+    const { api } = bridge({ settings: { floating_action: 'send' } })
+    const wrapper = await show()
+    const card = wrapper.get('.meme-tile')
+    await card.trigger('click')
+    await card.trigger('click', { shiftKey: true })
+    await card.trigger('auxclick', { button: 1 })
+    api.floating_action.mockResolvedValueOnce('pasted')
+    await card.trigger('click', { ctrlKey: true })
+    await flushPromises()
+    expect(api.floating_action.mock.calls).toEqual([
+      [20, 'default', 1, 0], [20, 'copy', 1, 0], [20, 'copy', 1, 0], [20, 'send', 1, 1],
+    ])
+    expect(wrapper.get('.floating-notice').text()).toContain('检查原窗口的输入框')
+    await card.trigger('keydown', { key: 'F10', shiftKey: true })
+    await flushPromises()
+    const menu = wrapper.get('.floating-menu')
+    expect(menu.text()).toContain('左 / 同名')
+    expect(menu.text()).toContain('右 / 同名')
+    await menu.findAll('button').find(button => button.text() === '立即发送')!.trigger('click')
+    expect(api.floating_action).toHaveBeenLastCalledWith(20, 'send', 1, 0)
+  })
+
+  it('回车松开后才提交一次，保留按下时的 Ctrl 发送意图', async () => {
+    const { api } = bridge({ settings: { floating_action: 'send' } })
+    const wrapper = await show()
+    const card = wrapper.get('.meme-tile')
+    await card.trigger('keydown', { key: 'Enter', ctrlKey: true })
+    await card.trigger('keydown', { key: 'Enter', repeat: true })
+    expect(api.floating_action).not.toHaveBeenCalled()
+    await card.trigger('keyup', { key: 'Enter' })
+    expect(api.floating_action.mock.calls).toEqual([[20, 'send', 1, 1]])
+  })
+
+  it('非 Windows 隐藏粘贴和发送，只有显式操作搜索框才向宿主请求焦点', async () => {
+    const { api } = bridge({ windows: false, settings: { floating_action: 'send' } })
+    const wrapper = await show()
+    const card = wrapper.get('.meme-tile')
+    await card.trigger('click', { ctrlKey: true })
+    await card.trigger('contextmenu')
+    await flushPromises()
+    const menu = wrapper.get('.floating-menu')
+    expect(menu.text()).not.toMatch(/立即发送|粘贴/)
+    await menu.trigger('keydown', { key: 'Escape' })
+    expect(document.activeElement).toBe(card.element)
+    expect(api.floating_action).not.toHaveBeenCalled()
+    await wrapper.get('.meme-search input').trigger('click')
+    expect(api.floating_action).toHaveBeenCalledWith(20, 'focus', 0, 0)
+  })
+
+  it('越过拖拽阈值后抑制同一指针的点击，随后可正常复制', async () => {
+    const { api } = bridge()
+    const wrapper = await show()
+    const card = wrapper.get('.meme-tile')
+    card.element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, pointerId: 1 }))
+    window.dispatchEvent(new PointerEvent('pointermove', { buttons: 1, pointerId: 1, screenX: 8 }))
+    expect(api.floating_action).not.toHaveBeenCalled()
+    window.dispatchEvent(new PointerEvent('pointermove', { buttons: 1, pointerId: 1, screenX: 9 }))
+    await flushPromises()
+    card.element.dispatchEvent(new MouseEvent('click', { bubbles: true, detail: 1 }))
+    expect(api.floating_action.mock.calls).toEqual([[20, 'drag', 1, 0]])
+    card.element.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, buttons: 1, pointerId: 2 }))
+    card.element.dispatchEvent(new MouseEvent('click', { bubbles: true, shiftKey: true, detail: 1 }))
+    expect(api.floating_action).toHaveBeenLastCalledWith(20, 'copy', 1, 0)
+  })
+
+  it('离开或隐藏关闭悬停预览，新会话恢复记忆的分组和固定封面', async () => {
+    const { api, state } = bridge({ settings: { floating_remember_group: true, floating_delay: 5 } })
+    const wrapper = await show()
+    await wrapper.get('.group-toggle').trigger('click')
+    await wrapper.get('.group-search input').setValue('右 / 同名')
+    await wrapper.get('button[aria-label="固定 右 / 同名"]').trigger('click')
+    await wrapper.get('.group-name').trigger('click')
+    await flushPromises()
+    expect(api.floating_search).toHaveBeenLastCalledWith('', 44, 0, 50)
+    expect(api.floating_save_groups).toHaveBeenLastCalledWith(20, [44], [44], 44)
+    expect(wrapper.get('[aria-label="固定分组"] img').attributes('src')).toContain('/api/thumb/2/image-2.gif')
+    vi.useFakeTimers()
+    const card = wrapper.get('.meme-tile')
+    card.element.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }))
+    await vi.advanceTimersByTimeAsync(5)
+    expect(card.get('img').attributes('src')).toContain('/api/original/')
+    expect(api.floating_action).toHaveBeenLastCalledWith(20, 'preview', 1, 0)
+    window.dispatchEvent(new Event('floating-hide'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.floating_action).toHaveBeenLastCalledWith(20, 'preview', 0, 0)
+    vi.useRealTimers()
+    state.session = 21
+    await notify('show')
+    expect(api.floating_search).toHaveBeenLastCalledWith('', 44, 0, 50)
+  })
+
+  it('串行保存分组偏好，快速切换仅跟进最新快照，并恢复宿主记录的固定视图', async () => {
+    const { api, state } = bridge({ settings: { floating_remember_group: true } })
+    let release!: (saved: boolean) => void
+    api.floating_save_groups.mockImplementationOnce(() => new Promise<boolean>(resolve => { release = resolve }))
+    const wrapper = await show()
+    await wrapper.get('.group-toggle').trigger('click')
+    await wrapper.get('button[aria-label="固定 右 / 同名"]').trigger('click')
+    await wrapper.get('[aria-label="固定分组"] .cover-button').trigger('click')
+    await wrapper.findAll('.view-button').find(button => button.text() === '收藏夹')!.trigger('click')
+    await notify('refresh')
+    expect(api.floating_save_groups.mock.calls).toEqual([[20, [44], [], -3]])
+    release(true)
+    await flushPromises()
+    expect(api.floating_save_groups.mock.calls).toEqual([[20, [44], [], -3], [20, [44], [44], -2]])
+    expect(state.group_state).toEqual({ fixed: [44], recent: [44], last: -2 })
+    await notify('hide')
+    state.session = 21
+    await notify('show')
+    expect(api.floating_search).toHaveBeenLastCalledWith('', -2, 0, 50)
+    await wrapper.get('button[aria-label="固定浮窗"]').trigger('click')
+    expect(api.floating_action).toHaveBeenLastCalledWith(21, 'pin', 0, 1)
+    expect(wrapper.get('button[aria-label="取消固定浮窗"]').attributes('aria-pressed')).toBe('true')
+  })
+})

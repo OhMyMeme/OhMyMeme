@@ -249,10 +249,10 @@ tests/
 - `pynput` 是唯一监听后端。进程最多持有一个 `Listener`，用 `HotKey` 处理组合键与长按去重，设置改键时替换匹配器。默认组合键为 `Ctrl+Alt+N`。已有绑定时输入框右侧显示清除按钮，点击按钮或录键时按 Esc 将草稿设为字符串 `none`，保存后禁用匹配，禁用状态启动不创建监听器。
 - 主页面通过 `set_modal_open` 同步弹窗状态。网页弹层、原生文件选择器和确认框打开时丢弃待处理的全局热键，最后一层关闭后恢复。托盘和弹窗自己的键盘操作仍可用。
 - 改键先校验候选组合，公共配置经 `Config.save_patch()` 原子保存后才更新监听匹配器。保存失败时，其他配置写入也不会带上失败的候选键。
-- 热键与托盘共用串行窗口切换，执行期间最多保留一次待处理切换。换键成功会撤销先前的热键请求，托盘请求仍有效。搜索框聚焦异步执行，迟到的聚焦回调按当前窗口和显示会话重新校验。
+- 全局热键只切换独立悬浮窗，托盘只显示或恢复主图库。换键撤销先前的热键请求，托盘请求仍有效。主窗复制和拖出不再自动隐藏。
 - macOS 监听需要系统授权。Linux 支持 X11。Wayland 下的 XWayland 监听只能收到 XWayland 应用的部分事件。监听不可用时图库仍可启动，诊断信息见 `data_dir/hotkey.log`。
-- 配置 `hotkey_show_at_mouse` 默认 `false`；仅 Windows 生效。开启后仅在全局热键将隐藏主面板显示时，按鼠标所在显示器工作区依次尝试 `(cursor_x, cursor_y)`、`(right-width, cursor_y)`、`(cursor_x, bottom-height)`、`(right-width, bottom-height)`，仅使用首个完整容纳窗口的候选位置；出错或没有可用位置时不移动。托盘保持普通切换，热键回调仍为零参数。
-- WebUI 维护非持久的快捷键显示会话状态。隐藏主窗口由全局快捷键显示后，成功复制或成功原生向外拖拽默认会自动隐藏。用户可在设置中关闭这一行为。普通显示、托盘显示、内部排序和失败交互均不触发自动隐藏。
+- `presentation/desktop/floating_window.py` 按需创建并复用 `/?window=floating`，独立 `FloatingApi` 绑定 `main/features/floating/FloatingPanel.vue`。图库查询和媒体操作共用宿主服务。`floating_layout.py` 管理位置、尺寸、原生预览和外部点击。图钉阻止自动收起，热键仍可收起。
+- `floating_focus.py` 在 Windows 记录外部前台窗口和焦点控件，搜索激活后仅恢复本次目标。复制、拖拽按会话复核。默认粘贴，发送另按 Enter，无法核对目标时仅复制。按键入队不能证明接收应用已处理图片。
 
 ### 窗口
 - Windows 源码入口在任何对话框和托盘之前请求 PerMonitorV2，PyInstaller EXE 由应用清单声明。WebView2 沿用自动缩放。窗口位置按系统 DPI 保存和恢复，尺寸按窗口 DPI 换算。跨屏时优先保留 WinForms 已调整的尺寸，未调整时才补算。模拟测试不代表真机清晰度验收。
@@ -283,7 +283,7 @@ tests/
 - `%APPDATA%/OhMyMeme/config.json` (Win), JSON 格式
 - 插件密钥按各 settings schema 的 `x-secret` 在 `plugin-data/<id>/settings.json` 中加密存储；旧平铺字段只从原始归档按声明迁移，不能恢复到宿主 DEFAULTS/SECRET_KEYS
 - 配置与数据库均不提供全局 getter，生产对象图显式注入 `Container` 持有的 Config/DB；配置默认值归 `domain/config_defaults.py`，持久化归 `adapters/config_store.py`。
-- `hotkey_show_at_mouse` 默认 `false`，控制 Windows 上全局热键显示隐藏主面板时是否按鼠标位置放置
+- `floating_position` 默认 `cursor`，旧 `hotkey_show_at_mouse=false` 迁至 `remember`。悬浮窗坐标、尺寸和 `floating_groups` 由本机配置保存，不通过随机端口的 localStorage 跨重启恢复。
 - `cache_dir` 可自定义：非空配置覆盖默认 `data_dir/cache`；自定义目录不可创建（盘符消失、外接盘未挂载、无权限、路径被文件占用）时 `Config.cache_dir` 回退 `data_dir/cache` 并记 warning，配置原值保留、进程内根稳定，避免存储盘缺席导致启动失败，恢复挂载后重启即回到原目录；`presentation/desktop/window_manager.py` 的 `SettingsApi.apply_storage_dir` 保留路径保护校验，DB/缩略图/manifest 仍在 `data_dir`，未迁移的旧文件不再可见，重置配置保留存储根。切换先取共享 `AssetPaths.storage_switch_lock`、停止并排空 `FolderWatch`，未排空则拒绝；再在单次 mutation lease 与 `_IMPORT_LOCK` 内迁移，Config 持久化成功后由 `Container.rebind_storage(lease)` 原位更新共享 assets，不重新准入，既有 sink/mover/文件仓储跟随新根并清媒体缓存，最后 watcher rebind/start。独立创建的 AssetPaths 或固定 Path 不会自动跟随，新增消费者应复用 Container 工厂。
 - 存储目标校验仍拒绝相对路径、相同/互为上下级目录，以及 `data_dir`/`thumbnail_dir` 及其上下级；原图迁移跳过 `thumbnails` 与 marker。未迁移时需保证新根已有目标文件，不能把共享路径 rebind 当作文件复制。
 - `adapters/filesystem/storage_recovery.py::StorageRecovery` 使用 `data_dir/.ohmymeme-storage-recovery.json` 与 `.ohmymeme-storage-recovery.lock`。文件按相对路径迁移、跨卷副本做哈希校验；marker v1 新增可选 `dirs`，合法空目录也纳入迁移，只回收本事务创建的空目录，旧 marker 无 dirs 仍兼容。阶段为 `prepared → files_copied → metadata_committing → db_committed`：Container 初始化 DB 前同步恢复，未提交阶段回滚，Config 已指向新根时前滚，DB 初始化后补 manifest；不是后台无条件续跑。存在未完成 storage/import marker 时拒绝新切换，避免覆盖恢复现场；不据此承诺断电/真实跨盘场景已验收。

@@ -90,68 +90,6 @@ def test_saved_titlebar_requires_usable_work_area(
         assert window_manager._windows_position_is_usable(*position, 304, 175, renderer)
 
 
-@pytest.mark.parametrize(
-    "fitted,minimized,position",
-    [
-        (True, False, (-1512, 90)),
-        (False, False, (-1200, 90)),
-        (True, True, (-1200, 90)),
-    ],
-)
-def test_hotkey_uses_target_dpi_for_fit_and_current_dpi_for_move(
-    monkeypatch, fitted, minimized, position
-):
-    hwnd = 0x100000001
-    monitor = 0x100000002
-
-    def read_cursor(cursor):
-        cursor._obj.x, cursor._obj.y = -100, 90
-        return True
-
-    def read_monitor(handle, info):
-        assert handle == monitor
-        work = info._obj.rcWork
-        work.left, work.top, work.right, work.bottom = -1920, 0, 0, 1040
-        return True
-
-    def read_rect(handle, rect):
-        assert handle == hwnd
-        rect._obj.right, rect._obj.bottom = 1260, 775
-        return True
-
-    def read_monitor_dpi(handle, mode, x, y):
-        assert handle == monitor and mode == 0
-        x._obj.value = y._obj.value = 144
-        return 0
-
-    user32 = SimpleNamespace(
-        GetCursorPos=Mock(side_effect=read_cursor),
-        MonitorFromPoint=Mock(return_value=monitor),
-        GetMonitorInfoW=Mock(side_effect=read_monitor),
-        GetDpiForWindow=Mock(return_value=120),
-        GetWindowRect=Mock(side_effect=read_rect),
-        IsIconic=Mock(return_value=minimized),
-    )
-    shcore = SimpleNamespace(GetDpiForMonitor=Mock(side_effect=read_monitor_dpi))
-    libraries = {"user32": user32, "shcore": shcore}
-    monkeypatch.setattr(
-        ctypes, "WinDLL", lambda name, **_: libraries[name], raising=False
-    )
-    monkeypatch.setattr(window_manager.platform, "system", lambda: "Windows")
-    ui = window_manager.WebUI.__new__(window_manager.WebUI)
-    ui._cfg = {"window_width": 800, "window_height": 500}
-    ui._window = SimpleNamespace(
-        native=SimpleNamespace(Handle=SimpleNamespace(ToInt64=lambda: hwnd)),
-        width=50,
-        height=50,
-    )
-    ui._fitted_main_window = ui._window if fitted else None
-
-    assert ui._get_hotkey_window_position() == (position[0] / 1.25, position[1] / 1.25)
-    user32.GetDpiForWindow.assert_called_once_with(hwnd)
-    assert user32.GetWindowRect.called is (fitted and not minimized)
-
-
 class _Shown:
     def __init__(self, shown=False):
         self.callback = None
@@ -215,9 +153,10 @@ def window_ui(monkeypatch):
     )
     monkeypatch.setattr(window_manager, "JsApi", Mock())
     monkeypatch.setattr(window_manager, "SettingsApi", Mock())
+    monkeypatch.setattr(window_manager, "FloatingWindow", Mock())
     monkeypatch.setattr(pywebview_adapter, "system", lambda: "Windows")
     container = SimpleNamespace(
-        config={"hotkey_show_at_mouse": True},
+        config={},
         catalog=None,
         settings=None,
         resource_locator=SimpleNamespace(webui_dir=None, resources_dir=None),
@@ -484,386 +423,165 @@ def test_linux_resize_dispatches_bottom_right_edge_and_reports_failure(
     assert adapter.start_window_resize(1, -20, 300) is False
 
 
-def test_hotkey_placement_is_discarded_after_another_visibility_change(
-    monkeypatch, window_ui
-):
-    def placement():
-        window_ui.hide()
-        return (20, 30)
-
-    monkeypatch.setattr(window_ui, "_get_hotkey_window_position", placement)
-    window_ui.toggle_hotkey_safe()
-
-    window_ui._window.move.assert_not_called()
-    window_ui._window.show.assert_not_called()
-
-
-def test_hotkey_restores_minimized_window_before_moving(monkeypatch, window_ui):
+@pytest.mark.parametrize("visible", [False, True])
+def test_global_hotkey_only_toggles_floating(window_ui, visible):
     ui = window_ui
-    ui._window.native.WindowState = "Minimized"
-    ui._window.restore.side_effect = lambda: setattr(
-        ui._window.native, "WindowState", "Normal"
-    )
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", lambda: (20, 30))
-
-    ui.toggle_hotkey_safe()
-
-    assert [call[0] for call in ui._window.method_calls] == [
-        "restore",
-        "move",
-        "show",
-        "focus",
-    ]
-    ui._pywebview.focus_main_search.assert_called_once()
-    assert ui._hotkey_session
+    ui._visible = visible
+    toggled = threading.Event()
+    ui._floating.toggle.side_effect = toggled.set
+    worker = ui._start_toggle_consumer()
+    try:
+        ui.request_hotkey_toggle()
+        assert toggled.wait(2)
+        assert ui.is_visible is visible
+        assert ui._window.method_calls == []
+        ui._floating.toggle.assert_called_once_with()
+    finally:
+        ui._close_window_dispatch()
+        worker.join(2)
 
 
-def test_toggle_consumer_waits_for_native_and_coalesces_mixed_requests(
-    monkeypatch, window_ui
-):
+def test_window_actions_wait_for_native_and_coalesce_each_request(window_ui):
     ui = window_ui
     window = ui._window
     window.native = None
     window.events.shown.shown = False
-    entered_show = threading.Event()
-    finish_show = threading.Event()
-    hidden = threading.Event()
-    worker_ids = []
+    first_toggle = threading.Event()
+    release = threading.Event()
+    second_toggle = threading.Event()
+    shown = threading.Event()
 
-    def show():
-        worker_ids.append(threading.get_ident())
-        entered_show.set()
-        assert finish_show.wait(2)
+    def toggle():
+        if first_toggle.is_set():
+            second_toggle.set()
+            return
+        first_toggle.set()
+        assert release.wait(2)
 
-    def hide():
-        worker_ids.append(threading.get_ident())
-        hidden.set()
-
-    window.show.side_effect = show
-    window.hide.side_effect = hide
-    placement = Mock(return_value=(20, 30))
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", placement)
+    ui._floating.toggle.side_effect = toggle
+    window.show.side_effect = shown.set
     ui.request_hotkey_toggle()
     worker = ui._start_toggle_consumer()
     try:
-        assert not entered_show.wait(0.1)
+        assert not first_toggle.wait(0.1)
         with ui._toggle_ready:
             window.native = object()
             window.events.shown.shown = True
             ui._toggle_ready.notify()
-        assert entered_show.wait(2)
-
-        ui.request_tray_toggle()
+        assert first_toggle.wait(2)
+        ui._visible = True
         for _ in range(20):
             ui.request_hotkey_toggle()
-            ui.request_tray_toggle()
-        assert ui._pending_toggle == (window, None)
-        finish_show.set()
-        assert hidden.wait(2)
-        with ui._visibility_lock:
-            assert not ui.is_visible
-            assert not ui._hotkey_session
-            assert ui._pending_toggle is None
-        assert worker_ids == [worker.ident, worker.ident]
-        assert worker.ident != threading.get_ident()
-        placement.assert_called_once()
-        window.show.assert_called_once()
-        window.hide.assert_called_once()
+            ui.request_tray_show()
+        assert set(ui._pending_window_actions) == {"hotkey", "gallery"}
+        release.set()
+        assert second_toggle.wait(2) and shown.wait(2)
     finally:
-        finish_show.set()
+        release.set()
         ui._close_window_dispatch()
         worker.join(2)
     assert not worker.is_alive()
+    assert ui._floating.toggle.call_count == 2
+    window.show.assert_called_once_with()
+    window.hide.assert_not_called()
 
 
-def test_explicit_hide_invalidates_unready_toggle(window_ui):
-    ui = window_ui
-    window = ui._window
-    window.native = None
-    ui.request_hotkey_toggle()
-    ui.hide()
-    assert ui._pending_toggle is None
-    assert not ui.is_visible
-    window.show.assert_not_called()
-
-
-def test_modal_discards_queued_hotkeys_and_keeps_tray_available(window_ui):
-    # 弹窗打开时撤销旧请求，关闭后不重放。
+def test_dialog_layers_discard_hotkey_and_preserve_pending_tray_show(window_ui):
     ui = window_ui
     ui.request_hotkey_toggle()
-    assert ui._pending_toggle is not None
     ui._pywebview.set_modal_open(True)
-    ui.request_hotkey_toggle()
-    ui.toggle_hotkey_safe()
-    assert ui._pending_toggle is None
-    ui._window.show.assert_not_called()
-    ui.request_tray_toggle()
-    assert ui._pending_toggle == (ui._window, None)
-    ui._pywebview.set_modal_open(False)
-    assert ui._pending_toggle == (ui._window, None)
-
-
-def test_native_confirmation_blocks_hotkey_until_last_dialog_closes(window_ui):
-    # 原生确认仍打开时，关闭网页弹层不能提前恢复全局热键。
-    ui = window_ui
-    ui._pywebview.set_modal_open(True)
+    ui.request_tray_show()
 
     def confirm(*_args):
         ui._pywebview.set_modal_open(False)
         ui.request_hotkey_toggle()
-        assert ui._pending_toggle is None
+        assert set(ui._pending_window_actions) == {"gallery"}
         raise RuntimeError("cancelled")
 
     ui._window.create_confirmation_dialog.side_effect = confirm
     assert ui._pywebview.confirm("main", "test", "test") is None
-    assert ui._pending_toggle is None
+    assert set(ui._pending_window_actions) == {"gallery"}
     ui.request_hotkey_toggle()
-    assert ui._pending_toggle is not None
+    assert set(ui._pending_window_actions) == {"gallery", "hotkey"}
 
 
-def test_discard_hotkey_releases_pending_slot_without_discarding_tray(window_ui):
+def test_rebind_discards_dequeued_and_pending_hotkey_without_losing_tray(window_ui):
     ui = window_ui
     ui.request_hotkey_toggle()
-    original = ui._pending_toggle
+    old_generation = ui._pending_window_actions["hotkey"]
+    ui.request_tray_show()
     ui.discard_pending_hotkey_toggle()
-    assert ui._pending_toggle is None
+    ui._toggle_floating(old_generation)
+    ui._floating.toggle.assert_not_called()
+    assert set(ui._pending_window_actions) == {"gallery"}
     ui.request_hotkey_toggle()
-    assert ui._pending_toggle != original
-    ui.discard_pending_hotkey_toggle()
-    ui.request_tray_toggle()
-    ui.discard_pending_hotkey_toggle()
-    assert ui._pending_toggle == (ui._window, None)
+    assert ui._pending_window_actions["hotkey"] != old_generation
 
 
-@pytest.mark.parametrize("visible", [False, True])
-def test_discard_cancels_hotkey_that_has_left_pending_slot(
-    monkeypatch, window_ui, visible
-):
+def test_explicit_hide_discards_pending_tray_show_only(window_ui):
     ui = window_ui
-    ui._visible = visible
+    ui.request_hotkey_toggle()
+    ui.request_tray_show()
+
+    ui.hide()
+
+    assert set(ui._pending_window_actions) == {"hotkey"}
+    assert not ui.is_visible
+    ui._window.show.assert_not_called()
+
+
+def test_native_close_stops_floating_before_destroying_main(window_ui):
+    ui = window_ui
     window = ui._window
-    entered = threading.Event()
-    release = threading.Event()
-    changed = threading.Event()
+    destroyed = threading.Event()
 
-    def prepare(*_):
-        if not entered.is_set():
-            entered.set()
-            assert release.wait(2)
-        return (20, 30)
+    def destroy():
+        ui._floating.stop.assert_called_once_with()
+        assert ui._on_main_window_closing() is None
+        destroyed.set()
 
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", prepare)
-    monkeypatch.setattr(ui, "_save_window_position", prepare)
-    (window.hide if visible else window.show).side_effect = changed.set
-    worker = ui._start_toggle_consumer()
-    try:
-        ui.request_hotkey_toggle()
-        assert entered.wait(2)
-        ui.discard_pending_hotkey_toggle()
-        ui.request_tray_toggle()
-        release.set()
-        assert changed.wait(2)
-        with ui._visibility_lock:
-            assert ui.is_visible is not visible
-            assert not ui._hotkey_session
-        assert window.show.call_count == (not visible)
-        assert window.hide.call_count == visible
-        window.move.assert_not_called()
-    finally:
-        release.set()
-        ui._close_window_dispatch()
-        worker.join(2)
+    window.destroy.side_effect = destroy
+    ui.request_hotkey_toggle()
+    assert ui._on_main_window_closing() is False
+    assert destroyed.wait(2)
+    ui.request_hotkey_toggle()
+    ui.stop()
+    assert not ui._pending_window_actions
+    ui._floating.toggle.assert_not_called()
 
 
-def test_minimize_keeps_taskbar_window_restorable(window_ui, monkeypatch):
-    # 模拟任务栏恢复，窗口应继续可见且不会沿用上次快捷键会话。
+@pytest.mark.parametrize("system", ["Linux", "Darwin", "Windows"])
+def test_gallery_show_restores_minimized_main(window_ui, monkeypatch, system):
     ui = window_ui
-    ui._visible = ui._hotkey_session = True
-    window = ui._window
-    delayed = []
-    monkeypatch.setattr(
-        ui, "_run_on_gui", lambda delay, callback: delayed.append(callback)
-    )
-    assert ui.schedule_hide()
-    window.minimize.side_effect = lambda: setattr(
-        window.native, "WindowState", "Minimized"
-    )
-    assert ui.minimize()
-    delayed[0]()
-    window.hide.assert_not_called()
-    ui._on_main_window_minimized()
-    assert not ui.is_visible and not ui._hotkey_session
-    window.hide.assert_not_called()
-    window.native.WindowState = "Normal"
-    assert ui.is_visible
-
-
-@pytest.mark.parametrize("platform", ["Linux", "Darwin"])
-def test_minimize_restores_on_first_toggle_or_system_restore(
-    window_ui, monkeypatch, platform
-):
-    # 非 Windows 平台异步请求最小化，恢复后清除标记。
-    monkeypatch.setattr(pywebview_adapter, "system", lambda: platform)
-    ui = window_ui
-    ui._visible = ui._hotkey_session = True
     window = ui._window
     window.events.restored = threading.Event()
-    assert ui.minimize() and not ui.is_visible and not ui._hotkey_session
-    ui.toggle_hotkey_safe()
-    window.restore.assert_called_once()
-    window.hide.assert_not_called()
-    assert ui.is_visible
-    window.events.restored.set()
-    assert ui.minimize() and not ui.is_visible
-    window.events.restored.set()
-    assert ui.is_visible and not ui._hotkey_session
-
-
-@pytest.mark.parametrize("late_event", [False, True])
-def test_minimized_toggle_uses_native_state_and_keeps_valid_request(
-    monkeypatch, window_ui, late_event
-):
-    ui = window_ui
     ui._visible = True
-    ui._hotkey_session = True
-    window = ui._window
-    window.native.WindowState = "Minimized"
-    called = threading.Event()
-    window.show.side_effect = called.set
-    window.restore.side_effect = lambda: setattr(window.native, "WindowState", "Normal")
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", lambda: None)
-    ui.request_hotkey_toggle()
-    if not late_event:
-        ui._on_main_window_minimized()
-        assert ui._pending_toggle is not None
-    worker = ui._start_toggle_consumer()
-    try:
-        assert called.wait(2)
-        if late_event:
-            ui._on_main_window_minimized()
-        with ui._visibility_lock:
-            assert ui.is_visible and ui._hotkey_session
-        window.restore.assert_called_once()
-        window.hide.assert_not_called()
-    finally:
-        ui._close_window_dispatch()
-        worker.join(2)
+    monkeypatch.setattr(pywebview_adapter, "system", lambda: system)
+    if system == "Windows":
+        window.minimize.side_effect = lambda: setattr(
+            window.native, "WindowState", "Minimized"
+        )
+        window.restore.side_effect = lambda: setattr(
+            window.native, "WindowState", "Normal"
+        )
+
+    assert ui.minimize() and not ui.is_visible
+    assert ui.show_gallery() and ui.is_visible
+    window.restore.assert_called_once_with()
+    window.hide.assert_not_called()
 
 
-def test_explicit_hide_preserves_toggle_submitted_while_waiting(monkeypatch, window_ui):
+def test_show_gallery_dispatches_numeric_location_after_page_load(window_ui):
     ui = window_ui
-    window = ui._window
-    preparing = threading.Event()
-    release = threading.Event()
-    shown = threading.Event()
+    ui._main_page_loading = True
+    assert ui.show_gallery(42)
+    ui._window.evaluate_js.assert_not_called()
 
-    def placement():
-        preparing.set()
-        assert release.wait(2)
-        return (20, 30)
+    ui._on_main_page_loaded()
 
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", placement)
-    window.show.side_effect = shown.set
-    worker = ui._start_toggle_consumer()
-    hider = threading.Thread(target=ui.hide, daemon=True)
-    try:
-        ui.request_hotkey_toggle()
-        assert preparing.wait(2)
-        ui.request_hotkey_toggle()
-        hider.start()
-        with ui._toggle_ready:
-            assert ui._toggle_ready.wait_for(lambda: ui._explicit_hide is not None, 2)
-            assert ui._pending_toggle is None
-        ui.request_tray_toggle()
-        release.set()
-        assert shown.wait(2)
-        with ui._visibility_lock:
-            assert ui.is_visible
-        assert [call[0] for call in window.method_calls] == ["hide", "show", "focus"]
-    finally:
-        release.set()
-        ui._close_window_dispatch()
-        worker.join(2)
-        if hider.ident is not None:
-            hider.join(2)
-
-
-def test_stop_does_not_wait_for_blocked_toggle_or_execute_pending_request(
-    monkeypatch, window_ui
-):
-    ui = window_ui
-    window = ui._window
-    entered_placement = threading.Event()
-    finish_placement = threading.Event()
-    stopped = threading.Event()
-
-    def placement():
-        entered_placement.set()
-        assert finish_placement.wait(2)
-        return (20, 30)
-
-    def stop():
-        ui.stop()
-        stopped.set()
-
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", placement)
-    worker = ui._start_toggle_consumer()
-    stopper = threading.Thread(target=stop, daemon=True)
-    try:
-        ui.request_hotkey_toggle()
-        assert entered_placement.wait(2)
-        ui.request_tray_toggle()
-        stopper.start()
-        assert stopped.wait(1)
-        ui.request_hotkey_toggle()
-        assert ui._pending_toggle is None
-    finally:
-        finish_placement.set()
-        worker.join(2)
-        if stopper.ident is not None:
-            stopper.join(2)
-    assert not worker.is_alive()
-    assert not ui.is_visible
-    window.destroy.assert_called_once()
-    window.move.assert_not_called()
-    window.show.assert_not_called()
-
-
-def test_delayed_auto_hide_cannot_consume_new_session_request(monkeypatch, window_ui):
-    ui = window_ui
-    timers = []
-    monkeypatch.setattr(ui, "_run_on_gui", lambda delay, func: timers.append(func))
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", lambda: None)
-    ui.toggle_hotkey_safe()
-    assert ui.schedule_hide()
-    assert ui.schedule_hide()
-    ui.hide()
-    ui.toggle_hotkey_safe()
-    assert ui.schedule_hide()
-
-    old, current = timers
-    old()
-    assert ui.is_visible
-    current()
-    assert not ui.is_visible
-
-
-def test_auto_hide_keeps_next_hotkey(monkeypatch, window_ui):
-    ui = window_ui
-    window = ui._window
-    timers = []
-    monkeypatch.setattr(ui, "_run_on_gui", lambda delay, func: timers.append(func))
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", lambda: None)
-    ui.toggle_hotkey_safe()
-    assert ui.schedule_hide()
-    ui.request_hotkey_toggle()
-    next_toggle = ui._pending_toggle
-
-    timers.pop()()
-
-    assert not ui.is_visible
-    assert ui._pending_toggle is next_toggle
-    window.hide.assert_called_once()
+    ui._window.evaluate_js.assert_called_once_with(
+        "window.dispatchEvent(new CustomEvent('floating-locate', {detail: 42}));"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1033,10 +751,11 @@ def test_blocked_non_windows_focus_does_not_hold_visibility_lock(
     window.evaluate_js.side_effect = evaluate
     window.hide.side_effect = hidden.set
     worker = ui._start_toggle_consumer()
+    hider = threading.Thread(target=ui.hide, daemon=True)
     try:
-        ui.request_tray_toggle()
+        ui.request_tray_show()
         assert entered.wait(2)
-        ui.request_tray_toggle()
+        hider.start()
         assert hidden.wait(1)
         with ui._visibility_lock:
             assert not ui.is_visible
@@ -1048,6 +767,8 @@ def test_blocked_non_windows_focus_does_not_hold_visibility_lock(
         release.set()
         ui._close_window_dispatch()
         worker.join(2)
+        if hider.ident is not None:
+            hider.join(2)
     assert not worker.is_alive()
     window.evaluate_js.assert_called_once()
 
@@ -1117,6 +838,7 @@ def test_titlebar_bridge_distinguishes_fallback_from_failure():
     from ohmymeme.presentation.desktop.api.main_facade import MainBridgeFacade
 
     facade = MainBridgeFacade.__new__(MainBridgeFacade)
+    facade._webui = SimpleNamespace()
     start = Mock(side_effect=[False, True, RuntimeError()])
     facade._bindings = {"start_window_drag": start}
     for handled in (False, True):
@@ -1167,11 +889,10 @@ def test_native_titlebar_drag_rechecks_input_on_form_thread(monkeypatch):
     assert user32.SendMessageW.call_count == 2
 
 
-def test_first_hotkey_show_can_focus_after_page_load(monkeypatch, window_ui):
+def test_first_gallery_show_can_focus_after_page_load(window_ui):
     ui = window_ui
     ui._main_page_loading = True
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", lambda: None)
-    ui.toggle_hotkey_safe()
+    assert ui.show_gallery()
     assert ui.is_visible
     ui._pywebview.focus_main_search.assert_not_called()
 
@@ -1336,39 +1057,6 @@ class _FormState(Enum):
 
     def __str__(self):
         return self.name
-
-
-def test_winforms_toggle_rechecks_minimized_after_position_save(monkeypatch, window_ui):
-    ui = window_ui
-    ui._visible = True
-    window = ui._window
-    monkeypatch.setitem(sys.modules, "System", SimpleNamespace(Action=lambda fn: fn))
-    calls = []
-    native = SimpleNamespace(
-        Invoke=lambda action: action(),
-        InvokeRequired=True,
-        IsHandleCreated=True,
-        IsDisposed=False,
-        Disposing=False,
-        WindowState=_FormState.Normal,
-        Visible=True,
-        Show=lambda: calls.append("show"),
-        Hide=lambda: calls.append("hide"),
-        Activate=lambda: calls.append("activate"),
-    )
-    window.native = native
-
-    def save_position():
-        calls.append("save")
-        native.WindowState = _FormState.Minimized
-
-    monkeypatch.setattr(ui, "_save_window_position", save_position)
-    ui.toggle_safe()
-
-    assert calls == ["save", "show", "activate"]
-    assert native.WindowState is _FormState.Normal
-    assert ui.is_visible
-    assert not ui._hotkey_session
 
 
 def test_adapter_uses_native_owner_and_suppresses_duplicate_windows_dialog(monkeypatch):

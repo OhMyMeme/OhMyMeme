@@ -1,6 +1,7 @@
 """系统托盘 - 跨平台托盘图标"""
 
 import logging
+import sys
 import threading
 
 try:
@@ -14,6 +15,8 @@ except ImportError:
 logger = logging.getLogger(__name__)
 
 _pystray_available = None
+_WM_LBUTTONUP = 0x0202
+_WM_LBUTTONDBLCLK = 0x0203
 
 
 def _pystray_ok() -> bool:
@@ -55,6 +58,21 @@ def _create_default_icon():
     return img
 
 
+def _tray_icon_class(base):
+    # Win32 的默认动作绑定到单击，显式处理双击并保留菜单路径。
+    if sys.platform != "win32" or not hasattr(base, "_on_notify"):
+        return base
+
+    class DoubleClickIcon(base):
+        def _on_notify(self, wparam, lparam):
+            if lparam == _WM_LBUTTONDBLCLK:
+                self()
+            elif lparam != _WM_LBUTTONUP:
+                return super()._on_notify(wparam, lparam)
+
+    return DoubleClickIcon
+
+
 class TrayManager:
     """系统托盘管理器"""
 
@@ -91,14 +109,15 @@ class TrayManager:
             )
         menu_items += [
             pystray.MenuItem(
-                "Show/Hide", self._on_show or (lambda: None), default=True
+                "显示主窗口", self._on_show or (lambda: None), default=True
             ),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Quit", self._on_quit or (lambda: None)),
         ]
         menu = pystray.Menu(*menu_items)
 
-        self._icon = pystray.Icon("OhMyMeme", icon_image, title, menu)
+        icon_class = _tray_icon_class(pystray.Icon)
+        self._icon = icon_class("OhMyMeme", icon_image, title, menu)
         self._running = True
 
         def setup(icon):

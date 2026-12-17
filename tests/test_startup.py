@@ -23,23 +23,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 
 class _FakeConfig:
-    def __init__(self, hotkey_show_at_mouse):
-        self.hotkey_show_at_mouse = hotkey_show_at_mouse
-        self.disable_auto_hide = False
-        self.saved = {}
-
     def get(self, key, default=None):
-        if key == "hotkey_show_at_mouse":
-            return self.hotkey_show_at_mouse
-        if key == "disable_auto_hide":
-            return self.disable_auto_hide
         return default
-
-    def set(self, key, value):
-        self.saved[key] = value
-
-    def save(self):
-        pass
 
 
 class _FakeWindow:
@@ -64,22 +49,13 @@ class _FakeWindow:
         self.calls.append(("hide",))
 
 
-class _FakeMemeDB:
-    def get_by_id(self, meme_id):
-        return {"filename": f"meme-{meme_id}.png"}
-
-    def record_use(self, meme_id):
-        pass
-
-
-def _fake_webui(hotkey_show_at_mouse, root, visible=False):
+def _fake_webui(root):
     from ohmymeme.composition.container import Container
 
     container = Container(root)
     ui = container.create_webui()
-    ui._cfg = _FakeConfig(hotkey_show_at_mouse)
+    ui._cfg = _FakeConfig()
     ui._window = _FakeWindow()
-    ui._visible = visible
     return ui
 
 
@@ -143,6 +119,29 @@ def test_tray_icon():
     assert len(buf.getvalue()) > 0
 
 
+def test_windows_tray_activates_on_double_click(monkeypatch):
+    from ohmymeme.adapters.platform import tray
+
+    class Icon:
+        def __call__(self):
+            activated()
+
+        def _on_notify(self, wparam, lparam):
+            forwarded(wparam, lparam)
+
+    activated, forwarded = Mock(), Mock()
+    monkeypatch.setattr(tray.sys, "platform", "win32")
+    icon = tray._tray_icon_class(Icon)()
+    icon._on_notify(0, 0x0202)
+    activated.assert_not_called()
+
+    icon._on_notify(0, 0x0203)
+    icon._on_notify(0, 0x0202)
+    icon._on_notify(0, 0x0205)
+    activated.assert_called_once_with()
+    forwarded.assert_called_once_with(0, 0x0205)
+
+
 def test_crypto():
     secrets = ["my_secret_key", "AKID1234567890", "s3cr3t!@#$%"]
     for s in secrets:
@@ -179,7 +178,7 @@ def test_webui_import(tmp_path, request):
     assert w._port > 0
     assert w._window is None
     assert not w.is_visible
-    assert hasattr(w, "toggle_safe")
+    assert hasattr(w, "show_gallery")
     assert hasattr(w, "show")
     assert hasattr(w, "hide")
     # JsApi
@@ -190,157 +189,8 @@ def test_webui_import(tmp_path, request):
     assert hasattr(api, "import_memes")
 
 
-def test_find_hotkey_window_position_candidate_order():
-    from ohmymeme.presentation.desktop.window_manager import (
-        _find_hotkey_window_position,
-    )
-
-    work_area = (0, 0, 100, 100)
-    assert _find_hotkey_window_position((10, 10), work_area, 30, 20) == (10, 10)
-    assert _find_hotkey_window_position((80, 10), work_area, 30, 20) == (70, 10)
-    assert _find_hotkey_window_position((10, 90), work_area, 30, 20) == (10, 80)
-    assert _find_hotkey_window_position((80, 90), work_area, 30, 20) == (70, 80)
-
-
-def test_find_hotkey_window_position_edge_equality_allowed():
-    from ohmymeme.presentation.desktop.window_manager import (
-        _find_hotkey_window_position,
-    )
-
-    assert _find_hotkey_window_position((70, 80), (0, 0, 100, 100), 30, 20) == (
-        70,
-        80,
-    )
-
-
-def test_find_hotkey_window_position_none_when_window_cannot_fit():
-    from ohmymeme.presentation.desktop.window_manager import (
-        _find_hotkey_window_position,
-    )
-
-    work_area = (-100, -50, 100, 50)
-    assert _find_hotkey_window_position((0, 0), work_area, 201, 50) is None
-    assert _find_hotkey_window_position((0, 0), work_area, 100, 101) is None
-
-
-def test_toggle_hotkey_safe_moves_then_shows_hidden_window(monkeypatch, tmp_path):
-    ui = _fake_webui(True, tmp_path)
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", lambda: (40, 50))
-
-    ui.toggle_hotkey_safe()
-
-    assert ui._window.calls == [("move", 40, 50), ("show",), ("focus",)]
-    assert ui._visible
-    assert ui._hotkey_session
-
-
-def test_hide_clears_hotkey_session(tmp_path):
-    ui = _fake_webui(True, tmp_path)
-    ui.toggle_hotkey_safe()
-
-    ui.hide()
-
-    assert not ui._hotkey_session
-
-
-def test_tray_toggle_show_does_not_mark_hotkey_session(tmp_path):
-    ui = _fake_webui(True, tmp_path)
-
-    ui.toggle_safe()
-
-    assert ui._visible
-    assert not ui._hotkey_session
-
-
-def test_ordinary_show_clears_existing_hotkey_session(tmp_path):
-    ui = _fake_webui(True, tmp_path)
-    ui.toggle_hotkey_safe()
-
-    ui.show()
-
-    assert not ui._hotkey_session
-
-
-def test_schedule_hide_only_hides_hotkey_session(tmp_path):
-    ui = _fake_webui(True, tmp_path / "visible", visible=True)
-    ui.schedule_hide()
-    ui._process_pending_hide()
-    assert ui._visible is True
-
-    ui = _fake_webui(True, tmp_path / "hidden")
-    ui.toggle_hotkey_safe()
-    ui.schedule_hide()
-    ui._process_pending_hide()
-    assert ui._visible is False
-
-
-def test_disable_auto_hide_preserves_hotkey_session(monkeypatch, tmp_path):
-    ui = _fake_webui(False, tmp_path)
-    pending = []
-    monkeypatch.setattr(
-        ui, "_run_on_gui", lambda delay, callback: pending.append(callback)
-    )
-    ui.toggle_hotkey_safe()
-    ui._cfg.disable_auto_hide = True
-
-    assert ui.schedule_hide() is False
-    assert not pending
-    assert ui._visible is True
-
-    ui._cfg.disable_auto_hide = False
-    assert ui.schedule_hide() is True
-    pending.pop()()
-    assert ui._visible is False
-
-
-def test_toggle_hotkey_safe_hides_visible_window_without_placement(
-    monkeypatch, tmp_path
-):
-    ui = _fake_webui(True, tmp_path, visible=True)
-
-    def fail_if_called():
-        raise AssertionError("visible hotkey toggle must not calculate placement")
-
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", fail_if_called)
-
-    ui.toggle_hotkey_safe()
-
-    assert ui._window.calls == [("hide",)]
-    assert not ui._visible
-
-
-def test_toggle_hotkey_safe_disabled_shows_without_placement(monkeypatch, tmp_path):
-    ui = _fake_webui(False, tmp_path)
-
-    def fail_if_called():
-        raise AssertionError("disabled placement must not be calculated")
-
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", fail_if_called)
-
-    ui.toggle_hotkey_safe()
-
-    assert ui._window.calls == [("show",), ("focus",)]
-    assert ui._visible
-
-
-def test_toggle_hotkey_safe_placement_exception_still_shows(monkeypatch, tmp_path):
-    ui = _fake_webui(True, tmp_path)
-
-    def fail_placement():
-        raise RuntimeError("placement unavailable")
-
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", fail_placement)
-
-    ui.toggle_hotkey_safe()
-
-    assert ui._window.calls == [("show",), ("focus",)]
-    assert ui._visible
-
-
-def test_successful_native_drag_requests_hide_only_for_hotkey_session(
-    monkeypatch, tmp_path
-):
-    ui = _fake_webui(True, tmp_path)
+def test_successful_native_drag_preserves_main_window(monkeypatch, tmp_path):
+    ui = _fake_webui(tmp_path)
     monkeypatch.setattr(
         ui._api._catalog, "get_meme_filename", lambda _meme_id: "meme.png"
     )
@@ -348,20 +198,14 @@ def test_successful_native_drag_requests_hide_only_for_hotkey_session(
         ui._api._media._actions, "_locate", lambda filename, meme_id: filename
     )
     monkeypatch.setattr(ui._api._media._actions, "_drag", lambda path: True)
-    monkeypatch.setattr(ui, "_run_on_gui", lambda delay, func: func())
 
     ui.show()
     assert ui._api.start_native_drag(1)["data"] is True
     assert ui._visible is True
 
-    ui.hide()
-    ui.toggle_hotkey_safe()
-    assert ui._api.start_native_drag(1)["data"] is True
-    assert ui._visible is False
 
-
-def test_successful_copy_requests_hide_only_for_hotkey_session(monkeypatch, tmp_path):
-    ui = _fake_webui(True, tmp_path)
+def test_successful_copy_preserves_main_window(monkeypatch, tmp_path):
+    ui = _fake_webui(tmp_path)
     monkeypatch.setattr(
         ui._api._catalog, "get_meme_filename", lambda _meme_id: "meme.png"
     )
@@ -369,18 +213,12 @@ def test_successful_copy_requests_hide_only_for_hotkey_session(monkeypatch, tmp_
         ui._api._media._actions, "_locate", lambda filename, meme_id: filename
     )
     monkeypatch.setattr(ui._api._media._actions, "_clipboard", lambda path: True)
-    monkeypatch.setattr(ui, "_run_on_gui", lambda delay, func: func())
 
     ui.show()
     result = ui._api.copy_meme(1)
     assert result["ok"]
     assert result["data"]["status"] == "copied"
     assert ui._visible is True
-
-    ui.hide()
-    ui.toggle_hotkey_safe()
-    assert ui._api.copy_meme(1)["data"]["ok"]
-    assert ui._visible is False
 
 
 def _start_fake_webui(monkeypatch, tmp_path, silent_start):
@@ -411,37 +249,17 @@ def _start_fake_webui(monkeypatch, tmp_path, silent_start):
     from ohmymeme.composition.container import Container
 
     ui = Container(tmp_path / "app").create_webui(silent_start=silent_start)
-    ui._cfg = _FakeConfig(True)
+    ui._cfg = _FakeConfig()
     monkeypatch.setattr(ui, "_setup_bottle", lambda: None)
     assert ui.start()
     return ui, created
 
 
-def test_webui_start_normal_visibility_hides_without_placement(monkeypatch, tmp_path):
-    ui, created = _start_fake_webui(monkeypatch, tmp_path, silent_start=False)
-    assert created[0][1]["hidden"] is False
-    assert ui._visible is True
-
-    def fail_if_called():
-        raise AssertionError("visible hotkey toggle must not calculate placement")
-
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", fail_if_called)
-    ui.toggle_hotkey_safe()
-
-    assert ui._window.calls == [("hide",)]
-    assert ui._visible is False
-
-
-def test_webui_start_silent_visibility_allows_hotkey_placement(monkeypatch, tmp_path):
-    ui, created = _start_fake_webui(monkeypatch, tmp_path, silent_start=True)
-    assert created[0][1]["hidden"] is True
-    assert ui._visible is False
-    monkeypatch.setattr(ui, "_get_hotkey_window_position", lambda: (40, 50))
-
-    ui.toggle_hotkey_safe()
-
-    assert ui._window.calls == [("move", 40, 50), ("show",), ("focus",)]
-    assert ui._visible is True
+@pytest.mark.parametrize("silent_start", [False, True])
+def test_webui_start_controls_main_visibility(monkeypatch, tmp_path, silent_start):
+    ui, created = _start_fake_webui(monkeypatch, tmp_path, silent_start)
+    assert created[0][1]["hidden"] is silent_start
+    assert ui._visible is not silent_start
 
 
 def test_app_routes_hotkey_and_tray_to_separate_zero_argument_methods():
@@ -456,7 +274,7 @@ def test_app_routes_hotkey_and_tray_to_separate_zero_argument_methods():
         def request_hotkey_toggle(self):
             self.calls.append("hotkey")
 
-        def request_tray_toggle(self):
+        def request_tray_show(self):
             self.calls.append("tray")
 
     app = OhMyMemeApp.__new__(OhMyMemeApp)

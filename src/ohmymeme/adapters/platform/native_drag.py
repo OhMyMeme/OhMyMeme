@@ -27,7 +27,7 @@ def _import_wf():
         return None
 
 
-def start_native_drag(path):
+def start_native_drag(path, window=None, can_start=None):
     """在宿主窗口 UI 线程执行原生文件拖拽，返回是否成功启动
 
     :param path: 本地文件绝对路径
@@ -39,9 +39,7 @@ def start_native_drag(path):
     try:
         import webview
 
-        if not webview.windows:
-            return False
-        form = webview.windows[0].native
+        form = (window if window is not None else webview.windows[0]).native
         if form is None:
             return False
     except Exception:
@@ -58,6 +56,9 @@ def start_native_drag(path):
 
     def _run():
         try:
+            if can_start is not None and not can_start():
+                result["cancelled"] = True
+                return
             effect = form.DoDragDrop(data, WinForms.DragDropEffects.Copy)
             result["val"] = str(effect)
             # pythonnet 中 DragDropEffects.None 与 Python None 冲突，用字符串判断取消

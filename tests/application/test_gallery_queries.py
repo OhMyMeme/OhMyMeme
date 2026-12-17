@@ -48,6 +48,8 @@ def test_picker_covers_follow_direct_order_and_shared_memberships(gallery):
     database.set_collection_members(a, [1, 2])
     database.set_collection_members(b, [1])
     database.reorder_collection_members(a, [2, 1])
+    with database.write_unit() as conn:
+        conn.execute("UPDATE memes SET stego_of_hash='' WHERE id=2")
     groups = {group["id"]: group for group in queries.picker_groups()}
     assert groups[root]["cover"] is None
     assert groups[a]["parent_id"] == root

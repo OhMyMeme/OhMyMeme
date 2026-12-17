@@ -1293,6 +1293,12 @@ const customCollections = computed(() => state.collections.filter(c => c.id > 0)
 const dragOver = ref(false)
 let dragCounter = 0
 let nativeDragActive = false
+let floatingDragActive = false
+
+// 选择器拖回主窗口时忽略本图库的文件投递。
+function onFloatingDrag(event: Event) {
+  floatingDragActive = (event as CustomEvent<boolean>).detail === true
+}
 let windowDrag: { sx: number; sy: number; x: number; y: number; pending: boolean; released: boolean } | null = null
 let movingWindow = false
 let updateInterval: ReturnType<typeof setInterval> | null = null
@@ -1306,7 +1312,62 @@ function dismissStartupAnim() {
   startupAnim.value = false
   if (startupAnimTimer) { clearTimeout(startupAnimTimer); startupAnimTimer = null }
 }
+
+let locateRequest = 0
+// 以原文件名收窄范围，再按身份聚焦，避免同名图片定位到错误条目。
+async function locateFloatingMeme(event: Event) {
+  const id = (event as CustomEvent<number>).detail
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  if (gridActionBusy.value || sortEnabled.value || activePanel.value) {
+    showToast('请先结束整理或关闭弹窗，再定位表情')
+    return
+  }
+  const request = ++locateRequest
+  const generation = state.queryGen
+  const path = await api('get_meme_path', id)
+  if (windowUnmounted || request !== locateRequest || generation !== state.queryGen || gridActionBusy.value || sortEnabled.value || activePanel.value) return
+  const filename = typeof path === 'string' && path.split(/[\\/]/).pop()
+  if (!filename) return showToast('找不到这张表情')
+  clearTimeout(searchTimer)
+  state.activeCollection = null
+  state.activeTags.clear()
+  state.gallery.filters = defaultGalleryOptions().filters
+  setSearch(filename)
+  if (!await search()) return
+  await nextTick()
+  if (request !== locateRequest || windowUnmounted || state.searchQuery !== filename) return
+  const card = gridWrapRef.value?.querySelector<HTMLElement>(`[data-meme-id="${id}"]`)
+  if (card) card.focus()
+  else showToast('未在当前结果中找到这张表情')
+}
+
+const floatingRefreshPending = ref(false)
+// 整理结束后再更新列表，不能在拖拽中使槽位失效。
+watch([floatingRefreshPending, gridActionBusy, sortEnabled], ([pending, busy, sorting]) => {
+  if (!pending || busy || sorting) return
+  floatingRefreshPending.value = false
+  void refreshViewport(true)
+})
+
+// 悬浮窗写入最近使用或收藏时保留主窗口的整理状态。
+function onFloatingChange(event: Event) {
+  const detail = (event as CustomEvent<{ id: number; favorited?: boolean }>).detail
+  if (typeof detail.favorited === 'boolean') {
+    const meme = loadedSlice().items.find(item => item.id === detail.id)
+    if (meme) meme.favorited = detail.favorited
+  }
+  void refreshCollections()
+  const dependsOnFavorite = state.activeCollection === -2 || state.gallery.filters.favorite !== null ||
+    state.gallery.priorities.some(rule => rule.enabled && rule.field === 'favorite')
+  if (state.activeCollection === -3 || (detail.favorited !== undefined && dependsOnFavorite)) {
+    floatingRefreshPending.value = true
+  }
+}
+
 onMounted(() => {
+  window.addEventListener('floating-locate', locateFloatingMeme)
+  window.addEventListener('floating-change', onFloatingChange)
+  window.addEventListener('floating-drag', onFloatingDrag)
   // 兜底：动画未完成时最多 6s 后移除遮罩，避免卡死界面
   startupAnimTimer = setTimeout(dismissStartupAnim, 6000)
   // 后端 evaluate_js 刷新入口（设置保存/同步后由 webui.py 调用）
@@ -1412,11 +1473,13 @@ async function quickFavorite(meme: Meme) {
 
 // 搜索框输入：同步关键字并防抖触发搜索
 function onSearchInput(value: string) {
+  locateRequest++
   setSearch(value)
   debounceSearch()
 }
 
 function clearSearch() {
+  locateRequest++
   document.getElementById('search')?.focus()
   setSearch('')
   search()
@@ -2125,7 +2188,7 @@ function onDocDragStart(e: DragEvent) {
 
 function onDragEnter(e: DragEvent) {
   e.preventDefault()
-  if (nativeDragActive || activePanel.value || extensionToolOpen.value) return
+  if (nativeDragActive || floatingDragActive || activePanel.value || extensionToolOpen.value) return
   dragCounter++
   dragOver.value = true
 }
@@ -2137,7 +2200,7 @@ function onDragOver(e: DragEvent) {
 
 function onDragLeave(e: DragEvent) {
   e.preventDefault()
-  if (nativeDragActive || activePanel.value || extensionToolOpen.value) return
+  if (nativeDragActive || floatingDragActive || activePanel.value || extensionToolOpen.value) return
   dragCounter--
   if (dragCounter <= 0) { dragCounter = 0; dragOver.value = false }
 }
@@ -2146,7 +2209,7 @@ async function onDrop(e: DragEvent) {
   e.preventDefault()
   dragCounter = 0
   dragOver.value = false
-  if (nativeDragActive || activePanel.value || extensionToolOpen.value) return
+  if (nativeDragActive || floatingDragActive || activePanel.value || extensionToolOpen.value) return
   const dt = e.dataTransfer
   if (!dt) return
   let uri = ''
@@ -2332,6 +2395,9 @@ function observeFolderGrid() {
 }
 
 onUnmounted(() => {
+  window.removeEventListener('floating-locate', locateFloatingMeme)
+  window.removeEventListener('floating-change', onFloatingChange)
+  window.removeEventListener('floating-drag', onFloatingDrag)
   syncRun.dispose()
   if (startupAnimTimer) { clearTimeout(startupAnimTimer); startupAnimTimer = null }
   // 先置卸载门禁：阻止进行中的异步续体再触碰模型（search/ensureRange 会重建生命周期）

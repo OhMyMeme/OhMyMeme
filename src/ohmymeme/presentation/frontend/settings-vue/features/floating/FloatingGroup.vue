@@ -25,7 +25,7 @@ const delayInput = { id: 's-floating-delay', inputmode: 'numeric' } as const
         <option value="copy">复制到剪贴板</option>
         <option value="send">粘贴并自动发送</option>
       </select>
-      <p id="floating-send-risk" class="field-note">Windows 支持粘贴到原应用。自动发送会在粘贴后按下 Enter，可能直接发到当前会话。其他系统仅复制到剪贴板。</p>
+      <p id="floating-send-risk" class="field-note">Windows 自动发送会模拟粘贴并按 Enter，可能直接发到当前会话。如果应用拒绝或延迟接收图片，可能发出已有草稿。其他系统仅复制到剪贴板。</p>
     </div>
     <div class="check-row">
       <NCheckbox :checked="settings.floating_hide_outside !== false" @update:checked="(value) => { settings.floating_hide_outside = value; markDirty() }">点击悬浮窗外时关闭</NCheckbox>

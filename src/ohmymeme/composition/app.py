@@ -87,7 +87,7 @@ class OhMyMemeApp:
 
     def _on_tray_show(self):
         if self._running and self._webui:
-            self._webui.request_tray_toggle()
+            self._webui.request_tray_show()
 
     def _on_hotkey_change(self, new_hotkey, persist):
         # 只更新由生命周期持有的实例。

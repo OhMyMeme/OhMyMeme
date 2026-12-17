@@ -41,12 +41,12 @@ from ohmymeme.presentation.desktop.imports import import_paths
 
 from .api.facades import JsApi, SettingsApi
 from .api.pywebview_adapter import MAIN_MIN_SIZE, PyWebViewAdapter
-from .api.shared import _webview_adapter
 from .bottle_app import (
     ThreadingWSGIServer,
     create_bottle_app,
     install_security_hooks,
 )
+from .floating_window import FloatingWindow
 from .media import find_meme_file, thumbnail_path
 from .routes.extensions import register_extension_routes
 from .routes.pages import STATIC_MIME_TYPES
@@ -143,22 +143,6 @@ def _windows_position_is_usable(x, y, width, height, renderer):
     return bool(enum_monitors(None, None, check_monitor, 0) and usable)
 
 
-def _find_hotkey_window_position(cursor, work_area, width, height):
-    """按固定候选顺序选择完整落入工作区的窗口位置"""
-    cursor_x, cursor_y = cursor
-    left, top, right, bottom = work_area
-    candidates = (
-        (cursor_x, cursor_y),
-        (right - width, cursor_y),
-        (cursor_x, bottom - height),
-        (right - width, bottom - height),
-    )
-    for x, y in candidates:
-        if left <= x and top <= y and x + width <= right and y + height <= bottom:
-            return x, y
-    return None
-
-
 def _monitor_dpi_scale(monitor, fallback):
     # 目标屏 DPI 用于估算窗口换屏后的物理尺寸。
     try:
@@ -192,27 +176,22 @@ class WebUI:
         self._resources_dir = locator.resources_dir
         self._window = None
         self._pywebview = PyWebViewAdapter(webview if HAS_WEBVIEW else None, self)
-        extensions = getattr(container, "extensions", None)
-        if extensions is not None:
-            extensions.services.bind_dialog(self._extension_dialog)
-            extensions.on_library_changed = self._extension_library_changed
         self._port = self._find_free_port()
         self._bottle_thread = None
         self._api = JsApi(self, self._library, container.settings)
         self._visible = False
         self._started = False
-        self._hotkey_session = False
         self._window_state_gen = 0
-        self._pending_hide = None
         self._toggle_ready = threading.Condition()
         self._visibility_lock = threading.RLock()
-        self._pending_toggle = None
+        self._pending_window_actions = {}
         self._hotkey_toggle_gen = 0
         self._explicit_hide = None
         self._closing_window = False
+        self._stop_started = False
         self._shutdown_windows = []
         self._main_page_loading = False
-        self._focus_on_load = None
+        self._main_action_on_load = None
         self._fitted_main_window = None
         self._fit_main_size = None
         self._on_hotkey_change_cb = None
@@ -224,6 +203,11 @@ class WebUI:
         self._folder_watch = None
         self._starting_desktop_resources = False
         self._clipboard_bound = False
+        self._floating = FloatingWindow(self)
+        extensions = getattr(container, "extensions", None)
+        if extensions is not None:
+            extensions.services.bind_dialog(self._extension_dialog)
+            extensions.on_library_changed = self.refresh_gallery
 
     @cached_property
     def _settings_api(self):
@@ -265,8 +249,12 @@ class WebUI:
             selected = [selected]
         return {"selected_paths": list(selected)}
 
-    def _extension_library_changed(self):
-        # 成功提交后通知公共图库刷新，不根据插件动作名称猜测完成。
+    def refresh_gallery(self):
+        # 图库变更后刷新两个窗口的查询结果。
+        try:
+            self._floating.refresh()
+        except Exception:
+            logger.exception("refresh floating window")
         self._pywebview.evaluate_main(
             "refreshMemes();refreshCollections();refreshTags();"
         )
@@ -275,69 +263,6 @@ class WebUI:
         self._on_hotkey_change_cb = cb
 
     # --- 窗口控制（从任何线程调用安全）---
-
-    def _get_hotkey_window_position(self):
-        """在物理像素中选择位置，并转换为 pywebview.move 的坐标。"""
-        if platform.system() != "Windows":
-            return None
-        try:
-            user32 = ctypes.WinDLL("user32", use_last_error=True)
-            user32.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
-            user32.GetCursorPos.restype = wintypes.BOOL
-            user32.MonitorFromPoint.argtypes = (wintypes.POINT, wintypes.DWORD)
-            user32.MonitorFromPoint.restype = wintypes.HMONITOR
-            user32.GetMonitorInfoW.argtypes = (
-                wintypes.HMONITOR,
-                ctypes.POINTER(_MonitorInfo),
-            )
-            user32.GetMonitorInfoW.restype = wintypes.BOOL
-            user32.GetWindowRect.argtypes = (
-                wintypes.HWND,
-                ctypes.POINTER(wintypes.RECT),
-            )
-            user32.GetWindowRect.restype = wintypes.BOOL
-            user32.IsIconic.argtypes = (wintypes.HWND,)
-            user32.IsIconic.restype = wintypes.BOOL
-
-            cursor = wintypes.POINT()
-            if not user32.GetCursorPos(ctypes.byref(cursor)):
-                raise ctypes.WinError(ctypes.get_last_error())
-            monitor = user32.MonitorFromPoint(cursor, 2)
-            if not monitor:
-                raise ctypes.WinError(ctypes.get_last_error())
-            monitor_info = _MonitorInfo()
-            monitor_info.cbSize = ctypes.sizeof(_MonitorInfo)
-            if not user32.GetMonitorInfoW(monitor, ctypes.byref(monitor_info)):
-                raise ctypes.WinError(ctypes.get_last_error())
-
-            work = monitor_info.rcWork
-            window = self._window
-            hwnd = window.native.Handle.ToInt64()
-            if _uses_physical_pixels(window):
-                move_scale = target_scale = 1.0
-            else:
-                move_scale = self._window_dpi_scale(user32, hwnd)
-                target_scale = _monitor_dpi_scale(monitor, move_scale)
-            width, height = self._configured_window_size()
-            if self._fitted_main_window is window and not user32.IsIconic(hwnd):
-                width, height = window.width, window.height
-                rect = wintypes.RECT()
-                if user32.GetWindowRect(hwnd, ctypes.byref(rect)):
-                    rect_w = (rect.right - rect.left) / move_scale
-                    rect_h = (rect.bottom - rect.top) / move_scale
-                    if rect_w > 0 and rect_h > 0:
-                        width, height = rect_w, rect_h
-            position = _find_hotkey_window_position(
-                (cursor.x, cursor.y),
-                (work.left, work.top, work.right, work.bottom),
-                math.ceil(width * target_scale),
-                math.ceil(height * target_scale),
-            )
-            if position is not None:
-                return position[0] / move_scale, position[1] / move_scale
-        except Exception as e:
-            logger.warning("hotkey window position error: %s", e)
-        return None
 
     def _window_dpi_scale(self, user32, hwnd):
         # 指针宽度必须显式声明，失败时回退到系统 DPI。
@@ -355,41 +280,41 @@ class WebUI:
         except (AttributeError, OSError):
             return 1.0
 
-    # 普通显示清理热键会话。
     def show(self):
-        with self._visibility_lock:
-            self._show_main(self._window, self._window_state_gen, hotkey=False)
+        # 普通显示沿用图库激活入口。
+        return self.show_gallery()
 
-    def _is_current_window(self, window, generation, hotkey_gen=None):
+    def show_gallery(self, meme_id=0):
+        # 显示或恢复主窗，并按需定位图库中的表情。
+        with self._visibility_lock:
+            return self._show_main(self._window, self._window_state_gen, meme_id)
+
+    def _is_current_window(self, window, generation):
         # 任何原生调用之前都可复核身份及显示代次。
         return (
             window is not None
             and self._window is window
             and self._window_state_gen == generation
-            and (hotkey_gen is None or self._hotkey_toggle_gen == hotkey_gen)
             and not self._closing_window
         )
 
-    def _show_main(self, window, generation, *, hotkey, position=None, hotkey_gen=None):
-        # 恢复最小化后定位，并在实际显示成功后建立会话。
+    def _show_main(self, window, generation, meme_id=0):
+        # 恢复最小化窗口，页面就绪后提交初始焦点或定位。
         def can_change():
-            return self._is_current_window(window, generation, hotkey_gen)
+            return self._is_current_window(window, generation)
 
         if not can_change():
-            return
+            return False
         try:
-            if not self._pywebview.set_main_visibility(
-                window, True, can_change, position=position
-            ):
-                return
+            if not self._pywebview.set_main_visibility(window, True, can_change):
+                return False
             with self._toggle_ready:
                 if not self._is_current_window(window, generation):
-                    return
+                    return False
                 self._window_state_gen += 1
                 generation = self._window_state_gen
                 self._visible = True
-                self._hotkey_session = hotkey
-                self._pending_hide = None
+                self._main_action_on_load = None
 
             if self._fit_main_size is not None:
                 self._fit_main_size()
@@ -397,45 +322,60 @@ class WebUI:
             def can_focus():
                 return self._is_current_window(window, generation) and self.is_visible
 
+            def on_page_ready():
+                if type(meme_id) is int and meme_id > 0:
+                    if can_focus():
+                        self._pywebview.evaluate_main(
+                            "window.dispatchEvent(new CustomEvent('floating-locate', "
+                            f"{{detail: {meme_id}}}));"
+                        )
+                else:
+                    self._pywebview.focus_main_search(window, can_focus)
+
             if can_focus():
                 focus = getattr(window, "focus", None)
                 if callable(focus):
                     focus()
                 with self._toggle_ready:
                     if not can_focus():
-                        return
+                        return False
                     if self._main_page_loading:
-                        self._focus_on_load = (window, can_focus)
-                        return
-                self._pywebview.focus_main_search(window, can_focus)
+                        self._main_action_on_load = on_page_ready
+                        return True
+                on_page_ready()
+            return True
         except Exception as e:
             logger.warning("show window error: %s", e)
+            return False
 
     def _on_main_page_loaded(self):
-        # 静默启动可先显示外壳，搜索聚焦等页面脚本挂载后提交。
+        # 静默启动可先显示外壳，页面挂载后执行待处理动作。
         with self._toggle_ready:
             self._main_page_loading = False
-            focus = self._focus_on_load
-            self._focus_on_load = None
-        if focus is not None:
-            self._pywebview.focus_main_search(*focus)
+            action = self._main_action_on_load
+            self._main_action_on_load = None
+        if action is not None:
+            action()
 
     def minimize(self):
-        # 在原生事件到达前结束当前会话，避免复制后的定时隐藏覆盖最小化。
+        # 在原生事件到达前撤销上次显示安排的焦点和定位。
         with self._visibility_lock:
             with self._toggle_ready:
                 if self._closing_window or not self._visible or self._window is None:
                     return False
-                self._invalidate_show_session()
+                self._invalidate_main_action()
             return self._pywebview.minimize_window()
 
     def hide(self):
-        # 显式隐藏立即使旧请求失效，原生操作仍与切换串行。
+        # 显式隐藏立即撤销较早的图库显示请求。
         with self._toggle_ready:
             if self._closing_window or self._window is None:
                 return
-            self._invalidate_visibility()
+            self._visible = False
+            self._invalidate_main_action()
+            self._pending_window_actions.pop("gallery", None)
             request = self._explicit_hide = object()
+            self._toggle_ready.notify_all()
         try:
             with self._visibility_lock:
                 with self._toggle_ready:
@@ -449,189 +389,107 @@ class WebUI:
                     self._explicit_hide = None
                     self._toggle_ready.notify_all()
 
-    def _invalidate_visibility(self, *, clear_toggle=True):
-        # 调用者持有条件锁。普通切换隐藏仍保留下一次切换。
-        self._visible = False
-        self._invalidate_show_session()
-        if clear_toggle:
-            self._pending_toggle = None
-            self._toggle_ready.notify_all()
-
-    def _invalidate_show_session(self):
-        # 使上次显示安排的聚焦与自动隐藏回调失效。
+    def _invalidate_main_action(self):
+        # 调用者持有条件锁，使上次显示安排的页面动作失效。
         self._window_state_gen += 1
-        self._hotkey_session = False
-        self._pending_hide = None
-        self._focus_on_load = None
+        self._main_action_on_load = None
 
-    def _hide_main(self, window, generation, *, hotkey_gen=None, toggle=False):
-        # 确认实际隐藏后更新状态，保留之后提交的切换。
+    def _hide_main(self, window, generation):
+        # 保存正常窗口几何后执行隐藏。
         def can_change():
-            return self._is_current_window(window, generation, hotkey_gen)
+            return self._is_current_window(window, generation)
 
         if not can_change():
-            return True
+            return
         try:
             self._save_window_position()
-            changed = self._pywebview.set_main_visibility(
-                window, False, can_change, skip_minimized=toggle
-            )
-            if changed is None:
-                return False
-            if changed:
-                with self._toggle_ready:
-                    if self._is_current_window(window, generation):
-                        self._invalidate_visibility(clear_toggle=False)
+            self._pywebview.set_main_visibility(window, False, can_change)
         except Exception as e:
             logger.warning("hide window error: %s", e)
-        return True
-
-    def toggle(self):
-        self.toggle_safe()
-
-    def toggle_safe(self):
-        # 同步托盘语义，外部回调使用 request_tray_toggle。
-        with self._visibility_lock:
-            self._toggle_main(self._window, self._window_state_gen, hotkey=False)
-
-    def toggle_hotkey_safe(self):
-        # 同步热键语义，监听回调使用 request_hotkey_toggle。
-        with self._visibility_lock:
-            self._toggle_main(self._window, self._window_state_gen, hotkey=True)
-
-    def _toggle_main(self, window, generation, *, hotkey, hotkey_gen=None):
-        # 托盘与热键共用执行路径，只有热键显示时计算鼠标定位。
-        with self._toggle_ready:
-            if hotkey and self._pywebview.dialog_open():
-                return
-            if not self._is_current_window(window, generation, hotkey_gen):
-                return
-            visible = self._visible
-        if visible and not self._pywebview.main_window_minimized(window):
-            if self._hide_main(window, generation, hotkey_gen=hotkey_gen, toggle=True):
-                return
-        position = None
-        if hotkey and self._cfg.get("hotkey_show_at_mouse", False):
-            try:
-                position = self._get_hotkey_window_position()
-            except Exception as e:
-                logger.warning("hotkey window position error: %s", e)
-        self._show_main(
-            window, generation, hotkey=hotkey, position=position, hotkey_gen=hotkey_gen
-        )
 
     def request_hotkey_toggle(self):
-        # 监听线程只提交请求。
-        self._request_toggle(hotkey=True)
+        # 监听线程只提交悬浮窗切换请求。
+        with self._toggle_ready:
+            if self._closing_window or self._pywebview.dialog_open():
+                return
+            self._pending_window_actions.setdefault("hotkey", self._hotkey_toggle_gen)
+            self._toggle_ready.notify()
 
-    def request_tray_toggle(self):
-        # 托盘线程使用同一个待处理槽位。
-        self._request_toggle(hotkey=False)
+    def request_tray_show(self):
+        # 托盘线程提交一次主窗激活请求。
+        with self._toggle_ready:
+            if not self._closing_window:
+                self._pending_window_actions.setdefault("gallery", object())
+                self._toggle_ready.notify()
 
     def discard_pending_hotkey_toggle(self):
         # 换绑后废弃旧热键，待处理槽中的托盘请求继续有效。
         with self._toggle_ready:
             self._hotkey_toggle_gen += 1
-            if self._pending_toggle is not None and self._pending_toggle[1] is not None:
-                self._pending_toggle = None
-                self._toggle_ready.notify_all()
-
-    def _request_toggle(self, *, hotkey):
-        # 首个待处理请求决定行为，合并后续触发。
-        with self._toggle_ready:
-            if hotkey and self._pywebview.dialog_open():
-                return
-            if self._closing_window or self._pending_toggle is not None:
-                return
-            if self._window is not None:
-                self._pending_toggle = (
-                    self._window,
-                    self._hotkey_toggle_gen if hotkey else None,
-                )
-                self._toggle_ready.notify()
+            self._pending_window_actions.pop("hotkey", None)
+            self._toggle_ready.notify_all()
 
     def _consume_toggles(self):
-        # 只在有待处理请求时检查 native 及 shown，静默启动也会设置 shown。
+        # 各类请求最多排队一次，静默启动也要等待原生窗口就绪。
         while True:
             with self._toggle_ready:
-                while not self._closing_window and (
-                    self._explicit_hide is not None or self._pending_toggle is None
-                ):
+                while not self._closing_window and not self._pending_window_actions:
                     self._toggle_ready.wait()
                 if self._closing_window:
                     return
-                request = self._pending_toggle
-                window, hotkey_gen = request
-                if self._window is not window:
-                    self._pending_toggle = None
-                    continue
-                if not self._native_window_ready(window):
+                window = self._window
+                if window is None or not self._native_window_ready(window):
                     self._toggle_ready.wait(0.05)
                     continue
-            with self._visibility_lock:
-                with self._toggle_ready:
-                    if (
-                        self._pending_toggle is not request
-                        or self._closing_window
-                        or self._explicit_hide is not None
-                    ):
+                action = next(iter(self._pending_window_actions))
+                if action == "gallery" and self._explicit_hide is not None:
+                    if "hotkey" not in self._pending_window_actions:
+                        self._toggle_ready.wait()
                         continue
-                    self._pending_toggle = None
-                    if self._window is not window or (
-                        hotkey_gen is not None and self._hotkey_toggle_gen != hotkey_gen
-                    ):
-                        continue
-                    generation = self._window_state_gen
-                try:
-                    self._toggle_main(
-                        window,
-                        generation,
-                        hotkey=hotkey_gen is not None,
-                        hotkey_gen=hotkey_gen,
-                    )
-                except Exception:
-                    logger.exception("window toggle error")
+                    action = "hotkey"
+                request = self._pending_window_actions[action]
+                if action == "hotkey":
+                    del self._pending_window_actions[action]
+            if action == "hotkey":
+                self._toggle_floating(request)
+            else:
+                with self._visibility_lock:
+                    with self._toggle_ready:
+                        if (
+                            self._closing_window
+                            or self._explicit_hide is not None
+                            or self._pending_window_actions.get(action) is not request
+                        ):
+                            continue
+                        del self._pending_window_actions[action]
+                        generation = self._window_state_gen
+                    self._show_main(window, generation)
+
+    def _toggle_floating(self, generation):
+        # 执行前复核换绑与弹窗撤销，操作对象始终是悬浮窗。
+        with self._toggle_ready:
+            if (
+                self._closing_window
+                or generation != self._hotkey_toggle_gen
+                or self._pywebview.dialog_open()
+            ):
+                return
+        try:
+            self._floating.toggle()
+        except Exception:
+            logger.exception("toggle floating window")
 
     def _start_toggle_consumer(self):
         # 消费者可等待原生调用，窗口关闭不等待此线程。
         worker = threading.Thread(
-            target=self._consume_toggles, name="main-window-toggle", daemon=True
+            target=self._consume_toggles, name="desktop-window-actions", daemon=True
         )
         worker.start()
         return worker
 
     def schedule_hide(self):
-        # 同一会话只安排一次自动隐藏。
-        with self._toggle_ready:
-            if not self._hotkey_session or self._cfg.get("disable_auto_hide", False):
-                return False
-            if self._pending_hide is not None:
-                return True
-            pending = self._pending_hide = (self._window, self._window_state_gen)
-        self._run_on_gui(0.1, lambda: self._process_pending_hide(pending))
-        return True
-
-    def _process_pending_hide(self, pending=None):
-        # 旧的回调不能消耗新会话的隐藏请求。
-        with self._visibility_lock:
-            with self._toggle_ready:
-                if pending is None:
-                    pending = self._pending_hide
-                if pending is None or self._pending_hide is not pending:
-                    return
-                self._pending_hide = None
-                if self._cfg.get("disable_auto_hide", False):
-                    return
-            self._hide_main(*pending)
-
-    def _run_on_gui(self, delay: float, func):
-        """延时在线程上执行，由 pywebview 调度需要 GUI 的原生调用。"""
-        if threading.current_thread() is threading.main_thread() and delay <= 0:
-            func()
-            return
-        t = threading.Timer(delay, func)
-        t.daemon = True
-        t.start()
+        # 主窗复制和拖放保留既有回调签名。
+        return False
 
     def _schedule_quit(self):
         """更新安装程序启动后，短暂等待并强制结束当前进程（确保 exe 不被占用）"""
@@ -792,9 +650,7 @@ class WebUI:
         if not added and not summary:
             return
         logger.info(f"目录监控重建完成: 新增 {added} 个文件 {summary}")
-        _webview_adapter(self).evaluate_main(
-            "refreshMemes();refreshTags();refreshCollections();"
-        )
+        self.refresh_gallery()
 
     # --- 启动 ---
 
@@ -854,13 +710,26 @@ class WebUI:
                     and self._visible
                     and not self._closing_window
                 ):
-                    self._invalidate_show_session()
+                    self._invalidate_main_action()
 
     def _close_window_dispatch(self):
         # 可从原生关闭回调执行，只取消状态，避免等待 GUI 操作排空。
         with self._toggle_ready:
             self._closing_window = True
-            self._invalidate_visibility()
+            self._visible = False
+            self._invalidate_main_action()
+            self._pending_window_actions.clear()
+            self._toggle_ready.notify_all()
+
+    def _on_main_window_closing(self):
+        # 原生关闭回调先返回，再在后台关闭悬浮窗并销毁主窗。
+        with self._toggle_ready:
+            if self._window is None:
+                return None
+            if not self._closing_window:
+                self._close_window_dispatch()
+                threading.Thread(target=self.stop, daemon=True).start()
+        return False
 
     @staticmethod
     def _native_window_ready(window):
@@ -940,7 +809,7 @@ class WebUI:
             self._window = window
             self._visible = not self._silent_start
         try:
-            window.events.closing += self._close_window_dispatch
+            window.events.closing += self._on_main_window_closing
         except Exception as e:
             logger.debug("bind window closing event: %s", e)
         try:
@@ -1098,6 +967,16 @@ class WebUI:
             logger.debug("destroy window error: %s", e)
 
     def stop(self):
+        # 先拒绝新请求并关闭悬浮窗，随后取得主窗销毁权。
+        with self._toggle_ready:
+            if self._stop_started:
+                return
+            self._stop_started = True
+            self._close_window_dispatch()
+        try:
+            self._floating.stop()
+        except Exception:
+            logger.exception("stop floating window")
         with self._toggle_ready:
             ready = None
             has_deferred_shutdown = bool(self._shutdown_windows)
@@ -1111,7 +990,6 @@ class WebUI:
                 self._shutdown_windows
             )
             self._window = None
-            self._close_window_dispatch()
         self._pywebview.close_search_focus()
         self._release_desktop_resources()
         extensions = getattr(self._container, "extensions", None)

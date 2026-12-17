@@ -482,6 +482,20 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     vi.useRealTimers()
   })
 
+  it('locates the exact picker result and keeps independent favorites in sync', async () => {
+    const handlers = baseHandlers(() => makeRange(1, 3))
+    handlers['get_meme_path'] = () => 'C:\\gallery\\shared.png'
+    const { wrapper, state } = await setupMainWindow(handlers, [0, 1])
+    wrappers.push(wrapper)
+    window.dispatchEvent(new CustomEvent('floating-locate', { detail: 2 }))
+    await flush()
+    expect(state.searchQuery).toBe('shared.png')
+    expect(document.activeElement?.getAttribute('data-meme-id')).toBe('2')
+    window.dispatchEvent(new CustomEvent('floating-change', { detail: { id: 2, favorited: true } }))
+    await flush()
+    expect(state.slots[1].favorited).toBe(true)
+  })
+
   it('restores priority order and scopes selection to temporary gallery filters', async () => {
     const { defaultGalleryOptions, gallerySort } = await import('../../src/ohmymeme/presentation/frontend/main/features/memes/galleryOptions')
     const options = defaultGalleryOptions()

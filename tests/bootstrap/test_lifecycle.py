@@ -97,7 +97,7 @@ class _Window:
     def request_hotkey_toggle(self) -> None:
         self._events.add("hotkey-toggle")
 
-    def request_tray_toggle(self) -> None:
+    def request_tray_show(self) -> None:
         self._events.add("tray-toggle")
 
     def discard_pending_hotkey_toggle(self) -> None:

@@ -1,5 +1,7 @@
 """Validated main-window bridge facade."""
 
+import logging
+
 from ohmymeme.presentation.contracts.bridge import MAIN_BRIDGE_CONTRACT
 
 from .controllers.imports import ImportController
@@ -11,6 +13,19 @@ from .controllers.system import SystemController
 from .controllers.window import WindowController
 from .facade_base import FacadeBase
 from .shared import _STARTUP_BG_COLOR
+
+_PICKER_WRITES = frozenset(
+    "copy_meme record_meme_use remove_from_recent clear_recent toggle_favorite "
+    "rename_meme set_meme_tags delete_meme delete_memes delete_memes_confirmed "
+    "delete_collection_memes delete_collection_tree confirm_collection_delete "
+    "delete_all_local add_to_collection add_to_existing_collection "
+    "remove_from_collection set_collection_members set_collection_members_new "
+    "create_subcollection "
+    "reorder_memes reorder_collections reorder_collection_members delete_collection "
+    "rename_collection import_memes import_folder import_from_clipboard "
+    "download_original_image rescan_cache sync_pull run_auto_sync "
+    "apply_storage_dir".split()
+)
 
 _LIBRARY_METHODS = (
     LibraryController.search_memes,
@@ -199,6 +214,24 @@ class MainBridgeFacade(FacadeBase):
         self._catalog = catalog
         self._settings = settings
         self._sync = webui._container.sync
+
+    def _call(self, method, args, failure, *, preserve_failure=False):
+        # 已提交的主窗口操作不受附属窗口刷新失败影响。
+        result = super()._call(method, args, failure, preserve_failure=preserve_failure)
+        panel = getattr(self._webui, "_floating", None)
+        if (
+            panel is not None
+            and isinstance(result, dict)
+            and (result.get("ok") or method in ("sync_pull", "run_auto_sync"))
+        ):
+            try:
+                if method in ("save_settings", "reset_settings"):
+                    panel.settings_changed()
+                elif method in _PICKER_WRITES:
+                    panel.refresh()
+            except Exception:
+                logging.getLogger(__name__).warning("悬浮窗刷新失败", exc_info=True)
+        return result
 
     def search_memes(
         self,

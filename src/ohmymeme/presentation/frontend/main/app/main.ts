@@ -1,4 +1,4 @@
-import { createApp, h, ref } from 'vue'
+import { createApp } from 'vue'
 import App from './App.vue'
 import './style.css'
 
@@ -11,7 +11,7 @@ declare global {
   }
 }
 
-// 后端 show() 时 evaluate_js("focusSearch()")：快捷键呼出后聚焦搜索栏
+// 主图库显式打开时聚焦搜索框。
 window.focusSearch = () => {
   const el = document.getElementById('search')
   if (el) el.focus()

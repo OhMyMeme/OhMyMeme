@@ -228,6 +228,12 @@ class Container:
             ),
         )
 
+    def drag_from_window(self, path, window, can_start):
+        # 由实际接收按下事件的窗体发起原生拖放。
+        from ohmymeme.adapters.platform.native_drag import start_native_drag
+
+        return start_native_drag(path, window, can_start)
+
     def create_media_controller(self, catalog, webui):
         # 平台媒体能力只在组合根绑定，应用用例不依赖具体适配器。
         from ohmymeme.adapters.filesystem.delete_journal import DeleteJournal

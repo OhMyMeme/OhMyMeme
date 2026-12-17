@@ -366,6 +366,7 @@ def test_folder_watch_job_refreshes_when_only_new_files_added():
     webui = object.__new__(WebUI)
     adapter = _FakeAdapter()
     webui._pywebview = adapter
+    webui._floating = Mock()
     webui._scan_cache_root = Mock()
     webui._container = SimpleNamespace(
         folders=SimpleNamespace(scan_and_rebuild=Mock(return_value=(2, {})))
@@ -375,7 +376,8 @@ def test_folder_watch_job_refreshes_when_only_new_files_added():
     WebUI._folder_watch_job(webui)
 
     # Then: 仍然刷新前端，新表情立即可见
-    assert adapter.calls == ["refreshMemes();refreshTags();refreshCollections();"]
+    assert adapter.calls == ["refreshMemes();refreshCollections();refreshTags();"]
+    webui._floating.refresh.assert_called_once_with()
 
 
 def test_folder_watch_job_skips_refresh_without_changes():
@@ -385,6 +387,7 @@ def test_folder_watch_job_skips_refresh_without_changes():
     webui = object.__new__(WebUI)
     adapter = _FakeAdapter()
     webui._pywebview = adapter
+    webui._floating = Mock()
     webui._scan_cache_root = Mock()
     webui._container = SimpleNamespace(
         folders=SimpleNamespace(scan_and_rebuild=Mock(return_value=(0, {})))
@@ -395,3 +398,4 @@ def test_folder_watch_job_skips_refresh_without_changes():
 
     # Then: 不做无意义刷新
     assert adapter.calls == []
+    webui._floating.refresh.assert_not_called()
