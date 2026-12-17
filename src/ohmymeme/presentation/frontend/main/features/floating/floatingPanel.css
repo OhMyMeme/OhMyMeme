@@ -46,8 +46,7 @@
 .meme-search,
 .group-search,
 .floating-status,
-.floating-footer,
-.active-group {
+.floating-footer {
   display: flex;
   align-items: center;
   gap: 4px;
@@ -110,7 +109,10 @@
 }
 
 .floating-views {
-  flex-wrap: wrap;
+  flex: none;
+  gap: 1px;
+  padding-inline-end: 4px;
+  border-inline-end: 1px solid var(--gray-6);
 }
 
 .floating-panel .view-button {
@@ -125,9 +127,8 @@
   color: var(--gray-11);
 }
 
-.floating-panel .group-toggle { margin-inline-start: auto; }
+.floating-panel .group-toggle { flex: none; }
 .floating-panel .group-toggle[aria-expanded='true'] { background: var(--gray-4); }
-.floating-panel .group-toggle[aria-expanded='true'] svg:last-child { rotate: 180deg; }
 
 .group-browser {
   display: flex;
@@ -183,19 +184,6 @@
   color: var(--gray-11);
 }
 
-.active-group {
-  flex: 0 1 auto;
-  max-height: 3em;
-  overflow: auto;
-  padding-inline: 3px;
-  align-items: start;
-  color: var(--gray-11);
-  font-size: .75rem;
-  overflow-wrap: anywhere;
-}
-
-.active-group svg { flex: 0 0 auto; }
-
 .floating-scroll {
   flex: 1 1 0;
   min-height: 0;
@@ -236,8 +224,7 @@
 
 .meme-skeleton { background: var(--gray-3); }
 
-.meme-tile img,
-.cover-button img {
+.meme-tile img {
   position: absolute;
   inset: 0;
   box-sizing: border-box;
@@ -248,8 +235,7 @@
   pointer-events: none;
 }
 
-.meme-favorite,
-.cover-selected {
+.meme-favorite {
   position: absolute;
   inset-block-start: 2px;
   inset-inline-end: 2px;
@@ -281,63 +267,47 @@
 .floating-notice:empty { margin-block-start: -6px; }
 
 .floating-footer {
-  align-items: stretch;
-  flex: 0 0 auto;
+  flex: none;
   gap: 2px;
-  min-height: 24px;
+  padding-block: 4px;
+  border-block-start: 1px solid var(--gray-6);
 }
 
-.group-rail,
-.rail-section {
-  display: flex;
-  align-items: end;
-  gap: 4px;
-}
+.floating-footer .resize-handle { flex: none; }
 
 .group-rail {
+  display: flex;
+  align-items: center;
   flex: 1;
   min-width: 0;
-  padding: 3px 2px;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
   scrollbar-width: thin;
-  border-block-start: 1px solid var(--gray-6);
-  gap: 10px;
+  gap: 2px;
 }
 
-.rail-section { flex: 0 0 auto; }
-
-.rail-label {
-  align-self: center;
-  color: var(--gray-11);
-  font-size: .75rem;
-  writing-mode: vertical-rl;
+.floating-panel .rail-name,
+.floating-panel .rail-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  max-width: min(12em, 100%);
+  min-height: 28px;
+  padding-inline: 7px;
   white-space: nowrap;
 }
 
-.floating-panel .cover-button {
-  position: relative;
-  display: grid;
-  grid-template-rows: minmax(0, 1fr) auto;
-  place-items: center;
-  width: 48px;
-  min-height: 48px;
-  padding: 2px;
-  border-color: var(--gray-7);
-  background: var(--gray-3);
-  font-size: .75rem;
+.floating-panel .rail-back {
+  max-width: min(22vw, 9em);
+  color: var(--blue-11);
 }
 
-.cover-button img { height: calc(100% - 1.45em); }
-.cover-button bdi {
-  grid-row: 2;
-  width: 100%;
+.floating-footer bdi {
   overflow: hidden;
   text-overflow: ellipsis;
-  white-space: nowrap;
 }
-.cover-fallback { color: var(--gray-11); }
-.cover-button:has(img:not([hidden])) .cover-fallback { visibility: hidden; }
+.rail-name span { color: var(--gray-11); }
 
 .floating-panel button[aria-pressed='true'] {
   border-color: var(--blue-8);

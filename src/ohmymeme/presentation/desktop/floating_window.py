@@ -7,6 +7,7 @@ from .floating_focus import FloatingFocus
 from .floating_layout import FLOATING_MIN_SIZE, FLOATING_SIZE, FloatingLayout
 
 logger = logging.getLogger(__name__)
+_MAX_SAFE_INTEGER = 2**53 - 1
 
 
 def _notify(window, name, detail=None):
@@ -22,18 +23,31 @@ def _notify(window, name, detail=None):
         logger.debug("窗口已无法接收 %s", name, exc_info=True)
 
 
-def _group_state(fixed, recent, last):
-    # 分组身份仅适用于当前图库，拒绝布尔值及非整数身份。
-    for ids, maximum in ((fixed, 1000), (recent, 8)):
-        if not isinstance(ids, list) or len(ids) > maximum:
-            return None
-        if not all(type(cid) is int and 0 < cid < 2**53 for cid in ids):
+def _group_state(fixed, counts, last):
+    # 校验分组身份和使用次数，确保能在 JavaScript 中精确表示。
+    if not isinstance(fixed, list) or len(fixed) > 1000:
+        return None
+    if not all(type(cid) is int and 0 < cid <= _MAX_SAFE_INTEGER for cid in fixed):
+        return None
+    if not isinstance(counts, dict):
+        return None
+    for key, count in counts.items():
+        if not (
+            isinstance(key, str)
+            and len(key) <= 16
+            and key.isascii()
+            and key.isdecimal()
+            and not key.startswith("0")
+            and int(key) <= _MAX_SAFE_INTEGER
+            and type(count) is int
+            and 0 < count <= _MAX_SAFE_INTEGER
+        ):
             return None
     if last is not None and (
-        type(last) is not int or not (last in (-3, -2) or 0 < last < 2**53)
+        type(last) is not int or not (last in (-3, -2) or 0 < last <= _MAX_SAFE_INTEGER)
     ):
         return None
-    return {"fixed": fixed, "recent": recent, "last": last}
+    return {"fixed": fixed, "counts": counts, "last": last}
 
 
 class FloatingApi:
@@ -49,10 +63,12 @@ class FloatingApi:
             groups = None
             if isinstance(saved, dict):
                 groups = _group_state(
-                    saved.get("fixed"), saved.get("recent"), saved.get("last")
+                    saved.get("fixed"), saved.get("counts", {}), saved.get("last")
                 )
+                if groups is not None and "last" not in saved:
+                    del groups["last"]
             result = {
-                "group_state": groups or {"fixed": [], "recent": []},
+                "group_state": groups or {"fixed": [], "counts": {}},
                 "session": panel.session,
                 "visible": panel.visible,
                 "pinned": panel.pinned,
@@ -76,14 +92,18 @@ class FloatingApi:
         )
         return result
 
-    def floating_save_groups(self, session, fixed, recent, last):
-        # 本机端口随进程变更，常用分组随宿主配置保存。
-        groups = _group_state(fixed, recent, last)
+    def floating_save_groups(self, session, fixed, counts, last):
+        # 成功使用可能先收起面板，当前会话仍可保存偏好。
+        groups = _group_state(fixed, counts, last)
         panel = self._panel
         with panel.lock:
-            if type(session) is not int or session != panel.session or not groups:
-                return False
-            if not panel.visible:
+            if (
+                type(session) is not int
+                or session <= 0
+                or session != panel.session
+                or panel._stopped
+                or groups is None
+            ):
                 return False
             if panel.cfg.get("floating_groups") != groups:
                 panel.cfg.save_patch({"floating_groups": groups})

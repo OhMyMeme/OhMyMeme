@@ -1011,18 +1011,6 @@ class MemeDB:
                     )
                 return (len(valid_insert), len(to_delete))
 
-    def collection_covers(self):
-        # 按直接成员手排取每组首图，纯目录不从子组借封面。
-        rows = self._get_conn().execute(
-            "SELECT collection_id, id, filename FROM ("
-            "SELECT mc.collection_id, m.id, m.filename, ROW_NUMBER() OVER ("
-            "PARTITION BY mc.collection_id ORDER BY mc.sort_order, "
-            "m.updated_at DESC, m.id) AS position FROM meme_collections mc "
-            "JOIN memes m ON m.id = mc.meme_id WHERE COALESCE(m.stego_of_hash, '') = ''"
-            ") WHERE position = 1"
-        )
-        return {cid: (mid, filename) for cid, mid, filename in rows}
-
     def get_collections(self) -> List[Tuple[int, str, int, int]]:
         conn = self._get_conn()
         rows = conn.execute(

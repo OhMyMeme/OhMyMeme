@@ -136,9 +136,11 @@ def test_group_preferences_and_geometry_survive_a_new_local_port(panel, tmp_path
     path = tmp_path / "config.json"
     floating.cfg = Config(path, tmp_path)
     session = floating.session
-    assert api.floating_save_groups(session, [4, 7], [7], 7)
-    assert not api.floating_save_groups(session, [True], [], None)
-    assert not api.floating_save_groups(session - 1, [], [], -2)
+    counts = {str(cid): cid for cid in range(1, 11)}
+    counts[str(2**53 - 1)] = 2**53 - 1
+    assert api.floating_save_groups(session, [4, 7], counts, 7)
+    assert not api.floating_save_groups(session, [True], {}, None)
+    assert not api.floating_save_groups(session, [], {}, True)
     bounds = dict(
         floating_x=-800, floating_y=50, floating_width=540, floating_height=410
     )
@@ -146,8 +148,65 @@ def test_group_preferences_and_geometry_survive_a_new_local_port(panel, tmp_path
     floating.cfg = Config(path, tmp_path)
     assert api.floating_init()["group_state"] == {
         "fixed": [4, 7],
-        "recent": [7],
+        "counts": counts,
         "last": 7,
     }
     assert all(floating.cfg.get(key) == value for key, value in bounds.items())
     assert "floating_groups" not in floating.cfg.to_dict()
+
+
+@pytest.mark.parametrize(
+    "recorded_last", [{}, {"last": None}, {"last": -2}, {"last": 7}]
+)
+def test_old_group_preferences_keep_fixed_and_explicit_last(panel, recorded_last):
+    floating, api = panel
+    assert api.floating_init()["group_state"] == {"fixed": [], "counts": {}}
+    floating.cfg["floating_groups"] = {"fixed": [4, 7], "recent": [7], **recorded_last}
+    assert api.floating_init()["group_state"] == {
+        "fixed": [4, 7],
+        "counts": {},
+        **recorded_last,
+    }
+
+
+@pytest.mark.parametrize(
+    "counts",
+    [
+        [],
+        {1: 1},
+        {"": 1},
+        {"0": 1},
+        {"01": 1},
+        {"-2": 1},
+        {"１": 1},
+        {str(2**53): 1},
+        {"1": 0},
+        {"1": -1},
+        {"1": True},
+        {"1": 1.0},
+        {"1": 2**53},
+    ],
+)
+def test_group_preferences_reject_invalid_count_maps(panel, counts):
+    floating, api = panel
+    assert not api.floating_save_groups(floating.session, [], counts, None)
+    assert "floating_groups" not in floating.cfg
+
+
+def test_group_preferences_can_save_after_successful_auto_hide(panel, tmp_path):
+    floating, api = panel
+    floating.cfg = Config(tmp_path / "config.json", tmp_path)
+    session = floating.session
+    assert api.floating_action(session, "copy", 1) == "ok"
+    assert not floating.visible
+    assert api.floating_save_groups(session, [4], {"4": 1}, 4)
+
+    floating.toggle()
+    assert not api.floating_save_groups(session, [], {}, None)
+    floating.stop()
+    assert not api.floating_save_groups(floating.session, [], {}, None)
+    assert floating.cfg.get("floating_groups") == {
+        "fixed": [4],
+        "counts": {"4": 1},
+        "last": 4,
+    }

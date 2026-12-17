@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
-  ArrowDownRight, Check, ChevronDown, ChevronRight, Clock, Copy, Folder, Grip, Heart,
+  ArrowDownRight, ChevronDown, ChevronRight, Clock, Copy, Grip, Heart,
   Images, LayoutGrid, MapPin, Pin, PinOff, Search, Send, ClipboardPaste, X,
 } from '@lucide/vue'
 import { applyDesignTokens } from '../../../shared/tokens'
@@ -14,7 +14,7 @@ const views = [
   { id: null, label: '全部', icon: LayoutGrid },
 ]
 const MAX_FIXED_GROUPS = 1000
-const MAX_RECENT_GROUPS = 8
+const groupRail = ref<HTMLElement | null>(null)
 const root = ref<HTMLElement | null>(null)
 const scroll = ref<HTMLElement | null>(null)
 const search = ref<HTMLInputElement | null>(null)
@@ -33,7 +33,8 @@ const keyword = ref('')
 const collection = ref<number | null>(null)
 const groups = ref<FloatingGroup[]>([])
 const fixedGroups = ref<number[]>([])
-const recentGroups = ref<number[]>([])
+const counts = ref<FloatingGroupState['counts']>({})
+let lastSession: number | null = null
 const groupOpen = ref(false)
 const groupKeyword = ref('')
 const collapsed = ref(new Set<number>())
@@ -79,11 +80,11 @@ async function savePendingGroups() {
   try {
     while (pendingGroupSave) {
       const snapshot = pendingGroupSave
-      const { context, fixed, recent, last } = snapshot
-      if (context !== session.value) break
+      const { context, fixed, counts, last } = snapshot
+      if (context !== lastSession) break
       let saved = false
       try {
-        saved = await floatingBridge()?.floating_save_groups(context, fixed, recent, last) === true
+        saved = await floatingBridge()?.floating_save_groups(context, fixed, counts, last) === true
       } catch {
         saved = false
       }
@@ -99,13 +100,12 @@ async function savePendingGroups() {
   }
 }
 
-function persistGroups() {
-  const context = session.value
+function persistGroups(context = session.value) {
   if (context === null) return
   pendingGroupSave = {
     context,
     fixed: [...fixedGroups.value],
-    recent: [...recentGroups.value],
+    counts: { ...counts.value },
     last: collection.value,
   }
   void savePendingGroups()
@@ -131,23 +131,8 @@ const groupPaths = computed(() => {
 })
 const activeGroup = computed(() => collection.value === null ? undefined : byId.value.get(collection.value))
 const fixedSet = computed(() => new Set(fixedGroups.value))
-const rail = computed(() => {
-  const recent = recentGroups.value.filter(id => !fixedSet.value.has(id))
-  const leading = new Set([...fixedGroups.value, ...recent])
-  return [
-    { label: '固定', ids: fixedGroups.value },
-    { label: '最近', ids: recent },
-    { label: '其他', ids: groups.value.filter(group => !leading.has(group.id)).map(group => group.id) },
-  ].map(section => ({
-    label: section.label,
-    groups: section.ids.map(id => byId.value.get(id)).filter(group => group !== undefined),
-  })).filter(section => section.groups.length > 0)
-})
-const groupRows = computed(() => {
-  const filter = groupKeyword.value.trim().toLocaleLowerCase()
-  if (filter) return groups.value.filter(group => groupPaths.value.get(group.id)?.toLocaleLowerCase().includes(filter))
-    .map(group => ({ group, depth: 0, branch: false }))
-
+// 只调整顶层顺序，同频分组和所有子组沿用图库顺序。
+const children = computed(() => {
   const children = new Map<number | null, FloatingGroup[]>()
   for (const group of groups.value) {
     const parent = group.parent_id !== null && byId.value.has(group.parent_id) ? group.parent_id : null
@@ -155,10 +140,58 @@ const groupRows = computed(() => {
     siblings.push(group)
     children.set(parent, siblings)
   }
+  const fixed = new Map(fixedGroups.value.map((id, index) => [id, index]))
+  children.get(null)?.sort((a, b) => {
+    const priority = (fixed.get(a.id) ?? MAX_FIXED_GROUPS) - (fixed.get(b.id) ?? MAX_FIXED_GROUPS)
+    return priority || (counts.value[b.id] ?? 0) - (counts.value[a.id] ?? 0)
+  })
+  return children
+})
+const level = computed(() => {
+  const current = activeGroup.value
+  if (!current) return null
+  return children.value.has(current.id) ? current.id : current.parent_id
+})
+const rail = computed(() => children.value.get(level.value) ?? [])
+
+// 键盘进入子层时聚焦首项，返回时重新定位到原分支。
+async function navigateRail(event: MouseEvent, id: number | null, returning = false) {
+  const previous = level.value
+  selectCollection(id)
+  if (event.detail || previous === level.value) return
+  await nextTick()
+  const selector = returning ? `[data-group-id="${previous}"]` : '.rail-name'
+  groupRail.value?.querySelector<HTMLButtonElement>(selector)?.focus()
+}
+
+// 切层时回到开头，恢复上次所选叶子时确保按钮在可见区。
+watch([level, collection, visible], async () => {
+  await nextTick()
+  const bar = groupRail.value
+  if (!bar) return
+  const selected = bar.querySelector<HTMLElement>('[aria-pressed="true"]')
+  if (selected) selected.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+  else bar.scrollLeft = 0
+})
+
+function rootGroup(group: FloatingGroup | undefined) {
+  const seen = new Set<number>()
+  while (group && group.parent_id !== null) {
+    if (seen.has(group.id)) return undefined
+    seen.add(group.id)
+    group = byId.value.get(group.parent_id)
+  }
+  return group?.id
+}
+
+const groupRows = computed(() => {
+  const filter = groupKeyword.value.trim().toLocaleLowerCase()
+  if (filter) return groups.value.filter(group => groupPaths.value.get(group.id)?.toLocaleLowerCase().includes(filter))
+    .map(group => ({ group, depth: 0, branch: false }))
   const result: { group: FloatingGroup; depth: number; branch: boolean }[] = []
   function append(parent: number | null, depth: number) {
-    for (const group of children.get(parent) ?? []) {
-      const branch = children.has(group.id)
+    for (const group of children.value.get(parent) ?? []) {
+      const branch = children.value.has(group.id)
       result.push({ group, depth, branch })
       if (branch && !collapsed.value.has(group.id)) append(group.id, depth + 1)
     }
@@ -178,7 +211,14 @@ const emptyMessage = computed(() => {
 async function action(name: FloatingAction, id = 0, value = 0, context = session.value) {
   if (context === null) return 'failed'
   try {
-    return await floatingBridge()?.floating_action(context, name, id, value) ?? 'failed'
+    const used = ['default', 'copy', 'paste', 'send', 'drag'].includes(name) ? rootGroup(activeGroup.value) : undefined
+    const result = await floatingBridge()?.floating_action(context, name, id, value) ?? 'failed'
+    // 成功后宿主可能先通知隐藏，再返回动作结果。
+    if (used && context === lastSession && ['ok', 'copied', 'pasted'].includes(result)) {
+      counts.value[used] = Math.min(Number.MAX_SAFE_INTEGER, (counts.value[used] ?? 0) + 1)
+      persistGroups(context)
+    }
+    return result
   } catch {
     return 'failed'
   }
@@ -260,6 +300,7 @@ async function initialize() {
     settings.value = floatingSettings(data.settings)
     tile.value = settings.value.size
     session.value = data.session
+    lastSession = data.session
     groups.value = data.groups
     pinned.value = data.pinned
     windows.value = data.windows
@@ -267,8 +308,8 @@ async function initialize() {
     const unsaved = !sameSession ? pendingGroupSave : null
     const saved = unsaved ?? data.group_state
     if (!sameSession) {
-      fixedGroups.value = saved.fixed
-      recentGroups.value = saved.recent
+      fixedGroups.value = saved.fixed.map(id => rootGroup(byId.value.get(id))).filter(id => id !== undefined)
+      counts.value = { ...saved.counts }
       keyword.value = ''
       collection.value = settings.value.rememberGroup && isKnownCollection(saved.last)
         ? saved.last : settings.value.collection
@@ -276,12 +317,12 @@ async function initialize() {
       collection.value = settings.value.collection
     }
     fixedGroups.value = [...new Set(fixedGroups.value.filter(id => byId.value.has(id)))].slice(0, MAX_FIXED_GROUPS)
-    recentGroups.value = [...new Set(recentGroups.value.filter(id => byId.value.has(id)))].slice(0, MAX_RECENT_GROUPS)
+    counts.value = Object.fromEntries(Object.entries(counts.value).filter(([id]) => byId.value.get(Number(id))?.parent_id === null))
     if (unsaved) {
       pendingGroupSave = {
         context: data.session,
         fixed: [...fixedGroups.value],
-        recent: [...recentGroups.value],
+        counts: { ...counts.value },
         last: isKnownCollection(unsaved.last) ? unsaved.last : collection.value,
       }
       void savePendingGroups()
@@ -320,7 +361,6 @@ function hidePanel() {
 function selectCollection(id: number | null) {
   if (session.value === null) return
   collection.value = id
-  if (id !== null && id > 0) recentGroups.value = [id, ...recentGroups.value.filter(group => group !== id)].slice(0, MAX_RECENT_GROUPS)
   persistGroups()
   refreshGrid()
 }
@@ -644,6 +684,8 @@ onUnmounted(() => {
         <button v-if="keyword" type="button" class="icon-button" aria-label="清除搜索"
           @click="changeKeyword('', false); search?.focus()"><X :size="14" aria-hidden="true" /></button>
       </div>
+      <button ref="groupToggle" type="button" class="view-button group-toggle" :aria-expanded="groupOpen"
+        :disabled="session === null || initError" title="搜索或固定分组" @click="toggleGroupTree()">分组</button>
       <button type="button" class="icon-button" :aria-pressed="pinned" :disabled="session === null || pinPending"
         :aria-label="pinned ? '取消固定浮窗' : '固定浮窗'" :title="pinned ? '取消固定浮窗' : '固定浮窗，保持打开'" @click="togglePin">
         <PinOff v-if="pinned" :size="17" aria-hidden="true" />
@@ -652,17 +694,6 @@ onUnmounted(() => {
       <button type="button" class="icon-button" aria-label="打开主图库" title="打开主图库"
         :disabled="session === null" @click="runAction('main')"><Images :size="17" aria-hidden="true" /></button>
     </div>
-
-    <nav class="floating-views" aria-label="图库视图">
-      <button v-for="view in views" :key="view.label" type="button" class="view-button" :aria-pressed="collection === view.id"
-        :disabled="session === null || initError" @click="selectCollection(view.id)">
-        <component :is="view.icon" :size="14" aria-hidden="true" />{{ view.label }}
-      </button>
-      <button ref="groupToggle" type="button" class="view-button group-toggle" :aria-expanded="groupOpen"
-        :disabled="session === null || initError" @click="toggleGroupTree()">
-        <Folder :size="14" aria-hidden="true" />分组<ChevronDown :size="13" aria-hidden="true" />
-      </button>
-    </nav>
 
     <section v-if="groupOpen" class="group-browser" aria-label="全部分组">
       <div class="group-search">
@@ -681,7 +712,7 @@ onUnmounted(() => {
           <span v-else class="branch-space" aria-hidden="true" />
           <button type="button" class="group-name" :title="groupPaths.get(group.id)" :aria-pressed="collection === group.id"
             @click="selectCollection(group.id); toggleGroupTree(false)">{{ groupPaths.get(group.id) }}</button>
-          <button type="button" class="icon-button" :aria-pressed="fixedSet.has(group.id)"
+          <button v-if="group.parent_id === null" type="button" class="icon-button" :aria-pressed="fixedSet.has(group.id)"
             :aria-label="`${fixedSet.has(group.id) ? '取消固定' : '固定'} ${groupPaths.get(group.id)}`"
             :title="fixedSet.has(group.id) ? '取消固定分组' : '固定分组'" @click="toggleGroupPin(group.id)">
             <PinOff v-if="fixedSet.has(group.id)" :size="14" aria-hidden="true" />
@@ -692,8 +723,6 @@ onUnmounted(() => {
       <p v-else class="group-empty" role="status">{{ groupKeyword.trim() ? '没有匹配的分组' : '图库里还没有分组' }}</p>
     </section>
 
-    <div v-if="activeGroup" class="active-group"><Folder :size="14" aria-hidden="true" /><bdi>{{ groupPaths.get(activeGroup.id) }}</bdi></div>
-
     <div ref="scroll" class="floating-scroll" @scroll.passive="onScroll" :aria-busy="total === null && !initError && !errors.has(0)">
       <div v-if="initError || (total === null && errors.has(0))" class="floating-state">
         <p role="alert">{{ initError ? '无法连接浮窗' : '无法加载表情包' }}</p>
@@ -702,7 +731,7 @@ onUnmounted(() => {
       <div v-else-if="total === null" class="floating-state"><p role="status">正在加载表情包…</p></div>
       <div v-else-if="total === 0" class="floating-state">
         <Images :size="25" aria-hidden="true" />
-        <p role="status">{{ emptyMessage }}</p>
+        <p role="status">{{ !keyword.trim() && activeGroup && children.has(activeGroup.id) && settings.bar ? '请在底栏选择子分组' : emptyMessage }}</p>
         <button v-if="keyword.trim()" type="button" class="view-button" @click="changeKeyword('', false); search?.focus()">清除搜索</button>
         <button v-else-if="collection !== null" type="button" class="view-button" @click="selectCollection(null)">查看全部</button>
         <button v-else type="button" class="view-button" @click="runAction('main')">打开主图库</button>
@@ -738,19 +767,23 @@ onUnmounted(() => {
     <div class="floating-notice" role="status">{{ notice }}</div>
 
     <footer class="floating-footer">
-      <nav v-if="settings.bar && rail.length" class="group-rail" aria-label="分组封面" @wheel="scrollGroupRail">
-        <section v-for="section in rail" :key="section.label" class="rail-section" :aria-label="`${section.label}分组`">
-          <span class="rail-label" aria-hidden="true">{{ section.label }}</span>
-          <button v-for="group in section.groups" :key="group.id" type="button" class="cover-button"
-            :aria-pressed="collection === group.id" :aria-label="groupPaths.get(group.id)" :title="groupPaths.get(group.id)"
-            @click="selectCollection(group.id)">
-            <Folder class="cover-fallback" :size="18" aria-hidden="true" />
-            <img v-if="group.cover !== null && group.cover_filename" :src="mediaUrl({ id: group.cover, filename: group.cover_filename })"
-              alt="" loading="lazy" draggable="false" @error="($event.currentTarget as HTMLImageElement).hidden = true" />
-            <Check v-if="collection === group.id" class="cover-selected" :size="13" aria-hidden="true" />
-            <bdi>{{ group.name }}</bdi>
-          </button>
-        </section>
+      <nav class="floating-views" aria-label="图库视图">
+        <button v-for="view in views" :key="view.label" type="button" class="icon-button" :aria-pressed="collection === view.id"
+          :aria-label="view.label" :title="view.label" :disabled="session === null || initError" @click="selectCollection(view.id)">
+          <component :is="view.icon" :size="16" aria-hidden="true" />
+        </button>
+      </nav>
+      <button v-if="settings.bar && level !== null" type="button" class="rail-back" aria-label="返回上一级"
+        :title="`返回上一级 · ${groupPaths.get(level)}`" @click="navigateRail($event, byId.get(level)?.parent_id ?? null, true)">
+        &lt; <bdi>{{ byId.get(level)?.name }}</bdi>
+      </button>
+      <nav v-if="settings.bar && rail.length" ref="groupRail" class="group-rail" aria-label="分组" @wheel="scrollGroupRail">
+        <button v-for="group in rail" :key="group.id" type="button" class="rail-name" :data-group-id="group.id"
+          :aria-description="children.has(group.id) ? '进入子分组' : undefined"
+          :aria-pressed="collection === group.id" :aria-label="groupPaths.get(group.id)" :title="groupPaths.get(group.id)"
+          @click="navigateRail($event, group.id)">
+          <bdi>{{ group.name }}</bdi><span v-if="children.has(group.id)" aria-hidden="true">&gt;</span>
+        </button>
       </nav>
       <button type="button" class="icon-button resize-handle" aria-label="调整浮窗大小" title="调整浮窗大小"
         @pointerdown="startWindowGesture($event, 'resize')" @click="!$event.detail && runAction('resize')">
@@ -772,7 +805,7 @@ onUnmounted(() => {
         <template v-else>
           <span v-if="!menu.memberships.some(id => byId.has(id))">未加入分组</span>
           <button v-for="id in menu.memberships.filter(id => byId.has(id))" :key="id" type="button"
-            @click="closeMenu(); selectCollection(id)"><Folder :size="15" aria-hidden="true" />{{ groupPaths.get(id) }}</button>
+            @click="closeMenu(); selectCollection(id)">{{ groupPaths.get(id) }}</button>
         </template>
       </div>
     </section>

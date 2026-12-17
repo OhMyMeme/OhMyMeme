@@ -39,23 +39,22 @@ def _ids(rows):
     return [row["id"] for row in rows]
 
 
-def test_picker_covers_follow_direct_order_and_shared_memberships(gallery):
-    # 纯目录不借子组封面，同一张图可以同时属于两个贴纸包。
+def test_picker_projects_all_group_levels_and_shared_memberships(gallery):
+    # 空目录也可导航，同一张图可以同时属于两个贴纸包。
     queries, database = gallery
     root = database.create_collection("批次")
     a = database.create_collection("甲", root)
     b = database.create_collection("乙", root)
+    child = database.create_collection("子目录", a, derived=1)
     database.set_collection_members(a, [1, 2])
     database.set_collection_members(b, [1])
-    database.reorder_collection_members(a, [2, 1])
-    with database.write_unit() as conn:
-        conn.execute("UPDATE memes SET stego_of_hash='' WHERE id=2")
     groups = {group["id"]: group for group in queries.picker_groups()}
-    assert groups[root]["cover"] is None
-    assert groups[a]["parent_id"] == root
-    assert groups[a]["cover"] == 2
-    assert groups[a]["cover_filename"] == "moving.webp"
-    assert groups[b]["cover"] == 1
+    assert groups == {
+        root: {"id": root, "name": "批次", "parent_id": None},
+        a: {"id": a, "name": "甲", "parent_id": root},
+        b: {"id": b, "name": "乙", "parent_id": root},
+        child: {"id": child, "name": "子目录", "parent_id": a},
+    }
     assert set(queries.picker_memberships(1)) == {a, b}
 
 

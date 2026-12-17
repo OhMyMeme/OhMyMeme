@@ -20,12 +20,12 @@ function bridge(options: { windows?: boolean; visible?: boolean; settings?: Reco
     pinned: false,
     visible: options.visible ?? true,
     windows: options.windows ?? true,
-    group_state: { fixed: [], recent: [] } as Omit<FloatingGroupState, 'last'> & { last?: number | null },
+    group_state: { fixed: [], counts: {} } as Omit<FloatingGroupState, 'last'> & { last?: number | null },
     groups: [
-      { id: 41, name: '左', parent_id: null, cover: null, cover_filename: '' },
-      { id: 42, name: '右', parent_id: null, cover: null, cover_filename: '' },
-      { id: 43, name: '同名', parent_id: 41, cover: 1, cover_filename: 'image-1.gif' },
-      { id: 44, name: '同名', parent_id: 42, cover: 2, cover_filename: 'image-2.gif' },
+      { id: 41, name: '左', parent_id: null },
+      { id: 42, name: '右', parent_id: null },
+      { id: 43, name: '同名', parent_id: 41 },
+      { id: 44, name: '同名', parent_id: 42 },
     ],
   }
   const api = {
@@ -35,8 +35,8 @@ function bridge(options: { windows?: boolean; visible?: boolean; settings?: Reco
     })),
     floating_action: vi.fn(async (_session: number, _action: string, _id: number, _value: number) => 'ok'),
     floating_memberships: vi.fn(async (_id: number) => [43, 44]),
-    floating_save_groups: vi.fn(async (_session: number, fixed: number[], recent: number[], last: number | null) => {
-      state.group_state = { fixed, recent, last }
+    floating_save_groups: vi.fn(async (_session: number, fixed: number[], counts: Record<string, number>, last: number | null) => {
+      state.group_state = { fixed, counts, last }
       return true
     }),
   }
@@ -145,17 +145,58 @@ describe('FloatingPanel', () => {
     expect(api.floating_action).toHaveBeenLastCalledWith(20, 'copy', 1, 0)
   })
 
-  it('离开或隐藏关闭悬停预览，新会话恢复记忆的分组和固定封面', async () => {
+  it('底栏仅三个固定视图有图标，子组用图只累计到顶层，返回后按次数排序', async () => {
+    const { api, state } = bridge()
+    state.groups.push({ id: 45, name: '末组', parent_id: 42 }, { id: 46, name: '独立', parent_id: null })
+    const wrapper = await show()
+    const names = () => wrapper.findAll('.rail-name').map(button => button.text())
+    expect(wrapper.findAll('.floating-footer .floating-views svg')).toHaveLength(3)
+    expect(wrapper.find('.group-rail img, .group-rail svg').exists()).toBe(false)
+    expect(names()).toEqual(['左>', '右>', '独立'])
+    expect(wrapper.get('.rail-name[aria-label="右"]').attributes('aria-description')).toBe('进入子分组')
+    await wrapper.get('.rail-name[aria-label="右"]').trigger('click')
+    expect(names()).toEqual(['同名', '末组'])
+    expect(document.activeElement).toBe(wrapper.get('.rail-name').element)
+    await wrapper.get('.rail-name[aria-label="右 / 末组"]').trigger('click')
+    api.floating_action.mockResolvedValueOnce('failed')
+    await wrapper.get('.meme-tile').trigger('click')
+    await flushPromises()
+    expect(state.group_state.counts).toEqual({})
+    await wrapper.get('.meme-tile').trigger('click', { shiftKey: true })
+    await flushPromises()
+    expect(state.group_state.counts).toEqual({ 42: 1 })
+    expect(names()).toEqual(['同名', '末组'])
+    await wrapper.get('.rail-back').trigger('click')
+    expect(names()).toEqual(['右>', '左>', '独立'])
+    expect(document.activeElement?.getAttribute('aria-label')).toBe('右')
+    await wrapper.get('.rail-name[aria-label="左"]').trigger('click')
+    await wrapper.get('.rail-back').trigger('click')
+    expect(names()).toEqual(['右>', '左>', '独立'])
+  })
+
+  it('自动收起先于复制回执时仍记录本次顶层使用次数', async () => {
+    const { api, state } = bridge()
+    const wrapper = await show()
+    await wrapper.get('.rail-name[aria-label="右"]').trigger('click')
+    api.floating_action.mockImplementationOnce(async () => {
+      window.dispatchEvent(new Event('floating-hide'))
+      return 'ok'
+    })
+    await wrapper.get('.meme-tile').trigger('click')
+    await flushPromises()
+    expect(state.group_state.counts).toEqual({ 42: 1 })
+  })
+
+  it('离开或隐藏关闭悬停预览，新会话恢复记忆的分组和层级', async () => {
     const { api, state } = bridge({ settings: { floating_remember_group: true, floating_delay: 5 } })
     const wrapper = await show()
     await wrapper.get('.group-toggle').trigger('click')
     await wrapper.get('.group-search input').setValue('右 / 同名')
-    await wrapper.get('button[aria-label="固定 右 / 同名"]').trigger('click')
     await wrapper.get('.group-name').trigger('click')
     await flushPromises()
     expect(api.floating_search).toHaveBeenLastCalledWith('', 44, 0, 50)
-    expect(api.floating_save_groups).toHaveBeenLastCalledWith(20, [44], [44], 44)
-    expect(wrapper.get('[aria-label="固定分组"] img').attributes('src')).toContain('/api/thumb/2/image-2.gif')
+    expect(api.floating_save_groups).toHaveBeenLastCalledWith(20, [], {}, 44)
+    expect(wrapper.get('.rail-name[aria-pressed="true"]').attributes('aria-label')).toBe('右 / 同名')
     vi.useFakeTimers()
     const card = wrapper.get('.meme-tile')
     card.element.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }))
@@ -177,15 +218,16 @@ describe('FloatingPanel', () => {
     api.floating_save_groups.mockImplementationOnce(() => new Promise<boolean>(resolve => { release = resolve }))
     const wrapper = await show()
     await wrapper.get('.group-toggle').trigger('click')
-    await wrapper.get('button[aria-label="固定 右 / 同名"]').trigger('click')
-    await wrapper.get('[aria-label="固定分组"] .cover-button').trigger('click')
-    await wrapper.findAll('.view-button').find(button => button.text() === '收藏夹')!.trigger('click')
+    await wrapper.get('button[aria-label="固定 右"]').trigger('click')
+    expect(wrapper.get('.rail-name').text()).toBe('右>')
+    await wrapper.get('.rail-name').trigger('click')
+    await wrapper.get('button[aria-label="收藏夹"]').trigger('click')
     await notify('refresh')
-    expect(api.floating_save_groups.mock.calls).toEqual([[20, [44], [], -3]])
+    expect(api.floating_save_groups.mock.calls).toEqual([[20, [42], {}, -3]])
     release(true)
     await flushPromises()
-    expect(api.floating_save_groups.mock.calls).toEqual([[20, [44], [], -3], [20, [44], [44], -2]])
-    expect(state.group_state).toEqual({ fixed: [44], recent: [44], last: -2 })
+    expect(api.floating_save_groups.mock.calls).toEqual([[20, [42], {}, -3], [20, [42], {}, -2]])
+    expect(state.group_state).toEqual({ fixed: [42], counts: {}, last: -2 })
     await notify('hide')
     state.session = 21
     await notify('show')

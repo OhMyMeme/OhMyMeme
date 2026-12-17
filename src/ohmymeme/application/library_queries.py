@@ -233,21 +233,11 @@ class LibraryQueries:
         )
 
     def picker_groups(self):
-        # 一次取得直接成员封面，保留无封面的中间目录供树导航。
-        covers = self._persistence.collection_covers()
-        result = []
-        for group in self._persistence.get_collections():
-            cover, filename = covers.get(group.id, (None, ""))
-            result.append(
-                {
-                    "id": group.id,
-                    "name": group.name,
-                    "parent_id": group.parent_id,
-                    "cover": cover,
-                    "cover_filename": filename,
-                }
-            )
-        return result
+        # 保留所有目录层级，包括没有直接成员的分组。
+        return [
+            {"id": group.id, "name": group.name, "parent_id": group.parent_id}
+            for group in self._persistence.get_collections()
+        ]
 
     def picker_memberships(self, meme_id):
         # 只返回直接归属，完整层级交给选择器展示。

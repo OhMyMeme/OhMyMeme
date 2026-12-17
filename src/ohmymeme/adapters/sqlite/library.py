@@ -185,11 +185,6 @@ class MemeDbLibraryPort:
         self._database.set_collection_members(collection_id, list(meme_ids))
 
     @_translate
-    def collection_covers(self):
-        # 一次读取全部封面。
-        return self._database.collection_covers()
-
-    @_translate
     def meme_collection_ids(self, meme_id):
         # 只查询选中图片的直接分组。
         return self._database.meme_collection_ids(meme_id)

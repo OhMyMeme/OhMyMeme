@@ -253,6 +253,7 @@ tests/
 - macOS 监听需要系统授权。Linux 支持 X11。Wayland 下的 XWayland 监听只能收到 XWayland 应用的部分事件。监听不可用时图库仍可启动，诊断信息见 `data_dir/hotkey.log`。
 - `presentation/desktop/floating_window.py` 按需创建并复用 `/?window=floating`，独立 `FloatingApi` 绑定 `main/features/floating/FloatingPanel.vue`。图库查询和媒体操作共用宿主服务。`floating_layout.py` 管理位置、尺寸、原生预览和外部点击。图钉阻止自动收起，热键仍可收起。
 - `floating_focus.py` 在 Windows 记录外部前台窗口和焦点控件，搜索激活后仅恢复本次目标。复制、拖拽按会话复核。默认粘贴，发送另按 Enter，无法核对目标时仅复制。按键入队不能证明接收应用已处理图片。
+- 悬浮窗底栏单行展示三个固定视图图标和当前层分组名称，带 `>` 表示可进入下层。`picker_groups` 只投影 ID、名称和父 ID。`floating_groups.counts` 按顶层 ID 累计该树内成功用图次数，固定顶层优先，同频及子组保留图库顺序。
 
 ### 窗口
 - Windows 源码入口在任何对话框和托盘之前请求 PerMonitorV2，PyInstaller EXE 由应用清单声明。WebView2 沿用自动缩放。窗口位置按系统 DPI 保存和恢复，尺寸按窗口 DPI 换算。跨屏时优先保留 WinForms 已调整的尺寸，未调整时才补算。模拟测试不代表真机清晰度验收。

@@ -10,8 +10,6 @@ export interface FloatingGroup {
   id: number
   name: string
   parent_id: number | null
-  cover: number | null
-  cover_filename: string
 }
 
 export type FloatingAction = 'default' | 'copy' | 'paste' | 'send' | 'drag' | 'favorite' |
@@ -19,7 +17,7 @@ export type FloatingAction = 'default' | 'copy' | 'paste' | 'send' | 'drag' | 'f
 
 export interface FloatingGroupState {
   fixed: number[]
-  recent: number[]
+  counts: Record<string, number>
   last: number | null
 }
 
@@ -39,7 +37,7 @@ interface FloatingBridge {
   }>
   floating_action(session: number, action: FloatingAction, id?: number, value?: number): Promise<string>
   floating_memberships(id: number): Promise<number[]>
-  floating_save_groups(session: number, fixed: number[], recent: number[], last: number | null): Promise<boolean>
+  floating_save_groups(session: number, fixed: number[], counts: Record<string, number>, last: number | null): Promise<boolean>
 }
 
 export function floatingBridge() {
