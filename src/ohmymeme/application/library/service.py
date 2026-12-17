@@ -59,7 +59,7 @@ class LibraryService(LibraryQueries):
     def save_meme_info(self, meme_id, file_hash, name, description, tags):
         # 写入同一张原图的展示信息，文件名和分组归属不变。
         name = name.strip()
-        if meme_id <= 0 or not name:
+        if meme_id <= 0 or not name or any(ord(char) < 32 for char in name):
             return False
         if any("\0" in s for s in (name, description, *tags)):
             return False

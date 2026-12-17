@@ -79,6 +79,11 @@ function addTag(value: string) {
 async function save() {
   const draft = info.value
   if (!draft?.name.trim() || saving.value) return
+  if ([...draft.name.trim()].some(char => char.charCodeAt(0) < 32)) {
+    error.value = '请移除展示名称中的制表符或其他控制字符。'
+    nameInput.value?.focus()
+    return
+  }
   const token = generation
   saving.value = true
   error.value = ''

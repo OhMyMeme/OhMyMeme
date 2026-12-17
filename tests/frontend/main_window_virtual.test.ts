@@ -551,6 +551,13 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(document.querySelector('.image-info')?.textContent).toContain('动物/猫')
     const field = (id: string) => document.querySelector<HTMLInputElement>(`#image-${id}`)!
     const button = (selector: string) => document.querySelector<HTMLButtonElement>(`.image-info ${selector}`)!
+    field('name').value = '小\t猫'
+    field('name').dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    button('.save-info').click()
+    await flush()
+    expect(document.querySelector('.image-info [role="alert"]')?.textContent).toContain('制表符')
+    expect(calls.some(call => call.method === 'save_meme_info')).toBe(false)
     for (const [key, value] of Object.entries({ name: '小猫', description: '趴键盘', tag: '困' })) {
       field(key).value = value
       field(key).dispatchEvent(new Event('input', { bubbles: true }))

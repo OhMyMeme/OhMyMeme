@@ -68,6 +68,7 @@ def test_image_info_roundtrip_and_identity_guard(bridge):
     assert api.save_meme_info(mid, digest, " 小猫 ", "趴键盘", ["困", " 困 "])["ok"]
     assert not api.save_meme_info(mid, "changed", "其他", "", [])["ok"]
     assert not api.save_meme_info(mid, digest, "  ", "", [])["ok"]
+    assert not api.save_meme_info(mid, digest, "猫\t猫", "覆盖", [])["ok"]
     assert api.get_meme_info(mid)["data"] == {
         **original, "name": "小猫", "description": "趴键盘", "tags": ["困"]
     }
