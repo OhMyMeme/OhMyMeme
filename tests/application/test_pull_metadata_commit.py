@@ -868,3 +868,69 @@ def test_directory_move_crash_during_replace_restores_source_and_existing_target
     assert source.read_bytes() == old
     assert target.read_bytes() == b"previous destination"
     assert not service.journal_path.exists()
+
+
+def test_lan_v5_ignores_parent_rollup_and_preserves_disk_source(env):
+    # 父组汇总项不能变成额外引用，否则下次 v5 合并会被自身挡住。
+    data = _png("red")
+    mid = env.db.add_meme("a.png", rel_path="A/B")
+    remote = _manifest(data, "a/b")
+    remote["collections"][0]["children"][0]["filenames"] = ["A.PNG"]
+    env.db.apply_remote_metadata(remote)
+    env.db.apply_remote_metadata(remote)
+    rows = env.db._get_conn().execute(
+        "SELECT c.name, mc.source_mask FROM meme_collections mc "
+        "JOIN collections c ON c.id=mc.collection_id WHERE mc.meme_id=?",
+        (mid,),
+    )
+    assert list(map(tuple, rows)) == [("B", 1)]
+
+
+@pytest.mark.parametrize("version", [3, 5])
+def test_lan_legacy_direct_merge_without_directory_keeps_group(env, version):
+    # 老格式直接调用时，缺少目录字段仍按分组列表合并。
+    mid = env.db.add_meme("a.png")
+    env.db.apply_remote_metadata(
+        {
+            "version": version,
+            "memes": [{"filename": "a.png"}],
+            "collections": [{"name": "A", "filenames": ["a.png"]}],
+        }
+    )
+    assert env.db.meme_collection_ids(mid) == [env.db.get_collections()[0][0]]
+
+
+def test_lan_partial_merge_preserves_local_slots_and_combines_sources(env):
+    # 全局、同级分组和组内各自只交换远端命中的槽位。
+    db = env.db
+    a = db.add_meme("a")
+    local = db.add_meme("x", rel_path="A")
+    b = db.add_meme("b", rel_path="A")
+    first, extra, last = [db.create_collection(name) for name in ("A", "X", "B")]
+    db.reorder_collections([first, extra, last])
+    db.reorder_memes([a, local, b])
+    db.set_collection_members(first, [a, local, b])
+    db.add_to_collection(a, extra)
+    db.update_meme(a, rel_path="A")
+    remote = {
+        "version": 6,
+        "memes": [{"filename": "b", "dir": "B"}, {"filename": "a", "dir": "A"}],
+        "collections": [
+            {"name": "B", "filenames": ["b"]},
+            {"name": "A", "filenames": ["b", "a"]},
+        ],
+    }
+    db.apply_remote_metadata(remote)
+    assert [row["id"] for row in db.search()] == [b, local, a]
+    assert [row[0] for row in db.get_collections()] == [last, extra, first]
+    assert [row["id"] for row in db.search(collection_id=first)] == [b, local, a]
+    rows = db._get_conn().execute(
+        "SELECT meme_id, collection_id, source_mask FROM meme_collections"
+    )
+    assert set(map(tuple, rows)) == {
+        (a, first, 3),
+        (local, first, 1),
+        (b, first, 1),
+        (a, extra, 2),
+        (b, last, 2),
+    }

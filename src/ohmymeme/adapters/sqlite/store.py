@@ -1453,6 +1453,15 @@ class MemeDB:
                     ((i, mid, collection_id) for i, mid in enumerate(current)),
                 )
 
+    @staticmethod
+    def _merged_order(current, requested):
+        # 远端只重排命中的槽位，新增成员补在末尾。
+        selected = dict.fromkeys(requested)
+        pending = iter(selected)
+        merged = [next(pending) if item in selected else item for item in current]
+        merged.extend(pending)
+        return merged
+
     def apply_remote_metadata(self, remote_data: dict, register_memes: bool = False):
         """原子应用远端分组与全局排序"""
         with self._lock:
@@ -1502,56 +1511,98 @@ class MemeDB:
                                 values,
                             )
 
-                def apply_collection(collection, parent_id, sort_order):
-                    name = collection["name"]
-                    row = conn.execute(
-                        "SELECT id FROM collections WHERE name=? "
-                        "COLLATE PORTABLE_IDENTITY "
-                        "AND parent_id IS ?",
-                        (name, parent_id),
-                    ).fetchone()
-                    if row is None:
-                        cursor = conn.execute(
-                            "INSERT INTO collections (name, parent_id, sort_order) "
-                            "VALUES (?, ?, ?)",
-                            (name, parent_id, sort_order),
-                        )
-                        collection_id = cursor.lastrowid
-                    else:
-                        collection_id = row[0]
-                        conn.execute(
-                            "UPDATE collections SET sort_order=? WHERE id=?",
-                            (sort_order, collection_id),
-                        )
-                    for member_order, filename in enumerate(collection["filenames"]):
-                        meme = conn.execute(
-                            "SELECT id FROM memes WHERE filename=? "
-                            "COLLATE PORTABLE_IDENTITY",
-                            (filename,),
-                        ).fetchone()
-                        if meme is not None:
-                            conn.execute(
-                                "INSERT INTO meme_collections "
-                                "(meme_id, collection_id, sort_order) VALUES (?, ?, ?) "
-                                "ON CONFLICT(meme_id, collection_id) DO UPDATE SET "
-                                "sort_order=excluded.sort_order",
-                                (meme[0], collection_id, member_order),
-                            )
-                    for child_order, child in enumerate(collection.get("children", [])):
-                        apply_collection(child, collection_id, child_order)
-
-                for collection_order, collection in enumerate(
-                    remote_data.get("collections", [])
+                local = {}
+                current = []
+                for mid, filename, directory in conn.execute(
+                    "SELECT id, filename, rel_path FROM memes "
+                    "ORDER BY sort_order, updated_at DESC, id"
                 ):
-                    apply_collection(collection, None, collection_order)
-                for index, meme in enumerate(remote_data.get("memes", [])):
-                    filename = meme.get("filename", "")
-                    if filename:
-                        conn.execute(
-                            "UPDATE memes SET sort_order=? WHERE filename=? "
-                            "COLLATE PORTABLE_IDENTITY",
-                            (index, filename),
+                    current.append(mid)
+                    local.setdefault(
+                        identity_key(filename), (mid, identity_key(directory))
+                    )
+                requested = []
+                directories = {}
+                for meme in remote_data.get("memes", []):
+                    key = identity_key(meme.get("filename", ""))
+                    if key in local:
+                        requested.append(local[key][0])
+                    if remote_data.get("version") == 5 and "dir" in meme:
+                        directories[key] = identity_key(meme["dir"])
+
+                siblings = {}
+                for cid, name, parent, _ in self.get_collections():
+                    siblings.setdefault(parent, {})[identity_key(name)] = cid
+
+                def apply_groups(collections, parent=None, prefix=()):
+                    # 同级分组独立合并，目录归属只取本地实际路径。
+                    existing = siblings.get(parent, {})
+                    ordered = []
+                    for group in collections:
+                        name = group["name"]
+                        path = (*prefix, name)
+                        directory = identity_key("/".join(path))
+                        cid = existing.get(identity_key(name))
+                        if cid is None:
+                            cid = conn.execute(
+                                "INSERT INTO collections (name, parent_id) "
+                                "VALUES (?, ?)",
+                                (name, parent),
+                            ).lastrowid
+                        ordered.append(cid)
+                        sources = {}
+                        for filename in group["filenames"]:
+                            key = identity_key(filename)
+                            if key not in local or (
+                                key in directories and directories[key] != directory
+                            ):
+                                continue
+                            mid, actual = local[key]
+                            sources[mid] = 1 if actual == directory else 2
+                        if sources:
+                            self._merge_remote_members(conn, cid, sources)
+                        apply_groups(group.get("children", []), cid, path)
+                    if ordered:
+                        conn.executemany(
+                            "UPDATE collections SET sort_order=? WHERE id=?",
+                            enumerate(self._merged_order(existing.values(), ordered)),
                         )
+
+                apply_groups(remote_data.get("collections", []))
+                if requested:
+                    conn.executemany(
+                        "UPDATE memes SET sort_order=? WHERE id=?",
+                        enumerate(self._merged_order(current, requested)),
+                    )
+
+    def _merge_remote_members(self, conn, cid, sources):
+        # 合并来源位，保留未在本次清单出现的直接成员。
+        current = [
+            row[0]
+            for row in conn.execute(
+                "SELECT mc.meme_id FROM meme_collections mc "
+                "JOIN memes m ON m.id=mc.meme_id WHERE mc.collection_id=? "
+                "ORDER BY mc.sort_order, m.updated_at DESC, m.id",
+                (cid,),
+            )
+        ]
+        for order, mid in enumerate(self._merged_order(current, sources)):
+            if mid in sources:
+                conn.execute(
+                    "INSERT INTO meme_collections "
+                    "(meme_id, collection_id, sort_order, source_mask) "
+                    "VALUES (?, ?, ?, ?) "
+                    "ON CONFLICT(meme_id, collection_id) DO UPDATE SET "
+                    "sort_order=excluded.sort_order, "
+                    "source_mask=source_mask | excluded.source_mask",
+                    (mid, cid, order, sources[mid]),
+                )
+            else:
+                conn.execute(
+                    "UPDATE meme_collections SET sort_order=? "
+                    "WHERE meme_id=? AND collection_id=?",
+                    (order, mid, cid),
+                )
 
     def apply_remote_pull_metadata(self, remote_data: dict):
         # 同一事务提交物理位置和各组独立顺序。
