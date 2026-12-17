@@ -232,6 +232,27 @@ class LibraryQueries:
             for row in self._persistence.search("", (), (), False, False, 0, 999999)
         )
 
+    def picker_groups(self):
+        # 一次取得直接成员封面，保留无封面的中间目录供树导航。
+        covers = self._persistence.collection_covers()
+        result = []
+        for group in self._persistence.get_collections():
+            cover, filename = covers.get(group.id, (None, ""))
+            result.append(
+                {
+                    "id": group.id,
+                    "name": group.name,
+                    "parent_id": group.parent_id,
+                    "cover": cover,
+                    "cover_filename": filename,
+                }
+            )
+        return result
+
+    def picker_memberships(self, meme_id):
+        # 只返回直接归属，完整层级交给选择器展示。
+        return list(self._persistence.meme_collection_ids(meme_id))
+
     def get_collections(self) -> list[BridgeCollection]:
         system: list[BridgeCollection] = [
             {"id": -2, "name": "收藏夹", "count": self._favorite_count()},
