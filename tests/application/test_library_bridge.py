@@ -1,5 +1,6 @@
 import inspect
 import os
+from collections import Counter
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -71,7 +72,15 @@ def test_batch_add_to_collection_appends_and_preserves_physical_ownership(
     db.add_to_collection(first, target)
     db.add_to_collection(second, target)
     db.reorder_collection_members(target, [second, first])
-    publish = Mock(wraps=container.build_manifest)
+    build_manifest = container.build_manifest
+    snapshots = []
+
+    def capture_manifest_progress(**kwargs):
+        # 通过主窗契约读取正在发布的批次，验证写入期间仍能查询。
+        snapshots.append(api.collection_add_progress()["data"])
+        return build_manifest(**kwargs)
+
+    publish = Mock(wraps=capture_manifest_progress)
     monkeypatch.setattr(container, "build_manifest", publish)
     start = container.remote_mutations.generation
 
@@ -80,6 +89,10 @@ def test_batch_add_to_collection_appends_and_preserves_physical_ownership(
     )
 
     assert result["data"] == 2
+    assert snapshots == [
+        {"collection_id": target, "stage": "manifest", "done": 0, "total": 0}
+    ]
+    assert api.collection_add_progress()["data"] == {}
     assert [row["id"] for row in db.search(collection_id=target)] == [
         second,
         first,
@@ -175,6 +188,82 @@ def test_batch_add_to_collection_restores_filename_after_collision(bridge, monke
     assert (root / "same.png").read_bytes() == b"incoming"
     assert list((root / "target").iterdir()) == [root / "target/same.png"]
     assert (root / "target/same.png").read_bytes() == b"image"
+
+
+@pytest.mark.parametrize("already_grouped", [False, True])
+def test_batch_add_to_collection_query_count_and_progress(bridge, already_grouped):
+    # 同时约束两条常见路径的 SQLite 往返和实际搬图进度。
+    container, _, _, _, _ = bridge
+    db = container.db
+    target = db.create_collection("target")
+    source = db.create_collection("source") if already_grouped else None
+    ids = [
+        _add(container, f"image-{index}.png", "source" if already_grouped else "")
+        for index in range(420)
+    ]
+    if source is not None:
+        assert db.add_memes_to_collection(ids, source) == len(ids)
+
+    statements = Counter()
+    progress = Mock()
+    conn = db._get_conn()
+    conn.set_trace_callback(lambda sql: statements.update([sql.lstrip().split()[0]]))
+    try:
+        assert (
+            container.catalog.batch_add_to_collection(ids, target, progress=progress)
+            == 420
+        )
+    finally:
+        conn.set_trace_callback(None)
+
+    assert statements["SELECT"] <= 15, statements
+    assert statements["COMMIT"] == (1 if already_grouped else 15), statements
+    total = 0 if already_grouped else 420
+    expected = [("moving", 0, total)]
+    if total:
+        expected.extend(("moving", done, total) for done in range(32, total, 32))
+        expected.append(("moving", total, total))
+    expected.extend([("saving", 0, 0), ("manifest", 0, 0)])
+    assert [call.args for call in progress.call_args_list] == expected
+
+
+def test_batch_add_restores_committed_and_uncommitted_file_batches(bridge, monkeypatch):
+    # 第二批路径事务失败，第一批已提交，第二批已移动的文件都必须归位。
+    container, _, _, _, _ = bridge
+    db = container.db
+    root = container.assets.cache_dir
+    target = db.create_collection("target")
+    ids = [_add(container, f"image-{index}.png") for index in range(34)]
+    # 旧库记录的路径可能失效，回滚应恢复实际找到的文件位置。
+    (root / "fallback").mkdir()
+    (root / "image-0.png").rename(root / "fallback/image-0.png")
+    db._get_conn().executescript(f"""
+        CREATE TRIGGER fail_second_path_batch BEFORE UPDATE OF rel_path ON memes
+        WHEN NEW.id = {ids[-1]} AND NEW.rel_path = 'target'
+        BEGIN SELECT RAISE(ABORT, 'fixture'); END;
+    """)
+    progress = Mock()
+    publish = Mock()
+    monkeypatch.setattr(container, "build_manifest", publish)
+
+    assert (
+        container.catalog.batch_add_to_collection(ids, target, progress=progress)
+        is False
+    )
+
+    assert [call.args for call in progress.call_args_list] == [
+        ("moving", 0, 34),
+        ("moving", 32, 34),
+        ("rollback", 0, 0),
+    ]
+    assert (root / "fallback/image-0.png").is_file()
+    assert not (root / "image-0.png").exists()
+    assert not (root / "target").exists()
+    assert all((root / f"image-{index}.png").is_file() for index in range(1, 34))
+    assert all(row["rel_path"] == "" for row in db.get_by_ids(ids).values())
+    assert not db.search(collection_id=target)
+    assert container.remote_mutations.generation == 0
+    publish.assert_not_called()
 
 
 def test_rescan_moves_only_confirmed_duplicates_and_oversized_images(bridge):
@@ -322,7 +411,11 @@ def test_delete_rechecks_new_membership_before_staging(bridge):
     paths = api.get_meme_collection_paths([mid])["data"]
     container.db.add_to_collection(mid, container.db.create_collection("new"))
     rejected = api.delete_memes_confirmed([mid], paths)
-    assert rejected.get("data") == {"ok": False, "deleted": 0, "changed": True}, rejected
+    assert rejected.get("data") == {
+        "ok": False,
+        "deleted": 0,
+        "changed": True,
+    }, rejected
     assert container.db.get_by_id(mid)
     assert (container.assets.cache_dir / "left/shared.png").exists()
     latest = api.get_meme_collection_paths([mid])["data"]

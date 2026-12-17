@@ -170,6 +170,7 @@ MAIN_METHODS = (
     "add_to_collection",
     "add_to_existing_collection",
     "batch_add_to_collection",
+    "collection_add_progress",
     "set_collection_members",
     "set_collection_members_new",
     "reorder_memes",

@@ -47,6 +47,7 @@ _LIBRARY_METHODS = (
     LibraryController.add_to_collection,
     LibraryController.add_to_existing_collection,
     LibraryController.batch_add_to_collection,
+    LibraryController.collection_add_progress,
     LibraryController.set_collection_members,
     LibraryController.set_collection_members_new,
     LibraryController.reorder_memes,
@@ -340,6 +341,10 @@ class MainBridgeFacade(FacadeBase):
     def batch_add_to_collection(self, meme_ids: list[int], collection_id: int) -> int:
         # 返回实际新增关系数，失败沿用标准 Bridge 回执。
         return self._call("batch_add_to_collection", (meme_ids, collection_id), 0)
+
+    def collection_add_progress(self) -> dict:
+        # 只读取本窗口正在进行的加入分组操作。
+        return self._call("collection_add_progress", (), {})
 
     def set_collection_members(self, collection_id: int, meme_ids: list) -> bool:
         return self._call("set_collection_members", (collection_id, meme_ids), False)

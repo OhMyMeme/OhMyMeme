@@ -176,10 +176,25 @@ class MemeDbLibraryPort:
 
     @_translate
     def add_memes_to_collection(
-        self, meme_ids: Sequence[int], collection_id: int
+        self,
+        meme_ids: Sequence[int],
+        collection_id: int,
+        *,
+        directory: str | None = None,
+        require_all: bool = False,
     ) -> int:
         # 在单个事务中追加目标分组关系。
-        return self._database.add_memes_to_collection(list(meme_ids), collection_id)
+        return self._database.add_memes_to_collection(
+            list(meme_ids), collection_id, directory=directory, require_all=require_all
+        )
+
+    @_translate
+    def collection_add_candidates(self, meme_ids: Sequence[int], collection_id: int):
+        # 在端口内完成查询及错误翻译。
+        return tuple(
+            (self._meme(row), bool(row["has_collection"]))
+            for row in self._database.collection_add_candidates(meme_ids, collection_id)
+        )
 
     @_translate
     def remove_from_collection(self, meme_id: int, collection_id: int) -> None:
@@ -191,7 +206,6 @@ class MemeDbLibraryPort:
     ) -> None:
         self._database.set_collection_members(collection_id, list(meme_ids))
 
-    @_translate
     @_translate
     def meme_collection_ids(self, meme_id):
         # 只查询选中图片的直接分组。

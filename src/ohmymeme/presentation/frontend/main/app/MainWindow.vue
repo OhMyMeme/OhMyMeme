@@ -1266,19 +1266,50 @@ function onCollectionShortcut(event: KeyboardEvent) {
   if (!event.repeat && !gridActionBusy.value) void addDraggedMemes({ id, ids: [...state.selectedIds] })
 }
 
+const groupProgress = ref<{ name: string; count: number; label: string; done: number; total: number } | null>(null)
+let groupTimer: ReturnType<typeof setTimeout> | undefined
+
+// 快速操作无需额外请求。慢批次串行读取进度，丢弃写入结束后的迟到回复。
+function trackCollectionAdd(id: number, count: number) {
+  const batch = reactive({ name: findCollectionNode(state.collections, id)?.name ?? '目标分组', count, label: '正在准备', done: 0, total: 0 })
+  groupProgress.value = batch
+  async function poll() {
+    const status = await api('collection_add_progress').catch(() => null)
+    if (groupProgress.value !== batch) return
+    if (status?.['collection_id'] === id) {
+      const stage = status['stage']
+      const done = Number(status['done'])
+      const total = Number(status['total'])
+      if (stage === 'moving' && total > 0 && done >= 0 && done <= total) {
+        Object.assign(batch, { label: '正在移动原图', done, total })
+      } else if (stage === 'saving' || stage === 'manifest' || stage === 'rollback') {
+        batch.total = 0
+        batch.label = { saving: '正在保存分组', manifest: '正在更新图库索引', rollback: '正在撤销本次更改' }[stage]
+      }
+    }
+    groupTimer = setTimeout(poll, 150)
+  }
+  groupTimer = setTimeout(poll, 150)
+  return batch
+}
+
 // 新增成员关系，保留原分组。未分类中的图片加入后会离开当前结果。
 async function addDraggedMemes({ id, ids }: NonNullable<DragDropResult['collectionDrop']>) {
   const generation = state.queryGen
   moveQueryGen.value = generation
+  const batch = trackCollectionAdd(id, ids.length)
   try {
+    await nextTick()
+    if (windowUnmounted) return
     const added = await api('batch_add_to_collection', ids, id).catch(() => null)
+    clearTimeout(groupTimer)
     if (windowUnmounted) return
     if (typeof added !== 'number' || added < 0) {
       showToast('加入分组失败，请重试')
       return
     }
-    showToast(added ? `已将 ${added} 张表情加入分组` : '这些表情已在该分组中')
-    if (!added) return
+    if (!added) return showToast('没有新增表情')
+    groupProgress.value = { ...batch, label: '正在刷新图库', total: 0 }
     if (generation === state.queryGen) {
       const remaining = new Set(state.selectedIds)
       for (const item of ids) remaining.delete(item)
@@ -1286,10 +1317,16 @@ async function addDraggedMemes({ id, ids }: NonNullable<DragDropResult['collecti
     }
     const refresh = [refreshCollections()]
     if (generation === state.queryGen || state.activeCollection === -4 || state.activeCollection === id) {
-      refresh.push(refreshViewport(true))
+      refresh.push(refreshViewport(true).then(ok => ok || !state.loadError))
     }
-    await Promise.allSettled(refresh)
+    const refreshed = await Promise.allSettled(refresh)
+    if (!windowUnmounted) {
+      const ok = refreshed.every(result => result.status === 'fulfilled' && result.value)
+      showToast(`已将 ${added} 张表情加入「${batch.name}」${ok ? '' : '，图库刷新失败，请重试'}`)
+    }
   } finally {
+    clearTimeout(groupTimer)
+    groupProgress.value = null
     moveQueryGen.value = null
     restoreViewportBudget()
   }
@@ -2459,6 +2496,8 @@ onUnmounted(() => {
   if (startupAnimTimer) { clearTimeout(startupAnimTimer); startupAnimTimer = null }
   // 先置卸载门禁：阻止进行中的异步续体再触碰模型（search/ensureRange 会重建生命周期）
   windowUnmounted = true
+  clearTimeout(groupTimer)
+  groupProgress.value = null
   clearTimeout(animationTimer)
   modalObserver?.disconnect()
   clearTimeout(modalRetry)
@@ -2872,16 +2911,26 @@ watch(folderCards, () => {
 
         </div>
 
-        <div v-if="sortEnabled" id="organize-bar" :class="{ 'with-back-to-top': virtualReady && state.total > 0 && showBackToTop }" role="toolbar" aria-label="整理模式工具栏">
+        <div v-if="sortEnabled" id="organize-bar" :class="{ 'with-back-to-top': !groupProgress && virtualReady && state.total > 0 && showBackToTop }" role="toolbar" aria-label="整理模式工具栏">
+          <div v-if="groupProgress" class="group-progress" role="status" aria-live="polite" aria-atomic="true">
+            <div class="group-progress-header">
+              <bdi :title="groupProgress.name">{{ groupProgress.name }}</bdi>
+              <span>{{ groupProgress.count }} 张</span>
+            </div>
+            <div>{{ groupProgress.label }}<span v-if="groupProgress.total"> {{ groupProgress.done }} / {{ groupProgress.total }}</span>…</div>
+            <progress :aria-label="groupProgress.label" :max="groupProgress.total || 1" :value="groupProgress.total ? groupProgress.done : undefined" />
+          </div>
+          <template v-else>
           <span class="count">已选 {{ state.selectedIds.size }} 项</span>
           <NButton class="btn btn-sm" size="small" :disabled="state.total === 0 || interactionBusy" @click="selectAllResults">全选</NButton>
           <NButton class="btn btn-sm btn-secondary" size="small" :disabled="state.selectedIds.size === 0 || interactionBusy" @click="clearSelection">取消选择</NButton>
           <NButton class="btn btn-sm btn-danger" size="small" type="error" :disabled="state.selectedIds.size === 0 || interactionBusy" @click="batchDelete">批量删除</NButton>
           <span class="sort-announcement" role="status" aria-live="polite">{{ moveAnnouncement }}</span>
+          </template>
         </div>
 
         <NButton
-          v-if="virtualReady && state.total > 0 && showBackToTop"
+          v-if="!groupProgress && virtualReady && state.total > 0 && showBackToTop"
           id="back-to-top"
           :class="{ 'with-organize-bar': sortEnabled }"
           :disabled="gridActionBusy"

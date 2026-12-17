@@ -24,7 +24,6 @@ from ohmymeme.presentation.desktop.api.main_facade import MainBridgeFacade
         ("get_collection_members", "get_collection_members", (2,)),
         ("add_to_collection", "add_to_collection", (1, "name")),
         ("add_to_existing_collection", "add_to_existing_collection", (1, 2)),
-        ("batch_add_to_collection", "batch_add_to_collection", ([1, 2], 3)),
         ("set_collection_members", "set_collection_members", (2, [1])),
         ("set_collection_members_new", "create_collection_members", ("name", [1])),
         ("reorder_memes", "reorder_memes", ([1, 2],)),
@@ -47,6 +46,37 @@ def test_controller_calls_catalog(method, target, args):
     controller = LibraryController(catalog, "#000000")
     assert getattr(controller, method)(*args) is result
     getattr(catalog, target).assert_called_once_with(*args)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_collection_progress_is_scoped_to_active_batch(fail):
+    # 处理中可查进度，重复提交不覆盖现场，成功与异常都会清空进度。
+    catalog = Mock()
+    controller = LibraryController(catalog, "black")
+
+    def submit(ids, target, *, progress):
+        # 在同批写入结束前检查并发读取和重复提交。
+        assert (ids, target) == ([1, 2], 3)
+        assert controller.collection_add_progress()["stage"] == "preparing"
+        progress("moving", 1, 2)
+        assert controller.batch_add_to_collection([4], 5) is False
+        assert controller.collection_add_progress() == {
+            "collection_id": 3,
+            "stage": "moving",
+            "done": 1,
+            "total": 2,
+        }
+        if fail:
+            raise OSError("fixture")
+        return 2
+
+    catalog.batch_add_to_collection.side_effect = submit
+    if fail:
+        with pytest.raises(OSError):
+            controller.batch_add_to_collection([1, 2], 3)
+    else:
+        assert controller.batch_add_to_collection([1, 2], 3) == 2
+    assert controller.collection_add_progress() == {}
 
 
 def test_init_projection_and_default_query_arguments():

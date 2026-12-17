@@ -605,6 +605,22 @@ class MemeDB:
                 f"UPDATE memes SET {', '.join(sets)} WHERE id=?", (*vals, meme_id)
             )
 
+    def update_meme_paths(self, paths):
+        # 调用方在锁外搬文件，只提交仍匹配原位置的整批路径。
+        for filename, rel_path, *_ in paths:
+            if not is_safe_filename(filename) or not is_safe_dir(rel_path):
+                raise sqlite3.IntegrityError("nonportable_meme_path")
+        with self._lock, self._write_transaction() as conn:
+            updated = conn.executemany(
+                "UPDATE memes SET filename=?, rel_path=?, "
+                "updated_at=datetime('now','localtime') "
+                "WHERE id=? AND filename=? COLLATE BINARY "
+                "AND rel_path=? COLLATE BINARY",
+                paths,
+            ).rowcount
+            if updated != len(paths):
+                raise sqlite3.IntegrityError("meme_paths_changed")
+
     # --- 标签 ---
 
     def _prune_orphan_tags(self, conn):
@@ -775,17 +791,49 @@ class MemeDB:
 
     def _append_collection_members(self, conn, meme_ids, collection_id, directory):
         # 已有关系保留原顺序和来源，新成员按传入次序追加。
-        return conn.executemany(
-            "INSERT OR IGNORE INTO meme_collections "
-            "(meme_id, collection_id, sort_order, source_mask) "
-            "VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), -1)+1 "
-            "FROM meme_collections WHERE collection_id=?), "
-            "CASE WHEN (SELECT rel_path FROM memes WHERE id=?) "
-            "= ? COLLATE PORTABLE_IDENTITY THEN 1 ELSE 2 END)",
-            ((mid, collection_id, collection_id, mid, directory) for mid in meme_ids),
-        ).rowcount
+        start = conn.execute(
+            "SELECT COALESCE(MAX(sort_order), -1)+1 FROM meme_collections "
+            "WHERE collection_id=?",
+            (collection_id,),
+        ).fetchone()[0]
+        added = 0
+        for mid in meme_ids:
+            added += conn.execute(
+                "INSERT OR IGNORE INTO meme_collections "
+                "(meme_id, collection_id, sort_order, source_mask) "
+                "VALUES (?, ?, ?, CASE WHEN (SELECT rel_path FROM memes WHERE id=?) "
+                "= ? COLLATE PORTABLE_IDENTITY THEN 1 ELSE 2 END)",
+                (mid, collection_id, start + added, mid, directory),
+            ).rowcount
+        return added
 
-    def add_memes_to_collection(self, meme_ids: List[int], collection_id: int) -> int:
+    def collection_add_candidates(self, meme_ids, collection_id):
+        # 一次取每批的图片位置和归属，按请求顺序返回尚未加入目标的图片。
+        conn = self._get_conn()
+        for start in range(0, len(meme_ids), 900):
+            batch = meme_ids[start : start + 900]
+            placeholders = ",".join("?" for _ in batch)
+            rows = conn.execute(
+                f"SELECT m.*, EXISTS (SELECT 1 FROM meme_collections "
+                "WHERE meme_id=m.id) AS has_collection FROM memes m "
+                f"WHERE m.id IN ({placeholders}) AND NOT EXISTS ("
+                "SELECT 1 FROM meme_collections "
+                "WHERE meme_id=m.id AND collection_id=?)",
+                (*batch, collection_id),
+            )
+            by_id = {row["id"]: dict(row) for row in rows}
+            for mid in batch:
+                if mid in by_id:
+                    yield by_id[mid]
+
+    def add_memes_to_collection(
+        self,
+        meme_ids: List[int],
+        collection_id: int,
+        *,
+        directory=None,
+        require_all=False,
+    ) -> int:
         """批量加入分组（追加语义，单事务），返回实际新增的关联数（重复加入不计）"""
         ids = list(dict.fromkeys(int(x) for x in (meme_ids or [])))
         if not ids:
@@ -798,6 +846,8 @@ class MemeDB:
                     valid_ids.update(
                         self._existing_meme_ids(conn, ids[start : start + 900])
                     )
+                if require_all and len(valid_ids) != len(ids):
+                    raise sqlite3.IntegrityError("collection_members_changed")
                 if not valid_ids:
                     return 0
                 if (
@@ -807,13 +857,19 @@ class MemeDB:
                     is None
                 ):
                     raise ValueError(f"collection {collection_id} not found")
-                directory = collection_rel_path(self.get_collections(), collection_id)
-                return self._append_collection_members(
+                if directory is None:
+                    directory = collection_rel_path(
+                        self.get_collections(), collection_id
+                    )
+                added = self._append_collection_members(
                     conn,
                     (mid for mid in ids if mid in valid_ids),
                     collection_id,
                     directory,
                 )
+                if require_all and added != len(ids):
+                    raise sqlite3.IntegrityError("collection_members_changed")
+                return added
 
     def move_memes_to_collection(
         self, meme_ids: List[int], from_ids: List[int], to_id: int

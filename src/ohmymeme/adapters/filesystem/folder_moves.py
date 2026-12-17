@@ -3,6 +3,7 @@
 import logging
 import os
 import sqlite3
+from dataclasses import dataclass
 from pathlib import Path
 
 from ohmymeme.adapters.filesystem.assets import (
@@ -14,6 +15,7 @@ from ohmymeme.adapters.filesystem.assets import (
 )
 from ohmymeme.adapters.filesystem.delete_journal import DeleteJournal
 from ohmymeme.domain.paths import collection_rel_path
+from ohmymeme.ports.library import LibraryMemeRow, LibraryPersistenceError
 
 logger = logging.getLogger(__name__)
 
@@ -32,9 +34,17 @@ def _target_dir(cache_dir, rel):
 def _inside(root: Path, path: Path) -> bool:
     # 候选路径必须位于缓存根内，防止越界写入
     try:
-        path.resolve().relative_to(root.resolve())
+        return _inside_resolved_root(root.resolve(), path)
+    except (OSError, RuntimeError):
+        return False
+
+
+def _inside_resolved_root(root, path):
+    # 批量移动复用已解析的根，仍逐次复核候选路径。
+    try:
+        path.resolve().relative_to(root)
         return True
-    except (OSError, ValueError):
+    except (OSError, RuntimeError, ValueError):
         return False
 
 
@@ -55,12 +65,12 @@ def _unique_name(directory: Path, filename: str, file_hash: str) -> str:
             candidate = f"{file_hash[:length]}{ext}"
             if candidate == filename or not is_safe_filename(candidate):
                 continue
-            if not (directory / candidate).exists():
+            if not os.path.lexists(directory / candidate):
                 return candidate
     index = 1
     while True:
         candidate = f"{stem}-{index}{ext}"
-        if not (directory / candidate).exists():
+        if not os.path.lexists(directory / candidate):
             return candidate
         index += 1
 
@@ -93,46 +103,106 @@ def move_meme_file(
     if not is_safe_filename(filename):
         return "文件名不安全"
     current_rel = row.get("rel_path") or ""
-    root = Path(cache_dir)
-    source = locate_in(cache_dir, filename, current_rel)
-    if source is None:
-        return "源文件不存在"
-    if not _inside(root, source):
-        return "源文件越出存储目录"
-    if current_rel == target_rel and (
-        restore_filename is None or restore_filename == filename
-    ):
+    try:
+        root = Path(cache_dir).resolve()
+        source = _move_source(cache_dir, root, filename, current_rel)
+        if current_rel == target_rel and (
+            restore_filename is None or restore_filename == filename
+        ):
+            return None
+        error = _ensure_move_directory(root, directory)
+        if error is not None:
+            return error
+        destination = _move_into_directory(
+            root,
+            directory,
+            source,
+            filename,
+            row.get("file_hash") or "",
+            restore_filename,
+        )
+    except LibraryPersistenceError as error:
+        return str(error)
+    except OSError:
+        return "文件移动失败"
+    if destination is None:
         return None
+    try:
+        db.update_meme(meme_id, filename=destination.name, rel_path=target_rel)
+    except (OSError, sqlite3.Error):
+        _restore_move(root, destination, source)
+        return "数据库写入失败"
+    return None
+
+
+def _move_source(cache_dir, root, filename, rel):
+    # 旧库保留直连和递归回退，搬动前检查实际文件路径。
+    source = locate_in(cache_dir, filename, rel)
+    if source is None:
+        raise LibraryPersistenceError("源文件不存在")
+    if not _inside_resolved_root(root, source):
+        raise LibraryPersistenceError("源文件越出存储目录")
+    return source
+
+
+def _ensure_move_directory(root, directory):
+    # 在创建前后检查目录，避免经现有链接在存储根外创建父目录。
+    if not _inside_resolved_root(root, directory):
+        return "目录越出存储目录"
     try:
         directory.mkdir(parents=True, exist_ok=True)
     except OSError:
         return "无法创建分组目录"
-    if not _inside(root, directory):
+    if not _inside_resolved_root(root, directory):
         return "目录越出存储目录"
+    return None
+
+
+def _move_into_directory(
+    root, directory, source, filename, file_hash, restore_filename=None
+):
+    # 共用重名策略，已就绪的目标目录无需为每张图片再次创建。
+    if not _inside_resolved_root(root, directory):
+        raise LibraryPersistenceError("目录越出存储目录")
     target_name = filename if restore_filename is None else restore_filename
     if not is_safe_filename(target_name):
-        return "文件名不安全"
+        raise LibraryPersistenceError("文件名不安全")
     destination = directory / target_name
-    if destination.exists() and not _same_file(destination, source):
+    if os.path.lexists(destination):
+        if _same_file(destination, source):
+            return None
         if restore_filename is not None:
-            return "原文件位置已被占用"
-        target_name = _unique_name(directory, filename, row.get("file_hash") or "")
+            raise LibraryPersistenceError("原文件位置已被占用")
+        target_name = _unique_name(directory, filename, file_hash)
+        if not is_safe_filename(target_name):
+            raise LibraryPersistenceError("文件名不安全")
         destination = directory / target_name
-    if _same_file(destination, source):
-        return None
+    os.replace(source, destination)
+    return destination
+
+
+def _restore_move(root, source, destination):
+    # 使用实际原路径恢复，保留外部新建的文件及目录边界。
     try:
+        if (
+            not _inside_resolved_root(root, source.parent)
+            or not _inside_resolved_root(root, destination.parent)
+            or os.path.lexists(destination)
+        ):
+            raise OSError("原文件位置不安全或已被占用")
         os.replace(source, destination)
+        return True
     except OSError:
-        return "文件移动失败"
-    try:
-        db.update_meme(meme_id, filename=target_name, rel_path=target_rel)
-    except (OSError, sqlite3.Error):
-        try:
-            os.replace(destination, source)
-        except OSError:
-            logger.warning("移动回滚失败: %s -> %s", destination, source)
-        return "数据库写入失败"
-    return None
+        logger.warning("移动回滚失败: %s -> %s", source, destination, exc_info=True)
+        return False
+
+
+@dataclass(frozen=True, slots=True)
+class _CollectionMove:
+    row: LibraryMemeRow
+    source: Path
+    destination: Path
+    target_rel: str
 
 
 def move_memes(cache_dir, db, meme_ids, target_rel) -> dict:
@@ -234,12 +304,9 @@ class FolderMover:
         if directory is None:
             return "目录名不合法"
         try:
-            directory.mkdir(parents=True, exist_ok=True)
-        except OSError:
+            return _ensure_move_directory(self._cache_dir.resolve(), directory)
+        except (OSError, RuntimeError):
             return "无法创建分组目录"
-        if not _inside(self._cache_dir, directory):
-            return "目录越出存储目录"
-        return None
 
     def move_meme(self, meme_id, rel, *, restore_filename=None) -> str | None:
         return move_meme_file(
@@ -248,6 +315,82 @@ class FolderMover:
 
     def move_memes(self, meme_ids, rel) -> dict:
         return move_memes(self._cache_dir, self._db, meme_ids, rel)
+
+    def move_collection_batch(self, rows, rel, *, on_failure):
+        # 暂移一批原图，锁外完成文件 I/O 后才提交路径。
+        cache_dir = self._cache_dir
+        directory = _target_dir(cache_dir, rel)
+        if directory is None:
+            raise LibraryPersistenceError("collection_directory_unavailable")
+        root = cache_dir.resolve()
+        moves = []
+        try:
+            for row in rows:
+                if not is_safe_filename(row.filename):
+                    raise LibraryPersistenceError("文件名不安全")
+                source = _move_source(cache_dir, root, row.filename, row.rel_path)
+                if row.rel_path == rel:
+                    continue
+                destination = _move_into_directory(
+                    root, directory, source, row.filename, row.file_hash
+                )
+                if destination is not None:
+                    moves.append(_CollectionMove(row, source, destination, rel))
+            if moves:
+                self._db.update_meme_paths(
+                    [
+                        (
+                            move.destination.name,
+                            rel,
+                            move.row.id,
+                            move.row.filename,
+                            move.row.rel_path,
+                        )
+                        for move in moves
+                    ]
+                )
+        except Exception as error:
+            on_failure()
+            for move in reversed(moves):
+                _restore_move(root, move.destination, move.source)
+            if isinstance(error, (OSError, sqlite3.Error)):
+                raise LibraryPersistenceError("collection_move_failed") from error
+            raise
+        return moves
+
+    def rollback_collection_batch(self, moves):
+        # 只为已成功恢复的原图回写路径，提交异常时尽量复原已提交位置。
+        if not moves:
+            return
+        try:
+            root = self._cache_dir.resolve()
+        except (OSError, RuntimeError):
+            logger.exception("批量分组回滚无法解析存储根目录")
+            return
+        restored = [
+            move
+            for move in reversed(moves)
+            if _restore_move(root, move.destination, move.source)
+        ]
+        if not restored:
+            return
+        try:
+            self._db.update_meme_paths(
+                [
+                    (
+                        move.row.filename,
+                        move.row.rel_path,
+                        move.row.id,
+                        move.destination.name,
+                        move.target_rel,
+                    )
+                    for move in restored
+                ]
+            )
+        except (OSError, sqlite3.Error):
+            logger.exception("批量分组原路径写回失败")
+            for move in reversed(restored):
+                _restore_move(root, move.source, move.destination)
 
     def rename_dir(self, old_rel, new_rel) -> str | None:
         # 目录原子改名（目录内文件随之移动）
@@ -273,6 +416,8 @@ class FolderMover:
         directory = _target_dir(self._cache_dir, rel)
         if directory is None:
             return "目录名不合法"
+        if not _inside(self._cache_dir, directory):
+            return "目录越出存储目录"
         if not directory.is_dir():
             return None
         try:

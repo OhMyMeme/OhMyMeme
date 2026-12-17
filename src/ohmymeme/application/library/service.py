@@ -24,6 +24,7 @@ from ohmymeme.ports.library import (
 )
 
 logger = logging.getLogger(__name__)
+_COLLECTION_MOVE_BATCH_SIZE = 32
 
 
 class LibraryService(LibraryQueries):
@@ -168,17 +169,17 @@ class LibraryService(LibraryQueries):
             "library.add_to_existing_collection",
         )
 
-    def batch_add_to_collection(self, meme_ids, collection_id):
+    def batch_add_to_collection(self, meme_ids, collection_id, *, progress=None):
         # 一个租约涵盖暂时移动、成员写入、清单发布和失败补偿。
         if collection_id <= 0:
             return False
         try:
             if self._mutation_coordinator is None:
-                return self._batch_add_to_collection(meme_ids, collection_id)
+                return self._batch_add_to_collection(meme_ids, collection_id, progress)
             with self._mutation_coordinator.mutation(
                 "library.batch_add_to_collection"
             ) as lease:
-                added = self._batch_add_to_collection(meme_ids, collection_id)
+                added = self._batch_add_to_collection(meme_ids, collection_id, progress)
                 if added:
                     lease.commit()
                 return added
@@ -190,9 +191,10 @@ class LibraryService(LibraryQueries):
         ):
             return False
 
-    def _batch_add_to_collection(self, meme_ids, collection_id):
+    def _batch_add_to_collection(self, meme_ids, collection_id, progress):
         # 缺失图片和既有成员跳过。只有没有分组的图片需要搬动原图。
         mover = self._folder_mover
+        rel = None
         if mover is not None:
             rel = mover.collection_rel_path(collection_id)
             if not rel:
@@ -202,44 +204,59 @@ class LibraryService(LibraryQueries):
         ):
             return False
 
-        pending = []
-        ungrouped = []
-        for meme_id in dict.fromkeys(meme_ids):
-            row = self._persistence.get_by_id(meme_id)
-            if row is None:
-                continue
-            groups = self._persistence.meme_collection_ids(meme_id)
-            if collection_id in groups:
-                continue
-            pending.append(meme_id)
-            if not groups:
-                ungrouped.append(row)
-        if not pending:
+        candidates = self._persistence.collection_add_candidates(
+            list(dict.fromkeys(meme_ids)), collection_id
+        )
+        if not candidates:
             return 0
 
-        moves = []
+        pending = [row.id for row, _ in candidates]
+        move_batches = []
         new_dirs = []
         added = 0
+        rolling_back = False
+
+        def report_rollback():
+            # 当前批次和前序批次共享一次补偿通知。
+            nonlocal rolling_back
+            if not rolling_back:
+                rolling_back = True
+                self._report_collection_progress(progress, "rollback")
+
         try:
-            if mover is not None:
+            if mover is not None and rel is not None:
+                ungrouped = [row for row, has_group in candidates if not has_group]
+                total = sum(row.rel_path != rel for row in ungrouped)
+                self._report_collection_progress(progress, "moving", 0, total)
                 directory = rel
                 while directory and not mover.dir_exists(directory):
                     new_dirs.append(directory)
                     directory = directory.rpartition("/")[0]
                 if mover.ensure_dir(rel) is not None:
                     raise LibraryPersistenceError("collection_directory_unavailable")
-                for row in ungrouped:
-                    if mover.move_meme(row.id, rel) is not None:
-                        raise LibraryPersistenceError("collection_move_failed")
-                    if row.rel_path != rel:
-                        moves.append(row)
-            added = self._persistence.add_memes_to_collection(pending, collection_id)
-            if added != len(pending):
-                raise LibraryPersistenceError("collection_members_changed")
+                done = 0
+                for start in range(0, len(ungrouped), _COLLECTION_MOVE_BATCH_SIZE):
+                    batch = ungrouped[start : start + _COLLECTION_MOVE_BATCH_SIZE]
+                    move_batches.append(
+                        mover.move_collection_batch(
+                            batch, rel, on_failure=report_rollback
+                        )
+                    )
+                    completed = sum(row.rel_path != rel for row in batch)
+                    if completed:
+                        done += completed
+                        self._report_collection_progress(
+                            progress, "moving", done, total
+                        )
+            self._report_collection_progress(progress, "saving")
+            added = self._persistence.add_memes_to_collection(
+                pending, collection_id, directory=rel, require_all=True
+            )
+            self._report_collection_progress(progress, "manifest")
             self._publish_membership_manifest()
             return added
         except Exception:
-            # 写入事务成功后才需要移除本批新建的关系。
+            report_rollback()
             if added:
                 for meme_id in pending:
                     try:
@@ -247,17 +264,20 @@ class LibraryService(LibraryQueries):
                     except (OSError, LibraryPersistenceError):
                         logger.exception("批量分组关系回滚失败: id=%s", meme_id)
             if mover is not None:
-                for row in reversed(moves):
-                    if (
-                        mover.move_meme(
-                            row.id, row.rel_path, restore_filename=row.filename
-                        )
-                        is not None
-                    ):
-                        logger.warning("批量分组文件回滚失败: id=%s", row.id)
+                for batch in reversed(move_batches):
+                    mover.rollback_collection_batch(batch)
                 for directory in new_dirs:
                     mover.remove_dir(directory)
             raise
+
+    @staticmethod
+    def _report_collection_progress(progress, stage, done=0, total=0):
+        # 进度订阅方的异常不影响图库提交及补偿。
+        if progress is not None:
+            try:
+                progress(stage, done, total)
+            except Exception:
+                logger.exception("批量分组进度通知失败: %s", stage)
 
     def set_collection_members(
         self, collection_id: int, meme_ids: Sequence[int]

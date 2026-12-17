@@ -1503,6 +1503,7 @@ export interface MainBridgeApi {
   check_sync_status(target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   check_update(debug?: boolean, force?: boolean): Promise<BridgeResult<JsonObjectModel>>;
   clear_recent(): Promise<BridgeResult<boolean>>;
+  collection_add_progress(): Promise<BridgeResult<JsonObjectModel>>;
   confirm_collection_delete(collection_id: number, directory: string, token: string, keep: boolean): Promise<BridgeResult<CollectionDeleteResult>>;
   copy_meme(meme_id: number): Promise<BridgeResult<CopyResult>>;
   count_memes(keyword?: string, tags?: Array<string> | null, collection_id?: number | null, options?: JsonObjectModel | null): Promise<BridgeResult<number>>;

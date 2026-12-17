@@ -24,6 +24,7 @@ export type MainBridgeResults = {
   readonly get_collections: readonly Collection[]
   readonly get_child_collections: readonly Collection[]
   readonly get_collection_members: readonly JsonValue[]
+  readonly collection_add_progress: JsonObjectModel
   readonly preview_collection_delete: CollectionDeletePreviewResult
   readonly confirm_collection_delete: CollectionDeleteResult
   readonly get_meme_path: string
@@ -56,7 +57,7 @@ const booleanMethods = [
   'start_native_drag', 'open_settings', 'open_project_page', 'resize_main_window', 'start_window_resize',
 ] as const
 const objectMethods = [
-  'get_init_data', 'get_meme_paths', 'copy_meme', 'get_settings',
+  'get_init_data', 'get_meme_paths', 'copy_meme', 'get_settings', 'collection_add_progress',
   'get_download_progress', 'get_sync_progress', 'sync_push', 'sync_pull', 'sync_preview',
   'run_auto_sync', 'import_memes', 'import_folder', 'import_from_clipboard',
   'download_update', 'download_original_image',

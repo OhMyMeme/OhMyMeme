@@ -1190,6 +1190,54 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(calls.filter(call => call.method === 'resize_main_window').map(call => call.args)).toEqual([[window.innerWidth + 30, window.innerHeight + 40]])
   })
 
+  it('shows immediate feedback and actual file progress for a large sidebar batch', async () => {
+    const handlers = baseHandlers(() => makeRange(1, 420))
+    const pending = deferred<number>()
+    const late = deferred<unknown>()
+    handlers['get_collections'] = () => [{ id: 21, name: '猫猫', count: 0 }]
+    handlers['batch_add_to_collection'] = () => pending.promise
+    handlers['collection_add_progress'] = vi.fn()
+      .mockResolvedValueOnce({ collection_id: 21, stage: 'moving', done: 64, total: 320 })
+      .mockResolvedValueOnce({ collection_id: 21, stage: 'manifest', done: 0, total: 0 })
+      .mockReturnValue(late.promise)
+    const { wrapper, state, calls } = await setupMainWindow(handlers, [0, 3], 300, true)
+    wrappers.push(wrapper)
+    await enableSortMode(wrapper)
+    state.selectedIds = new Set(Array.from({ length: 420 }, (_, i) => i + 1))
+    const geometry = installGeometry()
+    const tree = wrapper.get('#tree').element
+    Object.defineProperty(tree, 'getBoundingClientRect', { value: () => fakeRect(-180, 0, 180, 600) })
+    const target = wrapper.get('[data-collection-id="21"]').element
+    const previous = Object.getOwnPropertyDescriptor(document, 'elementFromPoint')
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => target })
+    try {
+      cardOf(5).dispatchEvent(pointerEvent('pointerdown', { clientX: 20, clientY: geometry.rowTop(1) + 25, buttons: 1 }))
+      document.dispatchEvent(pointerEvent('pointermove', { clientX: -80, clientY: 120, buttons: 1 }))
+      document.dispatchEvent(pointerEvent('pointerup', { clientX: -80, clientY: 120, buttons: 0 }))
+      await vi.advanceTimersByTimeAsync(0)
+    } finally {
+      if (previous) Object.defineProperty(document, 'elementFromPoint', previous)
+      else Reflect.deleteProperty(document, 'elementFromPoint')
+    }
+    expect(calls.find(call => call.method === 'batch_add_to_collection')?.args[0]).toHaveLength(420)
+    expect(wrapper.get('.group-progress').text()).toContain('猫猫420 张')
+    expect(wrapper.get('.group-progress').text()).toContain('正在准备')
+    await vi.advanceTimersByTimeAsync(160)
+    expect(wrapper.get('.group-progress').text()).toContain('64 / 320')
+    expect((wrapper.get('progress').element as HTMLProgressElement).position).toBe(0.2)
+    await vi.advanceTimersByTimeAsync(160)
+    expect(wrapper.get('.group-progress').text()).toContain('正在更新图库索引')
+    expect(wrapper.get('progress').element.hasAttribute('value')).toBe(false)
+    await vi.advanceTimersByTimeAsync(160)
+    pending.resolve(420)
+    await flush()
+    late.resolve({ collection_id: 21, stage: 'moving', done: 128, total: 320 })
+    await flush(10)
+    expect(wrapper.find('.group-progress').exists()).toBe(false)
+    expect(calls.filter(call => call.method === 'collection_add_progress')).toHaveLength(3)
+    expect(state.selectedIds.size).toBe(0)
+  })
+
   it.each(['batch', 'favorite', 'cancel', 'virtual', 'failed', 'keyboard', 'uncategorized', 'offscreen'])('drops onto a sidebar subgroup without sorting: %s', async mode => {
     const handlers = baseHandlers(() => makeRange(1, mode === 'offscreen' ? 430 : 40))
     if (mode === 'offscreen') {
@@ -1239,6 +1287,8 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
       document.dispatchEvent(pointerEvent(mode === 'cancel' ? 'pointercancel' : 'pointerup', { clientX: -80, clientY: 120, buttons: 0 }))
       await flush(10)
       const submitted = calls.filter(call => call.method === 'batch_add_to_collection')
+      expect(wrapper.find('.group-progress').exists()).toBe(false)
+      expect(calls.some(call => call.method === 'collection_add_progress')).toBe(false)
       expect(submitted.map(call => call.args)).toEqual(['virtual', 'cancel'].includes(mode) ? [] : [[mode === 'favorite' ? [5] : batch, 21]])
       expect(calls.some(call => call.method.startsWith('reorder_'))).toBe(false)
       expect(state.slots[4].id).toBe(5)

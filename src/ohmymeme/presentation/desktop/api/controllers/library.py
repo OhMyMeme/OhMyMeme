@@ -1,3 +1,5 @@
+from threading import Lock
+
 from ohmymeme.application.library_queries import validate_gallery_options
 
 
@@ -24,6 +26,8 @@ class LibraryController:
         self._startup_bg_color = startup_bg_color
         self._config = config
         self._animation_index = animation_index
+        self._batch_lock = Lock()
+        self._batch_progress = {}
 
     def search_memes(
         self,
@@ -117,8 +121,31 @@ class LibraryController:
         return self._catalog.add_to_existing_collection(meme_id, collection_id)
 
     def batch_add_to_collection(self, meme_ids, collection_id):
-        # 批量加入同一已有分组。
-        return self._catalog.batch_add_to_collection(meme_ids, collection_id)
+        # 同一主窗只发布当前批次的完整快照，进度读取不等待图库写入。
+        if not self._batch_lock.acquire(blocking=False):
+            return False
+
+        def report(stage, done, total):
+            # 移动阶段按需移动的原图计数，其他阶段不推算百分比。
+            self._batch_progress = {
+                "collection_id": collection_id,
+                "stage": stage,
+                "done": done,
+                "total": total,
+            }
+
+        try:
+            report("preparing", 0, 0)
+            return self._catalog.batch_add_to_collection(
+                meme_ids, collection_id, progress=report
+            )
+        finally:
+            self._batch_progress = {}
+            self._batch_lock.release()
+
+    def collection_add_progress(self):
+        # 返回当前批次进度，空对象表示没有活动写入。
+        return self._batch_progress.copy()
 
     def set_collection_members(self, collection_id, meme_ids):
         # 替换分组成员。
