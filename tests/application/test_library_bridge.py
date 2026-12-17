@@ -190,6 +190,39 @@ def test_batch_add_to_collection_restores_filename_after_collision(bridge, monke
     assert (root / "target/same.png").read_bytes() == b"image"
 
 
+@pytest.mark.parametrize("collision", [False, True])
+def test_batch_add_keeps_original_link_when_source_reoccupied(
+    bridge, monkeypatch, collision
+):
+    # 下一张失败前模拟外部同步占用旧路径，不能覆盖它或把它当作原图。
+    container, _, _, api, _ = bridge
+    db = container.db
+    root = container.assets.cache_dir
+    target = db.create_collection("target")
+    if collision:
+        _add(container, "first.png", "target")
+    first = _add(container, "first.png")
+    second = _add(container, "second.png")
+    (root / "first.png").write_bytes(b"original")
+    replace = os.replace
+
+    def fail_second(source, destination):
+        # 文件系统事件发生在同一批的两次移动之间。
+        if source == root / "second.png":
+            (root / "first.png").write_bytes(b"external")
+            raise OSError("fixture")
+        replace(source, destination)
+
+    monkeypatch.setattr(os, "replace", fail_second)
+    assert not api.batch_add_to_collection([first, second], target)["ok"]
+    row = db.get_by_id(first)
+    assert row["rel_path"] == "target"
+    assert (root / "target" / row["filename"]).read_bytes() == b"original"
+    assert (root / "first.png").read_bytes() == b"external"
+    if collision:
+        assert (root / "target/first.png").read_bytes() == b"image"
+
+
 @pytest.mark.parametrize("already_grouped", [False, True])
 def test_batch_add_to_collection_query_count_and_progress(bridge, already_grouped):
     # 同时约束两条常见路径的 SQLite 往返和实际搬图进度。

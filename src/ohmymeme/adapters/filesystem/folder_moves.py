@@ -324,6 +324,7 @@ class FolderMover:
             raise LibraryPersistenceError("collection_directory_unavailable")
         root = cache_dir.resolve()
         moves = []
+        committed = 0
         try:
             for row in rows:
                 if not is_safe_filename(row.filename):
@@ -336,27 +337,45 @@ class FolderMover:
                 )
                 if destination is not None:
                     moves.append(_CollectionMove(row, source, destination, rel))
-            if moves:
-                self._db.update_meme_paths(
-                    [
-                        (
-                            move.destination.name,
-                            rel,
-                            move.row.id,
-                            move.row.filename,
-                            move.row.rel_path,
-                        )
-                        for move in moves
-                    ]
-                )
+                    # 重名改名后无法按旧文件名找回，先登记新位置再移动下一张。
+                    if destination.name != row.filename:
+                        self._commit_collection_paths(moves[committed:])
+                        committed = len(moves)
+            if committed < len(moves):
+                self._commit_collection_paths(moves[committed:])
         except Exception as error:
             on_failure()
-            for move in reversed(moves):
-                _restore_move(root, move.destination, move.source)
+            for move in reversed(moves[committed:]):
+                if _restore_move(root, move.destination, move.source):
+                    continue
+                # 原位置被占用时保留外部文件，按原记录身份单独补记留在目标的原图。
+                try:
+                    if move.destination.is_file() and _inside_resolved_root(
+                        root, move.destination
+                    ):
+                        self._commit_collection_paths([move])
+                except (OSError, sqlite3.Error):
+                    logger.exception("批量分组原图位置补记失败: id=%s", move.row.id)
+            self.rollback_collection_batch(moves[:committed])
             if isinstance(error, (OSError, sqlite3.Error)):
                 raise LibraryPersistenceError("collection_move_failed") from error
             raise
         return moves
+
+    def _commit_collection_paths(self, moves):
+        # 只更新仍指向移动前路径的图库记录。
+        self._db.update_meme_paths(
+            [
+                (
+                    move.destination.name,
+                    move.target_rel,
+                    move.row.id,
+                    move.row.filename,
+                    move.row.rel_path,
+                )
+                for move in moves
+            ]
+        )
 
     def rollback_collection_batch(self, moves):
         # 只为已成功恢复的原图回写路径，提交异常时尽量复原已提交位置。
