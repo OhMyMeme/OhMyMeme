@@ -93,6 +93,13 @@
     "curl-cffi",
     "curl_cffi",
     "gmssl",
+    "httpx",
+    "pyaes",
+    "python-socks",
+    "python_socks",
+    "rlottie-python",
+    "rlottie_python",
+    "telethon",
     "tgcrypto"
   ]
 }

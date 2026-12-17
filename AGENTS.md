@@ -8,7 +8,7 @@
 
 2026-11-10 当前授权：连续完成 W1–W8，按 [架构重构方案 §25](docs/architecture-redesign-2026-11.md#25-w1w8-全量实施2026-11-10) 规划、实施、验证与阶段提交；不推送或发布。目标为 domain/ports/application/adapters/composition/presentation 六层，不能仅搬目录、增加过渡基线或完成局部切片就勾选整阶段。
 
-用户允许必要的公共平台、DB、协议、存储及十包自身实现变更，每项须有实际消费方、恢复说明和测试。当前 SDK3、数据库 schema v5、manifest 运行期 v5-only；远端扁平布局及 LAN v1 保持。已核验的 v4 图库自动增量升级，其他旧数据通过写前备份的独立离线工具单向迁移，不恢复兼容代理；SDK2 包须升级。
+用户允许必要的公共平台、DB、协议、存储及十包自身实现变更，每项须有实际消费方、恢复说明和测试。当前 SDK3、数据库 schema v6、manifest 运行期 v5/v6。远端扁平布局及 LAN v1 保持。v5 图库走启动确认和写前备份，SDK2 包须升级。
 
 默认只运行合成单元、隔离 QA 和测试 worker 子进程，不启动真实应用、GUI、浏览器、设备或业务服务。2026-12-13 用户单独授权的隔离 Windows WebView2 验收和弹窗处理见 §26.8。历史 GUI 授权与旧验证只作追溯，不沿用为后续运行授权。源码原型、native 原语、静态库存和 CI 定义都不是发布批准，保持 `release_verified: false`。
 
@@ -109,7 +109,7 @@ src/              # 源码根与固定运行时静态资产
       service.py  # 图库写入与排序，仅依赖持久化和文件移动端口
       watch.py    # 注入监听器工厂的去抖、串行与兜底重建
       folders.py  # 目录派生分组重建与扫描管线，复用单一写门租约
-      folder_convergence.py # 重名与旧多对多收敛编排，不直接执行文件 I/O
+      folder_convergence.py # 重名处理，不直接执行文件 I/O
     application/backup.py # 备份准入、进度、错误与归档端口协调
     application/sync/ # 通用对象存储同步用例；不含插件网络协议
     application/operations/ # 任务准入、资源清单、协作取消和关闭排空
@@ -306,7 +306,7 @@ tests/
 - **push 动态 manifest 维护**：工作批次返回后按 5s 心跳间隔发布「远端已有 + 本次已确认上传」快照（`transfer.heartbeat_data/publish_heartbeat`），失败只告警；上传失败时也尝试发布该快照。正常结束重建本地索引并保留未删除的远端独有项；快照不会声明尚未确认上传成功的本地文件
 - **孤儿清理互斥与结果**：扫描不申请写租约。设置窗口列出连接与待删对象，执行时在 `RemoteMutationCoordinator` 的写租约内复核连接和完整清单。界面显示已删除和失败数。对象存储协议的外部并发写入不受本机租约控制。
 - **远端文件名校验**：计划和 manifest 解析拒绝路径穿越、绝对路径与隐藏名；pull 提交服务在暂存与定位时再次检查目录和文件名
-- **manifest 与 pull 提交**：`domain/manifest.py` 唯一实现运行期 v5 解析/投影；拒绝旧版，push 的独立旧 v4 远端升级路径不放宽 pull 或本地解析。v5 必须含 `dir` 和唯一 `sort_order`。每个表情带 POSIX 相对目录，同名未收敛时 manifest 防御性只声明最深目录/最小 id 一条。生产 pull 消费 `ports/pull_commit.py`，由 Container 注入的 `adapters/filesystem/pull_commit.py` 暂存校验、备份旧位置并替换；元数据通过注入回调交给 `MemeDB.apply_remote_pull_metadata` 单事务提交内容哈希、名称/大小、rel_path、顺序和唯一目录分组，不依赖 watcher 补元数据。合成单元证据不替代真实远端或发布验收。
+- **manifest 与 pull 提交**。`domain/manifest.py` 解析 v5/v6。生产 pull 消费 `ports/pull_commit.py`，由 Container 注入的 `adapters/filesystem/pull_commit.py` 暂存校验、备份旧位置并替换。`MemeDB.apply_remote_pull_metadata` 单事务提交内容哈希、名称、大小、目录、顺序和成员。恢复时核对全部成员及各组顺序。合成单元证据不替代真实远端或发布验收。
 - **pull journal v2**：`.ohmymeme-pull-recovery.json` 记录 cache_root、阶段、文件/原位置备份和完整 metadata 期望；`metadata_committing` 恢复使用 `pull_metadata_matches` 对照，不以“basename 已存在”推断提交成功。当前只接受 journal v2，旧日志保留现场并拒绝自动恢复。远端仍为扁平布局，LAN v1 不变；旧客户端不保证能读取 v5，回滚需恢复备份而非只回退代码。
 - **pull 取消边界**：下载异常时回收本次全部暂存文件；提交前可取消且不发布文件，开始替换后完成持久提交或按 journal 恢复，不能把取消请求等同于无变更。`tests/application/test_pull_commit_service.py` 覆盖下载中断清理与发布后取消。
 - **后端专属配置**：连接字段、签名、寻址、协议差异与验证只在插件 schema/实现及 README 中维护，不在宿主或根指南复制字段表。
@@ -401,7 +401,7 @@ tests/
 - 缺少必需加密依赖明确失败，不静默转为无认证加密；这不是 OS 沙箱或插件信任背书。
 
 ### Sync pull 集合合并
-- `_apply_remote_collections` 是兼容/LAN 的并集辅助入口；生产 `_pull_with_commit` 改由 `MemeDB.apply_remote_pull_metadata` 单事务更新本次表情的目录/排序和唯一归属，无关本地表情与分组保留，不再把两条路径混称为同一个提交实现
+- 扩展元数据回调使用 `MemeDB.apply_remote_metadata` 合并分组与顺序。本地存在跨目录引用时拒绝旧端 v5 写回。生产 pull 使用 `MemeDB.apply_remote_pull_metadata` 替换本次图片的成员关系，无关图片保持原样。
 - 远端 manifest 中的 `collections` 用文件名关联（非 ID），跨设备稳定。每个表情带 `dir`，pull 落盘以此为准。旧 v2/v3 可通过手动上传预览确认后迁移。
 - `_apply_remote_order` 按远端 manifest 的 `memes` 顺序重排本地 `sort_order`（`reorder_memes`），确保 pull 后本地显示顺序与云端一致，再次 push 不致覆盖云端排序
 
@@ -414,7 +414,7 @@ tests/
 - `Container` 用实例 `_manifest_lock`（RLock）序列化数据库投影与发布；`application/library/manifest.py` 消费显式注入的图库和 `ports/manifest.py` 文件能力，`adapters/filesystem/manifest_store.py` 接收原子写实现。写入使用目标目录独占临时文件 + fsync + replace，失败只清本次临时文件；格式实现位于 `domain/manifest.py`。
 - `build()` 递归遍历嵌套分组树，空手工分组自动 `delete_collection`；`derived=1` 的空派生分组豁免保留（用户目录不因空而被删）
 - 空派生叶子仅豁免 DB 删除，仍跳过 manifest 序列化；本地迁移保留空目录不代表远端同步支持空目录
-- manifest 当前只读写 `version: 5`：每个表情带 `dir`（POSIX 相对路径，根 `""`）和唯一 `sort_order`，同 `filename` 只声明一次（最深 `rel_path`、并列取最小 id）；缺 `dir` 拒绝，未知字段宽容。手动 push 可单向升级远端 v2、v3、v4，预览绑定原始字节摘要，写前备份到 `data_dir/sync-index-backups/`。v2/v3 以数组位置补齐缺失顺序，旧标签和收藏只保留在备份。回退见 README。
+- 清单要求 `dir` 与唯一 `sort_order`，每份原图在 `memes` 中仅声明一次。普通目录归属写 v5，存在跨目录成员时写 v6。v6 的 `collections[].filenames` 独立记录每组直接成员和手排。手动 push 升级远端 v2 至 v5 时，预览绑定目标版本与原始字节摘要，写前备份到 `data_dir/sync-index-backups/`。回退见 README。
 - 远端 manifest 中的 `collections` 以嵌套格式存储（`name`/`filenames`/`children`）；v2/v3 不在运行期自动转换，非法 `dir` 报 `unsafe_dir` 拒绝整份 manifest。旧客户端不能保证读 v5，不据格式代码声称发布验收完成
 
 ### 自定义排序
@@ -442,12 +442,12 @@ tests/
 - `collections.parent_id` 自引用实现嵌套；**手工创建仍限 1 层子分组**，**目录派生分组按磁盘目录深度镜像（允许多层）**
 - `create_subcollection(name, parent_id)` 自动检查深度（`get_collection_depth`），超出 2 层拒绝（仅约束手工创建，不约束派生分组）
 - 分组名必须能直接作为合法单段目录名（`is_valid_group_name`：非空、无 `/`、≠`thumbnails`、`is_safe_dir` 通过），否则拒绝
-- **加入分组 = 物理移动**：`FolderMover.move_meme` 用 `os.replace` 把文件移动到分组目录；目标已存在同名文件时用内容哈希的更长前缀（24/32/全量，仍冲突则追加 `-N`）生成唯一名并同步 DB `filename`；先移动后写 DB，DB 写入失败把文件移回（回滚）。「从分组移出」= 移回根目录（`rel_path=""`），同样移动 + 回滚
-- **创建/编辑分组**：`create_collection`/`set_collection_members` 先建目录再逐文件移入（名单内移入、名单外原成员移回根目录），任一失败回滚本次全部移动并清理本次新建的空目录
-- **删除分组**：`preview_collection_delete` 按磁盘统计图片和未入库数量，`confirm_collection_delete` 在共享写门内复核 ID、路径和预览指纹。`adapters/filesystem/collection_files.py` 负责目录快照及已提交暂存的清理。默认永久删除含子目录、重复图和超尺寸图，日志 v3 先在缓存根内整目录换出，SQLite 单事务删媒体和分组，未提交则改名恢复。提交后重建清单，原日志转为独立清理凭据，单线程后台回收，启动时重试。扫描、备份、查找、迁移和监听须排除暂存目录。勾选「仅删除分组」只允许叶组，日志 v2 记录移到父目录的原图及重名避让，未入库图片只移动文件。保留旧日志恢复和普通媒体日志 v1。
+- **加入分组**。已有其他归属时增加成员关系，保留原图位置和原组排序。普通未分组图片首次加入时可通过 `FolderMover.move_meme` 移入目标目录。插件复用根目录原图时保留原位置。
+- **创建和编辑分组**。`create_collection` 与 `set_collection_members` 只调整目标组的成员。移出物理归属组时，原图优先迁到保留组。没有其他引用时移回根目录。失败时回滚本次移动并清理本次新建的空目录。
+- **删除分组**。`preview_collection_delete` 按磁盘统计图片和未入库数量，`confirm_collection_delete` 在共享写门内复核 ID、路径和预览指纹。`adapters/filesystem/collection_files.py` 负责目录快照及已提交暂存的清理。共享原图迁出后，在缓存根内换出剩余目录，SQLite 单事务删媒体和分组，未提交则改名恢复。提交后重建清单，原日志转为独立清理凭据，单线程后台回收，启动时重试。扫描、备份、查找、迁移和监听须排除暂存目录。勾选「仅删除分组」只允许叶组，日志 v2 记录移到父目录的原图及重名避让，未入库图片只移动文件。保留旧日志恢复和普通媒体日志 v1。
 - **改名分组**：目录原子改名（`rename_dir`）后改分组名并批量更新子树 `rel_path` 前缀（`update_rel_path_prefix`）；目标目录已存在则拒绝，任一步失败回滚。应用内改名即目录改名，两者同步
 - **磁盘侧改名/删除由重建器对齐**：新建目录建新组、消失目录的旧组清空保留（不删除分组）；组身份跟随（重命名检测）为后续增强
-- **旧多对多一次性收敛**：`converge_memberships` 对旧库中同一表情的多条分组关系按「最早加入」（最小 rowid）保留唯一归属并移动文件，其余关系丢弃（重扫/监控触发重建时执行）
+- **共享成员**。`meme_collections.source_mask` 用位 1 表示磁盘归属，位 2 表示显式引用。扫描只维护磁盘位，保留显式成员和组内顺序。分组内删除和整树删除使用 v4 日志，预览绑定成员与外部引用。先迁出其他分组仍使用的原图，再提交元数据，清单发布后才清理日志。原根目录图片失去最后一个显式引用后回到未分类。旧 v3 整树日志仍支持恢复。
 - **分组名自然排序回退**：`MemeDB.get_collections`/`get_child_collections` 仅按 `sort_order ASC` 查询后用 Python `_name_sort_key` 稳定排序——`sort_order` 相同（未拖拽）时数字段按整数（1,2,10 而非 1,10,2）、中文按拼音（`pypinyin` 惰性导入，缺失时退回原名小写码点序），替代原 SQL `ORDER BY name` 的二进制码点序
 - 顶层分组在 `#colbar` 渲染为 tab，选中后展开子分组
 - `#tagbar`/`#colbar` 横向溢出：细滚动条可见（`scrollbar-width: thin` + 5px webkit 样式），`initHScroll(barId)` 把滚轮竖向增量转成 `scrollLeft`（按 `deltaMode` 归一化），`DOMContentLoaded` 时对两个栏各绑定一次
@@ -455,11 +455,10 @@ tests/
 - 右键表情包 → 加入分组 → 弹窗列出当前大分组下的子分组
 
 ### 目录分组（文件系统作为分组真源）
-- **真源**：`cache_dir` 下的子目录即分组，文件的所在目录即归属分组；`memes.rel_path`（POSIX 相对路径，根 `""`）是唯一归属记录，目录派生分组以 `collections.derived=1` 标记。虚拟分组 -2/-3/-4 不落盘
+- **真源**。`memes.rel_path`（POSIX 相对路径，根 `""`）定位物理原图。`meme_collections` 记录所有分组成员，目录派生分组以 `collections.derived=1` 标记。虚拟分组 -2/-3/-4 不落盘。
 - **解析入口**：`domain/paths.py` 的 `is_safe_dir`（允许多层目录，段长 ≤64、总长 ≤255、拒绝非法字符/点开头绝对路径）、`adapters/filesystem/assets.py` 的 `AssetPaths.resolve/locate`；渲染侧保留「先直连、失败递归」兜底。目录信息只从 DB 取，不从 URL/请求参数取（`_safe_serve_filename`/`_safe_fname`/`_safe_remote_fname` 仍只接受 basename）
 - **重建器** `application/library/folders.py::FolderRebuilder`：经 `FolderScanPort` 扫描 `cache_dir`（跳过 `thumbnails`/符号链接/非法目录），按 `name+parent` 对齐分组与完整目录层级，按磁盘直接成员维护 `rel_path`；空目录保留，目录消失清成员不删分组。重建本身只读磁盘、写 DB，幂等，歧义记账 `stale_skipped`。
 - **监控** `application/library/watch.py::FolderWatch` 通过 `ports/fs_watch.py::FsWatcherPort` 消费监听器，`Container.create_folder_watch` 注入 `adapters/platform/fs_watch.py` 工厂；去抖 1.5s 合并事件、单工作线程串行执行、运行期事件结束后补跑一轮；不可用时 60s 兜底重扫。`WebUI.start/stop` 接线，重扫按「扫描 → 收敛 → 重建」执行，扫描新增或重建变更任一非零即刷新前端。
-- **收敛** `application/library/folder_convergence.py::converge_memberships`：旧多对多成员按最早加入保留唯一归属，通过注入的文件移动端口移动文件，其余关系丢弃。
 - **重名收敛** 同模块 `converge_duplicate_names`：不同目录重复 basename 保留最小 id，其余通过移动端口追加内容哈希后缀并同步 DB（只改名不删除）；每次重建前执行，不按 filename 丢弃文件。
 - **安全边界**：只移动不删除用户文件（删除仅回收空目录，含子目录则拒绝）；所有目标路径经 `is_safe_dir`/`is_safe_filename` 校验并确认位于 `cache_dir` 内；`build_manifest()` 跳过空派生分组
 
@@ -488,7 +487,7 @@ tests/
 - 右键「最近使用」分组 → 「清空最近使用」菜单项（`clear_recent` 清空全表）；右键列表内表情 → 「从最近使用中删除」（`remove_from_recent`）
 
 ### 来源插件维护
-- [Telegram 贴纸导入与图库多分组计划](docs/telegram-sticker-import.md) 记录待实施的公共图库变更。现行版本仍按目录收敛到唯一归属，实施时须同步更新扫描、删除、恢复、同步及本指南的对应约定。
+- [贴纸导入与图库多分组](docs/telegram-sticker-import.md) 使用公共 `library.import@1/import_grouped_batch` 能力。首批由宿主分配父子组，续批与重试携带 `batch_token`、`collection_token`，缺少能力或身份失效时禁止降级为扁平导入或按名称重建。
 - 来源流程、账号格式、解密/下载/转换算法、昵称、工具与缓存策略，以及向导/错误码不在宿主指南重复维护；实现和有效回归以各 `plugins/source.*/README.md` 及包内 `tests` 为准，旧细节可从 Git 历史追溯。
 - 修改专属行为只改相应插件及确有消费方的公共契约；不得恢复已删除的宿主来源代理、Wizard、专属 Bridge/helper/昵称/ADB callback。不得借旧测试 API 恢复 SDK1 StartThread/ImportRuntime 包装。
 - 工具策略归插件，保持原策略的有效校验与取消排空；不要为了平台化凭空添加新的阻断性摘要门槛。显式声明缺少的资源/依赖，不暗用宿主 PATH 或 venv；依赖与工具的正式分发证明另记。
