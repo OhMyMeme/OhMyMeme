@@ -4,7 +4,7 @@ OhMyMeme 是一个本地桌面表情库。聊天软件的收藏栏满了，就�
 
 [下载稳定版](https://github.com/OhMyMeme/OhMyMeme/releases/latest) · [平台兼容性](#平台兼容性) · [插件与同步](#插件与同步) · [从源码运行](#从源码运行) · [反馈问题](https://github.com/OhMyMeme/OhMyMeme/issues)
 
-> 日常使用建议下载稳定版 [0.7.2](https://github.com/OhMyMeme/OhMyMeme/releases/tag/0.7.2)。本页介绍 `architecture-optimization` 分支的 **0.8.2 开发版**。应用内更新只提供稳定版，想体验 SDK3 插件管理和更新功能，请[从源码运行](#从源码运行)。
+> 日常使用建议下载稳定版 [0.7.2](https://github.com/OhMyMeme/OhMyMeme/releases/tag/0.7.2)。本页介绍 `architecture-optimization` 分支的 **0.8.3 开发版**。应用内更新只提供稳定版，想体验 SDK3 插件管理和更新功能，请[从源码运行](#从源码运行)。
 
 ![OhMyMeme 0.8.0 开发版在 Windows 上的主窗口：左侧为固定分类与目录分组树，顶部居中是搜索栏，主区域展示表情缩略图网格](resource/gallery-windows.png)
 
@@ -191,10 +191,10 @@ git submodule update --init --recursive
 mise install --locked python uv node npm
 mise run setup
 mise run build-frontend
-mise run build -- --tag prerelease-0.8.2
+mise run build -- --tag prerelease-0.8.3
 ```
 
-Linux 需先按工作流安装系统库，并将最后一行换成 `mise exec -- uv sync --locked --group build`、`mise exec -- uv pip install PyGObject`、`mise exec -- uv run --no-sync --group build python scripts/build.py --tag prerelease-0.8.2`，以保留额外安装的 GTK 绑定。
+Linux 需先按工作流安装系统库，并将最后一行换成 `mise exec -- uv sync --locked --group build`、`mise exec -- uv pip install PyGObject`、`mise exec -- uv run --no-sync --group build python scripts/build.py --tag prerelease-0.8.3`，以保留额外安装的 GTK 绑定。
 
 推送 `release-X.Y.Z` 或 `prerelease-X.Y.Z` 标签会触发 [Build](.github/workflows/build.yml)。三段均为十进制数字，安装版本取 `X.Y.Z`，完成后恢复源码。两个渠道使用相同的数字版本，同号预发布版不会收到同号正式版的升级提示。手动运行 Build 并选择分支时使用源码版本，同时执行托管运行器上的安装或启动检查。
 
