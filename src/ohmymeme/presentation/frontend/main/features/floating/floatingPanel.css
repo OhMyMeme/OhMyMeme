@@ -12,7 +12,7 @@
   background: var(--gray-1);
   color: var(--gray-12);
   color-scheme: dark;
-  font: 400 .8125rem/1.4 system-ui, sans-serif;
+  font: 400 12px/1.4 system-ui, sans-serif;
 }
 
 .floating-panel button,
