@@ -1190,7 +1190,69 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(calls.filter(call => call.method === 'resize_main_window').map(call => call.args)).toEqual([[window.innerWidth + 30, window.innerHeight + 40]])
   })
 
-  // 切到整理模式（可排视图）后才能发起拖拽
+  it.each(['batch', 'favorite', 'cancel', 'virtual', 'failed', 'keyboard', 'uncategorized', 'offscreen'])('drops onto a sidebar subgroup without sorting: %s', async mode => {
+    const handlers = baseHandlers(() => makeRange(1, mode === 'offscreen' ? 430 : 40))
+    if (mode === 'offscreen') {
+      const search = handlers['search_memes']!
+      handlers['search_memes'] = args => args[3] === 200 ? null : search(args)
+    }
+    handlers['get_collections'] = () => [
+      { id: -2, name: '收藏夹', count: 40 },
+      { id: 20, name: '父组', count: 0, children: [{ id: 21, name: '子组', count: 0 }] },
+    ]
+    handlers['batch_add_to_collection'] = () => mode === 'failed' ? null : 1
+    const { wrapper, state, calls, model } = await setupMainWindow(handlers, [0, 3], 300, true)
+    wrappers.push(wrapper)
+    expect(wrapper.get('#breadcrumb .grid-status + button').text()).toBe('整理')
+    expect(wrapper.find('#titlebar button[title="整理模式"]').exists()).toBe(false)
+    if (mode === 'favorite' || mode === 'uncategorized') {
+      model.setActiveCollection(mode === 'favorite' ? -2 : -4)
+      await flush()
+    }
+    await enableSortMode(wrapper)
+    const batch = mode === 'offscreen' ? [5, 205] : [5, 6]
+    state.selectedIds = new Set(mode === 'favorite' ? [6] : batch)
+    const geometry = installGeometry()
+    const tree = wrapper.get('#tree').element
+    Object.defineProperty(tree, 'getBoundingClientRect', { value: () => fakeRect(-180, 0, 180, 600) })
+    const target = wrapper.get('[data-collection-id="21"]')
+    if (mode === 'keyboard') {
+      await target.trigger('keydown', { key: 'Enter', ctrlKey: true })
+      await flush()
+      expect(calls.find(call => call.method === 'batch_add_to_collection')?.args).toEqual([[5, 6], 21])
+      expect(state.activeCollection).toBeNull()
+      return
+    }
+    const queryGen = state.queryGen
+    let hit = target.get('.tree-label').element
+    const previous = Object.getOwnPropertyDescriptor(document, 'elementFromPoint')
+    Object.defineProperty(document, 'elementFromPoint', { configurable: true, value: () => hit })
+    try {
+      const y = geometry.rowTop(1) + 25
+      cardOf(5).dispatchEvent(pointerEvent('pointerdown', { clientX: 20, clientY: y, buttons: 1 }))
+      document.dispatchEvent(pointerEvent('pointermove', { clientX: 270, clientY: y, buttons: 1 }))
+      if (mode === 'offscreen') await flush(10)
+      document.dispatchEvent(pointerEvent('pointermove', { clientX: -80, clientY: 120, buttons: 1 }))
+      await nextTick()
+      expect(target.classes()).toContain('drop-target')
+      if (mode === 'virtual') hit = wrapper.get('#tree .tree-row').element
+      document.dispatchEvent(pointerEvent(mode === 'cancel' ? 'pointercancel' : 'pointerup', { clientX: -80, clientY: 120, buttons: 0 }))
+      await flush(10)
+      const submitted = calls.filter(call => call.method === 'batch_add_to_collection')
+      expect(submitted.map(call => call.args)).toEqual(['virtual', 'cancel'].includes(mode) ? [] : [[mode === 'favorite' ? [5] : batch, 21]])
+      expect(calls.some(call => call.method.startsWith('reorder_'))).toBe(false)
+      expect(state.slots[4].id).toBe(5)
+      const saved = ['batch', 'uncategorized', 'offscreen'].includes(mode)
+      expect([...state.selectedIds]).toEqual(saved ? [] : mode === 'favorite' ? [6] : [5, 6])
+      if (saved) expect(state.queryGen).toBeGreaterThan(queryGen)
+      expect(wrapper.find('.drop-target').exists()).toBe(false)
+    } finally {
+      if (previous) Object.defineProperty(document, 'elementFromPoint', previous)
+      else Reflect.deleteProperty(document, 'elementFromPoint')
+    }
+  })
+
+  // 切到整理模式后才能发起拖拽
   async function enableSortMode(wrapper: VueWrapper) {
     const button = wrapper.find('button[title="整理模式"]')
     expect(button.exists()).toBe(true)

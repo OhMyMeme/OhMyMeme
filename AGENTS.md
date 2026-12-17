@@ -431,12 +431,12 @@ tests/
 - **网格感知插入点**：MainWindow 采集未变换卡宽/步距与滚动后的内容原点（`originY = wrapTop + clientTop + startMargin - scrollTop`），`frontend/main/features/sorting/gridInteraction.ts` 的纯函数 `gridSlotIndex(geometry,x,y,total)` 直接给出全局绝对槽位；越界、末行空列与非法几何一律 `null`，不做 DOM 卡数钳制（旧 `gridMetrics()`/clamp 已删除）
 - **FLIP 让位动画**：虚拟行以全局槽位起点标识，跨行排序在一次渲染更新内移除旧位置的卡并插入新位置。以表情 ID 匹配前后可见的真卡，用贝塞尔曲线缓动独立 `translate` 及重排尺寸。拖动源卡由独立预览跟随指针，目标槽位只显示占位。切换分类时旧视口淡出、新结果淡入。系统减少动态效果时跳过这些动画。
 - 落点持久化：正 ID 分组内调用 `reorder_collection_members(collection_id, id[])` 更新 `meme_collections.sort_order`，全部/未分类走 `reorder_memes(id[])` 维护全局 `sort_order`；API 失败且原会话上下文仍有效时恢复基准顺序、toast 并按数据库重同步（旧代次只清会话，不 search、不 toast）
-- `canReorder()`: 搜索或标签筛选时禁用；**全局开关（标题栏「整理」纯图标按钮，激活态蓝色底 + `aria-pressed`）关闭时禁用排序与框选**；仅正 ID 分组（含子分组）、全部（null）与未分类（-4）视图可排序，收藏夹/最近使用等特殊集合（-2/-3）不可排
-- **标题栏动作布局**：标题栏可见按钮为整理、更多、最小化和隐藏窗口。「−」通过 `minimize_window` 调用 pywebview 原生最小化，保留任务栏入口。「×」沿用 `hide_window`。导入、远端同步、重新扫描及设置入口在「更多」菜单。
-- **整理模式**：标题栏 `sortEnabled` 开关切换点选、拖拽排序和可见区框选，关闭时清空选择。框选以起手选择快照与命中集合做 XOR，滚动即取消。点选、全选和批量删除按 ID 工作。底部工具栏只显示已选数量、全选、取消选择和批量删除，并在网格外预留高度。ESC 依次处理右键菜单、活动手势、退出整理和隐藏窗口。
+- `canReorder()` 只决定网格手排。搜索、筛选、收藏夹、最近使用仍允许在整理模式下拖到侧栏正 ID 分组。松手复核目标，撤销网格排序预览后通过 `batch_add_to_collection(meme_ids, collection_id)` 加入已有分组，保留其他归属。
+- **标题栏动作布局**。标题栏提供更多、最小化和隐藏窗口。「−」通过 `minimize_window` 调用 pywebview 原生最小化，保留任务栏入口。「×」沿用 `hide_window`。导入、远端同步、重新扫描及设置入口在「更多」菜单。
+- **整理模式**。面包屑行图片总数右侧的「整理」使用 `ListChecks` 和 `aria-pressed`，`sortEnabled` 开关切换点选、拖拽和可见区框选，关闭时清空选择。框选以起手选择快照与命中集合做 XOR，滚动即取消。点选、全选和批量删除按 ID 工作。底部工具栏只显示已选数量、全选、取消选择和批量删除，并在网格外预留高度。ESC 依次处理右键菜单、活动手势、退出整理和隐藏窗口。
 - **整理模式视觉反馈**：表情卡沿用浏览时的单层 2px 边框，选中和焦点改变该边框颜色。`sort-enabled` 仅在可排序时启用，普通卡与完整拖动预览均使用 `scale(0.95)`。多选时最多绘制三层卡片，顶层贴住抓取点，后层使用不同的弹簧响应速度，鼠标左上方显示整组张数，贴近窗口边缘时向内翻转。稳定卡的晃动用独立 `rotate` 属性，系统减少动态效果时禁用晃动和卡堆拖尾。
 - **拖拽到外部应用**：关闭整理模式后 meme 卡**不用 HTML5 拖拽**（WebView2 http 源的 `text/uri-list`/`DownloadURL` 不生成 CF_HDROP，QQ/微信会报"图片拖拽失败"或资源管理器无反应）；改用 **WinForms 原生文件拖拽**（`native_drag.py`）：`pointerdown` 记录起点 → `pointermove` 位移 >8px 时 `JsApi.start_native_drag(id)` → 后端用 `webview.windows[0].native`（主 Form）`Invoke` 在 UI 线程执行 `DoDragDrop`（`DataObject` + `DataFormats.FileDrop` → CF_HDROP）→ 拖到 QQ/微信/桌面是真实本地文件；`DoDragDrop` 返回 `DragDropEffects.None`（拖回取消）时 `start_native_drag` 返回 False，不触发 `schedule_hide`；`native_drag.py` 懒加载 pythonnet/WinForms，非 Windows 或无 .NET 时返回 False，JS 端 toast 提示；**原生拖拽进行中回拖到窗口**用全局 `nativeDragActive` 标志抑制 drop 导入处理器（dragenter/dragover/dragleave/drop 均忽略，视为取消，不弹导入浮层）；`nativeDragActive` 在 `pointermove` 位移 >8px 触发原生拖拽**前**置 true，`start_native_drag` Promise `.then/.catch` 中重置，拖拽期间（后端 `DoDragDrop` 阻塞 UI 线程）保持 true，确保拖回窗口不会误触发导入
-- 排序拖拽与原生拖拽共用 `onCardPointerDown`/`onDocPointerMove` pointer 事件：`onCardPointerDown` 按 `sortEnabled && canReorder()` 决定走 `drag.onPointerDown`（排序）还是记录 `nativeDragStart`（原生拖拽），`onDocPointerMove` 按 `drag.dragState.memeId` 是否存在分支，`onDocPointerUp`/`onDocPointerCancel` 对原生拖拽仅清 `nativeDragStart` 跳过排序回滚
+- 整理拖拽与原生拖拽共用 `onCardPointerDown`/`onDocPointerMove` pointer 事件。`onCardPointerDown` 按 `sortEnabled` 决定走 `drag.onPointerDown` 或记录 `nativeDragStart`，`onDocPointerMove` 按 `drag.dragState.memeId` 是否存在分支，`onDocPointerUp`/`onDocPointerCancel` 对原生拖拽仅清 `nativeDragStart` 跳过排序回滚。
 - `search()` 带 `collection_id` 时按成员 `sort_order ASC, m.updated_at DESC, m.id ASC` 排序（子查询取该 meme 在目标分组内的 sort_order）；成员排序值并列时先按更新时间倒序，再按 id 升序。
 - 拖拽后通过 `ignoreClick` 抑制误触发的 `click`（防止误复制），下一次 `pointerdown` 时重置
 
@@ -470,7 +470,7 @@ tests/
 - **标题栏搜索**：常规标题栏高 44px，底部用与侧栏相同的分隔线。搜索框高 34px，宽度最多 520px，相对窗口水平居中，窄窗口时在标题栏内独占第二行。搜索区可聚焦和选中文字，排除在标题栏拖拽区域外。点击右侧清除按钮会清空搜索、立即刷新并归还焦点。
 - **侧栏与面包屑**：18px 圆形按钮居中贴合侧栏分隔线。固定分类与普通分组之间有分割线，同层分组统一预留 12px 的展开箭头列。空白区右键可新建顶层目录分组。面包屑常驻，右侧显示数量、加载状态或重试入口。
 - **卡片图片**：静态图和动图在固定方形内容区域内按原比例完整显示，使用 `object-fit: scale-down` 避免裁切和放大小图。
-- **标题栏统一**：主/设置窗口关闭按钮均为 `×`；整理模式图标为上下箭头（非汉堡线）
+- **标题栏统一**。主/设置窗口关闭按钮均为 `×`。
 - **右键菜单为 Naive `NDropdown`**：`ContextMenu.vue` 以 `trigger="manual"` + `:x/:y` 定位，菜单项映射为 `options`（子菜单用 `children`，危险项经 `render-label` 红字，禁用项 `disabled`，越界自动翻转）；打开期间拦截系统右键菜单，选择/点外/键盘关闭统一经 `update:show`/`onClickoutside` 回传 `ctx.hide()`
 - **加入分组子菜单随菜单预加载**：表情右键「加入小分组」（正 ID 分组视图内）/文件夹右键「新建子分组」在打开菜单时经 `buildSubgroupItems()` 预取 `get_child_collections(activeCollection)`，作为 NDropdown 选项 `children`（「新建小分组」+ 当前分组子分组）；「添加分组」任意视图可用（走 CollectionBuilder）；`subgroup-*`/`__new-subgroup__` 动作分发不变
 - **CollectionBuilder 分组下拉（Naive `NAutoComplete`）**：名称输入框聚焦即展开候选（`:get-show` = 聚焦且候选非空）；输入非空时首项为「名称」创建新分组（`render-label` 显示「创建新分组」提示），其余为顶层正 ID 分组；选择创建项走 `createNew`（保留已输入名称），选择已有分组走 `selectCollection`（加载成员并回填名称）；`selectedName` 与输入框显示值保持一致避免 watch 误判手动改名；`#cb-dropdown`/`.cb-dd-*` 自绘下拉已移除

@@ -54,6 +54,129 @@ def _add(container, name, rel_path=""):
     return container.db.add_meme(name, original_name=name, rel_path=rel_path)
 
 
+def test_batch_add_to_collection_appends_and_preserves_physical_ownership(
+    bridge, monkeypatch
+):
+    container, _, _, api, _ = bridge
+    db = container.db
+    root = container.assets.cache_dir
+    source = db.create_collection("source")
+    target = db.create_collection("target")
+    unused = db.create_collection("unused")
+    shared = _add(container, "shared.png", "source")
+    ungrouped = _add(container, "ungrouped.png")
+    first = _add(container, "first.png", "target")
+    second = _add(container, "second.png", "target")
+    db.add_to_collection(shared, source)
+    db.add_to_collection(first, target)
+    db.add_to_collection(second, target)
+    db.reorder_collection_members(target, [second, first])
+    publish = Mock(wraps=container.build_manifest)
+    monkeypatch.setattr(container, "build_manifest", publish)
+    start = container.remote_mutations.generation
+
+    result = api.batch_add_to_collection(
+        [ungrouped, first, shared, shared, 9999], target
+    )
+
+    assert result["data"] == 2
+    assert [row["id"] for row in db.search(collection_id=target)] == [
+        second,
+        first,
+        ungrouped,
+        shared,
+    ]
+    assert set(db.meme_collection_ids(shared)) == {source, target}
+    assert db.get_by_id(shared)["rel_path"] == "source"
+    assert list(root.rglob("shared.png")) == [root / "source/shared.png"]
+    assert db.get_by_id(ungrouped)["rel_path"] == "target"
+    assert list(root.rglob("ungrouped.png")) == [root / "target/ungrouped.png"]
+    assert [
+        tuple(row)
+        for row in db._get_conn().execute(
+            "SELECT meme_id, source_mask FROM meme_collections WHERE collection_id=? "
+            "ORDER BY sort_order",
+            (target,),
+        )
+    ] == [(second, 1), (first, 1), (ungrouped, 1), (shared, 2)]
+    assert unused in {row[0] for row in db.get_collections()}
+    assert container.assets.manifest_path.is_file()
+    assert api.batch_add_to_collection([shared, 9999], target)["data"] == 0
+    assert api.batch_add_to_collection([], target)["data"] == 0
+    assert container.remote_mutations.generation == start + 1
+    publish.assert_called_once_with(prune_empty=False)
+
+
+@pytest.mark.parametrize("stage", ["move", "database", "manifest"])
+def test_batch_add_to_collection_compensates_failure(bridge, monkeypatch, stage):
+    container, _, _, api, _ = bridge
+    db = container.db
+    root = container.assets.cache_dir
+    parent = db.create_collection("parent")
+    target = db.create_collection("target", parent)
+    first = _add(container, "first.png")
+    second = _add(container, "second.png")
+    if stage == "move":
+        (root / "second.png").unlink()
+    if stage == "database":
+        db._get_conn().executescript(f"""
+            CREATE TRIGGER fail_batch BEFORE INSERT ON meme_collections
+            WHEN NEW.meme_id = {second}
+            BEGIN SELECT RAISE(ABORT, 'fixture'); END;
+        """)
+    publish = Mock(side_effect=OSError("fixture"))
+    monkeypatch.setattr(container, "build_manifest", publish)
+
+    result = api.batch_add_to_collection([first, second], target)
+
+    assert result["error"]["code"] == "operation_failed"
+    assert (root / "first.png").read_bytes() == b"image"
+    assert (root / "second.png").is_file() == (stage != "move")
+    assert not (root / "parent").exists()
+    for meme_id in (first, second):
+        assert db.get_by_id(meme_id)["rel_path"] == ""
+        assert db.meme_collection_ids(meme_id) == []
+    assert publish.call_count == (1 if stage == "manifest" else 0)
+    assert container.remote_mutations.generation == 0
+
+
+def test_batch_add_to_collection_rejects_invalid_or_missing_target(bridge):
+    _, _, _, api, _ = bridge
+    for target in (0, -4, 9999):
+        assert (
+            api.batch_add_to_collection([], target)["error"]["code"]
+            == "operation_failed"
+        )
+    assert (
+        api.batch_add_to_collection([True], 1)["error"]["code"] == "contract_violation"
+    )
+    assert (
+        api.batch_add_to_collection([1], True)["error"]["code"] == "contract_violation"
+    )
+
+
+def test_batch_add_to_collection_restores_filename_after_collision(bridge, monkeypatch):
+    container, _, _, api, _ = bridge
+    db = container.db
+    root = container.assets.cache_dir
+    target = db.create_collection("target")
+    existing = _add(container, "same.png", "target")
+    db.add_to_collection(existing, target)
+    incoming = _add(container, "same.png")
+    (root / "same.png").write_bytes(b"incoming")
+    monkeypatch.setattr(container, "build_manifest", Mock(side_effect=OSError))
+
+    assert (
+        api.batch_add_to_collection([incoming], target)["error"]["code"]
+        == "operation_failed"
+    )
+    assert db.get_by_id(incoming)["filename"] == "same.png"
+    assert db.meme_collection_ids(incoming) == []
+    assert (root / "same.png").read_bytes() == b"incoming"
+    assert list((root / "target").iterdir()) == [root / "target/same.png"]
+    assert (root / "target/same.png").read_bytes() == b"image"
+
+
 def test_rescan_moves_only_confirmed_duplicates_and_oversized_images(bridge):
     # 启动、监听和手动重扫复用同一条管线，隔离目录不能被下一轮扫回。
     container, owner, _, api, _ = bridge

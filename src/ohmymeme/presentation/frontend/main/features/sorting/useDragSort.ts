@@ -44,13 +44,17 @@ export type DragDirection = 'forward' | 'backward'
 
 // 落点结果：active=发生过排序手势（调用方吞 click），cancelled=保存期间被取消（需重同步），
 // failed=RPC 失败，contextLive=结算时原会话上下文仍有效（决定是否允许 toast/重同步）
-export type DragDropResult = { active: boolean; cancelled: boolean; failed: boolean; contextLive: boolean }
+export type DragDropResult = {
+  active: boolean; cancelled: boolean; failed: boolean; contextLive: boolean
+  collectionDrop?: { id: number; ids: number[] }
+}
 
 export type DragSortOptions = {
   getWindow: () => DragWindow
   setWindow: (start: number, items: Meme[]) => boolean
   getContext: () => DragContext
   canReorder: () => boolean
+  collectionAt: (x: number, y: number, elapsed: number) => number | null
   getSortEnabled: () => boolean
   getTarget: (clientX: number, clientY: number) => number | null
   getScrollFrame: () => ScrollFrame | null
@@ -135,11 +139,13 @@ function clamp01(value: number): number {
 }
 
 export function useDragSort(options: DragSortOptions) {
+  const collectionTarget = ref<number | null>(null)
   const {
     getWindow,
     setWindow,
     getContext,
     canReorder,
+    collectionAt,
     getSortEnabled,
     getTarget,
     getScrollFrame,
@@ -253,7 +259,9 @@ export function useDragSort(options: DragSortOptions) {
   // 指针样本 → 绝对槽位：越出有效客户区或暂未挂载真卡时返回 null（不沿用最后合法目标）
   function updatePointer(s: DragSession): number | null {
     updateGhost(s)
-    if (s.preparation || s.released) return null
+    if (s.released) return null
+    collectionTarget.value = collectionAt(s.lastX, s.lastY, 0)
+    if (s.preparation || !canReorder() || collectionTarget.value !== null) return null
     const target = insideFrame(s, getScrollFrame()) ? getTarget(s.lastX, s.lastY) : null
     if (s.allSelected) return target
     if (target === null) {
@@ -281,13 +289,14 @@ export function useDragSort(options: DragSortOptions) {
   // 单 rAF pump：指针静止也在边缘持续推进；dt clamp；前沿/物理边界暂停交由单飞扩页推进
   function frameStep(s: DragSession, ts: number) {
     if (session !== s || s.phase !== 'dragging') { s.rafId = 0; return }
-    if (!contextValid(s) || !getSortEnabled() || !canReorder()) { cancel('frame-invalid'); return }
+    if (!contextValid(s) || !getSortEnabled()) { cancel('frame-invalid'); return }
     const dt = s.lastFrameTs > 0 ? Math.min(FRAME_MS, Math.max(0, ts - s.lastFrameTs)) : 0
     s.lastFrameTs = ts
     const frame = getScrollFrame()
     if (frame && !(typeof document !== 'undefined' && document.hidden)) {
       const horizontal = s.lastX >= frame.left && s.lastX <= frame.right
-      if (!horizontal) {
+      if (!horizontal || !canReorder()) {
+        collectionTarget.value = collectionAt(s.lastX, s.lastY, dt)
         // 水平越出有效客户区：速度/目标都置空，ghost 仍跟随指针
         updateGhost(s)
         s.previewSlot = null
@@ -327,6 +336,7 @@ export function useDragSort(options: DragSortOptions) {
   // 清理会话：停止帧、先复位只读状态再释放捕获（正常释放的 lostpointercapture 不得再触发取消）
   function clearSession(s: DragSession) {
     stopPump(s)
+    collectionTarget.value = null
     if (session === s) session = null
     dragState.active = false
     dragState.memeId = null
@@ -391,16 +401,13 @@ export function useDragSort(options: DragSortOptions) {
     capturePointer(s)
     updateGhost(s)
     fillPreview(s, record, win.items)
-    if (s.dragIds.size > 1 && !s.allSelected && win.items.filter(item => s.dragIds.has(item.id)).length !== s.dragIds.size) {
+    if (canReorder() && s.dragIds.size > 1 && !s.allSelected && win.items.filter(item => s.dragIds.has(item.id)).length !== s.dragIds.size) {
       dragState.preparing = true
       const isCurrent = () => session === s && contextValid(s)
       s.preparation = loadSelection(s.dragIds, isCurrent).catch(() => false).then(ok => {
         if (!isCurrent()) return false
-        if (!ok) {
-          onSelectionUnavailable()
-          cancelSession(s, 'selection')
-          return false
-        }
+        // 仅网格排序依赖补页，侧栏仍可按起手时的 ID 加组。
+        if (!ok) return false
         s.baseline = getWindow()
         s.preparation = null
         dragState.preparing = false
@@ -416,7 +423,7 @@ export function useDragSort(options: DragSortOptions) {
   // 按下：只记录起点与源卡（id/绝对槽位已由 MainWindow 校验）；超过门槛才激活
   function onPointerDown(e: PointerSample, memeId: number, source: DragSource): boolean {
     if (e.button !== 0 || e.isPrimary === false) return false
-    if (!getSortEnabled() || !canReorder()) return false
+    if (!getSortEnabled()) return false
     if (dragState.saving || session) return false
     if (!Number.isInteger(e.pointerId)) return false
     if (!Number.isInteger(source.slot)) return false
@@ -517,7 +524,11 @@ export function useDragSort(options: DragSortOptions) {
     releaseCapture(s)
     ghost.visible = false
     const isCurrent = () => session === s && contextValid(s) && getSortEnabled() && canReorder()
-    if ((s.preparation && !await s.preparation) || !isCurrent()) return false
+    if (s.preparation && !await s.preparation) {
+      if (isCurrent()) onSelectionUnavailable()
+      return false
+    }
+    if (!isCurrent()) return false
     const missing = missingDropRange(s, target)
     if (!missing) return true
     dragState.preparing = true
@@ -551,6 +562,13 @@ export function useDragSort(options: DragSortOptions) {
       return { active: true, cancelled: s.cancelledDuringPersist, failed: false, contextLive: live }
     }
     // drop 入口复核资格与上下文：已换代/降权时只取消本会话（不回滚旧库、不持久化、不 toast）
+    // 捕获期间以松手坐标复核分组，撤销网格预览后只提交起手时的成员 ID。
+    const group = live && getSortEnabled() ? collectionAt(s.lastX, s.lastY, 0) : null
+    if (group != null) {
+      const collectionDrop = { id: group, ids: [...s.dragIds] }
+      cancelSession(s, 'collection-drop')
+      return { active: true, cancelled: false, failed: false, contextLive: true, collectionDrop }
+    }
     if (!live || !getSortEnabled() || !canReorder()) {
       cancelSession(s, 'drop-invalid')
       return { active: true, cancelled: false, failed: false, contextLive: false }
@@ -634,6 +652,7 @@ export function useDragSort(options: DragSortOptions) {
 
   return {
     dragSortEnabled: readonly(sortEnabled),
+    collectionTarget: readonly(collectionTarget),
     dragState: readonly(dragState),
     ghost: readonly(ghost),
     enable,

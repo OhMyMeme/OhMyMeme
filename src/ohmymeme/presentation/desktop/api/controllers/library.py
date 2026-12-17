@@ -116,6 +116,10 @@ class LibraryController:
         # 加入已有分组。
         return self._catalog.add_to_existing_collection(meme_id, collection_id)
 
+    def batch_add_to_collection(self, meme_ids, collection_id):
+        # 批量加入同一已有分组。
+        return self._catalog.batch_add_to_collection(meme_ids, collection_id)
+
     def set_collection_members(self, collection_id, meme_ids):
         # 替换分组成员。
         return self._catalog.set_collection_members(collection_id, meme_ids)

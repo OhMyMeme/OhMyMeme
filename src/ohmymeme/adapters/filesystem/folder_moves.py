@@ -79,7 +79,9 @@ def _duplicate_target_name(directory, filename, file_hash, meme_id) -> str:
         index += 1
 
 
-def move_meme_file(cache_dir, db, meme_id, target_rel) -> str | None:
+def move_meme_file(
+    cache_dir, db, meme_id, target_rel, *, restore_filename=None
+) -> str | None:
     # 把单个表情文件移动到目标目录并同步 DB，成功返回 None，失败返回中文错误
     directory = _target_dir(cache_dir, target_rel)
     if directory is None:
@@ -97,7 +99,9 @@ def move_meme_file(cache_dir, db, meme_id, target_rel) -> str | None:
         return "源文件不存在"
     if not _inside(root, source):
         return "源文件越出存储目录"
-    if current_rel == target_rel:
+    if current_rel == target_rel and (
+        restore_filename is None or restore_filename == filename
+    ):
         return None
     try:
         directory.mkdir(parents=True, exist_ok=True)
@@ -105,9 +109,13 @@ def move_meme_file(cache_dir, db, meme_id, target_rel) -> str | None:
         return "无法创建分组目录"
     if not _inside(root, directory):
         return "目录越出存储目录"
-    target_name = filename
+    target_name = filename if restore_filename is None else restore_filename
+    if not is_safe_filename(target_name):
+        return "文件名不安全"
     destination = directory / target_name
     if destination.exists() and not _same_file(destination, source):
+        if restore_filename is not None:
+            return "原文件位置已被占用"
         target_name = _unique_name(directory, filename, row.get("file_hash") or "")
         destination = directory / target_name
     if _same_file(destination, source):
@@ -233,8 +241,10 @@ class FolderMover:
             return "目录越出存储目录"
         return None
 
-    def move_meme(self, meme_id, rel) -> str | None:
-        return move_meme_file(self._cache_dir, self._db, meme_id, rel)
+    def move_meme(self, meme_id, rel, *, restore_filename=None) -> str | None:
+        return move_meme_file(
+            self._cache_dir, self._db, meme_id, rel, restore_filename=restore_filename
+        )
 
     def move_memes(self, meme_ids, rel) -> dict:
         return move_memes(self._cache_dir, self._db, meme_ids, rel)

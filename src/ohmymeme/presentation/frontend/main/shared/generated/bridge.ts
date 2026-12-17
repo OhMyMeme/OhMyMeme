@@ -1499,6 +1499,7 @@ export interface MainBridgeApi {
   backup_progress(): Promise<BridgeResult<JsonObjectModel>>;
   backup_restore(path: string): Promise<BridgeResult<JsonObjectModel>>;
   backup_restore_listed(name: string): Promise<BridgeResult<JsonObjectModel>>;
+  batch_add_to_collection(meme_ids: Array<number>, collection_id: number): Promise<BridgeResult<number>>;
   check_sync_status(target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   check_update(debug?: boolean, force?: boolean): Promise<BridgeResult<JsonObjectModel>>;
   clear_recent(): Promise<BridgeResult<boolean>>;

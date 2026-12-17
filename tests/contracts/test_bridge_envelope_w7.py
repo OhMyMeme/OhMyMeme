@@ -58,6 +58,13 @@ def test_generated_window_contract_includes_real_arguments_and_results():
         "options",
     ]
     assert main["search_memes"]["result"]["type"] == "array"
+    batch_add = main["batch_add_to_collection"]
+    assert [item["name"] for item in batch_add["arguments"]] == [
+        "meme_ids",
+        "collection_id",
+    ]
+    assert batch_add["result"]["type"] == "integer"
+    assert "batch_add_to_collection" not in settings
     assert settings["save_settings"]["result"]["type"] == "boolean"
     assert settings["get_remote_orphans"]["arguments"][0]["optional"] is True
 

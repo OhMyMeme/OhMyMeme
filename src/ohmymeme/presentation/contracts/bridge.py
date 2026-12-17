@@ -791,6 +791,7 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
     for name in settings_objects:
         specs[name] = _spec(_JSON_OBJECT, {"ok": False}, *argument_map.get(name, empty))
     if not settings_surface:
+        specs["batch_add_to_collection"] = _spec(_INT, 0, integer_list, integer)
         specs["save_gallery_sort"] = _spec(_BOOL, False, _JSON_OBJECT)
         specs["animation_index_status"] = _spec(_JSON_OBJECT, {}, boolean)
         for name in {

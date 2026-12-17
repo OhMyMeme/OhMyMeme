@@ -24,6 +24,7 @@ from ohmymeme.presentation.desktop.api.main_facade import MainBridgeFacade
         ("get_collection_members", "get_collection_members", (2,)),
         ("add_to_collection", "add_to_collection", (1, "name")),
         ("add_to_existing_collection", "add_to_existing_collection", (1, 2)),
+        ("batch_add_to_collection", "batch_add_to_collection", ([1, 2], 3)),
         ("set_collection_members", "set_collection_members", (2, [1])),
         ("set_collection_members_new", "create_collection_members", ("name", [1])),
         ("reorder_memes", "reorder_memes", ([1, 2],)),

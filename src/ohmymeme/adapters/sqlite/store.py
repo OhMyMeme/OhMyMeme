@@ -771,15 +771,19 @@ class MemeDB:
         # 物理目录成员随磁盘变化，跨目录引用独立保留并追加到组尾。
         with self._lock, self._write_transaction() as conn:
             directory = collection_rel_path(self.get_collections(), collection_id)
-            conn.execute(
-                "INSERT OR IGNORE INTO meme_collections "
-                "(meme_id, collection_id, sort_order, source_mask) "
-                "VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), -1)+1 "
-                "FROM meme_collections WHERE collection_id=?), "
-                "CASE WHEN (SELECT rel_path FROM memes WHERE id=?) "
-                "= ? COLLATE PORTABLE_IDENTITY THEN 1 ELSE 2 END)",
-                (meme_id, collection_id, collection_id, meme_id, directory),
-            )
+            self._append_collection_members(conn, [meme_id], collection_id, directory)
+
+    def _append_collection_members(self, conn, meme_ids, collection_id, directory):
+        # 已有关系保留原顺序和来源，新成员按传入次序追加。
+        return conn.executemany(
+            "INSERT OR IGNORE INTO meme_collections "
+            "(meme_id, collection_id, sort_order, source_mask) "
+            "VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), -1)+1 "
+            "FROM meme_collections WHERE collection_id=?), "
+            "CASE WHEN (SELECT rel_path FROM memes WHERE id=?) "
+            "= ? COLLATE PORTABLE_IDENTITY THEN 1 ELSE 2 END)",
+            ((mid, collection_id, collection_id, mid, directory) for mid in meme_ids),
+        ).rowcount
 
     def add_memes_to_collection(self, meme_ids: List[int], collection_id: int) -> int:
         """批量加入分组（追加语义，单事务），返回实际新增的关联数（重复加入不计）"""
@@ -789,7 +793,11 @@ class MemeDB:
         with self._lock:
             conn = self._get_conn()
             with self._write_transaction():
-                valid_ids = self._existing_meme_ids(conn, ids)
+                valid_ids = set()
+                for start in range(0, len(ids), 900):
+                    valid_ids.update(
+                        self._existing_meme_ids(conn, ids[start : start + 900])
+                    )
                 if not valid_ids:
                     return 0
                 if (
@@ -799,15 +807,13 @@ class MemeDB:
                     is None
                 ):
                     raise ValueError(f"collection {collection_id} not found")
-                added = 0
-                for mid in valid_ids:
-                    cur = conn.execute(
-                        "INSERT OR IGNORE INTO meme_collections "
-                        "(meme_id, collection_id) VALUES (?, ?)",
-                        (mid, collection_id),
-                    )
-                    added += max(cur.rowcount, 0)
-                return added
+                directory = collection_rel_path(self.get_collections(), collection_id)
+                return self._append_collection_members(
+                    conn,
+                    (mid for mid in ids if mid in valid_ids),
+                    collection_id,
+                    directory,
+                )
 
     def move_memes_to_collection(
         self, meme_ids: List[int], from_ids: List[int], to_id: int

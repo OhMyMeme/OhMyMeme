@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { NButton } from 'naive-ui'
-import { ChevronRight, Ellipsis, Inbox, Folder } from '@lucide/vue'
+import { ChevronRight, Ellipsis, Inbox, Folder, FolderPlus } from '@lucide/vue'
 import type { Collection } from '../../shared/types'
 
 const props = defineProps<{
   node: Collection
   activeId: number | null
+  dropId?: number | null
   depth: number
 }>()
 
@@ -36,7 +37,8 @@ function onMoreClick(e: MouseEvent) {
   <div class="tree-node">
     <div
       class="tree-row"
-      :class="{ active: activeId === node.id }"
+      :data-collection-id="node.id > 0 ? node.id : undefined"
+      :class="{ active: activeId === node.id, 'drop-target': dropId === node.id }"
       :style="{ paddingInlineStart: (3 + Math.min(depth, 5) * 11) + 'px' }"
       role="treeitem"
       tabindex="0"
@@ -61,6 +63,7 @@ function onMoreClick(e: MouseEvent) {
       <span v-else class="tree-toggle-space" aria-hidden="true"></span>
       <span class="tree-icon">
         <Inbox v-if="node.id === -4" :size="16" :stroke-width="1.75" />
+        <FolderPlus v-else-if="dropId === node.id" :size="16" aria-hidden="true" />
         <Folder v-else :size="16" :stroke-width="1.75" />
       </span>
       <span class="tree-label" :title="node.name">{{ node.name }}</span>
@@ -80,6 +83,7 @@ function onMoreClick(e: MouseEvent) {
         :key="child.id"
         :node="child"
         :active-id="activeId"
+        :drop-id="dropId ?? null"
         :depth="depth + 1"
         @select="emit('select', $event)"
         @folder-context="onChildContext"
@@ -111,6 +115,12 @@ function onMoreClick(e: MouseEvent) {
 .tree-row.active {
   background: var(--blue-5);
   color: var(--blue-11);
+}
+
+.tree-row.drop-target {
+  background: var(--blue-5);
+  color: var(--blue-12);
+  box-shadow: inset 0 0 0 2px var(--blue-9);
 }
 
 .tree-toggle,

@@ -384,6 +384,7 @@ class Container:
             is_animated=AnimationHeader(self.assets),
             mutation_coordinator=self.remote_mutations,
             folder_mover=folder_mover,
+            publish_membership_manifest=lambda: self.build_manifest(prune_empty=False),
         )
         self.folders = FolderSyncService(
             self.config,

@@ -31,7 +31,7 @@ import { api } from '../shared/bridge'
 import { extensionRows, useConnectionState, useExtensionState } from '../../shared/extension-state'
 import { menuTasks } from '../../shared/extension-menu-tasks'
 import { NButton, NInput, NTag, NSpin, NDropdown, NModal, NSpace, useMessage, type DropdownDividerOption, type DropdownGroupOption, type DropdownOption, type DropdownRenderOption } from 'naive-ui'
-import { ArrowUpDown, ArrowUp, ChevronRight, Minus, X, Heart, Folder, ImagePlus, Check, Ellipsis, Cloud, CloudUpload, CloudDownload, RefreshCw, Puzzle, Settings } from '@lucide/vue'
+import { ListChecks, ArrowUp, ChevronRight, Minus, X, Heart, Folder, ImagePlus, Check, Ellipsis, Cloud, CloudUpload, CloudDownload, RefreshCw, Puzzle, Settings } from '@lucide/vue'
 
 // naive-ui 根入口未导出 DropdownMixedOption（2.45.3），按联合等价声明本地别名
 type DropdownMixedOption = DropdownOption | DropdownGroupOption | DropdownDividerOption | DropdownRenderOption
@@ -1239,7 +1239,64 @@ async function loadDragSelection(ids: ReadonlySet<number>, isCurrent: () => bool
   return isCurrent() && missing.size === 0
 }
 
+// 指针由网格捕获，按实际坐标查找侧栏行。停在长列表边缘时继续滚动。
+function collectionAt(x: number, y: number, elapsed: number) {
+  if (sidebarCollapsed.value || activePanel.value || extensionToolOpen.value) return null
+  const tree = document.getElementById('tree')
+  if (!tree) return null
+  const rect = tree.getBoundingClientRect()
+  if (x < rect.left || x >= rect.right || y < rect.top || y >= rect.bottom) return null
+  if (elapsed && tree.scrollHeight > tree.clientHeight) {
+    const edge = Math.min(24, rect.height / 3)
+    const delta = Math.max(0, edge + y - rect.bottom) - Math.max(0, edge + rect.top - y)
+    if (delta) tree.scrollTop += delta * elapsed / 60
+  }
+  const row = document.elementFromPoint?.(x, y)?.closest<HTMLElement>('[data-collection-id]')
+  const id = Number(row?.dataset['collectionId'])
+  return row && tree.contains(row) && Number.isSafeInteger(id) && id > 0 ? id : null
+}
+
+// 在聚焦的分组上用键盘提交当前选择，避免 Enter 同时打开分组。
+function onCollectionShortcut(event: KeyboardEvent) {
+  if (!sortEnabled.value || !state.selectedIds.size || event.key !== 'Enter' || !event.ctrlKey) return
+  const id = Number((event.target as HTMLElement).dataset['collectionId'])
+  if (!Number.isSafeInteger(id) || id <= 0) return
+  event.preventDefault()
+  event.stopPropagation()
+  if (!event.repeat && !gridActionBusy.value) void addDraggedMemes({ id, ids: [...state.selectedIds] })
+}
+
+// 新增成员关系，保留原分组。未分类中的图片加入后会离开当前结果。
+async function addDraggedMemes({ id, ids }: NonNullable<DragDropResult['collectionDrop']>) {
+  const generation = state.queryGen
+  moveQueryGen.value = generation
+  try {
+    const added = await api('batch_add_to_collection', ids, id).catch(() => null)
+    if (windowUnmounted) return
+    if (typeof added !== 'number' || added < 0) {
+      showToast('加入分组失败，请重试')
+      return
+    }
+    showToast(added ? `已将 ${added} 张表情加入分组` : '这些表情已在该分组中')
+    if (!added) return
+    if (generation === state.queryGen) {
+      const remaining = new Set(state.selectedIds)
+      for (const item of ids) remaining.delete(item)
+      state.selectedIds = remaining
+    }
+    const refresh = [refreshCollections()]
+    if (generation === state.queryGen || state.activeCollection === -4 || state.activeCollection === id) {
+      refresh.push(refreshViewport(true))
+    }
+    await Promise.allSettled(refresh)
+  } finally {
+    moveQueryGen.value = null
+    restoreViewportBudget()
+  }
+}
+
 const drag = useDragSort({
+  collectionAt,
   getWindow: () => loadedSlice(),
   setWindow: applyWindowOrder,
   getContext: () => ({ queryGen: state.queryGen, total: state.total, layoutEpoch, browseKey: browseKey.value }),
@@ -2098,7 +2155,6 @@ function onCardPointerDown(e: PointerEvent, meme: Meme, card: HTMLElement) {
   ignoreClick = false
   // 整理模式接管指针：只从当前挂载且已加载的真卡发起（源行卸载由独立预览承担）
   if (sortEnabled.value) {
-    if (!canReorder()) return
     if (drag.dragState.saving || marqueeSession || movePending.value) return
     if (e.button !== 0 || e.isPrimary === false) return
     const slotIndex = Number(card.dataset['slotIndex'])
@@ -2152,6 +2208,7 @@ async function onDocPointerUp(e: PointerEvent) {
       drag.cancel('up-error')
     }
     if (result.active) ignoreClick = true
+    if (result.collectionDrop) return addDraggedMemes(result.collectionDrop)
     // 保存期间被取消：仅当原会话上下文仍有效时才按数据库重同步（旧代次不 search、不清空新查询）
     if (result.cancelled && !result.failed && result.contextLive && !windowUnmounted) void search()
     // 成功/取消结束都补一次视口请求，触发数据层缓存命中裁剪恢复预算
@@ -2604,11 +2661,6 @@ watch(folderCards, () => {
         <div class="titlebar__extensions">
           <ExtensionToolbar :view="state.activeCollection === -4 ? 'uncategorized' : state.activeCollection === -3 ? 'recent' : state.activeCollection === -2 ? 'favorites' : state.activeCollection ? 'collection' : 'all'" :selection-count="state.selectedIds.size" :search-active="!!state.searchQuery" />
         </div>
-        <NButton class="icon-btn" :class="{ on: sortEnabled }" quaternary :type="sortEnabled ? 'primary' : 'default'" title="整理模式" aria-label="整理模式" :aria-pressed="sortEnabled" :aria-disabled="movePending" @click="toggleSort">
-          <template #icon>
-            <ArrowUpDown :size="16" />
-          </template>
-        </NButton>
         <NDropdown v-model:show="titleMenuOpen" trigger="click" placement="bottom-end" :options="titleMenuOptions" @select="onTitleMenuSelect">
           <NButton id="title-more" class="icon-btn" quaternary title="更多操作" aria-label="更多操作" aria-haspopup="menu" :aria-expanded="titleMenuOpen">
             <template #icon>
@@ -2633,13 +2685,14 @@ watch(folderCards, () => {
           @click="toggleSidebar"
         ><ChevronRight :size="10" aria-hidden="true" /></button>
         <div class="sidebar-viewport" :inert="sidebarCollapsed || undefined">
-          <div id="tree" role="tree" aria-label="分组" tabindex="0" @contextmenu.self.prevent="onSidebarContext" @keydown.shift.f10.self.prevent="onSidebarContext" @keydown.context-menu.self.prevent="onSidebarContext">
+          <div id="tree" role="tree" aria-label="分组" tabindex="0" @keydown.capture="onCollectionShortcut" @contextmenu.self.prevent="onSidebarContext" @keydown.shift.f10.self.prevent="onSidebarContext" @keydown.context-menu.self.prevent="onSidebarContext">
             <template v-for="(group, index) in [fixedCollections, customCollections]" :key="index">
               <div v-if="index === 1 && fixedCollections.length && group.length" class="tree-divider" aria-hidden="true"></div>
               <CollectionTreeNode
                 v-for="c in group"
                 :key="c.id"
                 :node="c"
+                :drop-id="drag.collectionTarget.value"
                 :active-id="state.activeCollection"
                 :depth="0"
                 @select="setActiveCollection"
@@ -2665,6 +2718,11 @@ watch(folderCards, () => {
             <template v-else-if="filterChips.length && state.unfilteredTotal !== null">{{ state.total }} / {{ state.unfilteredTotal }} 项</template>
             <template v-else>共 {{ state.total }} 项</template>
           </div>
+          <NButton size="tiny" :secondary="sortEnabled" :quaternary="!sortEnabled" :type="sortEnabled ? 'primary' : 'default'"
+            title="整理模式" :aria-pressed="sortEnabled" :disabled="movePending" @click="toggleSort">
+            <template #icon><ListChecks :size="15" aria-hidden="true" /></template>
+            整理
+          </NButton>
           <GalleryControls :options="state.gallery" :recent="state.activeCollection === -3" :disabled="!state.ready || gridActionBusy" @change="changeGallery" @open-change="galleryOpen = $event" />
         </div>
         <div v-if="filterChips.length || animationProgress || (sortEnabled && hasGalleryQuery(state.gallery))" class="gallery-conditions">
@@ -2674,7 +2732,7 @@ watch(folderCards, () => {
           <NButton v-if="filterChips.length" text size="tiny" :disabled="gridActionBusy" @click="clearGalleryFilters">清空筛选</NButton>
           <span v-if="animationProgress" role="status">{{ animationProgress }}</span>
           <NButton v-if="animationRetry" text size="tiny" @click="updateAnimationIndex(true)">重新识别</NButton>
-          <span v-if="sortEnabled && hasGalleryQuery(state.gallery)">恢复默认排序并清空筛选后可拖动表情</span>
+        <span v-if="sortEnabled && hasGalleryQuery(state.gallery)">可拖到左侧分组。恢复默认排序并清空筛选后可在网格内手动排序。</span>
         </div>
 
         <div v-if="state.allTags.length" id="tagbar">
@@ -2880,7 +2938,7 @@ watch(folderCards, () => {
       v-for="(layer, depth) in drag.ghost.layers"
       :key="depth"
       class="drag-ghost meme-card dragging"
-      :class="{ 'drag-ghost-rear': depth > 0, 'drag-ghost-missing': !layer.meme }"
+      :class="{ 'drag-ghost-rear': depth > 0, 'drag-ghost-missing': !layer.meme, 'over-collection': drag.collectionTarget.value !== null }"
       aria-hidden="true"
       :style="{
         width: drag.ghost.width + 'px', height: drag.ghost.height + 'px', zIndex: 18 - depth,

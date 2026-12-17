@@ -30,8 +30,8 @@ body {
 #titlebar {
   --titlebar-button-size: 32px;
   --titlebar-action-gap: 4px;
-  /* 标志和动作区等宽，为四个主按钮与首个扩展按钮预留位置。 */
-  --titlebar-side-width: calc(5 * var(--titlebar-button-size) + 4 * var(--titlebar-action-gap));
+  /* 标志和动作区等宽，为三个主按钮与首个扩展按钮预留位置。 */
+  --titlebar-side-width: calc(4 * var(--titlebar-button-size) + 3 * var(--titlebar-action-gap));
   height: 44px;
   background: var(--gray-2);
   border-bottom: 1px solid var(--gray-6);
@@ -116,10 +116,6 @@ body {
 /* 从任务栏恢复时按钮仍有焦点，鼠标移开后使用普通背景。 */
 #titlebar .titlebar__actions > :is(.icon-btn, .title-btn):focus:not(:hover):not(:active):not(.on) {
   background-color: var(--n-color);
-}
-
-#titlebar .icon-btn.on {
-  background: var(--blue-a3);
 }
 
 /* Search */
@@ -634,6 +630,7 @@ body {
 
 .drag-ghost.dragging { opacity: 1; }
 .drag-ghost.dragging.drag-ghost-rear { opacity: 0.85; }
+.drag-ghost.dragging.over-collection { opacity: 0.35; }
 .drag-ghost-missing { background: var(--gray-4); }
 
 .drag-count {

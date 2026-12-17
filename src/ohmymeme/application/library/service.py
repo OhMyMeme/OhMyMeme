@@ -37,11 +37,15 @@ class LibraryService(LibraryQueries):
         is_animated: Callable[[LibraryMemeRow], bool] | None = None,
         mutation_coordinator: LibraryWriteGate | None = None,
         folder_mover: FolderMoverPort | None = None,
+        publish_membership_manifest: Callable[[], None] | None = None,
     ) -> None:
         super().__init__(preferences, persistence, is_animated)
         self._build_manifest = build_manifest
         self._mutation_coordinator = mutation_coordinator
         self._folder_mover = folder_mover
+        self._publish_membership_manifest = (
+            publish_membership_manifest or build_manifest
+        )
 
     def set_meme_tags(self, meme_id: int, tags: Sequence[str] | None) -> bool:
         return self._persist(
@@ -163,6 +167,97 @@ class LibraryService(LibraryQueries):
             lambda: self._assign_member(meme_id, collection_id),
             "library.add_to_existing_collection",
         )
+
+    def batch_add_to_collection(self, meme_ids, collection_id):
+        # 一个租约涵盖暂时移动、成员写入、清单发布和失败补偿。
+        if collection_id <= 0:
+            return False
+        try:
+            if self._mutation_coordinator is None:
+                return self._batch_add_to_collection(meme_ids, collection_id)
+            with self._mutation_coordinator.mutation(
+                "library.batch_add_to_collection"
+            ) as lease:
+                added = self._batch_add_to_collection(meme_ids, collection_id)
+                if added:
+                    lease.commit()
+                return added
+        except (
+            RemoteMutationBusyError,
+            RemoteMutationConflictError,
+            OSError,
+            LibraryPersistenceError,
+        ):
+            return False
+
+    def _batch_add_to_collection(self, meme_ids, collection_id):
+        # 缺失图片和既有成员跳过。只有没有分组的图片需要搬动原图。
+        mover = self._folder_mover
+        if mover is not None:
+            rel = mover.collection_rel_path(collection_id)
+            if not rel:
+                return False
+        elif not any(
+            row.id == collection_id for row in self._persistence.get_collections()
+        ):
+            return False
+
+        pending = []
+        ungrouped = []
+        for meme_id in dict.fromkeys(meme_ids):
+            row = self._persistence.get_by_id(meme_id)
+            if row is None:
+                continue
+            groups = self._persistence.meme_collection_ids(meme_id)
+            if collection_id in groups:
+                continue
+            pending.append(meme_id)
+            if not groups:
+                ungrouped.append(row)
+        if not pending:
+            return 0
+
+        moves = []
+        new_dirs = []
+        added = 0
+        try:
+            if mover is not None:
+                directory = rel
+                while directory and not mover.dir_exists(directory):
+                    new_dirs.append(directory)
+                    directory = directory.rpartition("/")[0]
+                if mover.ensure_dir(rel) is not None:
+                    raise LibraryPersistenceError("collection_directory_unavailable")
+                for row in ungrouped:
+                    if mover.move_meme(row.id, rel) is not None:
+                        raise LibraryPersistenceError("collection_move_failed")
+                    if row.rel_path != rel:
+                        moves.append(row)
+            added = self._persistence.add_memes_to_collection(pending, collection_id)
+            if added != len(pending):
+                raise LibraryPersistenceError("collection_members_changed")
+            self._publish_membership_manifest()
+            return added
+        except Exception:
+            # 写入事务成功后才需要移除本批新建的关系。
+            if added:
+                for meme_id in pending:
+                    try:
+                        self._persistence.remove_from_collection(meme_id, collection_id)
+                    except (OSError, LibraryPersistenceError):
+                        logger.exception("批量分组关系回滚失败: id=%s", meme_id)
+            if mover is not None:
+                for row in reversed(moves):
+                    if (
+                        mover.move_meme(
+                            row.id, row.rel_path, restore_filename=row.filename
+                        )
+                        is not None
+                    ):
+                        logger.warning("批量分组文件回滚失败: id=%s", row.id)
+                for directory in new_dirs:
+                    mover.remove_dir(directory)
+            raise
 
     def set_collection_members(
         self, collection_id: int, meme_ids: Sequence[int]
