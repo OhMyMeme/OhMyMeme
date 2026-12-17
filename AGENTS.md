@@ -335,7 +335,7 @@ tests/
 - `presentation/desktop/bottle_app.py` 的 `after_request` 加 `X-Content-Type-Options: nosniff` / `Referrer-Policy: no-referrer`；普通响应 `X-Frame-Options: DENY`，扩展 `/api/extensions/.../ui/...` 资产按专用路由允许 iframe 并设 CSP，`/api/` 路由 `Cache-Control: no-store`。
 - 文件名安全：`_safe_serve_filename`（webui）与同步计划的文件名规则拒绝含 `/` `\`、以 `.` `/` `\` `~` `..` 开头的名字；`_find_meme_file` 入口校验，远端 manifest 和 pull 暂存定位再次防御
 - 前端 XSS：两窗口共用 `frontend/shared/markdown.ts` 的 `esc()`/`renderMarkdown()`；通过现有 Bridge/Markdown 模块导出，动态文本默认使用 Vue 转义，仅转义后的更新说明允许 `v-html`
-- **键盘无障碍（主窗口）**：全局 `:focus-visible` 焦点环（2px `var(--primary)`）；meme 卡/文件夹卡 `role="button" tabindex="0"` + Enter/Space 复制或打开分组（整理模式下卡片 Enter/Space 为勾选切换），标签栏 span 同理（`aria-pressed`）；标题栏图标按钮全部带 `aria-label`；弹窗焦点管理：`frontend/main/shared/bridge.ts` 的 `rememberFocus()`/`restoreFocus()`/`trapTabFocus()`（模块级 `_focusTarget` 记录打开前焦点、关闭归还、Tab 在弹窗内循环），InputDialog/TagEditor 打开聚焦输入框、ConfirmDialog 默认聚焦「取消」（危险操作需显式点「确定」）、CollectionBuilder 聚焦 `#cb-name`；`#meme-grid.sort-enabled .meme-card:focus-visible` 为 2px 实线焦点环
+- **键盘无障碍（主窗口）**：全局 `:focus-visible` 焦点环（2px `var(--primary)`）；meme 卡/文件夹卡 `role="button" tabindex="0"` + Enter/Space 复制或打开分组（整理模式下卡片 Enter/Space 为勾选切换），标签栏 span 同理（`aria-pressed`）；标题栏图标按钮全部带 `aria-label`；弹窗焦点管理：`frontend/main/shared/bridge.ts` 的 `rememberFocus()`/`restoreFocus()`/`trapTabFocus()`（模块级 `_focusTarget` 记录打开前焦点、关闭归还、Tab 在弹窗内循环），InputDialog/TagEditor 打开聚焦输入框、ConfirmDialog 默认聚焦「取消」（危险操作需显式点「确定」）；`#meme-grid.sort-enabled .meme-card:focus-visible` 为 2px 实线焦点环
 - **弹层键盘与保存**：`WorkspacePanels.vue` 使用 Naive `NModal` 管理焦点与 Escape，设置页支持 Ctrl+Enter 保存。表单经 `markDirty()` 标记，关闭时有未保存改动会弹确认。只有当前打开的设置或插件页面可以处理对应关闭事件。
 - **关于页**：设置窗口左侧导航末项由 `frontend/settings-vue/features/about/AboutGroup.vue` 渲染 logo、版本/检查更新、Naive `NModal` 下载进度/重试及贡献者卡片。头像不外部直连：`routes/contributors.py` 注册 `/api/contributors`，宿主抓 SVG 后替换固定白底 rect 并返回 image/svg+xml，窗口负责调用路由注册；`@error` 隐藏图片并显示「贡献者名单加载失败」。
 - **色彩体系（H2）**：采用 Radix Colors（dark）原生色阶（`@radix-ui/colors` 3.0.0），单处维护于 `frontend/shared/tokens.ts` 并注入 `:root`，组件直接使用原生变量。普通文字用 11/12 档，选中底用 5 档或 alpha 3 档，边框用 6/7 档。宿主和官方插件的主按钮使用 `gray-1` 文字。默认和焦点态配 `blue-9`，计算对比度为 5.78:1。悬停和按下态配 `blue-10`，计算对比度为 6.76:1。`shared/theme.css` 提供独立的键盘焦点环。
@@ -454,8 +454,7 @@ tests/
 - **分组名自然排序回退**：`MemeDB.get_collections`/`get_child_collections` 仅按 `sort_order ASC` 查询后用 Python `_name_sort_key` 稳定排序——`sort_order` 相同（未拖拽）时数字段按整数（1,2,10 而非 1,10,2）、中文按拼音（`pypinyin` 惰性导入，缺失时退回原名小写码点序），替代原 SQL `ORDER BY name` 的二进制码点序
 - 顶层分组在 `#colbar` 渲染为 tab，选中后展开子分组
 - `#tagbar`/`#colbar` 横向溢出：细滚动条可见（`scrollbar-width: thin` + 5px webkit 样式），`initHScroll(barId)` 把滚轮竖向增量转成 `scrollLeft`（按 `deltaMode` 归一化），`DOMContentLoaded` 时对两个栏各绑定一次
-- 分组内右键空白区域 → 新建子分组
-- 右键表情包 → 加入分组 → 弹窗列出当前大分组下的子分组
+- 侧栏空白处右键新建顶层分组，右键顶层分组可在该组下新建空子分组。
 
 ### 目录分组（文件系统作为分组真源）
 - **真源**。`memes.rel_path`（POSIX 相对路径，根 `""`）定位物理原图。`meme_collections` 记录所有分组成员，目录派生分组以 `collections.derived=1` 标记。虚拟分组 -2/-3/-4 不落盘。
@@ -473,8 +472,7 @@ tests/
 - **卡片图片**：静态图和动图在固定方形内容区域内按原比例完整显示，使用 `object-fit: scale-down` 避免裁切和放大小图。
 - **标题栏统一**。主/设置窗口关闭按钮均为 `×`。
 - **右键菜单为 Naive `NDropdown`**：`ContextMenu.vue` 以 `trigger="manual"` + `:x/:y` 定位，菜单项映射为 `options`（子菜单用 `children`，危险项经 `render-label` 红字，禁用项 `disabled`，越界自动翻转）；打开期间拦截系统右键菜单，选择/点外/键盘关闭统一经 `update:show`/`onClickoutside` 回传 `ctx.hide()`
-- **加入分组子菜单随菜单预加载**：表情右键「加入小分组」（正 ID 分组视图内）/文件夹右键「新建子分组」在打开菜单时经 `buildSubgroupItems()` 预取 `get_child_collections(activeCollection)`，作为 NDropdown 选项 `children`（「新建小分组」+ 当前分组子分组）；「添加分组」任意视图可用（走 CollectionBuilder）；`subgroup-*`/`__new-subgroup__` 动作分发不变
-- **CollectionBuilder 分组下拉（Naive `NAutoComplete`）**：名称输入框聚焦即展开候选（`:get-show` = 聚焦且候选非空）；输入非空时首项为「名称」创建新分组（`render-label` 显示「创建新分组」提示），其余为顶层正 ID 分组；选择创建项走 `createNew`（保留已输入名称），选择已有分组走 `selectCollection`（加载成员并回填名称）；`selectedName` 与输入框显示值保持一致避免 watch 误判手动改名；`#cb-dropdown`/`.cb-dd-*` 自绘下拉已移除
+- 图片加入分组统一走整理模式。图片右键不提供加组菜单或成员编辑弹窗，打开菜单时不查询子组。
 
 ### 未分类（虚拟分组）
 - **`collection_id = -4`** 标识「未分类」虚拟分组：即**根目录文件**（`memes.rel_path = ''`，不在任何分组目录下），**不写入 DB/manifest，动态生成**

@@ -9,9 +9,7 @@ import { defaultGalleryOptions, gallerySort, hasGalleryQuery, type GalleryOption
 import { useDragSort, type DragDirection, type DragDropResult, type PointerSample, type ScrollFrame } from '../features/sorting/useDragSort'
 import { applyMarqueeSelection, buildDropOrder, gridSlotIndex, normalizeMarqueeRect, rectIntersects, type GridGeometry, type RectLike } from '../features/sorting/gridInteraction'
 import { useContextMenu, type MenuItem } from '../features/dialogs/useContextMenu'
-import { useCollectionBuilder } from '../features/collections/useCollectionBuilder'
 import ContextMenu from '../features/dialogs/ContextMenu.vue'
-import CollectionBuilder from '../features/collections/CollectionBuilder.vue'
 import CollectionTreeNode from '../features/collections/CollectionTreeNode.vue'
 import ConfirmDialog from '../features/dialogs/ConfirmDialog.vue'
 import ImportMenu from '../components/ImportMenu.vue'
@@ -48,7 +46,6 @@ declare global {
 
 const { state, search, ensureRange, slot, loadedSlice, setLoadedSlice, pinLoadedRange, invalidateRangeRequests, dispose, setSearch, toggleTag, setActiveCollection, refreshTags, refreshCollections, copyMeme, reorderMemes, canReorder, startNativeDrag, selectAll, clearSelection, loadInitData, retryRange, MEME_PAGE } = useMemes()
 const ctx = useContextMenu()
-const cb = useCollectionBuilder()
 const message = useMessage()
 const connectionState = useConnectionState()
 const extensions = useExtensionState()
@@ -1848,23 +1845,8 @@ function onWindowMouseUp(e: MouseEvent) {
   }
 }
 
-// 右键子菜单项：加载当前分组（正 ID）下的子分组
-async function buildSubgroupItems(): Promise<MenuItem[]> {
-  const targetCol = state.activeCollection && state.activeCollection > 0 ? state.activeCollection : null
-  const children = targetCol ? ((await api('get_child_collections', targetCol)) || []) : []
-  const sub: MenuItem[] = []
-  if (!targetCol) {
-    sub.push({ action: '__new-subgroup__', label: '新建分组' })
-  } else {
-    sub.push({ action: '__new-subgroup__', label: '新建小分组' })
-    for (const ch of children) {
-      sub.push({ action: 'subgroup-' + ch.id, label: ch.name })
-    }
-  }
-  return sub
-}
-
-async function onMemeRightClick(e: MouseEvent, meme: Meme) {
+// 图片归组统一由整理模式处理，右键菜单无需查询分组。
+function onMemeRightClick(e: MouseEvent, meme: Meme) {
   e.preventDefault()
   e.stopPropagation()
   const target = { collectionId: state.activeCollection, queryGen: state.queryGen, browseKey: browseKey.value }
@@ -1874,7 +1856,6 @@ async function onMemeRightClick(e: MouseEvent, meme: Meme) {
     { action: 'rename', label: '重命名' },
     { action: 'favorite', label: meme.favorited ? '取消收藏' : '收藏' },
     { action: 'tag', label: '打标签' },
-    { action: 'collection', label: '添加分组' },
   ]
   if (sortEnabled.value && canReorder() && state.selectedIds.size === 1 && state.selectedIds.has(meme.id)) {
     items.unshift(
@@ -1883,18 +1864,17 @@ async function onMemeRightClick(e: MouseEvent, meme: Meme) {
     )
   }
   if (state.activeCollection && state.activeCollection > 0) {
-    items.push({ action: 'add-to-subgroup', label: '加入小分组', children: await buildSubgroupItems() })
     items.push({ action: 'remove-collection', label: '移出该分组' })
   }
   if (state.activeCollection === -3) {
     items.push({ action: 'remove-recent', label: '从最近使用中删除' })
   }
-  if (windowUnmounted || target.queryGen !== state.queryGen || target.browseKey !== browseKey.value) return
   items.push({ action: 'delete', label: target.collectionId && target.collectionId > 0 ? '从当前分组删除' : '从全库删除', danger: true })
   ctx.show(items, { ...target, memeId: meme.id, filename: meme.filename, memeName: meme.name, favorited: meme.favorited }, posX, posY)
 }
 
-async function onFolderRightClick(e: MouseEvent, folderId: number, folderName: string) {
+// 只有顶层分组支持手动新建子分组。
+function onFolderRightClick(e: MouseEvent, folderId: number, folderName: string) {
   e.preventDefault()
   e.stopPropagation()
   const posX = e.clientX
@@ -1903,7 +1883,9 @@ async function onFolderRightClick(e: MouseEvent, folderId: number, folderName: s
   if (folderId === -3) {
     items.push({ action: 'clear-recent', label: '清空最近使用', danger: true })
   } else if (folderId > 0) {
-    items.push({ action: 'add-to-subgroup', label: '新建子分组', children: await buildSubgroupItems() })
+    if (state.collections.some(group => group.id === folderId)) {
+      items.push({ action: 'new-subcollection', label: '新建子分组' })
+    }
     items.push({ action: 'delete-collection', label: '删除', danger: true })
   }
   ctx.show(items, { folderId, folderName, isFolder: true }, posX, posY)
@@ -1990,22 +1972,13 @@ async function onCtxAction(action: string) {
       refreshViewport()
       break
     }
-    case 'collection': { showCollectionBuilder(memeId); break }
-    case 'add-to-subgroup': { /* 子菜单在 hover 时加载，点击走 subgroup-N / __new-subgroup__ */ break }
-    case '__new-subgroup__': {
-      const isSub = state.activeCollection && state.activeCollection > 0
-      const name = await inputDialog.value?.open(isSub ? '新建小分组' : '新建分组', '', isSub ? '输入小分组名称' : '输入分组名称')
-      if (!name) break
-      const targetCol = state.activeCollection && state.activeCollection > 0 ? state.activeCollection : null
-      let ok: any
-      if (targetCol) {
-        const r = (await api('create_subcollection', name, targetCol)) as { ok?: boolean; id?: number } | null
-        if (r && r.ok && typeof r.id === 'number') ok = await api('add_to_existing_collection', memeId, r.id)
-      } else {
-        ok = await api('add_to_collection', memeId, name)
-      }
-      if (ok) { showToast('已添加'); refreshCollections(); search() }
-      else showToast('添加分组失败')
+    case 'new-subcollection': {
+      if (folderId <= 0) break
+      const name = await inputDialog.value?.open('新建子分组', '', '输入子分组名称')
+      if (!name?.trim()) break
+      const result = await api('create_subcollection', name.trim(), folderId) as { ok?: boolean; error?: string } | null
+      if (result?.ok) await refreshCollections()
+      else showToast(result?.error || '新建子分组失败')
       break
     }
     case 'remove-collection': {
@@ -2055,14 +2028,7 @@ async function onCtxAction(action: string) {
       break
     }
     default:
-      if (action.startsWith('subgroup-')) {
-        const cid = Number(action.slice('subgroup-'.length))
-        const ok = await api('add_to_existing_collection', memeId, cid)
-        if (ok) { showToast('已添加到分组'); refreshCollections(); search() }
-        else showToast('添加失败')
-      } else {
-        showToast(`${action} 功能开发中`)
-      }
+      showToast(`${action} 功能开发中`)
   }
 }
 
@@ -2151,24 +2117,6 @@ function findCollectionNode(items: any[], target: number | null): any | null {
     }
   }
   return null
-}
-
-async function showCollectionBuilder(memeId?: number) {
-  cb.open(async (confirm) => {
-    const { name, memeIds, existingId } = confirm
-    // 已选已有分组 → 更新其成员；否则新建分组
-    const result = (existingId
-      ? await api('set_collection_members', existingId, memeIds)
-      : await api('set_collection_members_new', name, memeIds)) as { ok?: boolean; error?: string } | true | null
-    if (result === true || (result !== null && typeof result === 'object' && result.ok)) {
-      showToast(existingId ? '已保存到分组：' + name : '分组已创建')
-      refreshCollections(); search()
-    } else if (result !== null && typeof result === 'object') {
-      showToast(result.error || '保存失败')
-    } else {
-      showToast('保存失败')
-    }
-  }, memeId ? [memeId] : [])
 }
 
 const hoverTimers = new Map<number, ReturnType<typeof setTimeout>>()
@@ -2970,7 +2918,6 @@ watch(folderCards, () => {
 
   <WindowResizeGrip />
   <WorkspacePanels :panel="activePanel" @close="activePanel = null" />
-  <CollectionBuilder />
   <ImportMenu v-model:make-group="importMakeGroup" :visible="importVisible" :pending="importPending" @close="closeImport" @local="importLocal" @folder="importFolder" @clipboard="importClipboard" />
   <NModal :show="menuPanel !== null" preset="card" :title="menuPanelTitle" :aria-label="menuPanelTitle" style="width: min(360px, 95vw)" @update:show="!$event && (menuPanel = null)">
     <NSpace vertical class="menu-panel-actions" style="max-height: 65vh; overflow: auto">

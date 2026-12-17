@@ -130,7 +130,6 @@ vi.mock('virtua/vue', async () => {
 })
 
 const CHILD_STUBS = {
-  CollectionBuilder: true,
   CollectionTreeNode: true,
   ConfirmDialog: true,
   ContextMenu: true,
@@ -300,6 +299,7 @@ async function setupMainWindow(
   if (realFolders) {
     delete stubs['CollectionTreeNode']
     delete stubs['ConfirmDialog']
+    delete stubs['InputDialog']
     stubs['transition'] = false
   }
   const wrapper = mount(
@@ -534,12 +534,41 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(calls.filter(call => call.method === 'save_gallery_sort').map(call => call.args)).toEqual([[gallerySort(defaultGalleryOptions())]])
   })
 
+  it('keeps image grouping out of context menus and creates empty subgroups under the clicked folder', async () => {
+    const handlers = baseHandlers(() => makeRange(50, 1))
+    handlers['get_collections'] = () => [{ id: 4, name: '宠物', count: 1, children: [{ id: 5, name: '小猫', count: 1 }] }]
+    handlers['create_subcollection'] = () => ({ ok: true, id: 6 })
+    const { wrapper, state, calls } = await setupMainWindow(handlers, [0, 1], 300, true)
+    wrappers.push(wrapper)
+    const menu = wrapper.getComponent({ name: 'ContextMenu' })
+    for (const id of [null, 5]) {
+      state.activeCollection = id
+      await flush()
+      await wrapper.get('.meme-card[data-meme-id="50"]').trigger('contextmenu')
+      expect(menu.props('items').map((item: { action: string }) => item.action)).toEqual([
+        'rename', 'favorite', 'tag', ...(id ? ['remove-collection'] : []), 'delete',
+      ])
+      menu.vm.$emit('close')
+    }
+    await wrapper.get('[data-collection-id="4"]').trigger('contextmenu')
+    expect(menu.props('items')).toContainEqual({ action: 'new-subcollection', label: '新建子分组' })
+    menu.vm.$emit('action', 'new-subcollection')
+    await flush()
+    const input = document.querySelector<HTMLInputElement>('.input-dialog-box input')!
+    input.value = '小狗'
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await nextTick()
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    await flush()
+    expect(calls.filter(call => ['create_subcollection', 'get_child_collections', 'add_to_existing_collection', 'add_to_collection'].includes(call.method)))
+      .toEqual([{ method: 'create_subcollection', args: ['小狗', 4] }])
+  })
+
   it.each(['single', 'failure', 'stale menu', 'stale confirmation', 'filtered batch', 'changed selection', 'global', 'global batch', 'changed paths', 'preview failed'])('meme deletion scope: %s', async choice => {
     const handlers = baseHandlers(() => makeRange(50, 3))
     const grouped = ['single', 'failure', 'stale menu', 'stale confirmation', 'filtered batch', 'changed selection'].includes(choice)
     const batch = ['filtered batch', 'changed selection', 'global batch'].includes(choice)
     handlers['get_collections'] = () => [{ id: 4, name: '宠物', children: [{ id: 5, name: '小猫', count: 3 }] }]
-    handlers['get_child_collections'] = () => []
     handlers['delete_collection_memes'] = () => choice !== 'failure'
     handlers['delete_memes_confirmed'] = () => choice === 'changed paths'
       ? { ok: false, deleted: 0, changed: true } : { ok: true, deleted: batch ? 2 : 1 }
@@ -597,7 +626,6 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     const last = { id: 2, name: '旅行', count: 1 }
     const fixed = { id: -2, name: '收藏夹', count: 1 }
     handlers['get_collections'] = () => [parent, first, last]
-    handlers['get_child_collections'] = () => []
     const nested = ['permanent', 'active', 'other'].includes(choice)
     const target = nested ? [4, '宠物'] : [5, '宠物/小猫']
     const confirmation = deferred<{ ok: boolean; error?: string }>()
