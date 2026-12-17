@@ -58,7 +58,9 @@ FINAL_COLUMNS = {
     "tags": frozenset({"id", "name"}),
     "meme_tags": frozenset({"meme_id", "tag_id"}),
     "collections": frozenset({"id", "name", "parent_id", "sort_order", "derived"}),
-    "meme_collections": frozenset({"meme_id", "collection_id", "sort_order"}),
+    "meme_collections": frozenset(
+        {"meme_id", "collection_id", "sort_order", "source_mask"}
+    ),
     "favorites": frozenset({"meme_id", "added_at"}),
     "recent_uses": frozenset({"meme_id", "used_at"}),
     "schema_meta": frozenset({"key", "value"}),
@@ -132,7 +134,9 @@ SCHEMA = (
     """CREATE TABLE IF NOT EXISTS meme_collections (
         meme_id INTEGER NOT NULL REFERENCES memes(id) ON DELETE CASCADE,
         collection_id INTEGER NOT NULL REFERENCES collections(id) ON DELETE CASCADE,
-        sort_order INTEGER DEFAULT 0, PRIMARY KEY (meme_id, collection_id)
+        sort_order INTEGER DEFAULT 0,
+        source_mask INTEGER NOT NULL DEFAULT 2 CHECK (source_mask IN (1,2,3)),
+        PRIMARY KEY (meme_id, collection_id)
     )""",
     """CREATE TABLE IF NOT EXISTS favorites (
         meme_id INTEGER PRIMARY KEY REFERENCES memes(id) ON DELETE CASCADE,
@@ -184,6 +188,11 @@ MIGRATIONS = (
     ("collections", "derived", "INTEGER DEFAULT 0"),
     ("meme_collections", "sort_order", "INTEGER DEFAULT 0"),
     *ANIMATION_COLUMNS,
+    (
+        "meme_collections",
+        "source_mask",
+        "INTEGER NOT NULL DEFAULT 2 CHECK (source_mask IN (1,2,3))",
+    ),
 )
 INDEXES = (
     "CREATE INDEX IF NOT EXISTS idx_memes_hash ON memes(file_hash)",

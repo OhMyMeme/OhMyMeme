@@ -57,11 +57,13 @@ _RESTORE_REQUIRED_COLUMNS = {
         "rel_path",
         "created_at",
         "updated_at",
+        "is_animated",
+        "animation_file_version",
     },
     "tags": {"id", "name"},
     "meme_tags": {"meme_id", "tag_id"},
     "collections": {"id", "name", "parent_id", "sort_order", "derived"},
-    "meme_collections": {"meme_id", "collection_id", "sort_order"},
+    "meme_collections": {"meme_id", "collection_id", "sort_order", "source_mask"},
     "favorites": {"meme_id", "added_at"},
     "recent_uses": {"meme_id", "used_at"},
 }
@@ -384,21 +386,162 @@ class MemeDB:
         )
         return [row[0] for row in rows]
 
-    def delete_collection_tree(self, collection_id, directory, ids):
-        # 文件已换出，在同一事务中复核成员、删除媒体和分组树。
+    def deletion_scope(self, collection_id, directory, selected=None):
+        # 按分组身份展开子树，同时纳入物理目录内和仅在树中引用的图片。
+        groups = self.get_collections()
+        if not directory or collection_rel_path(groups, collection_id) != directory:
+            raise RuntimeError("collection_changed")
+        conn = self._get_conn()
+        scope = [collection_id]
+        if selected is None:
+            scope = [
+                row[0]
+                for row in conn.execute(
+                    "WITH RECURSIVE tree(id) AS (SELECT ? UNION SELECT c.id "
+                    "FROM collections c JOIN tree t ON c.parent_id=t.id) "
+                    "SELECT id FROM tree ORDER BY id",
+                    (collection_id,),
+                )
+            ]
+            ids = set(self.collection_tree_ids(directory))
+            for start in range(0, len(scope), 900):
+                batch = scope[start : start + 900]
+                marks = ",".join("?" for _ in batch)
+                ids.update(
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT meme_id FROM meme_collections "
+                        f"WHERE collection_id IN ({marks})",
+                        batch,
+                    )
+                )
+        else:
+            ids = set(selected)
+            if not ids or min(ids) <= 0:
+                raise RuntimeError("collection_changed")
+        entries = self.deletion_entries(sorted(ids))
+        if len(entries) != len(ids) or (
+            selected is not None
+            and any(
+                collection_id not in entry["refs"]
+                or (
+                    identity_key(entry["dir"]) == identity_key(directory)
+                    and entry["dir"] != directory
+                )
+                for entry in entries
+            )
+        ):
+            raise RuntimeError("collection_changed")
+        involved = set(scope)
+        for entry in entries:
+            involved.update(entry["refs"])
+        paths = {str(cid): collection_rel_path(groups, cid) for cid in sorted(involved)}
+        return {"groups": scope, "paths": paths, "entries": entries}
+
+    def deletion_entries(self, ids):
+        # 分批读取物理身份与全部引用，用于提交复核和中断恢复。
+        rows = self.get_by_ids(ids)
+        refs = {mid: [] for mid in ids}
+        for start in range(0, len(ids), 900):
+            batch = ids[start : start + 900]
+            marks = ",".join("?" for _ in batch)
+            for mid, cid in self._get_conn().execute(
+                "SELECT meme_id, collection_id FROM meme_collections "
+                f"WHERE meme_id IN ({marks}) ORDER BY collection_id",
+                batch,
+            ):
+                refs[mid].append(cid)
+        return [
+            {
+                "id": mid,
+                "filename": rows[mid]["filename"],
+                "dir": rows[mid]["rel_path"],
+                "file_hash": rows[mid]["file_hash"],
+                "refs": refs[mid],
+            }
+            for mid in ids
+            if mid in rows
+        ]
+
+    def delete_collection_tree(
+        self, collection_id, directory, scope, moves, selected=None
+    ):
+        # 在同一事务内复核完整范围，只删除范围内失去最后引用的原图。
         with self._lock, self._write_transaction() as conn:
-            if (
-                not directory
-                or collection_rel_path(self.get_collections(), collection_id)
-                != directory
-                or ids != self.collection_tree_ids(directory)
+            if self.deletion_scope(collection_id, directory, selected) != scope:
+                raise RuntimeError("collection_changed")
+            destinations = [(m["destination"], m["to_dir"]) for m in moves]
+            unique_dests = {
+                (identity_key(name), identity_key(rel)) for name, rel in destinations
+            }
+            if len(unique_dests) != len(destinations) or self.any_meme_path_occupied(
+                destinations
             ):
                 raise RuntimeError("collection_changed")
-            conn.execute(
-                "DELETE FROM memes WHERE rel_path = ? OR instr(rel_path, ?) = 1",
-                (directory, directory + "/"),
-            )
-            if not conn.execute(
+            removed = set(scope["groups"])
+            transfers = {m["id"]: m for m in moves}
+            if len(transfers) != len(moves):
+                raise RuntimeError("collection_changed")
+            used = set()
+            for entry in scope["entries"]:
+                mid, rel = entry["id"], entry["dir"]
+                if rel != directory and (
+                    selected is not None or not rel.startswith(directory + "/")
+                ):
+                    continue
+                outside = set(entry["refs"]) - removed
+                if outside:
+                    move = transfers.get(mid)
+                    target_cid = move.get("to_collection") if move else None
+                    if target_cid is None and move is not None:
+                        target_cid = next(
+                            (
+                                cid
+                                for cid in sorted(outside)
+                                if scope["paths"][str(cid)] == move["to_dir"]
+                            ),
+                            None,
+                        )
+                    if (
+                        not move
+                        or target_cid not in outside
+                        or scope["paths"][str(target_cid)] != move["to_dir"]
+                    ):
+                        raise RuntimeError("collection_changed")
+                    used.add(mid)
+                    updated = conn.execute(
+                        "UPDATE memes SET rel_path=?, filename=? "
+                        "WHERE id=? AND rel_path=? AND filename=?",
+                        (
+                            move["to_dir"],
+                            move["destination"],
+                            mid,
+                            rel,
+                            entry["filename"],
+                        ),
+                    )
+                    if updated.rowcount != 1:
+                        raise RuntimeError("collection_changed")
+                    marked = conn.execute(
+                        "UPDATE meme_collections SET source_mask = source_mask | 1 "
+                        "WHERE meme_id=? AND collection_id=?",
+                        (mid, target_cid),
+                    )
+                    if marked.rowcount != 1:
+                        raise RuntimeError("collection_changed")
+                else:
+                    if not conn.execute(
+                        "DELETE FROM memes WHERE id=?", (mid,)
+                    ).rowcount:
+                        raise RuntimeError("collection_changed")
+            if used != set(transfers):
+                raise RuntimeError("collection_changed")
+            if selected is not None:
+                conn.executemany(
+                    "DELETE FROM meme_collections WHERE collection_id=? AND meme_id=?",
+                    [(collection_id, mid) for mid in selected],
+                )
+            elif not conn.execute(
                 "DELETE FROM collections WHERE id=?", (collection_id,)
             ).rowcount:
                 raise RuntimeError("collection_changed")
@@ -625,11 +768,17 @@ class MemeDB:
         }
 
     def add_to_collection(self, meme_id: int, collection_id: int):
+        # 物理目录成员随磁盘变化，跨目录引用独立保留并追加到组尾。
         with self._lock, self._write_transaction() as conn:
+            directory = collection_rel_path(self.get_collections(), collection_id)
             conn.execute(
                 "INSERT OR IGNORE INTO meme_collections "
-                "(meme_id, collection_id) VALUES (?, ?)",
-                (meme_id, collection_id),
+                "(meme_id, collection_id, sort_order, source_mask) "
+                "VALUES (?, ?, (SELECT COALESCE(MAX(sort_order), -1)+1 "
+                "FROM meme_collections WHERE collection_id=?), "
+                "CASE WHEN (SELECT rel_path FROM memes WHERE id=?) "
+                "= ? COLLATE PORTABLE_IDENTITY THEN 1 ELSE 2 END)",
+                (meme_id, collection_id, collection_id, meme_id, directory),
             )
 
     def add_memes_to_collection(self, meme_ids: List[int], collection_id: int) -> int:
@@ -752,10 +901,18 @@ class MemeDB:
             )
 
     def set_collection_members(self, collection_id: int, meme_ids: List[int]):
-        """批量设置分组内成员（清空后按序写入，保留 sort_order）"""
+        """按新顺序写入，保留既有成员的来源。"""
         with self._lock:
             conn = self._get_conn()
             with self._write_transaction():
+                directory = collection_rel_path(self.get_collections(), collection_id)
+                sources = dict(
+                    conn.execute(
+                        "SELECT meme_id, source_mask FROM meme_collections "
+                        "WHERE collection_id=?",
+                        (collection_id,),
+                    )
+                )
                 conn.execute(
                     "DELETE FROM meme_collections WHERE collection_id=?",
                     (collection_id,),
@@ -763,9 +920,96 @@ class MemeDB:
                 for i, mid in enumerate(meme_ids or []):
                     conn.execute(
                         "INSERT OR IGNORE INTO meme_collections "
-                        "(meme_id, collection_id, sort_order) VALUES (?, ?, ?)",
-                        (mid, collection_id, i),
+                        "(meme_id, collection_id, sort_order, source_mask) "
+                        "VALUES (?, ?, ?, COALESCE(?, CASE WHEN "
+                        "(SELECT rel_path FROM memes WHERE id=?) "
+                        "= ? COLLATE PORTABLE_IDENTITY THEN 1 ELSE 2 END))",
+                        (mid, collection_id, i, sources.get(mid), mid, directory),
                     )
+
+    def sync_disk_collection_members(
+        self, collection_id: int, meme_ids
+    ) -> Tuple[int, int]:
+        """按磁盘命中增量维护分组的位1来源，保留显式关系与已有顺序"""
+        disk_ids = list(dict.fromkeys(int(mid) for mid in (meme_ids or ())))
+        disk_set = set(disk_ids)
+        with self._lock:
+            conn = self._get_conn()
+            rows = conn.execute(
+                "SELECT meme_id, sort_order, source_mask FROM meme_collections "
+                "WHERE collection_id=?",
+                (collection_id,),
+            ).fetchall()
+            existing = {row[0]: (row[1], row[2]) for row in rows}
+            to_delete = [
+                mid
+                for mid, (_order, mask) in existing.items()
+                if (mask & 1) and mid not in disk_set and (mask & ~1) == 0
+            ]
+            to_downgrade = [
+                mid
+                for mid, (_order, mask) in existing.items()
+                if (mask & 1) and mid not in disk_set and (mask & ~1) != 0
+            ]
+            to_upgrade = [
+                mid
+                for mid in disk_ids
+                if mid in existing and not (existing[mid][1] & 1)
+            ]
+            to_insert = [mid for mid in disk_ids if mid not in existing]
+            if not (to_delete or to_downgrade or to_upgrade or to_insert):
+                return (0, 0)
+            with self._write_transaction():
+                valid_insert = []
+                if to_insert:
+                    valid_set = set()
+                    for start in range(0, len(to_insert), 900):
+                        batch = to_insert[start : start + 900]
+                        valid_set.update(self._existing_meme_ids(conn, batch))
+                    valid_insert = [mid for mid in to_insert if mid in valid_set]
+                if not (to_delete or to_downgrade or to_upgrade or valid_insert):
+                    return (0, 0)
+                if to_delete:
+                    conn.executemany(
+                        "DELETE FROM meme_collections "
+                        "WHERE collection_id=? AND meme_id=?",
+                        [(collection_id, mid) for mid in to_delete],
+                    )
+                if to_downgrade:
+                    conn.executemany(
+                        "UPDATE meme_collections SET source_mask = source_mask & ~1 "
+                        "WHERE collection_id=? AND meme_id=?",
+                        [(collection_id, mid) for mid in to_downgrade],
+                    )
+                if to_upgrade:
+                    conn.executemany(
+                        "UPDATE meme_collections SET source_mask = source_mask | 1 "
+                        "WHERE collection_id=? AND meme_id=?",
+                        [(collection_id, mid) for mid in to_upgrade],
+                    )
+                if valid_insert:
+                    deleted_set = set(to_delete)
+                    next_order = (
+                        max(
+                            (
+                                order
+                                for mid, (order, _mask) in existing.items()
+                                if mid not in deleted_set and order is not None
+                            ),
+                            default=-1,
+                        )
+                        + 1
+                    )
+                    conn.executemany(
+                        "INSERT INTO meme_collections "
+                        "(meme_id, collection_id, sort_order, source_mask) "
+                        "VALUES (?, ?, ?, 1)",
+                        [
+                            (mid, collection_id, next_order + offset)
+                            for offset, mid in enumerate(valid_insert)
+                        ],
+                    )
+                return (len(valid_insert), len(to_delete))
 
     def get_collections(self) -> List[Tuple[int, str, int, int]]:
         conn = self._get_conn()
@@ -838,7 +1082,7 @@ class MemeDB:
         }
 
     def delete_leaf_collection_and_reassign_members(
-        self, collection_id, rel, entries, moves=()
+        self, collection_id, rel, entries, moves=(), scope=None
     ):
         # 文件已移动，路径、成员归属和分组记录在同一事务中提交。
         with self._lock, self._write_transaction() as conn:
@@ -848,6 +1092,10 @@ class MemeDB:
                 or collection_rel_path(groups, collection_id) != rel
                 or self.get_child_collections(collection_id)
                 or self.collection_tree_ids(rel) != [entry["id"] for entry in entries]
+                or (
+                    scope is not None
+                    and self.deletion_scope(collection_id, rel) != scope
+                )
             ):
                 raise RuntimeError("collection_changed")
             parent = next(row[2] for row in groups if row[0] == collection_id)
@@ -872,13 +1120,53 @@ class MemeDB:
                 )
                 if updated.rowcount != 1:
                     raise RuntimeError("collection_changed")
-                conn.execute("DELETE FROM meme_collections WHERE meme_id=?", (item,))
-                if parent is not None:
-                    conn.execute(
-                        "INSERT INTO meme_collections (meme_id, collection_id) "
-                        "VALUES (?, ?)",
-                        (item, parent),
+            if parent is not None:
+                # 移入父组新增物理成员写 1，已有父组成员保留排序并按物理迁入补位 1。
+                physical_ids = {entry["id"] for entry in entries}
+                ordered = [
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT meme_id FROM meme_collections "
+                        "WHERE collection_id=? ORDER BY sort_order ASC, meme_id ASC",
+                        (collection_id,),
                     )
+                ]
+                seen_ordered = set(ordered)
+                for entry in (scope or {"entries": entries})["entries"]:
+                    if entry["id"] not in seen_ordered:
+                        ordered.append(entry["id"])
+                        seen_ordered.add(entry["id"])
+                existing = {
+                    row[0]
+                    for row in conn.execute(
+                        "SELECT meme_id FROM meme_collections WHERE collection_id=?",
+                        (parent,),
+                    )
+                }
+                last = conn.execute(
+                    "SELECT COALESCE(MAX(sort_order), -1) FROM meme_collections "
+                    "WHERE collection_id=?",
+                    (parent,),
+                ).fetchone()[0]
+                for mid in ordered:
+                    if mid in existing:
+                        if mid in physical_ids:
+                            conn.execute(
+                                "UPDATE meme_collections "
+                                "SET source_mask = source_mask | 1 "
+                                "WHERE meme_id=? AND collection_id=?",
+                                (mid, parent),
+                            )
+                    else:
+                        last += 1
+                        mask = 1 if mid in physical_ids else 2
+                        conn.execute(
+                            "INSERT INTO meme_collections "
+                            "(meme_id, collection_id, sort_order, source_mask) "
+                            "VALUES (?, ?, ?, ?)",
+                            (mid, parent, last, mask),
+                        )
+                        existing.add(mid)
             conn.execute("DELETE FROM collections WHERE id=?", (collection_id,))
 
     def rename_collection(self, collection_id: int, new_name: str):
@@ -1170,6 +1458,18 @@ class MemeDB:
         with self._lock:
             conn = self._get_conn()
             with self._write_transaction():
+                # 旧端无法区分原图目录和额外成员，必须在修改顺序前拒绝。
+                if remote_data.get("version") == 5:
+                    groups = self.get_collections()
+                    paths = {}
+                    for cid, directory in conn.execute(
+                        "SELECT DISTINCT mc.collection_id, m.rel_path "
+                        "FROM meme_collections mc JOIN memes m ON m.id=mc.meme_id"
+                    ):
+                        if cid not in paths:
+                            paths[cid] = identity_key(collection_rel_path(groups, cid))
+                        if not directory or identity_key(directory) != paths[cid]:
+                            raise ValueError("对端不支持多分组，已阻止覆盖本地分组关系")
                 if register_memes:
                     for meme in remote_data.get("memes", []):
                         existing = conn.execute(
@@ -1254,7 +1554,7 @@ class MemeDB:
                         )
 
     def apply_remote_pull_metadata(self, remote_data: dict):
-        # 同一事务提交图片目录、排序和唯一目录分组，不等待文件监控修复
+        # 同一事务提交物理位置和各组独立顺序。
         groups, members = self._pull_metadata_plan(remote_data)
         with self._lock:
             conn = self._get_conn()
@@ -1316,36 +1616,42 @@ class MemeDB:
                     conn.execute(
                         "DELETE FROM meme_collections WHERE meme_id=?", (meme_id,)
                     )
-                    path, member_order = members[meme["filename"]]
-                    if path:
+                    for path, member_order, source in members[meme["filename"]]:
                         conn.execute(
                             "INSERT INTO meme_collections "
-                            "(meme_id, collection_id, sort_order) VALUES (?, ?, ?)",
-                            (meme_id, group_ids[path], member_order),
+                            "(meme_id, collection_id, sort_order, source_mask) "
+                            "VALUES (?, ?, ?, ?)",
+                            (meme_id, group_ids[path], member_order, source),
                         )
 
     @staticmethod
     def _pull_metadata_plan(remote_data):
-        # 目录为归属真源；重复树引用只取实际目录对应的最深分组及成员顺序
+        # v5 的父组可重复列出子组成员。v6 每个分组独立声明直接成员。
         groups = {}
         orders = {}
+        canonical = {}
 
         def walk(collections, parent=()):
             # 按远端树顺序登记分组，父节点始终先于子节点
             for order, collection in enumerate(collections):
                 path = (*parent, collection["name"])
+                canonical[tuple(map(identity_key, path))] = path
                 groups[path] = (order, False)
                 for member_order, filename in enumerate(collection["filenames"]):
-                    orders[(path, filename)] = member_order
+                    by_group = orders.setdefault(identity_key(filename), {})
+                    by_group.setdefault(path, member_order)
                 walk(collection.get("children", []), path)
 
         walk(remote_data.get("collections", []))
         members = {}
         for order, meme in enumerate(remote_data.get("memes", [])):
             directory = meme.get("dir", "")
-            path = tuple(directory.split("/")) if directory else ()
-            for depth in range(1, len(path) + 1):
-                prefix = path[:depth]
+            path = ()
+            for segment in directory.split("/") if directory else ():
+                prefix = (*path, segment)
+                path = prefix = canonical.setdefault(
+                    tuple(map(identity_key, prefix)), prefix
+                )
                 existing = groups.get(prefix)
                 if existing is None:
                     sibling_orders = [
@@ -1356,10 +1662,15 @@ class MemeDB:
                     groups[prefix] = (max(sibling_orders, default=-1) + 1, True)
                 else:
                     groups[prefix] = (existing[0], True)
-            members[meme["filename"]] = (
-                path,
-                orders.get((path, meme["filename"]), order),
-            )
+            declared = orders.get(identity_key(meme["filename"]), {})
+            entries = []
+            if path:
+                entries.append((path, declared.get(path, order), 1))
+            if remote_data.get("version") == 6:
+                entries.extend(
+                    (group, pos, 2) for group, pos in declared.items() if group != path
+                )
+            members[meme["filename"]] = entries
         return groups, members
 
     def pull_metadata_matches(self, remote_data, *, require_spelling=False):
@@ -1399,14 +1710,16 @@ class MemeDB:
                         return False
                     if require_spelling and rows[0][-1] != meme["filename"]:
                         return False
-                    path, member_order = members[meme["filename"]]
                     actual = conn.execute(
-                        "SELECT collection_id, sort_order FROM meme_collections "
-                        "WHERE meme_id=?",
+                        "SELECT collection_id, sort_order, source_mask "
+                        "FROM meme_collections WHERE meme_id=?",
                         (rows[0][0],),
                     ).fetchall()
-                    expected_members = [(group_ids[path], member_order)] if path else []
-                    if [tuple(row) for row in actual] != expected_members:
+                    expected_members = {
+                        (group_ids[path], member_order, source)
+                        for path, member_order, source in members[meme["filename"]]
+                    }
+                    if {tuple(row) for row in actual} != expected_members:
                         return False
                 return True
             finally:

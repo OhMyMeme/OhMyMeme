@@ -6,13 +6,15 @@ import pytest
 from ohmymeme.adapters.sqlite.connection import register_collation
 from ohmymeme.adapters.sqlite.library import MemeDbLibraryPort
 from ohmymeme.adapters.sqlite.repository import (
+    _V5_FINGERPRINT,
     APPLICATION_ID,
+    SCHEMA_FINGERPRINT,
     SCHEMA_VERSION,
     SqliteMemeQuery,
     SqliteMemeRepository,
     UnknownDatabaseSchema,
 )
-from ohmymeme.adapters.sqlite.schema import INDEXES, SCHEMA
+from ohmymeme.adapters.sqlite.schema import ANIMATION_TRIGGER, INDEXES, SCHEMA
 from ohmymeme.adapters.sqlite.store import MemeDB
 from ohmymeme.ports.library import LibraryPersistenceError
 
@@ -274,6 +276,7 @@ def original_v4_database(tmp_path):
                 connection.execute(statement)
         connection.execute("ALTER TABLE memes DROP COLUMN animation_file_version")
         connection.execute("ALTER TABLE memes DROP COLUMN is_animated")
+        connection.execute("ALTER TABLE meme_collections DROP COLUMN source_mask")
         connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
         connection.execute("PRAGMA user_version=4")
         # 固定使用新增分页索引前的 HEAD 指纹。
@@ -314,6 +317,209 @@ def test_original_v4_opens_and_uses_page_index(original_v4_database):
             assert any("idx_memes_page" in row[3] for row in plan)
         finally:
             repository.close()
+
+
+def test_original_v4_incremental_upgrade_backfills_source_mask(original_v4_database):
+    connection = sqlite3.connect(original_v4_database)
+    try:
+        register_collation(connection)
+        connection.execute(
+            "INSERT INTO collections(id, name, parent_id) VALUES "
+            "(1, 'Group', NULL), (2, 'Sub', 1), (3, 'Other', NULL)"
+        )
+        connection.execute(
+            "INSERT INTO memes(id, filename, rel_path) VALUES "
+            "(2, 'nested.png', 'group/sub')"
+        )
+        connection.execute(
+            "INSERT INTO meme_collections(meme_id, collection_id, sort_order) VALUES "
+            "(2, 2, 7), (2, 3, 4), (1, 3, 9)"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+
+    repository = SqliteMemeRepository(original_v4_database)
+    assert not repository.needs_legacy_migration()
+    repository.open()
+    try:
+        rows = (
+            repository.connection()
+            .execute(
+                "SELECT meme_id, collection_id, sort_order, source_mask "
+                "FROM meme_collections ORDER BY meme_id, collection_id"
+            )
+            .fetchall()
+        )
+        assert [tuple(row) for row in rows] == [
+            (1, 3, 9, 2),
+            (2, 2, 7, 1),
+            (2, 3, 4, 2),
+        ]
+    finally:
+        repository.close()
+
+
+@pytest.fixture
+def original_v5_database(tmp_path):
+    path = tmp_path / "original-v5.db"
+    connection = sqlite3.connect(path)
+    try:
+        register_collation(connection)
+        for statement in (*SCHEMA, *INDEXES, ANIMATION_TRIGGER):
+            connection.execute(statement)
+        connection.execute("ALTER TABLE meme_collections DROP COLUMN source_mask")
+        connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
+        connection.execute("PRAGMA user_version=5")
+        connection.execute(
+            "INSERT INTO schema_meta(key,value) VALUES('fingerprint',?)",
+            (_V5_FINGERPRINT,),
+        )
+        connection.execute(
+            "INSERT INTO collections(id, name, parent_id) VALUES "
+            "(1, 'Group', NULL), (2, 'Straße', 1), (3, 'Other', NULL)"
+        )
+        connection.execute(
+            "INSERT INTO memes(id, filename, rel_path) VALUES "
+            "(10, 'nested.png', 'group/STRASSE'), (11, 'root.png', '')"
+        )
+        connection.execute(
+            "INSERT INTO meme_collections(meme_id, collection_id, sort_order) VALUES "
+            "(10, 2, 7), (10, 1, 5), (10, 3, 3), (11, 3, 9)"
+        )
+        connection.commit()
+    finally:
+        connection.close()
+    return path
+
+
+def test_source_mask_defaults_and_check_constraint(tmp_path):
+    database = MemeDB(tmp_path / "store.db")
+    try:
+        meme_id = database.add_meme("a.png")
+        c1 = database.create_collection("c1")
+        c2 = database.create_collection("c2")
+        c3 = database.create_collection("c3")
+        c4 = database.create_collection("c4")
+        with database.write_unit() as conn:
+            conn.execute(
+                "INSERT INTO meme_collections(meme_id, collection_id) VALUES (?, ?)",
+                (meme_id, c1),
+            )
+            conn.execute(
+                "INSERT INTO meme_collections(meme_id, collection_id, source_mask) "
+                "VALUES (?, ?, 1), (?, ?, 3)",
+                (meme_id, c2, meme_id, c3),
+            )
+            rows = conn.execute(
+                "SELECT collection_id, source_mask FROM meme_collections "
+                "WHERE meme_id=? ORDER BY collection_id",
+                (meme_id,),
+            ).fetchall()
+            assert [tuple(row) for row in rows] == [(c1, 2), (c2, 1), (c3, 3)]
+        for invalid in (0, 4, None):
+            with pytest.raises(sqlite3.IntegrityError):
+                with database.write_unit() as conn:
+                    conn.execute(
+                        "INSERT INTO meme_collections"
+                        "(meme_id, collection_id, source_mask) VALUES (?, ?, ?)",
+                        (meme_id, c4, invalid),
+                    )
+    finally:
+        database.close()
+
+
+def test_original_v5_requires_migration_and_backfills_source_mask_preserving_order(
+    original_v5_database,
+):
+    original_bytes = original_v5_database.read_bytes()
+    repository = SqliteMemeRepository(original_v5_database)
+    assert repository.needs_legacy_migration()
+    with pytest.raises(UnknownDatabaseSchema, match="offline migration"):
+        repository.open()
+    assert original_v5_database.read_bytes() == original_bytes
+
+    repository.open(migrate=True)
+    try:
+        conn = repository.connection()
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        assert (
+            conn.execute(
+                "SELECT value FROM schema_meta WHERE key='fingerprint'"
+            ).fetchone()[0]
+            == SCHEMA_FINGERPRINT
+        )
+        rows = conn.execute(
+            "SELECT meme_id, collection_id, sort_order, source_mask "
+            "FROM meme_collections ORDER BY meme_id, collection_id"
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            (10, 1, 5, 2),
+            (10, 2, 7, 1),
+            (10, 3, 3, 2),
+            (11, 3, 9, 2),
+        ]
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "UPDATE meme_collections SET source_mask=4 "
+                "WHERE meme_id=10 AND collection_id=2"
+            )
+        conn.execute(
+            "UPDATE meme_collections SET source_mask=3 "
+            "WHERE meme_id=10 AND collection_id=2"
+        )
+        conn.commit()
+    finally:
+        repository.close()
+
+    # 再次以 migrate=True 打开已升级的 v6 库，不得覆盖已有的 source_mask=3。
+    reopened = SqliteMemeRepository(original_v5_database)
+    assert not reopened.needs_legacy_migration()
+    reopened.open(migrate=True)
+    try:
+        mask = (
+            reopened.connection()
+            .execute(
+                "SELECT source_mask FROM meme_collections "
+                "WHERE meme_id=10 AND collection_id=2"
+            )
+            .fetchone()[0]
+        )
+        assert mask == 3
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize(
+    ("change", "error"),
+    [
+        ("UPDATE schema_meta SET value='wrong'", "fingerprint"),
+        (
+            "ALTER TABLE meme_collections ADD COLUMN source_mask "
+            "INTEGER NOT NULL DEFAULT 2",
+            "columns",
+        ),
+        ("ALTER TABLE memes DROP COLUMN is_animated", "columns"),
+        ("PRAGMA application_id=0", "identity"),
+    ],
+)
+def test_invalid_v5_is_rejected_for_detection_and_migration(
+    original_v5_database, change, error
+):
+    connection = sqlite3.connect(original_v5_database)
+    try:
+        register_collation(connection)
+        connection.execute(change)
+        connection.commit()
+    finally:
+        connection.close()
+    snapshot = original_v5_database.read_bytes()
+    repository = SqliteMemeRepository(original_v5_database)
+    with pytest.raises(UnknownDatabaseSchema, match=error):
+        repository.needs_legacy_migration()
+    with pytest.raises(UnknownDatabaseSchema, match=error):
+        repository.open(migrate=True)
+    assert original_v5_database.read_bytes() == snapshot
 
 
 @pytest.mark.parametrize(

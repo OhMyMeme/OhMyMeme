@@ -10,13 +10,45 @@ from tools.migrate_legacy import main
 from ohmymeme.adapters.sqlite.connection import register_collation
 from ohmymeme.adapters.sqlite.ownership import DatabaseLease
 from ohmymeme.adapters.sqlite.repository import (
+    _V5_FINGERPRINT,
     APPLICATION_ID,
     SCHEMA_FINGERPRINT,
     SCHEMA_VERSION,
     SqliteMemeRepository,
     UnknownDatabaseSchema,
 )
+from ohmymeme.adapters.sqlite.schema import ANIMATION_TRIGGER, INDEXES, SCHEMA
 from ohmymeme.adapters.sqlite.store import MemeDB
+
+
+def _v5_database(path):
+    connection = sqlite3.connect(path)
+    try:
+        register_collation(connection)
+        for statement in (*SCHEMA, *INDEXES, ANIMATION_TRIGGER):
+            connection.execute(statement)
+        connection.execute("ALTER TABLE meme_collections DROP COLUMN source_mask")
+        connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
+        connection.execute("PRAGMA user_version=5")
+        connection.execute(
+            "INSERT INTO schema_meta(key,value) VALUES('fingerprint',?)",
+            (_V5_FINGERPRINT,),
+        )
+        connection.execute(
+            "INSERT INTO collections(id, name, parent_id) VALUES "
+            "(1, 'Pack', NULL), (2, 'Sub', 1), (3, 'Extra', NULL)"
+        )
+        connection.execute(
+            "INSERT INTO memes(id, filename, rel_path) VALUES "
+            "(1, 'disk.png', 'Pack/Sub'), (2, 'root.png', '')"
+        )
+        connection.execute(
+            "INSERT INTO meme_collections(meme_id, collection_id, sort_order) VALUES "
+            "(1, 2, 11), (1, 3, 4), (2, 3, 8)"
+        )
+        connection.commit()
+    finally:
+        connection.close()
 
 
 def _legacy_database(path):
@@ -371,6 +403,64 @@ def test_new_database_carries_identity_version_and_schema_fingerprint(tmp_path):
         assert row is not None and row[0] == SCHEMA_FINGERPRINT
     finally:
         connection.close()
+
+
+def test_confirmed_startup_upgrades_v5_with_backup_and_source_mask_backfill(
+    tmp_path, fake_startup
+):
+    path = tmp_path / "memes.db"
+    _v5_database(path)
+
+    def compose(_args):
+        backups = list(tmp_path.glob("migration-backup-*"))
+        assert len(backups) == 1
+        backup = backups[0]
+        assert (backup / ".migration-snapshot.json").is_file()
+        with closing(sqlite3.connect(backup / path.name)) as source:
+            assert source.execute("PRAGMA user_version").fetchone() == (5,)
+            cols = {
+                row[1]
+                for row in source.execute("PRAGMA table_info(meme_collections)")
+            }
+            assert "source_mask" not in cols
+        with closing(MemeDB(path)) as database:
+            conn = database._get_conn()
+            assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+            rows = conn.execute(
+                "SELECT meme_id, collection_id, sort_order, source_mask "
+                "FROM meme_collections ORDER BY meme_id, collection_id"
+            ).fetchall()
+            assert [tuple(row) for row in rows] == [
+                (1, 2, 11, 1),
+                (1, 3, 4, 2),
+                (2, 3, 8, 2),
+            ]
+        return app
+
+    app = Mock()
+    fake_startup.confirm_library_upgrade.return_value = True
+    fake_startup.compose_app.side_effect = compose
+    fake_startup.main()
+    fake_startup.confirm_library_upgrade.assert_called_once_with()
+    app.run.assert_called_once_with()
+
+
+def test_invalid_v5_never_prompts_at_startup(tmp_path, fake_startup):
+    path = tmp_path / "memes.db"
+    _v5_database(path)
+    with closing(sqlite3.connect(path)) as conn:
+        conn.execute("UPDATE schema_meta SET value='tampered' WHERE key='fingerprint'")
+        conn.commit()
+    original = path.read_bytes()
+
+    with pytest.raises(SystemExit) as raised:
+        fake_startup.main()
+
+    assert raised.value.code == 1
+    assert path.read_bytes() == original
+    fake_startup.confirm_library_upgrade.assert_not_called()
+    fake_startup.compose_app.assert_not_called()
+    assert not list(tmp_path.glob("migration-backup-*"))
 
 
 def test_newer_database_is_rejected_instead_of_downgraded(tmp_path):

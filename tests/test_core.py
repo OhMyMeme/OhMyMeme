@@ -944,6 +944,11 @@ class TestDatabase(unittest.TestCase):
         cid = self.db.create_collection("group")
         for mid in ids:
             self.db.add_to_collection(mid, cid)
+        # 新成员默认追加到组尾，显式构造旧数据的并列顺序。
+        with self.db._get_conn() as conn:
+            conn.execute(
+                "UPDATE meme_collections SET sort_order=0 WHERE collection_id=?", (cid,)
+            )
         expected = [c, d, a, b]
 
         self.assertEqual([r["id"] for r in self.db.search(limit=4)], expected)

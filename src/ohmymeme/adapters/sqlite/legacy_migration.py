@@ -103,11 +103,11 @@ def _convert_manifest(data_dir: Path) -> str | None:
         return None
     data = json.loads(path.read_text(encoding="utf-8"))
     version = data.get("version")
-    if version == 5:
+    if version in (5, 6):
         from ohmymeme.domain.manifest import ManifestService  # noqa: PLC0415
 
         ManifestService().parse_data(data)
-        return "manifest 已是 v5"
+        return f"manifest 已是 v{version}"
     if version not in (2, 3, 4):
         raise ValueError(f"unsupported_manifest_version:{version}")
     memes = []

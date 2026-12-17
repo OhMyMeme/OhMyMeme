@@ -4,6 +4,7 @@ from ohmymeme.application.sync.transfer import publish_heartbeat
 from ohmymeme.domain.manifest import (
     ManifestService,
     ManifestValidationError,
+    required_manifest_version,
     strict_json_parse,
 )
 
@@ -61,7 +62,8 @@ def test_parse_preserves_three_level_collection_order():
         (b'{"version":5,"memes":[{"filename":"../bad.png","sort_order":0,"dir":""}],"collections":[]}', "unsafe_filename"),
         (b'{"version":5,"memes":[{"filename":"a.png","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sort_order":0,"dir":""},{"filename":"a.png","sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb","sort_order":1,"dir":""}],"collections":[]}', "duplicate_filename"),
         (b'{"version":5,"memes":[],"collections":[{"name":"Foo","filenames":[]},{"name":"foo","filenames":[]}]}', "collection_case_conflict"),
-        (b'{"version":6,"memes":[],"collections":[]}', "unsupported_version"),
+        (b'{"version":7,"memes":[],"collections":[]}', "unsupported_version"),
+        (b'{"version":6,"memes":[],"collections":[{"name":"A","filenames":["a.png","A.PNG"]}]}', "duplicate_collection_filename"),
         (b'{"version":5,"memes":[],"collections":[{"name":"bad\\u0000","filenames":[]}]}', "control_character"),
         (b'{"version":5,"memes":[],"collections":[{"name":"\\ud800","filenames":[]}]}', "unpaired_surrogate"),
     ],
@@ -176,3 +178,85 @@ def test_failed_heartbeat_contains_only_confirmed_uploaded_entries(tmp_path):
 
     assert [entry["filename"] for entry in backend.payload["memes"]] == ["confirmed.png"]
     assert backend.payload["collections"] == [{"name": "Root", "filenames": ["confirmed.png"]}]
+
+
+def test_parse_preserves_v6_multi_group_members_and_independent_order():
+    service = ManifestService()
+    data = {
+        "version": 6,
+        "memes": [
+            {
+                "filename": f"{i}.webp",
+                "name": str(i),
+                "sha256": f"{i}" * 64,
+                "file_size": i,
+                "mtime": str(i),
+                "sort_order": i - 1,
+                "dir": "TG-1/pack-a" if i <= 3 else "TG-1/pack-b",
+            }
+            for i in range(1, 6)
+        ],
+        "collections": [
+            {
+                "name": "TG-1",
+                "filenames": [],
+                "children": [
+                    {"name": "pack-a", "filenames": ["1.webp", "2.webp", "3.webp"]},
+                    {"name": "pack-b", "filenames": ["4.webp", "3.webp", "5.webp"]},
+                ],
+            }
+        ],
+    }
+
+    projection = service.parse_data(data, strict_hash=True)
+
+    assert projection.version == 6
+    assert projection.to_data() == data
+
+
+def test_required_manifest_version_uses_v5_for_single_group_and_v6_when_needed():
+    single = [{"filename": "a.png", "dir": "TG/pack-a"}]
+    assert required_manifest_version(single, []) == 5
+    assert (
+        required_manifest_version(
+            single,
+            [
+                {
+                    "name": "TG",
+                    "filenames": [],
+                    "children": [{"name": "pack-a", "filenames": ["a.png"]}],
+                }
+            ],
+        )
+        == 5
+    )
+    assert (
+        required_manifest_version(
+            single,
+            [
+                {
+                    "name": "TG",
+                    "filenames": [],
+                    "children": [
+                        {"name": "pack-a", "filenames": ["a.png"]},
+                        {"name": "pack-b", "filenames": ["a.png"]},
+                    ],
+                }
+            ],
+        )
+        == 6
+    )
+    assert (
+        required_manifest_version(
+            [{"filename": "root.png", "dir": ""}],
+            [{"name": "pack-a", "filenames": ["root.png"]}],
+        )
+        == 6
+    )
+    assert (
+        required_manifest_version(
+            [{"filename": "moved.png", "dir": "pack-a"}],
+            [{"name": "pack-b", "filenames": ["moved.png"]}],
+        )
+        == 6
+    )

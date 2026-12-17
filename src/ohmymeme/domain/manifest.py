@@ -12,6 +12,24 @@ from .paths import is_safe_dir, is_safe_filename
 INDEX_FILENAME = "meme-index.json"
 
 
+def required_manifest_version(memes, collections):
+    # v5 读取方只保留与物理目录一致的成员，包括根目录在内的其他引用需要 v6。
+    directories = {
+        identity_key(row["filename"]): identity_key(row.get("dir", "")) for row in memes
+    }
+    pending = [(group, "") for group in collections]
+    while pending:
+        group, parent = pending.pop()
+        path = parent + group["name"]
+        key = identity_key(path)
+        for filename in group.get("filenames", ()):
+            directory = directories.get(identity_key(filename))
+            if directory is not None and directory != key:
+                return 6
+        pending.extend((child, path + "/") for child in group.get("children", ()))
+    return 5
+
+
 class ManifestValidationError(ValueError):
     def __init__(self, code):
         self.code = code
@@ -57,17 +75,18 @@ class ManifestCollection:
 class ManifestProjection:
     memes: tuple[ManifestMeme, ...]
     collections: tuple[ManifestCollection, ...]
+    version: int = 5
 
     def to_data(self):
         return {
-            "version": 5,
+            "version": self.version,
             "memes": [meme.to_data() for meme in self.memes],
             "collections": [collection.to_data() for collection in self.collections],
         }
 
 
 class ManifestService:
-    """Parse manifest input into an immutable v5 projection."""
+    """解析并保留清单版本及分组语义。"""
 
     def parse_json(self, raw, strict_hash=False):
         if isinstance(raw, bytes):
@@ -88,7 +107,7 @@ class ManifestService:
         if not isinstance(data, dict):
             raise ManifestValidationError("manifest_not_object")
         version = data.get("version", 2)
-        if type(version) is not int or version != 5:
+        if type(version) is not int or version not in (5, 6):
             raise ManifestValidationError("unsupported_version")
         memes = _optional_list(data, "memes")
         collections = _optional_list(data, "collections")
@@ -119,7 +138,7 @@ class ManifestService:
             filename_identities.add(identity)
             parsed_memes.append(parsed)
         parsed_collections = _parse_collections(collections, ())
-        return ManifestProjection(tuple(parsed_memes), parsed_collections)
+        return ManifestProjection(tuple(parsed_memes), parsed_collections, version)
 
     def canonical_bytes(self, value):
         _validate_canonical_value(value)
@@ -197,11 +216,14 @@ def _parse_collections(entries, parent_path):
         names.add(identity)
         filenames = _required_list(entry, "filenames")
         parsed_filenames = []
+        member_keys = set()
         for filename in filenames:
             if not isinstance(filename, str) or not is_safe_filename(filename):
                 raise ManifestValidationError("unsafe_filename")
-            if filename in parsed_filenames:
+            key = identity_key(filename)
+            if key in member_keys:
                 raise ManifestValidationError("duplicate_collection_filename")
+            member_keys.add(key)
             parsed_filenames.append(filename)
         children = entry.get("children", [])
         if not isinstance(children, list):

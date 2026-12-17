@@ -420,6 +420,41 @@ def test_apply_converts_a_legacy_manifest_to_v5(tmp_path):
     assert manifest["memes"][0]["sort_order"] == 0
 
 
+def test_convert_manifest_accepts_v5_and_v6_without_rewriting(tmp_path, monkeypatch):
+    from ohmymeme.adapters.sqlite.legacy_migration import _convert_manifest
+    from ohmymeme.domain.manifest import ManifestService
+
+    v5_dir = tmp_path / "v5"
+    v5_dir.mkdir()
+    v5_path = v5_dir / "meme-index.json"
+    v5_raw = json.dumps({"version": 5, "memes": [], "collections": []})
+    v5_path.write_text(v5_raw, encoding="utf-8")
+    assert _convert_manifest(v5_dir) == "manifest 已是 v5"
+    assert v5_path.read_text(encoding="utf-8") == v5_raw
+
+    v6_dir = tmp_path / "v6"
+    v6_dir.mkdir()
+    v6_path = v6_dir / "meme-index.json"
+    v6_raw = json.dumps({"version": 6, "memes": [], "collections": []})
+    v6_path.write_text(v6_raw, encoding="utf-8")
+    seen = []
+
+    def accept_v6(self, data):
+        seen.append(data)
+        return None
+
+    monkeypatch.setattr(ManifestService, "parse_data", accept_v6)
+    assert _convert_manifest(v6_dir) == "manifest 已是 v6"
+    assert seen == [{"version": 6, "memes": [], "collections": []}]
+    assert v6_path.read_text(encoding="utf-8") == v6_raw
+
+    bad_dir = tmp_path / "bad"
+    bad_dir.mkdir()
+    (bad_dir / "meme-index.json").write_text('{"version": 7}', encoding="utf-8")
+    with pytest.raises(ValueError, match="unsupported_manifest_version:7"):
+        _convert_manifest(bad_dir)
+
+
 def test_apply_refuses_legacy_journal_v1(tmp_path, capsys):
     # Given: an unfinished v1 import journal
     data_dir = _legacy_data_dir(tmp_path)

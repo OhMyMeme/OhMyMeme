@@ -1,11 +1,20 @@
 """目录即分组（S4）备份打包与恢复的相对路径行为测试。"""
 
 import json
+import sqlite3
 import zipfile
 
 import pytest
 
 from ohmymeme.adapters.filesystem.backup_archive import create_backup, restore_backup
+from ohmymeme.adapters.sqlite.connection import register_collation
+from ohmymeme.adapters.sqlite.repository import (
+    _V5_FINGERPRINT,
+    APPLICATION_ID,
+    SCHEMA_VERSION,
+    UnknownDatabaseSchema,
+)
+from ohmymeme.adapters.sqlite.schema import ANIMATION_TRIGGER, INDEXES, SCHEMA
 from ohmymeme.adapters.sqlite.store import MemeDB
 
 
@@ -211,6 +220,136 @@ def test_restore_rejects_file_count_mismatch(tmp_path):
     try:
         # When/Then: the count check fails before any media is written
         with pytest.raises(ValueError, match="备份文件数量不符"):
+            restore_backup(archive_path, target_data, target_cache, target, _tick)
+        assert list(target_cache.rglob("*")) == []
+    finally:
+        target.close()
+
+
+def _v5_backup_archive(tmp_path, *, fingerprint=_V5_FINGERPRINT):
+    db_path = tmp_path / "v5-source.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        register_collation(conn)
+        for statement in (*SCHEMA, *INDEXES, ANIMATION_TRIGGER):
+            conn.execute(statement)
+        conn.execute("ALTER TABLE meme_collections DROP COLUMN source_mask")
+        conn.execute(f"PRAGMA application_id={APPLICATION_ID}")
+        conn.execute("PRAGMA user_version=5")
+        conn.execute(
+            "INSERT INTO schema_meta(key,value) VALUES('fingerprint',?)",
+            (fingerprint,),
+        )
+        conn.execute(
+            "INSERT INTO collections(id, name, parent_id) VALUES "
+            "(1, 'Group', NULL), (2, 'Sub', 1), (3, 'Other', NULL)"
+        )
+        conn.execute(
+            "INSERT INTO memes(id, filename, file_hash, rel_path) VALUES "
+            "(1, 'nested.png', 'h1', 'Group/Sub'), (2, 'root.png', 'h2', '')"
+        )
+        conn.execute(
+            "INSERT INTO meme_collections(meme_id, collection_id, sort_order) VALUES "
+            "(1, 2, 10), (1, 3, 20), (2, 3, 5)"
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    archive_path = tmp_path / "v5-backup.zip"
+    with zipfile.ZipFile(archive_path, "w", zipfile.ZIP_STORED) as archive:
+        archive.write(db_path, "db/memes.db")
+        archive.writestr(
+            "backup.json",
+            json.dumps(
+                {
+                    "app_version": "0.8.2",
+                    "created_at": "2026-12-16 00:00:00",
+                    "file_count": 2,
+                }
+            ),
+        )
+        archive.writestr("files/Group/Sub/nested.png", b"nested")
+        archive.writestr("files/root.png", b"root")
+    return archive_path
+
+
+def test_restore_accepts_v5_backup_and_backfills_source_mask(tmp_path):
+    archive_path = _v5_backup_archive(tmp_path)
+    target_cache, target_data, target = _environment(tmp_path, "target")
+    try:
+        restored = restore_backup(
+            archive_path, target_data, target_cache, target, _tick
+        )
+        assert restored == {"ok": True, "file_count": 2}
+        assert (target_cache / "Group" / "Sub" / "nested.png").read_bytes() == b"nested"
+        assert (target_cache / "root.png").read_bytes() == b"root"
+        conn = target._get_conn()
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == SCHEMA_VERSION
+        rows = conn.execute(
+            "SELECT meme_id, collection_id, sort_order, source_mask "
+            "FROM meme_collections ORDER BY meme_id, collection_id"
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [
+            (1, 2, 10, 1),
+            (1, 3, 20, 2),
+            (2, 3, 5, 2),
+        ]
+    finally:
+        target.close()
+
+
+def test_restore_preserves_v6_source_mask_values_including_dual_source(tmp_path):
+    cache = tmp_path / "source-cache"
+    (cache / "Pack").mkdir(parents=True)
+    (cache / "Pack" / "a.png").write_bytes(b"a")
+    source = MemeDB(tmp_path / "source.db")
+    try:
+        meme_id = source.add_meme("a.png", file_hash="h1", rel_path="Pack")
+        c_pack = source.create_collection("Pack")
+        c_other = source.create_collection("Other")
+        c_disk = source.create_collection("Disk")
+        with source.write_unit() as conn:
+            conn.execute(
+                "INSERT INTO meme_collections"
+                "(meme_id, collection_id, sort_order, source_mask) VALUES "
+                "(?, ?, 7, 3), (?, ?, 2, 2), (?, ?, 9, 1)",
+                (meme_id, c_pack, meme_id, c_other, meme_id, c_disk),
+            )
+        result = create_backup(
+            tmp_path / "backups", tmp_path / "source-data", cache, source, _tick
+        )
+    finally:
+        source.close()
+
+    archive_path = tmp_path / "backups" / result["path"]
+    target_cache, target_data, target = _environment(tmp_path, "target")
+    try:
+        assert restore_backup(archive_path, target_data, target_cache, target, _tick)[
+            "ok"
+        ]
+        rows = (
+            target._get_conn()
+            .execute(
+                "SELECT collection_id, sort_order, source_mask FROM meme_collections "
+                "WHERE meme_id=? ORDER BY collection_id",
+                (meme_id,),
+            )
+            .fetchall()
+        )
+        assert [tuple(row) for row in rows] == [
+            (c_pack, 7, 3),
+            (c_other, 2, 2),
+            (c_disk, 9, 1),
+        ]
+    finally:
+        target.close()
+
+
+def test_restore_rejects_tampered_v5_backup_without_writing_files(tmp_path):
+    archive_path = _v5_backup_archive(tmp_path, fingerprint="tampered")
+    target_cache, target_data, target = _environment(tmp_path, "target")
+    try:
+        with pytest.raises(UnknownDatabaseSchema, match="fingerprint"):
             restore_backup(archive_path, target_data, target_cache, target, _tick)
         assert list(target_cache.rglob("*")) == []
     finally:

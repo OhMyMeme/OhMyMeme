@@ -30,8 +30,9 @@ _MIGRATION_RETRY_SECONDS = 0.05
 
 # 库身份与 schema 指纹：迁移工具和运行期用它判断新旧，0 一律视为旧库
 APPLICATION_ID = 0x4F4D4D31
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 _V4_FINGERPRINT = "0f6376900a603a19c1d24bb94503f6df95e966fa9126f43bb0ea792e176d56ca"
+_V5_FINGERPRINT = "7915a28b33eb2552bed1d1a8a0850de64076c57b8561ac19a732ee0544697fcb"
 SCHEMA_FINGERPRINT = hashlib.sha256(
     ("\n".join((*SCHEMA, *INDEXES, ANIMATION_TRIGGER))).encode("utf-8")
 ).hexdigest()
@@ -152,22 +153,15 @@ class SqliteMemeRepository:
         tables, legacy, incremental = self._read_database_format(connection)
         if legacy and not migrate:
             raise UnknownDatabaseSchema("database requires offline migration")
-        if tables and not migrate:
-            self._verify_schema(connection, incremental)
+        if tables and not migrate and not incremental:
+            self._verify_schema(connection)
             self._verify_portable_paths(connection)
-            row = connection.execute(
-                "SELECT value FROM schema_meta WHERE key='fingerprint'"
-            ).fetchone()
-            expected = _V4_FINGERPRINT if incremental else SCHEMA_FINGERPRINT
-            if row is None or row[0] != expected:
-                raise UnknownDatabaseSchema("database schema fingerprint mismatch")
+            self._verify_fingerprint(connection, SCHEMA_FINGERPRINT)
         for attempt in range(_MIGRATION_ATTEMPTS):
             try:
                 configure(connection)
-                if migrate or not tables:
+                if migrate or not tables or incremental:
                     self._upgrade(connection)
-                elif incremental:
-                    self._upgrade_animation(connection)
                 else:
                     connection.execute(PAGE_INDEX)
                     connection.execute(ANIMATION_TRIGGER)
@@ -194,6 +188,15 @@ class SqliteMemeRepository:
         if not tables and version:
             raise UnknownDatabaseSchema("empty database has unexpected identity")
         incremental = application_id == APPLICATION_ID and version == 4
+        # 旧发行库只接受原始列集和固定指纹，备份候选同样先核验再升级。
+        if incremental or version == 5:
+            if application_id != APPLICATION_ID:
+                raise UnknownDatabaseSchema("database application identity mismatch")
+            self._verify_schema(connection, version)
+            self._verify_fingerprint(
+                connection, _V4_FINGERPRINT if incremental else _V5_FINGERPRINT
+            )
+            self._verify_portable_paths(connection)
         legacy = bool(tables) and (
             application_id != APPLICATION_ID or version not in (4, SCHEMA_VERSION)
         )
@@ -209,6 +212,7 @@ class SqliteMemeRepository:
             self._database_path.resolve().as_uri() + "?mode=ro", uri=True
         )
         try:
+            register_collation(connection)
             _, legacy, _ = self._read_database_format(connection)
             if legacy:
                 self._verify_legacy_columns(connection)
@@ -365,7 +369,9 @@ class SqliteMemeRepository:
             for statement in SCHEMA:
                 connection.execute(statement)
             for table, column, definition in MIGRATIONS:
-                self._add_column(connection, table, column, definition)
+                added = self._add_column(connection, table, column, definition)
+                if added and column == "source_mask":
+                    self._backfill_sources(connection)
             self._verify_portable_paths(connection)
             self._verify_identity_conflicts(connection)
             for statement in INDEXES:
@@ -375,16 +381,20 @@ class SqliteMemeRepository:
             connection.execute(ANIMATION_TRIGGER)
             self._stamp_schema(connection)
 
-    def _upgrade_animation(self, connection: sqlite3.Connection) -> None:
-        # v4 只新增可空列和派生索引维护规则，事务内发布新版本。
-        with transaction(connection):
-            for table, column, definition in ANIMATION_COLUMNS:
-                connection.execute(
-                    f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
-                )
-            connection.execute(PAGE_INDEX)
-            connection.execute(ANIMATION_TRIGGER)
-            self._stamp_schema(connection)
+    @staticmethod
+    def _backfill_sources(connection):
+        # 旧关系默认显式，仅从根可达且与物理路径一致的成员标记为磁盘来源。
+        connection.execute("""WITH RECURSIVE paths(id, directory) AS (
+                SELECT id, name FROM collections WHERE parent_id IS NULL
+                UNION ALL
+                SELECT c.id, p.directory || '/' || c.name
+                FROM collections c JOIN paths p ON p.id=c.parent_id
+            )
+            UPDATE meme_collections SET source_mask=1
+            WHERE (meme_id, collection_id) IN (
+                SELECT m.id, p.id FROM paths p
+                JOIN memes m ON m.rel_path=p.directory COLLATE PORTABLE_IDENTITY
+            )""")
 
     @staticmethod
     def reset_restored_events(connection: sqlite3.Connection) -> None:
@@ -450,26 +460,41 @@ class SqliteMemeRepository:
     @staticmethod
     def _add_column(
         connection: sqlite3.Connection, table: str, column: str, definition: str
-    ) -> None:
+    ) -> bool:
         try:
             connection.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+            return True
         except sqlite3.OperationalError as error:
             if "duplicate column name" not in str(error).lower():
                 raise
+            return False
 
     def _assert_known_tables(self, connection: sqlite3.Connection) -> None:
         unknown = self._table_names(connection) - TABLES
         if unknown:
             raise UnknownDatabaseSchema(f"unknown database tables: {sorted(unknown)}")
 
-    def _verify_schema(self, connection: sqlite3.Connection, v4=False) -> None:
+    @staticmethod
+    def _verify_fingerprint(connection, expected):
+        # 已发布版本的指纹不能通过重写版本号补齐。
+        row = connection.execute(
+            "SELECT value FROM schema_meta WHERE key='fingerprint'"
+        ).fetchone()
+        if row is None or row[0] != expected:
+            raise UnknownDatabaseSchema("database schema fingerprint mismatch")
+
+    def _verify_schema(
+        self, connection: sqlite3.Connection, version=SCHEMA_VERSION
+    ) -> None:
         if self._table_names(connection) != TABLES:
             raise UnknownDatabaseSchema(
                 "database table set does not match final schema"
             )
         for table, expected in FINAL_COLUMNS.items():
-            if v4 and table == "memes":
+            if version == 4 and table == "memes":
                 expected = expected - {column for _, column, _ in ANIMATION_COLUMNS}
+            if version in (4, 5) and table == "meme_collections":
+                expected = expected - {"source_mask"}
             columns = frozenset(
                 row[1] for row in connection.execute(f"PRAGMA table_info({table})")
             )
