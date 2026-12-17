@@ -1,9 +1,11 @@
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
 import pytest
 
+from ohmymeme import __version__
 from ohmymeme.adapters.config_store import Config
 from ohmymeme.application.settings import Settings
 
@@ -80,6 +82,60 @@ def test_disabled_hotkey_survives_reload(tmp_path):
     settings = Settings(Config(path, tmp_path / "data"), lambda: False, lambda _: None)
     settings.save_settings({"hotkey": "none"})
     assert Config(path, tmp_path / "data").get("hotkey") == "none"
+
+
+@pytest.mark.parametrize(
+    ("old_fields", "expected_position", "keep_visible"),
+    [
+        ({}, "cursor", False),
+        ({"hotkey_show_at_mouse": True, "disable_auto_hide": True}, "cursor", True),
+        ({"hotkey_show_at_mouse": False}, "remember", False),
+        ({"hotkey_show_at_mouse": True, "floating_position": "fixed"}, "fixed", False),
+        ({"hotkey_show_at_mouse": False, "floating_position": "cursor"}, "cursor", False),
+    ],
+)
+def test_floating_settings_migrate_legacy_positions(
+    tmp_path, old_fields, expected_position, keep_visible
+):
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps({"version": __version__} | old_fields), encoding="utf-8")
+    config = Config(path)
+    assert config.get("floating_position") == expected_position
+    assert config.get("disable_auto_hide") is keep_visible
+    assert config.get("floating_action") == "paste"
+    config.save_patch({"show_uncategorized": False})
+    assert Config(path).get("floating_position") == expected_position
+
+
+@pytest.mark.parametrize(
+    ("key", "invalid"),
+    [
+        ("floating_position", "auto"),
+        ("floating_action", "auto"),
+        ("floating_default", "missing"),
+        ("floating_animation", "sometimes"),
+        ("floating_size", True),
+        ("floating_size", 241),
+        ("floating_opacity", 19),
+        ("floating_delay", -1),
+        ("floating_delay", 125.5),
+        ("floating_topmost", 1),
+        ("disable_auto_hide", "true"),
+    ],
+)
+def test_invalid_floating_patch_has_no_side_effects(tmp_path, key, invalid):
+    path = tmp_path / "config.json"
+    config = Config(path)
+    platform_calls = []
+    settings = Settings(config, lambda: False, platform_calls.append)
+    with pytest.raises(ValueError, match=f"invalid_floating_setting: {key}"):
+        settings.save_settings(
+            {"auto_start": True, "hotkey": "Ctrl+Q", key: invalid},
+            lambda *_: platform_calls.append("hotkey"),
+        )
+    assert platform_calls == []
+    assert config.get("hotkey") == "Ctrl+Alt+N"
+    assert not path.exists()
 
 
 def test_rejected_hotkey_leaves_other_settings_unchanged_and_unchanged_hotkey_saves(tmp_path):

@@ -59,6 +59,45 @@ afterEach(() => {
   delete globalThis.fetch
 })
 
+it('loads, saves and resets the floating window group through the settings shell', async () => {
+  const { store } = await loadFresh()
+  const defaults = {
+    hotkey: 'Ctrl+Alt+N',
+    floating_position: 'cursor',
+    floating_action: 'paste',
+    floating_default: 'recent',
+    floating_delay: 350,
+    floating_preview: true,
+    disable_auto_hide: false,
+  }
+  const calls = bridgeStub({ get_settings: defaults, reset_settings: defaults })
+  const SettingsShell = (await import('../../src/ohmymeme/presentation/frontend/settings-vue/app/SettingsShell.vue')).default
+  await store.loadSettings()
+  const wrapper = mountTracked(SettingsShell, {
+    global: { stubs: ['BaseGroup', 'DangerGroup', 'LogsGroup', 'BackupGroup', 'AboutGroup'] },
+  })
+  await wrapper.get('[data-group="floating"]').trigger('click')
+
+  const action = wrapper.get('#s-floating-action')
+  expect(action.element.value).toBe('paste')
+  expect(wrapper.get(`#${action.attributes('aria-describedby')}`).text()).toContain('可能直接发到当前会话')
+  await action.setValue('send')
+  await wrapper.get('#s-floating-position').setValue('fixed')
+  await wrapper.get('#s-floating-delay').setValue('0')
+  await wrapper.get('#s-floating-delay').trigger('blur')
+  expect(store.dirty.value).toBe(true)
+  await clickButton(wrapper, '保存')
+  expect(calls.find(row => row.method === 'save_settings')?.args[0]).toMatchObject({
+    floating_action: 'send', floating_position: 'fixed', floating_delay: 0,
+  })
+  expect(store.dirty.value).toBe(false)
+
+  await clickButton(wrapper, '恢复默认')
+  expect(action.element.value).toBe('paste')
+  expect(wrapper.get('#s-floating-position').element.value).toBe('cursor')
+  expect(wrapper.get('#s-floating-delay').element.value).toBe('350')
+})
+
 describe('基础设置不依赖固定投影或扩展状态', () => {
   const tokenPath = '/api/extensions/github/token'
   const tokenResponse = data => ({ ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) })
@@ -200,7 +239,7 @@ describe('基础设置不依赖固定投影或扩展状态', () => {
     mountTracked(App)
     await flushPromises()
     const nav = document.querySelector('#settings-nav')
-    expect([...nav.querySelectorAll('[data-group]')].map(row => row.dataset.group)).toEqual(['base', 'danger', 'logs', 'backup', 'about'])
+    expect([...nav.querySelectorAll('[data-group]')].map(row => row.dataset.group)).toEqual(['base', 'floating', 'danger', 'logs', 'backup', 'about'])
     expect(calls.some(row => row.method === 'get_settings')).toBe(true)
     expect(document.querySelector('.workspace-panel').textContent).not.toContain('安装本地 ZIP')
     await store.reset()

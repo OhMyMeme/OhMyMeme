@@ -17,25 +17,51 @@ from ohmymeme.presentation.desktop.api.facades import JsApi, SettingsApi
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def test_disable_auto_hide_round_trips_through_settings_bridge(tmp_path):
+def test_floating_settings_round_trip_through_settings_bridge(tmp_path):
     from ohmymeme.adapters.config_store import Config
     from ohmymeme.application.settings import Settings
     from ohmymeme.composition.container import Container
+    from ohmymeme.domain.config_defaults import FLOATING_DEFAULTS
 
     container = Container(tmp_path)
     ui = container.create_webui()
     settings = Settings(container.config, lambda: False, lambda _enabled: None)
     api = JsApi(ui, container.catalog, settings)
 
-    assert api.get_settings()["data"]["disable_auto_hide"] is False
-    assert api.save_settings({"disable_auto_hide": True})["ok"] is True
-    assert api.get_settings()["data"]["disable_auto_hide"] is True
-    config_path = tmp_path / "config.json"
-    assert Config(config_path).get("disable_auto_hide") is True
+    def floating_values(data):
+        return {key: data[key] for key in FLOATING_DEFAULTS}
 
-    assert api.reset_settings()["data"]["disable_auto_hide"] is False
-    assert Config(config_path).get("disable_auto_hide") is False
-    container.close()
+    changes = {
+        "floating_position": "fixed",
+        "floating_action": "send",
+        "floating_default": "favorites",
+        "floating_hide_outside": False,
+        "disable_auto_hide": True,
+        "floating_remember_group": True,
+        "floating_remember_size": False,
+        "floating_topmost": False,
+        "floating_size": 240,
+        "floating_opacity": 20,
+        "floating_bar": False,
+        "floating_preview": False,
+        "floating_delay": 0,
+        "floating_animation": "never",
+    }
+    config_path = tmp_path / "config.json"
+    try:
+        assert floating_values(api.get_settings()["data"]) == FLOATING_DEFAULTS
+        rejected = api.save_settings(
+            {"floating_delay": 5001, "floating_action": "send"}
+        )
+        assert rejected["ok"] is False
+        assert api.get_settings()["data"]["floating_action"] == "paste"
+        assert api.save_settings(changes)["ok"] is True
+        assert floating_values(api.get_settings()["data"]) == changes
+        assert floating_values(Config(config_path).to_dict()) == changes
+        assert floating_values(api.reset_settings()["data"]) == FLOATING_DEFAULTS
+        assert floating_values(Config(config_path).to_dict()) == FLOATING_DEFAULTS
+    finally:
+        container.close()
 
 
 def test_connection_dto_keeps_none_empty_and_opaque_reference_distinct():

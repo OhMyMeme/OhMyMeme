@@ -3,7 +3,11 @@
 import logging
 from threading import RLock
 
-from ohmymeme.domain.config_defaults import DEFAULTS
+from ohmymeme.domain.config_defaults import (
+    DEFAULTS,
+    FLOATING_DEFAULTS,
+    is_valid_floating_setting,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +47,11 @@ class Settings:
             return self.get_settings()
 
     def _apply(self, settings, change_hotkey):
+        # 在触发平台副作用之前校验整个悬浮窗补丁。
+        for key in settings.keys() & FLOATING_DEFAULTS.keys():
+            if not is_valid_floating_setting(key, settings[key]):
+                raise ValueError(f"invalid_floating_setting: {key}")
+
         # 只有快捷键实际变更时才调用监听器。
         def persist():
             self._persist(settings)

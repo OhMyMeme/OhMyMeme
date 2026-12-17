@@ -2,9 +2,11 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import ClassVar, Literal, Protocol, TypeAlias, cast
+from typing import Annotated, ClassVar, Literal, Protocol, TypeAlias, cast
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel, TypeAdapter
+
+from ohmymeme.domain.config_defaults import FLOATING_RANGES
 
 type JsonValue = (
     str | int | float | bool | None | list["JsonValue"] | dict[str, "JsonValue"]
@@ -270,6 +272,31 @@ class NoSyncConnection(BridgeModel):
     """Explicitly disabled connection."""
 
 
+FloatingPosition = Literal["cursor", "remember", "fixed"]
+FloatingAction = Literal["paste", "copy", "send"]
+FloatingDefault = Literal["recent", "favorites", "all"]
+FloatingAnimation = Literal["hover", "always", "never"]
+FloatingSize = Annotated[
+    int,
+    Field(
+        ge=FLOATING_RANGES["floating_size"][0], le=FLOATING_RANGES["floating_size"][1]
+    ),
+]
+FloatingOpacity = Annotated[
+    int,
+    Field(
+        ge=FLOATING_RANGES["floating_opacity"][0],
+        le=FLOATING_RANGES["floating_opacity"][1],
+    ),
+]
+FloatingDelay = Annotated[
+    int,
+    Field(
+        ge=FLOATING_RANGES["floating_delay"][0], le=FLOATING_RANGES["floating_delay"][1]
+    ),
+]
+
+
 class SettingsData(BridgeModel):
     """Complete settings DTO returned to the settings window."""
 
@@ -277,6 +304,19 @@ class SettingsData(BridgeModel):
     hotkey: str
     hotkey_show_at_mouse: bool
     disable_auto_hide: bool
+    floating_position: FloatingPosition
+    floating_action: FloatingAction
+    floating_default: FloatingDefault
+    floating_hide_outside: bool
+    floating_remember_group: bool
+    floating_remember_size: bool
+    floating_topmost: bool
+    floating_size: FloatingSize
+    floating_opacity: FloatingOpacity
+    floating_bar: bool
+    floating_preview: bool
+    floating_delay: FloatingDelay
+    floating_animation: FloatingAnimation
     auto_start: bool
     silent_start: bool
     language: str
@@ -317,6 +357,19 @@ class SettingsPatch(BridgeModel):
     hotkey: str | None = None
     hotkey_show_at_mouse: bool | None = None
     disable_auto_hide: bool | None = None
+    floating_position: FloatingPosition | None = None
+    floating_action: FloatingAction | None = None
+    floating_default: FloatingDefault | None = None
+    floating_hide_outside: bool | None = None
+    floating_remember_group: bool | None = None
+    floating_remember_size: bool | None = None
+    floating_topmost: bool | None = None
+    floating_size: FloatingSize | None = None
+    floating_opacity: FloatingOpacity | None = None
+    floating_bar: bool | None = None
+    floating_preview: bool | None = None
+    floating_delay: FloatingDelay | None = None
+    floating_animation: FloatingAnimation | None = None
     auto_start: bool | None = None
     silent_start: bool | None = None
     language: str | None = None

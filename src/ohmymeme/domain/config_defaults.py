@@ -1,10 +1,51 @@
 """宿主公共配置的默认值。"""
 
+FLOATING_DEFAULTS = {
+    "floating_position": "cursor",
+    "floating_action": "paste",
+    "floating_default": "recent",
+    "floating_hide_outside": True,
+    "disable_auto_hide": False,
+    "floating_remember_group": False,
+    "floating_remember_size": True,
+    "floating_topmost": True,
+    "floating_size": 72,
+    "floating_opacity": 100,
+    "floating_bar": True,
+    "floating_preview": True,
+    "floating_delay": 350,
+    "floating_animation": "hover",
+}
+FLOATING_RANGES = {
+    "floating_size": (40, 240),
+    "floating_opacity": (20, 100),
+    "floating_delay": (0, 5000),
+}
+_FLOATING_CHOICES = {
+    "floating_position": ("cursor", "remember", "fixed"),
+    "floating_action": ("paste", "copy", "send"),
+    "floating_default": ("recent", "favorites", "all"),
+    "floating_animation": ("hover", "always", "never"),
+}
+
+
+def is_valid_floating_setting(key, value):
+    # 配置读取与设置保存使用同一规则，布尔值不能冒充整数。
+    if type(value) is not type(FLOATING_DEFAULTS[key]):
+        return False
+    if key in _FLOATING_CHOICES:
+        return value in _FLOATING_CHOICES[key]
+    if key in FLOATING_RANGES:
+        minimum, maximum = FLOATING_RANGES[key]
+        return minimum <= value <= maximum
+    return True
+
+
 DEFAULTS = {
     "version": "",
     "hotkey": "Ctrl+Alt+N",
     "hotkey_show_at_mouse": False,
-    "disable_auto_hide": False,
+    **FLOATING_DEFAULTS,
     "auto_start": False,
     "silent_start": False,
     "language": "zh-CN",

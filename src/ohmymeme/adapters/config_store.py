@@ -9,7 +9,11 @@ import time
 from contextlib import contextmanager
 from pathlib import Path
 
-from ohmymeme.domain.config_defaults import DEFAULTS
+from ohmymeme.domain.config_defaults import (
+    DEFAULTS,
+    FLOATING_DEFAULTS,
+    is_valid_floating_setting,
+)
 
 from .. import __version__
 
@@ -25,7 +29,17 @@ _REMOVED_KEYS = {
     "settings_window_width",
     "settings_window_height",
 }
-_LOCAL_CONFIG_KEYS = {"window_width", "window_height", "sync_policies", "gallery_sort"}
+_LOCAL_CONFIG_KEYS = {
+    "window_width",
+    "window_height",
+    "sync_policies",
+    "gallery_sort",
+    "floating_x",
+    "floating_y",
+    "floating_width",
+    "floating_height",
+    "floating_groups",
+}
 _CONFIG_LOCKS = {}
 _CONFIG_LOCKS_GUARD = threading.Lock()
 _DIRECTORY_RECHECK_SECONDS = 5
@@ -170,10 +184,18 @@ class Config:
             for k in self.DEFAULTS.keys() | _LOCAL_CONFIG_KEYS:
                 if k in raw:
                     self._data[k] = raw[k]
+            for key, default in FLOATING_DEFAULTS.items():
+                if not is_valid_floating_setting(key, self._data[key]):
+                    self._data[key] = default
             self._migrate(raw)
 
     def _migrate(self, raw):
         """配置文件版本迁移"""
+        # 同版本配置也可能在引入悬浮窗之前写入。
+        if "floating_position" not in raw:
+            legacy_position = raw.get("hotkey_show_at_mouse")
+            if legacy_position is False:
+                self._data["floating_position"] = "remember"
         saved_ver = raw.get("version", "")
         if saved_ver == _CONFIG_VERSION:
             return
