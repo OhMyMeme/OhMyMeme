@@ -79,6 +79,28 @@ def test_collection_progress_is_scoped_to_active_batch(fail):
     assert controller.collection_add_progress() == {}
 
 
+def test_move_and_copy_share_one_progress_slot():
+    # 移动时不能同时复制，新一轮复制不继承上次移动的来源。
+    catalog = Mock()
+    controller = LibraryController(catalog, "black")
+
+    def move(ids, source, target, *, progress):
+        # 检查参数顺序、共享进度和互斥。
+        assert (ids, source, target) == ([8], 3, 4)
+        progress("moving", 1, 1)
+        assert controller.collection_add_progress()["collection_id"] == 4
+        assert controller.batch_add_to_collection([8], 5) is False
+        return 1
+
+    catalog.batch_move_to_collection.side_effect = move
+    assert controller.batch_move_to_collection([8], -2, 4) is False
+    assert controller.batch_move_to_collection([8], 3, 4) == 1
+    assert controller.collection_add_progress() == {}
+    catalog.batch_add_to_collection.assert_not_called()
+    catalog.batch_add_to_collection.return_value = 1
+    assert controller.batch_add_to_collection([8], 5) == 1
+
+
 def test_init_projection_and_default_query_arguments():
     # 启动颜色由装配注入，默认分页与原协议一致。
     catalog = Mock()

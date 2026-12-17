@@ -170,6 +170,7 @@ MAIN_METHODS = (
     "add_to_collection",
     "add_to_existing_collection",
     "batch_add_to_collection",
+    "batch_move_to_collection",
     "collection_add_progress",
     "set_collection_members",
     "set_collection_members_new",
@@ -389,6 +390,24 @@ def test_bridge_runtime_rejects_malformed_payload_without_calling_inner_service(
 
     facade = MainBridgeFacade(webui, TagInner(), Mock())
     assert facade.get_meme_tags(True)["error"]["code"] == "contract_violation"
+
+
+def test_batch_move_validates_group_identity_and_distinguishes_noop():
+    # 错误的来源不能被解释为聚合视图，重复移动返回成功的零计数。
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    catalog = Mock()
+    owner = SimpleNamespace(_cfg=Mock(), _container=Mock())
+    api = JsApi(owner, catalog, Mock())
+    for source, target in ((True, 5), (-2, 5), (4, False), (4, 0)):
+        assert not api.batch_move_to_collection([7], source, target)["ok"]
+    catalog.batch_move_to_collection.assert_not_called()
+    catalog.batch_move_to_collection.side_effect = [0, False]
+    assert api.batch_move_to_collection([7], 0, 5)["data"] == 0
+    failure = api.batch_move_to_collection([7], 4, 5)
+    assert failure["error"]["code"] == "operation_failed"
+    catalog.batch_add_to_collection.assert_not_called()
 
 
 def test_collection_meme_delete_never_falls_back_to_global_deletion():

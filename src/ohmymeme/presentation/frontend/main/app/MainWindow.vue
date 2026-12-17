@@ -62,7 +62,7 @@ const canSyncManually = computed(() => connectionState.targets.value.length > 0)
 const activePanel = ref<'settings' | 'plugins' | null>(null)
 const dragCountBadge = ref<HTMLElement | null>(null)
 const dragCountWidth = ref(0)
-watch(dragCountBadge, badge => { dragCountWidth.value = badge?.offsetWidth ?? 0 }, { flush: 'post' })
+const copyToGroup = ref(false)
 
 // ── 虚拟网格：固定卡片尺寸 + 行级 Virtualizer（folder-grid 不虚拟化，作为头块计入 startMargin） ──
 // 卡片等宽等高：列数由容器宽按最小卡宽 112px / 间隙 10px 推导，卡高先用几何推导再由真实卡尺寸校准
@@ -1253,7 +1253,15 @@ function collectionAt(x: number, y: number, elapsed: number) {
   }
   const row = document.elementFromPoint?.(x, y)?.closest<HTMLElement>('[data-collection-id]')
   const id = Number(row?.dataset['collectionId'])
-  return row && tree.contains(row) && Number.isSafeInteger(id) && id > 0 ? id : null
+  if (!row || !tree.contains(row) || !Number.isSafeInteger(id) || id <= 0) return null
+  // 父组视图也包含子组成员，可拖到当前父组成为直接成员。
+  if (id === state.activeCollection && !findCollectionNode(state.collections, id)?.children?.length) return null
+  return id
+}
+
+// 鼠标停在分组上时也即时切换提示，最终操作以松手时的 Ctrl 为准。
+function onDragModifier(event: KeyboardEvent) {
+  if (event.key === 'Control' && drag.dragState.memeId !== null) copyToGroup.value = event.ctrlKey
 }
 
 // 在聚焦的分组上用键盘提交当前选择，避免 Enter 同时打开分组。
@@ -1263,15 +1271,15 @@ function onCollectionShortcut(event: KeyboardEvent) {
   if (!Number.isSafeInteger(id) || id <= 0) return
   event.preventDefault()
   event.stopPropagation()
-  if (!event.repeat && !gridActionBusy.value) void addDraggedMemes({ id, ids: [...state.selectedIds] })
+  if (!event.repeat && !gridActionBusy.value) void transferToGroup({ id, ids: [...state.selectedIds] }, true)
 }
 
 const groupProgress = ref<{ name: string; count: number; label: string; done: number; total: number } | null>(null)
 let groupTimer: ReturnType<typeof setTimeout> | undefined
 
 // 快速操作无需额外请求。慢批次串行读取进度，丢弃写入结束后的迟到回复。
-function trackCollectionAdd(id: number, count: number) {
-  const batch = reactive({ name: findCollectionNode(state.collections, id)?.name ?? '目标分组', count, label: '正在准备', done: 0, total: 0 })
+function trackCollectionAdd(id: number, count: number, action: string) {
+  const batch = reactive({ name: findCollectionNode(state.collections, id)?.name ?? '目标分组', count, label: `正在准备${action}`, done: 0, total: 0 })
   groupProgress.value = batch
   async function poll() {
     const status = await api('collection_add_progress').catch(() => null)
@@ -1293,36 +1301,40 @@ function trackCollectionAdd(id: number, count: number) {
   return batch
 }
 
-// 新增成员关系，保留原分组。未分类中的图片加入后会离开当前结果。
-async function addDraggedMemes({ id, ids }: NonNullable<DragDropResult['collectionDrop']>) {
+// 固定提交时的源分组。聚合视图由后端逐张解析原图归属。
+async function transferToGroup({ id, ids }: NonNullable<DragDropResult['collectionDrop']>, copy: boolean) {
   const generation = state.queryGen
+  const source = Math.max(0, state.activeCollection ?? 0)
+  const action = copy ? '复制' : '移动'
   moveQueryGen.value = generation
-  const batch = trackCollectionAdd(id, ids.length)
+  const batch = trackCollectionAdd(id, ids.length, action)
   try {
     await nextTick()
     if (windowUnmounted) return
-    const added = await api('batch_add_to_collection', ids, id).catch(() => null)
+    const changed = await (copy
+      ? api('batch_add_to_collection', ids, id)
+      : api('batch_move_to_collection', ids, source, id)).catch(() => null)
     clearTimeout(groupTimer)
     if (windowUnmounted) return
-    if (typeof added !== 'number' || added < 0) {
-      showToast('加入分组失败，请重试')
+    if (typeof changed !== 'number' || changed < 0) {
+      showToast(`${action}失败，请重试`)
       return
     }
-    if (!added) return showToast('没有新增表情')
+    if (!changed) return showToast(copy ? '没有新增表情' : '没有需要移动的表情')
     groupProgress.value = { ...batch, label: '正在刷新图库', total: 0 }
     if (generation === state.queryGen) {
       const remaining = new Set(state.selectedIds)
       for (const item of ids) remaining.delete(item)
       state.selectedIds = remaining
     }
-    const refresh = [refreshCollections()]
-    if (generation === state.queryGen || state.activeCollection === -4 || state.activeCollection === id) {
-      refresh.push(refreshViewport(true).then(ok => ok || !state.loadError))
-    }
-    const refreshed = await Promise.allSettled(refresh)
+    // 写入时可能已切到父组或其他筛选视图，按当前查询刷新并保留新选择。
+    const refreshed = await Promise.allSettled([
+      refreshCollections(),
+      refreshViewport(true).then(ok => ok || !state.loadError),
+    ])
     if (!windowUnmounted) {
       const ok = refreshed.every(result => result.status === 'fulfilled' && result.value)
-      showToast(`已将 ${added} 张表情加入「${batch.name}」${ok ? '' : '，图库刷新失败，请重试'}`)
+      showToast(`已将 ${changed} 张表情${action}到「${batch.name}」${ok ? '' : '，图库刷新失败，请重试'}`)
     }
   } finally {
     clearTimeout(groupTimer)
@@ -1361,6 +1373,9 @@ const drag = useDragSort({
     void search()
   },
 })
+
+const dropAction = computed(() => drag.collectionTarget.value === null ? '' : copyToGroup.value ? '复制' : '移动')
+watch([dragCountBadge, dropAction], ([badge]) => { dragCountWidth.value = badge?.offsetWidth ?? 0 }, { flush: 'post' })
 
 // 手势结束后的预算恢复：发一次普通视口范围请求（数据层缓存命中分支会按视口裁剪超长窗口）
 function restoreViewportBudget() {
@@ -2199,6 +2214,7 @@ function onCardPointerDown(e: PointerEvent, meme: Meme, card: HTMLElement) {
     if (!record || record.id !== meme.id) return
     clearCardMoves()
     const rect = card.getBoundingClientRect()
+    copyToGroup.value = e.ctrlKey
     drag.onPointerDown(toPointerSample(e), meme.id, {
       slot: slotIndex,
       width: card.offsetWidth || rect.width,
@@ -2215,6 +2231,7 @@ function onDocPointerMove(e: PointerEvent) {
   if (marqueeSession) { onMarqueePointerMove(e); return }
   if (drag.dragState.memeId != null) {
     if (drag.dragState.saving) return
+    if (e.isPrimary !== false) copyToGroup.value = e.ctrlKey
     drag.onPointerMove(toPointerSample(e))
     return
   }
@@ -2245,7 +2262,7 @@ async function onDocPointerUp(e: PointerEvent) {
       drag.cancel('up-error')
     }
     if (result.active) ignoreClick = true
-    if (result.collectionDrop) return addDraggedMemes(result.collectionDrop)
+    if (result.collectionDrop) return transferToGroup(result.collectionDrop, e.ctrlKey)
     // 保存期间被取消：仅当原会话上下文仍有效时才按数据库重同步（旧代次不 search、不清空新查询）
     if (result.cancelled && !result.failed && result.contextLive && !windowUnmounted) void search()
     // 成功/取消结束都补一次视口请求，触发数据层缓存命中裁剪恢复预算
@@ -2459,6 +2476,8 @@ onMounted(() => {
   document.addEventListener('mousemove', onMarqueeMouseMove)
   document.addEventListener('mouseup', onMarqueeMouseUp)
   document.addEventListener('keydown', onDocKeydown)
+  document.addEventListener('keydown', onDragModifier, true)
+  document.addEventListener('keyup', onDragModifier, true)
   document.addEventListener('keydown', closeTitleMenuOnEscape, true)
   document.addEventListener('visibilitychange', onVisibilityChange)
   window.addEventListener('blur', onDocPointerCancel)
@@ -2522,6 +2541,8 @@ onUnmounted(() => {
   document.removeEventListener('mousemove', onMarqueeMouseMove)
   document.removeEventListener('mouseup', onMarqueeMouseUp)
   document.removeEventListener('keydown', onDocKeydown)
+  document.removeEventListener('keydown', onDragModifier, true)
+  document.removeEventListener('keyup', onDragModifier, true)
   document.removeEventListener('keydown', closeTitleMenuOnEscape, true)
   document.removeEventListener('visibilitychange', onVisibilityChange)
   window.removeEventListener('blur', onDocPointerCancel)
@@ -2732,6 +2753,7 @@ watch(folderCards, () => {
                 :key="c.id"
                 :node="c"
                 :drop-id="drag.collectionTarget.value"
+                :copy-drop="copyToGroup"
                 :active-id="state.activeCollection"
                 :depth="0"
                 @select="setActiveCollection"
@@ -3003,7 +3025,7 @@ watch(folderCards, () => {
       </template>
     </div>
     <span
-      v-if="drag.dragState.ids.size > 1"
+      v-if="dropAction || drag.dragState.ids.size > 1"
       ref="dragCountBadge"
       class="drag-count"
       :class="{
@@ -3012,7 +3034,7 @@ watch(folderCards, () => {
       }"
       role="status"
       :style="{ '--drag-x': `${drag.ghost.pointerX}px`, '--drag-y': `${drag.ghost.pointerY}px` }"
-    >{{ drag.dragState.ids.size }} 张</span>
+    >{{ dropAction ? `${dropAction} ` : '' }}{{ drag.dragState.ids.size }} 张</span>
   </template>
 
   <div

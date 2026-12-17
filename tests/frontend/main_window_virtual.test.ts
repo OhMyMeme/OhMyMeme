@@ -1191,17 +1191,23 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
   })
 
   it('shows immediate feedback and actual file progress for a large sidebar batch', async () => {
-    const handlers = baseHandlers(() => makeRange(1, 420))
+    let items = makeRange(1, 420)
+    const handlers = baseHandlers(() => items)
     const pending = deferred<number>()
     const late = deferred<unknown>()
-    handlers['get_collections'] = () => [{ id: 21, name: '猫猫', count: 0 }]
-    handlers['batch_add_to_collection'] = () => pending.promise
+    handlers['get_collections'] = () => [
+      { id: 20, name: '动物', count: 0, children: [{ id: 21, name: '猫猫', count: 0 }] },
+      { id: 22, name: '来源', count: 420 },
+    ]
+    handlers['batch_move_to_collection'] = () => pending.promise
     handlers['collection_add_progress'] = vi.fn()
       .mockResolvedValueOnce({ collection_id: 21, stage: 'moving', done: 64, total: 320 })
       .mockResolvedValueOnce({ collection_id: 21, stage: 'manifest', done: 0, total: 0 })
       .mockReturnValue(late.promise)
-    const { wrapper, state, calls } = await setupMainWindow(handlers, [0, 3], 300, true)
+    const { wrapper, state, calls, model } = await setupMainWindow(handlers, [0, 3], 300, true)
     wrappers.push(wrapper)
+    model.setActiveCollection(22)
+    await flush()
     await enableSortMode(wrapper)
     state.selectedIds = new Set(Array.from({ length: 420 }, (_, i) => i + 1))
     const geometry = installGeometry()
@@ -1219,7 +1225,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
       if (previous) Object.defineProperty(document, 'elementFromPoint', previous)
       else Reflect.deleteProperty(document, 'elementFromPoint')
     }
-    expect(calls.find(call => call.method === 'batch_add_to_collection')?.args[0]).toHaveLength(420)
+    expect(calls.find(call => call.method === 'batch_move_to_collection')?.args[0]).toHaveLength(420)
     expect(wrapper.get('.group-progress').text()).toContain('猫猫420 张')
     expect(wrapper.get('.group-progress').text()).toContain('正在准备')
     await vi.advanceTimersByTimeAsync(160)
@@ -1229,17 +1235,26 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(wrapper.get('.group-progress').text()).toContain('正在更新图库索引')
     expect(wrapper.get('progress').element.hasAttribute('value')).toBe(false)
     await vi.advanceTimersByTimeAsync(160)
+    // 保存期间切到目标父组，先读到旧结果；完成后应保留新视图并重新取数。
+    items = makeRange(421, 1)
+    model.setActiveCollection(20)
+    await flush()
+    state.selectedIds = new Set([421])
+    items = makeRange(1, 421)
     pending.resolve(420)
     await flush()
     late.resolve({ collection_id: 21, stage: 'moving', done: 128, total: 320 })
     await flush(10)
     expect(wrapper.find('.group-progress').exists()).toBe(false)
     expect(calls.filter(call => call.method === 'collection_add_progress')).toHaveLength(3)
-    expect(state.selectedIds.size).toBe(0)
+    expect(state.activeCollection).toBe(20)
+    expect(state.total).toBe(421)
+    expect([...state.selectedIds]).toEqual([421])
   })
 
-  it.each(['batch', 'favorite', 'cancel', 'virtual', 'failed', 'keyboard', 'uncategorized', 'offscreen'])('drops onto a sidebar subgroup without sorting: %s', async mode => {
-    const handlers = baseHandlers(() => makeRange(1, mode === 'offscreen' ? 430 : 40))
+  it.each(['batch', 'favorite', 'cancel', 'virtual', 'failed', 'keyboard', 'uncategorized', 'offscreen', 'move', 'copy', 'release', 'same', 'parent'])('drops onto a sidebar subgroup without sorting: %s', async mode => {
+    let items = makeRange(1, mode === 'offscreen' ? 430 : 40)
+    const handlers = baseHandlers(() => items)
     if (mode === 'offscreen') {
       const search = handlers['search_memes']!
       handlers['search_memes'] = args => args[3] === 200 ? null : search(args)
@@ -1247,14 +1262,23 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     handlers['get_collections'] = () => [
       { id: -2, name: '收藏夹', count: 40 },
       { id: 20, name: '父组', count: 0, children: [{ id: 21, name: '子组', count: 0 }] },
+      { id: 22, name: '来源', count: 40 },
     ]
-    handlers['batch_add_to_collection'] = () => mode === 'failed' ? null : 1
+    handlers['batch_add_to_collection'] = () => 1
+    handlers['batch_move_to_collection'] = ([ids]) => {
+      if (mode === 'failed') return null
+      if (['move', 'release', 'uncategorized'].includes(mode)) {
+        items = items.filter(item => !(ids as number[]).includes(item.id))
+      }
+      return (ids as number[]).length
+    }
     const { wrapper, state, calls, model } = await setupMainWindow(handlers, [0, 3], 300, true)
     wrappers.push(wrapper)
     expect(wrapper.get('#breadcrumb .grid-status + button').text()).toBe('整理')
     expect(wrapper.find('#titlebar button[title="整理模式"]').exists()).toBe(false)
-    if (mode === 'favorite' || mode === 'uncategorized') {
-      model.setActiveCollection(mode === 'favorite' ? -2 : -4)
+    const source = ['move', 'copy', 'release'].includes(mode) ? 22 : mode === 'same' ? 21 : mode === 'parent' ? 20 : 0
+    if (mode === 'favorite' || mode === 'uncategorized' || source) {
+      model.setActiveCollection(source || (mode === 'favorite' ? -2 : -4))
       await flush()
     }
     await enableSortMode(wrapper)
@@ -1263,7 +1287,8 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     const geometry = installGeometry()
     const tree = wrapper.get('#tree').element
     Object.defineProperty(tree, 'getBoundingClientRect', { value: () => fakeRect(-180, 0, 180, 600) })
-    const target = wrapper.get('[data-collection-id="21"]')
+    const targetId = mode === 'parent' ? 20 : 21
+    const target = wrapper.get(`[data-collection-id="${targetId}"]`)
     if (mode === 'keyboard') {
       await target.trigger('keydown', { key: 'Enter', ctrlKey: true })
       await flush()
@@ -1282,17 +1307,32 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
       if (mode === 'offscreen') await flush(10)
       document.dispatchEvent(pointerEvent('pointermove', { clientX: -80, clientY: 120, buttons: 1 }))
       await nextTick()
-      expect(target.classes()).toContain('drop-target')
+      expect(target.classes().includes('drop-target')).toBe(mode !== 'same')
+      if (mode === 'copy' || mode === 'release') {
+        expect(document.querySelector('.drag-count')?.textContent).toBe('移动 2 张')
+        document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Control', ctrlKey: true }))
+        await nextTick()
+        expect(document.querySelector('.drag-count')?.textContent).toBe('复制 2 张')
+        if (mode === 'release') {
+          document.dispatchEvent(new KeyboardEvent('keyup', { key: 'Control' }))
+          await nextTick()
+          expect(document.querySelector('.drag-count')?.textContent).toBe('移动 2 张')
+        }
+      }
       if (mode === 'virtual') hit = wrapper.get('#tree .tree-row').element
-      document.dispatchEvent(pointerEvent(mode === 'cancel' ? 'pointercancel' : 'pointerup', { clientX: -80, clientY: 120, buttons: 0 }))
+      document.dispatchEvent(pointerEvent(mode === 'cancel' ? 'pointercancel' : 'pointerup', { clientX: -80, clientY: 120, buttons: 0, ctrlKey: mode === 'copy' }))
       await flush(10)
-      const submitted = calls.filter(call => call.method === 'batch_add_to_collection')
+      const submitted = calls.filter(call => ['batch_move_to_collection', 'batch_add_to_collection'].includes(call.method))
       expect(wrapper.find('.group-progress').exists()).toBe(false)
       expect(calls.some(call => call.method === 'collection_add_progress')).toBe(false)
-      expect(submitted.map(call => call.args)).toEqual(['virtual', 'cancel'].includes(mode) ? [] : [[mode === 'favorite' ? [5] : batch, 21]])
+      expect(submitted).toEqual(['virtual', 'cancel', 'same'].includes(mode) ? [] : mode === 'copy'
+        ? [{ method: 'batch_add_to_collection', args: [batch, 21] }]
+        : [{ method: 'batch_move_to_collection', args: [mode === 'favorite' ? [5] : batch, source, targetId] }])
       expect(calls.some(call => call.method.startsWith('reorder_'))).toBe(false)
-      expect(state.slots[4].id).toBe(5)
-      const saved = ['batch', 'uncategorized', 'offscreen'].includes(mode)
+      const removed = ['move', 'release', 'uncategorized'].includes(mode)
+      expect(state.slots[4].id).toBe(removed ? 7 : 5)
+      if (removed || mode === 'copy') expect(state.total).toBe(removed ? 38 : 40)
+      const saved = ['batch', 'uncategorized', 'offscreen', 'move', 'copy', 'release', 'parent'].includes(mode)
       expect([...state.selectedIds]).toEqual(saved ? [] : mode === 'favorite' ? [6] : [5, 6])
       if (saved) expect(state.queryGen).toBeGreaterThan(queryGen)
       expect(wrapper.find('.drop-target').exists()).toBe(false)

@@ -15,7 +15,8 @@ from ohmymeme.application.library_queries import (
     LibraryQueries,
     NewCollectionResult,
 )
-from ohmymeme.domain.paths import is_valid_group_name
+from ohmymeme.domain.collation import identity_key
+from ohmymeme.domain.paths import collection_rel_path, is_valid_group_name
 from ohmymeme.ports.library import (
     FolderMoverPort,
     LibraryMemeRow,
@@ -170,19 +171,39 @@ class LibraryService(LibraryQueries):
         )
 
     def batch_add_to_collection(self, meme_ids, collection_id, *, progress=None):
+        # 复制现有关系，首次分组时移动原图。
+        return self._run_collection_batch(
+            collection_id,
+            "library.batch_add_to_collection",
+            lambda: self._batch_add_to_collection(meme_ids, collection_id, progress),
+        )
+
+    def batch_move_to_collection(
+        self, meme_ids, source_id, collection_id, *, progress=None
+    ):
+        # 从指定组或图片各自的来源移动到同一个目标。
+        if source_id < 0:
+            return False
+        return self._run_collection_batch(
+            collection_id,
+            "library.batch_move_to_collection",
+            lambda: self._batch_move_to_collection(
+                meme_ids, source_id, collection_id, progress
+            ),
+        )
+
+    def _run_collection_batch(self, collection_id, entrypoint, operation):
         # 一个租约涵盖暂时移动、成员写入、清单发布和失败补偿。
         if collection_id <= 0:
             return False
         try:
             if self._mutation_coordinator is None:
-                return self._batch_add_to_collection(meme_ids, collection_id, progress)
-            with self._mutation_coordinator.mutation(
-                "library.batch_add_to_collection"
-            ) as lease:
-                added = self._batch_add_to_collection(meme_ids, collection_id, progress)
-                if added:
+                return operation()
+            with self._mutation_coordinator.mutation(entrypoint) as lease:
+                changed = operation()
+                if changed:
                     lease.commit()
-                return added
+                return changed
         except (
             RemoteMutationBusyError,
             RemoteMutationConflictError,
@@ -211,9 +232,147 @@ class LibraryService(LibraryQueries):
             return 0
 
         pending = [row.id for row, _ in candidates]
+
+        def save():
+            # 已有复制路径的严格写入校验。
+            return self._persistence.add_memes_to_collection(
+                pending, collection_id, directory=rel, require_all=True
+            )
+
+        def restore():
+            # 候选图片均无既有目标关系，补偿只需删除本次追加。
+            self._persistence.change_collection_memberships(
+                collection_id, [(meme_id, collection_id) for meme_id in pending], []
+            )
+
+        rows = [row for row, has_group in candidates if not has_group]
+        return self._save_collection_batch(rows, rel, progress, save, restore)
+
+    def _batch_move_to_collection(self, meme_ids, source_id, collection_id, progress):
+        # 用目录路径核对物理归属，直接成员关系只来自本次候选快照。
+        collections = self._persistence.get_collections()
+        rel = collection_rel_path(
+            [(row.id, row.name, row.parent_id, row.sort_order) for row in collections],
+            collection_id,
+        )
+        if not rel:
+            return False
+        children = {
+            (row.parent_id, identity_key(row.name)): row.id for row in collections
+        }
+        subtree = set()
+        if source_id:
+            by_parent = {}
+            for row in collections:
+                by_parent.setdefault(row.parent_id, []).append(row.id)
+            pending = [source_id]
+            while pending:
+                group = pending.pop()
+                if group not in subtree:
+                    subtree.add(group)
+                    pending.extend(by_parent.get(group, ()))
+        owners = {"": None}
+        candidates = self._persistence.collection_move_candidates(
+            list(dict.fromkeys(meme_ids)), collection_id
+        )
+        moving = []
+        removals = []
+        updates = []
+        undo_removals = []
+        undo_updates = []
+        changed = 0
+        for row, memberships in candidates:
+            within_source = subtree.intersection(memberships)
+            if source_id and not within_source:
+                continue
+            if row.rel_path not in owners:
+                owner = None
+                for segment in row.rel_path.split("/"):
+                    owner = children.get((owner, identity_key(segment)))
+                    if owner is None:
+                        break
+                owners[row.rel_path] = owner
+            owner = owners[row.rel_path]
+            if source_id in within_source:
+                source = source_id
+            elif source_id:
+                source = owner if owner in subtree else None
+                if source is None and len(within_source) == 1:
+                    source = next(iter(within_source))
+            else:
+                source = owner
+            if (
+                not source_id
+                and source is None
+                and not row.rel_path
+                and len(memberships) == 1
+            ):
+                group, (_, mask) = next(iter(memberships.items()))
+                if mask & 2:
+                    source = group
+            if source == collection_id:
+                continue
+
+            old_target = memberships.get(collection_id)
+            old_source = memberships.get(source)
+            owns_source = owner is not None and owner == source
+            move_file = owns_source or not memberships
+            if move_file and self._folder_mover is None:
+                if owns_source:
+                    return False
+                move_file = False
+            if old_source is None and old_target is not None and not move_file:
+                continue
+
+            if move_file and row.rel_path != rel:
+                moving.append(row)
+            if old_source is not None:
+                removals.append((row.id, source))
+                undo_updates.append((row.id, source, *old_source))
+            if old_target is None:
+                updates.append(
+                    (
+                        row.id,
+                        collection_id,
+                        None,
+                        1 if move_file or owner == collection_id else 2,
+                    )
+                )
+                undo_removals.append((row.id, collection_id))
+            elif move_file and not old_target[1] & 1:
+                updates.append(
+                    (row.id, collection_id, old_target[0], old_target[1] | 1)
+                )
+                undo_updates.append((row.id, collection_id, *old_target))
+            changed += 1
+        if not changed:
+            return 0
+
+        def save():
+            # 一次提交目标关系和原组的直接成员移除。
+            self._persistence.change_collection_memberships(
+                collection_id, removals, updates
+            )
+            return changed
+
+        def restore():
+            # 恢复原关联的顺序与来源位，并删除本次新增关系。
+            self._persistence.change_collection_memberships(
+                collection_id, undo_removals, undo_updates
+            )
+
+        return self._save_collection_batch(
+            moving, rel, progress, save, restore, preserve_updated_at=True
+        )
+
+    def _save_collection_batch(
+        self, rows, rel, progress, save, restore, *, preserve_updated_at=False
+    ):
+        # 共用分批文件搬动、发布和失败补偿。
+        mover = self._folder_mover
         move_batches = []
         new_dirs = []
-        added = 0
+        changed = 0
         rolling_back = False
 
         def report_rollback():
@@ -225,8 +384,7 @@ class LibraryService(LibraryQueries):
 
         try:
             if mover is not None and rel is not None:
-                ungrouped = [row for row, has_group in candidates if not has_group]
-                total = sum(row.rel_path != rel for row in ungrouped)
+                total = sum(row.rel_path != rel for row in rows)
                 self._report_collection_progress(progress, "moving", 0, total)
                 directory = rel
                 while directory and not mover.dir_exists(directory):
@@ -235,11 +393,14 @@ class LibraryService(LibraryQueries):
                 if mover.ensure_dir(rel) is not None:
                     raise LibraryPersistenceError("collection_directory_unavailable")
                 done = 0
-                for start in range(0, len(ungrouped), _COLLECTION_MOVE_BATCH_SIZE):
-                    batch = ungrouped[start : start + _COLLECTION_MOVE_BATCH_SIZE]
+                for start in range(0, len(rows), _COLLECTION_MOVE_BATCH_SIZE):
+                    batch = rows[start : start + _COLLECTION_MOVE_BATCH_SIZE]
                     move_batches.append(
                         mover.move_collection_batch(
-                            batch, rel, on_failure=report_rollback
+                            batch,
+                            rel,
+                            on_failure=report_rollback,
+                            preserve_updated_at=preserve_updated_at,
                         )
                     )
                     completed = sum(row.rel_path != rel for row in batch)
@@ -249,20 +410,17 @@ class LibraryService(LibraryQueries):
                             progress, "moving", done, total
                         )
             self._report_collection_progress(progress, "saving")
-            added = self._persistence.add_memes_to_collection(
-                pending, collection_id, directory=rel, require_all=True
-            )
+            changed = save()
             self._report_collection_progress(progress, "manifest")
             self._publish_membership_manifest()
-            return added
+            return changed
         except Exception:
             report_rollback()
-            if added:
-                for meme_id in pending:
-                    try:
-                        self._persistence.remove_from_collection(meme_id, collection_id)
-                    except (OSError, LibraryPersistenceError):
-                        logger.exception("批量分组关系回滚失败: id=%s", meme_id)
+            if changed:
+                try:
+                    restore()
+                except (OSError, LibraryPersistenceError):
+                    logger.exception("批量分组关系回滚失败")
             if mover is not None:
                 for batch in reversed(move_batches):
                     mover.rollback_collection_batch(batch)

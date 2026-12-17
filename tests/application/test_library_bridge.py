@@ -299,6 +299,256 @@ def test_batch_add_restores_committed_and_uncommitted_file_batches(bridge, monke
     publish.assert_not_called()
 
 
+def _membership_rows(db):
+    # 直接核对来源位及手排，包含图库查询不会返回的空分组状态。
+    return [
+        tuple(row)
+        for row in db._get_conn().execute(
+            "SELECT meme_id, collection_id, sort_order, source_mask "
+            "FROM meme_collections ORDER BY meme_id, collection_id"
+        )
+    ]
+
+
+@pytest.mark.parametrize("upward", [False, True])
+def test_batch_move_direct_members_across_parent_and_child(bridge, monkeypatch, upward):
+    container, _, _, _, _ = bridge
+    db = container.db
+    root = container.assets.cache_dir
+    parent = db.create_collection("parent")
+    child = db.create_collection("child", parent)
+    other = db.create_collection("other")
+    source, target = (child, parent) if upward else (parent, child)
+    source_rel, target_rel = (
+        ("parent/child", "parent") if upward else ("parent", "parent/child")
+    )
+    physical = _add(container, "physical.png", source_rel)
+    linked = _add(container, "linked.png", "other")
+    target_only = _add(container, "target-only.png", target_rel)
+    for mid, cid in (
+        (physical, source),
+        (physical, target),
+        (physical, other),
+        (linked, other),
+        (linked, source),
+        (target_only, target),
+    ):
+        db.add_to_collection(mid, cid)
+    db.reorder_collection_members(target, [target_only, physical])
+    publish = Mock(wraps=container.build_manifest)
+    monkeypatch.setattr(container, "build_manifest", publish)
+
+    assert container.catalog.batch_move_to_collection([physical], source, source) == 0
+    publish.assert_not_called()
+    assert (
+        container.catalog.batch_move_to_collection(
+            [physical, target_only, linked, physical, 9999], source, target
+        )
+        == 2
+    )
+    assert _membership_rows(db) == sorted(
+        [
+            (physical, target, 1, 3),
+            (physical, other, 0, 2),
+            (linked, other, 1, 1),
+            (linked, target, 2, 2),
+            (target_only, target, 0, 1),
+        ]
+    )
+    assert list(root.rglob("physical.png")) == [root / target_rel / "physical.png"]
+    assert list(root.rglob("linked.png")) == [root / "other/linked.png"]
+    assert source in {row[0] for row in db.get_collections()}
+    publish.assert_called_once_with(prune_empty=False)
+
+    # 下一轮目录重建应维护目标的磁盘位，原来源和仅引用组不得复活。
+    container.folders.rebuild()
+    assert set(db.meme_collection_ids(physical)) == {target, other}
+    assert set(db.meme_collection_ids(linked)) == {target, other}
+
+
+@pytest.mark.parametrize("to_parent", [False, True])
+def test_batch_move_resolves_parent_view_mixed_members(bridge, to_parent):
+    container, _, _, _, _ = bridge
+    db = container.db
+    parent = db.create_collection("parent")
+    child = db.create_collection("child", parent)
+    sibling = db.create_collection("sibling", parent)
+    other = db.create_collection("other")
+    target = parent if to_parent else db.create_collection("target")
+    target_rel = "parent" if to_parent else "target"
+    direct = _add(container, "direct.png", "parent/child")
+    descendant = _add(container, "descendant.png", "parent/child")
+    linked = _add(container, "linked.png", "other")
+    ambiguous = _add(container, "ambiguous.png", "other")
+    outside = _add(container, "outside.png", "other")
+    for mid, group_ids in (
+        (direct, [parent, child]),
+        (descendant, [child, sibling, other]),
+        (linked, [child, other]),
+        (ambiguous, [child, sibling, other]),
+        (outside, [other]),
+    ):
+        for cid in group_ids:
+            db.add_to_collection(mid, cid)
+
+    assert container.catalog.batch_move_to_collection(
+        [direct, descendant, linked, ambiguous, outside], parent, target
+    ) == (3 if to_parent else 4)
+    assert db.get_by_id(direct)["rel_path"] == "parent/child"
+    assert set(db.meme_collection_ids(direct)) == {child, target}
+    assert db.get_by_id(descendant)["rel_path"] == target_rel
+    assert set(db.meme_collection_ids(descendant)) == {sibling, other, target}
+    assert db.get_by_id(linked)["rel_path"] == "other"
+    assert set(db.meme_collection_ids(linked)) == {other, target}
+    assert db.get_by_id(ambiguous)["rel_path"] == "other"
+    assert set(db.meme_collection_ids(ambiguous)) == {child, sibling, other, target}
+    assert db.meme_collection_ids(outside) == [other]
+
+
+def test_batch_move_resolves_automatic_sources_per_image(bridge):
+    container, _, _, _, _ = bridge
+    db = container.db
+    root = container.assets.cache_dir
+    source = db.create_collection("source")
+    other = db.create_collection("other")
+    target = db.create_collection("target")
+    physical = _add(container, "physical.png", "source")
+    target_physical = _add(container, "target-physical.png", "target")
+    single = _add(container, "single.png")
+    shared = _add(container, "shared.png")
+    ambiguous_existing = _add(container, "ambiguous-existing.png")
+    ungrouped = _add(container, "ungrouped.png")
+    for mid, group_ids in (
+        (physical, [source, other]),
+        (target_physical, [target, source]),
+        (single, [other]),
+        (shared, [source, other]),
+        (ambiguous_existing, [source, target]),
+    ):
+        for cid in group_ids:
+            db.add_to_collection(mid, cid)
+
+    assert (
+        container.catalog.batch_move_to_collection(
+            [physical, target_physical, single, shared, ambiguous_existing, ungrouped],
+            0,
+            target,
+        )
+        == 4
+    )
+    assert (root / "target/physical.png").is_file()
+    assert (root / "target/ungrouped.png").is_file()
+    assert (root / "single.png").is_file()
+    assert (root / "shared.png").is_file()
+    assert set(db.meme_collection_ids(physical)) == {target, other}
+    assert set(db.meme_collection_ids(target_physical)) == {target, source}
+    assert db.meme_collection_ids(single) == [target]
+    assert set(db.meme_collection_ids(shared)) == {source, other, target}
+    assert set(db.meme_collection_ids(ambiguous_existing)) == {source, target}
+    assert db.meme_collection_ids(ungrouped) == [target]
+
+
+@pytest.mark.parametrize("stage", ["move", "database", "manifest"])
+def test_batch_move_restores_paths_order_and_source_masks(bridge, monkeypatch, stage):
+    container, _, _, _, _ = bridge
+    db = container.db
+    root = container.assets.cache_dir
+    source = db.create_collection("source")
+    target = db.create_collection("target")
+    collision = _add(container, "same.png", "target")
+    existing = _add(container, "same.png", "source")
+    new = _add(container, "new.png", "source")
+    for mid, cid in (
+        (collision, target),
+        (existing, target),
+        (existing, source),
+        (new, source),
+    ):
+        db.add_to_collection(mid, cid)
+    db.reorder_collection_members(source, [new, existing])
+    db.reorder_collection_members(target, [existing, collision])
+    db._get_conn().execute(
+        "UPDATE memes SET updated_at='2025-09-08 01:02:03' WHERE id=?", (existing,)
+    )
+    db._get_conn().commit()
+    before = _membership_rows(db)
+    (root / "source/same.png").write_bytes(b"original")
+    if stage == "move":
+        (root / "source/new.png").unlink()
+    if stage == "database":
+        db._get_conn().executescript(f"""
+            CREATE TRIGGER fail_move_batch BEFORE INSERT ON meme_collections
+            WHEN NEW.meme_id = {new}
+            BEGIN SELECT RAISE(ABORT, 'fixture'); END;
+        """)
+    publish = Mock(side_effect=OSError("fixture"))
+    progress = Mock()
+    monkeypatch.setattr(container, "build_manifest", publish)
+
+    assert (
+        container.catalog.batch_move_to_collection(
+            [existing, new], source, target, progress=progress
+        )
+        is False
+    )
+    assert _membership_rows(db) == before
+    assert db.get_by_id(existing)["filename"] == "same.png"
+    assert db.get_by_id(existing)["rel_path"] == "source"
+    assert db.get_by_id(existing)["updated_at"] == "2025-09-08 01:02:03"
+    assert db.get_by_id(new)["rel_path"] == "source"
+    assert (root / "source/same.png").read_bytes() == b"original"
+    assert (root / "source/new.png").is_file() == (stage != "move")
+    assert list((root / "target").iterdir()) == [root / "target/same.png"]
+    assert (root / "target/same.png").read_bytes() == b"image"
+    assert progress.call_args.args == ("rollback", 0, 0)
+    assert publish.call_count == int(stage == "manifest")
+    assert container.remote_mutations.generation == 0
+
+
+@pytest.mark.parametrize(
+    "physical,conflicts,commits", [(False, 0, 1), (True, 0, 15), (True, 40, 54)]
+)
+def test_batch_move_query_count_and_progress(bridge, physical, conflicts, commits):
+    container, _, _, _, _ = bridge
+    db = container.db
+    source = db.create_collection("source")
+    target = db.create_collection("target")
+    directory = "source" if physical else ""
+    ids = [_add(container, f"image-{index}.png", directory) for index in range(420)]
+    assert db.add_memes_to_collection(ids, source) == len(ids)
+    if conflicts:
+        collisions = [
+            _add(container, f"image-{index}.png", "target")
+            for index in range(conflicts)
+        ]
+        assert db.add_memes_to_collection(collisions, target) == len(collisions)
+
+    statements = Counter()
+    progress = Mock()
+    conn = db._get_conn()
+    conn.set_trace_callback(lambda sql: statements.update([sql.lstrip().split()[0]]))
+    try:
+        assert (
+            container.catalog.batch_move_to_collection(
+                ids, source, target, progress=progress
+            )
+            == 420
+        )
+    finally:
+        conn.set_trace_callback(None)
+
+    assert statements["SELECT"] <= 15, statements
+    # 重名时立刻登记新文件名，其余图片仍按每 32 张批量提交路径。
+    assert statements["COMMIT"] == commits, statements
+    total = 420 if physical else 0
+    expected = [("moving", 0, total)]
+    if total:
+        expected.extend(("moving", done, total) for done in range(32, total, 32))
+        expected.append(("moving", total, total))
+    expected.extend([("saving", 0, 0), ("manifest", 0, 0)])
+    assert [call.args for call in progress.call_args_list] == expected
+
+
 def test_rescan_moves_only_confirmed_duplicates_and_oversized_images(bridge):
     # 启动、监听和手动重扫复用同一条管线，隔离目录不能被下一轮扫回。
     container, owner, _, api, _ = bridge

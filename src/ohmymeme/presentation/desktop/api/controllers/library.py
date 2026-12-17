@@ -121,6 +121,16 @@ class LibraryController:
         return self._catalog.add_to_existing_collection(meme_id, collection_id)
 
     def batch_add_to_collection(self, meme_ids, collection_id):
+        # 复制到目标组时保留全部已有归属。
+        return self._transfer(meme_ids, collection_id, None)
+
+    def batch_move_to_collection(self, meme_ids, source_id, collection_id):
+        # 0 表示由图库按每张图片的实际归属选择来源。
+        if source_id < 0 or collection_id <= 0:
+            return False
+        return self._transfer(meme_ids, collection_id, source_id)
+
+    def _transfer(self, meme_ids, collection_id, source_id):
         # 同一主窗只发布当前批次的完整快照，进度读取不等待图库写入。
         if not self._batch_lock.acquire(blocking=False):
             return False
@@ -136,6 +146,10 @@ class LibraryController:
 
         try:
             report("preparing", 0, 0)
+            if source_id is not None:
+                return self._catalog.batch_move_to_collection(
+                    meme_ids, source_id, collection_id, progress=report
+                )
             return self._catalog.batch_add_to_collection(
                 meme_ids, collection_id, progress=report
             )

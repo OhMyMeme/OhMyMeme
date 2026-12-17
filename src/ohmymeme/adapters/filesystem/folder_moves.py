@@ -203,6 +203,7 @@ class _CollectionMove:
     source: Path
     destination: Path
     target_rel: str
+    preserve_updated_at: bool
 
 
 def move_memes(cache_dir, db, meme_ids, target_rel) -> dict:
@@ -316,7 +317,9 @@ class FolderMover:
     def move_memes(self, meme_ids, rel) -> dict:
         return move_memes(self._cache_dir, self._db, meme_ids, rel)
 
-    def move_collection_batch(self, rows, rel, *, on_failure):
+    def move_collection_batch(
+        self, rows, rel, *, on_failure, preserve_updated_at=False
+    ):
         # 暂移一批原图，锁外完成文件 I/O 后才提交路径。
         cache_dir = self._cache_dir
         directory = _target_dir(cache_dir, rel)
@@ -335,20 +338,27 @@ class FolderMover:
                 destination = _move_into_directory(
                     root, directory, source, row.filename, row.file_hash
                 )
-                if destination is not None:
-                    moves.append(_CollectionMove(row, source, destination, rel))
-                    # 重名改名后无法按旧文件名找回，先登记新位置再移动下一张。
-                    if destination.name != row.filename:
-                        self._commit_collection_paths(moves[committed:])
-                        committed = len(moves)
+                if destination is None:
+                    destination = directory / row.filename
+                    if source != destination:
+                        raise LibraryPersistenceError("collection_move_same_file")
+                moves.append(
+                    _CollectionMove(row, source, destination, rel, preserve_updated_at)
+                )
+                # 重名改名后无法按旧文件名找回，先登记新位置再移动下一张。
+                if destination.name != row.filename:
+                    self._commit_collection_paths(moves[committed:])
+                    committed = len(moves)
             if committed < len(moves):
                 self._commit_collection_paths(moves[committed:])
         except Exception as error:
             on_failure()
             for move in reversed(moves[committed:]):
-                if _restore_move(root, move.destination, move.source):
+                if move.source == move.destination or _restore_move(
+                    root, move.destination, move.source
+                ):
                     continue
-                # 原位置被占用时保留外部文件，按原记录身份单独补记留在目标的原图。
+                # 保留外部文件，补记无法归位且仍在目标目录的原图。
                 try:
                     if move.destination.is_file() and _inside_resolved_root(
                         root, move.destination
@@ -362,19 +372,17 @@ class FolderMover:
             raise
         return moves
 
-    def _commit_collection_paths(self, moves):
-        # 只更新仍指向移动前路径的图库记录。
+    def _commit_collection_paths(self, moves, *, reverse=False):
+        # 只更新仍指向预期位置的图库记录。
+        paths = []
+        for move in moves:
+            previous = (move.row.filename, move.row.rel_path)
+            current = (move.destination.name, move.target_rel)
+            if reverse:
+                previous, current = current, previous
+            paths.append((*current, move.row.id, *previous))
         self._db.update_meme_paths(
-            [
-                (
-                    move.destination.name,
-                    move.target_rel,
-                    move.row.id,
-                    move.row.filename,
-                    move.row.rel_path,
-                )
-                for move in moves
-            ]
+            paths, preserve_updated_at=moves[0].preserve_updated_at
         )
 
     def rollback_collection_batch(self, moves):
@@ -389,27 +397,18 @@ class FolderMover:
         restored = [
             move
             for move in reversed(moves)
-            if _restore_move(root, move.destination, move.source)
+            if move.source == move.destination
+            or _restore_move(root, move.destination, move.source)
         ]
         if not restored:
             return
         try:
-            self._db.update_meme_paths(
-                [
-                    (
-                        move.row.filename,
-                        move.row.rel_path,
-                        move.row.id,
-                        move.destination.name,
-                        move.target_rel,
-                    )
-                    for move in restored
-                ]
-            )
+            self._commit_collection_paths(restored, reverse=True)
         except (OSError, sqlite3.Error):
             logger.exception("批量分组原路径写回失败")
             for move in reversed(restored):
-                _restore_move(root, move.source, move.destination)
+                if move.source != move.destination:
+                    _restore_move(root, move.source, move.destination)
 
     def rename_dir(self, old_rel, new_rel) -> str | None:
         # 目录原子改名（目录内文件随之移动）

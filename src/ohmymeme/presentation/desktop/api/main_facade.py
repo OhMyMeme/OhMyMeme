@@ -19,7 +19,7 @@ _PICKER_WRITES = frozenset(
     "rename_meme set_meme_tags delete_meme delete_memes delete_memes_confirmed "
     "delete_collection_memes delete_collection_tree confirm_collection_delete "
     "delete_all_local add_to_collection add_to_existing_collection "
-    "batch_add_to_collection "
+    "batch_add_to_collection batch_move_to_collection "
     "remove_from_collection set_collection_members set_collection_members_new "
     "create_subcollection "
     "reorder_memes reorder_collections reorder_collection_members delete_collection "
@@ -47,6 +47,7 @@ _LIBRARY_METHODS = (
     LibraryController.add_to_collection,
     LibraryController.add_to_existing_collection,
     LibraryController.batch_add_to_collection,
+    LibraryController.batch_move_to_collection,
     LibraryController.collection_add_progress,
     LibraryController.set_collection_members,
     LibraryController.set_collection_members_new,
@@ -341,6 +342,14 @@ class MainBridgeFacade(FacadeBase):
     def batch_add_to_collection(self, meme_ids: list[int], collection_id: int) -> int:
         # 返回实际新增关系数，失败沿用标准 Bridge 回执。
         return self._call("batch_add_to_collection", (meme_ids, collection_id), 0)
+
+    def batch_move_to_collection(
+        self, meme_ids: list[int], source_id: int, collection_id: int
+    ) -> int:
+        # 移动当前组成员，其他分组引用继续保留。
+        return self._call(
+            "batch_move_to_collection", (meme_ids, source_id, collection_id), 0
+        )
 
     def collection_add_progress(self) -> dict:
         # 只读取本窗口正在进行的加入分组操作。

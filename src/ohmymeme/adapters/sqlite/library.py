@@ -197,6 +197,23 @@ class MemeDbLibraryPort:
         )
 
     @_translate
+    def collection_move_candidates(self, meme_ids, collection_id):
+        # 移动需要保留直接成员的手排和来源位作为补偿快照。
+        return tuple(
+            (self._meme(row), memberships)
+            for row, memberships in self._database.collection_candidates(
+                meme_ids, collection_id, include_memberships=True
+            )
+        )
+
+    @_translate
+    def change_collection_memberships(self, collection_id, removals, memberships):
+        # 提交或恢复整批成员关系。
+        self._database.change_collection_memberships(
+            collection_id, removals, memberships
+        )
+
+    @_translate
     def remove_from_collection(self, meme_id: int, collection_id: int) -> None:
         self._database.remove_from_collection(meme_id, collection_id)
 

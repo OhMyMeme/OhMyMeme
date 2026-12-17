@@ -1,13 +1,14 @@
 <script setup lang="ts">
 import { ref, computed } from 'vue'
 import { NButton } from 'naive-ui'
-import { ChevronRight, Ellipsis, Inbox, Folder, FolderPlus } from '@lucide/vue'
+import { ChevronRight, Ellipsis, Inbox, Folder, FolderInput, FolderPlus } from '@lucide/vue'
 import type { Collection } from '../../shared/types'
 
 const props = defineProps<{
   node: Collection
   activeId: number | null
   dropId?: number | null
+  copyDrop?: boolean
   depth: number
 }>()
 
@@ -63,7 +64,7 @@ function onMoreClick(e: MouseEvent) {
       <span v-else class="tree-toggle-space" aria-hidden="true"></span>
       <span class="tree-icon">
         <Inbox v-if="node.id === -4" :size="16" :stroke-width="1.75" />
-        <FolderPlus v-else-if="dropId === node.id" :size="16" aria-hidden="true" />
+        <component v-else-if="dropId === node.id" :is="copyDrop ? FolderPlus : FolderInput" :size="16" aria-hidden="true" />
         <Folder v-else :size="16" :stroke-width="1.75" />
       </span>
       <span class="tree-label" :title="node.name">{{ node.name }}</span>
@@ -84,6 +85,7 @@ function onMoreClick(e: MouseEvent) {
         :node="child"
         :active-id="activeId"
         :drop-id="dropId ?? null"
+        :copy-drop="copyDrop ?? false"
         :depth="depth + 1"
         @select="emit('select', $event)"
         @folder-context="onChildContext"

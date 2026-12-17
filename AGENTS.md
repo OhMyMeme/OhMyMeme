@@ -273,7 +273,7 @@ tests/
 - `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`
 - `MemeDB.search()`: 动态 WHERE, 多标签交集用 `HAVING COUNT = len(tags)`；keyword 除 `filename`/`original_name` LIKE 外同时匹配标签名（`meme_tags` JOIN `tags` 子查询 LIKE），`count()` 同步该逻辑
 - `MemeDB.add_tags_to_memes(meme_ids, tags)`: 批量合并追加标签（get-or-create + `INSERT OR IGNORE`，不清空各表情已有标签），返回实际存在的表情数；先过滤出实际存在的 meme id（外键开启时对缺失 id 写 `meme_tags` 会整批失败），批量写包 try/rollback/re-raise；供 JsApi `batch_add_tags` 使用
-- `MemeDB.add_memes_to_collection(meme_ids, collection_id)` / `MemeDB.move_memes_to_collection(meme_ids, from_ids, to_id)`: 批量加组/移动的单事务实现（先校验表情 id 与目标分组存在，写入失败 rollback 后抛出）；按 `INSERT OR IGNORE` 实际新增关联计数（重复加入目标不计）；move 仅纳入实际属于 `from_ids` 子树的成员（非成员不受删除或移动影响），从子树删除后再加入目标，提交前级联清理源子树内变空的分组（迭代删除无成员且无子分组的叶子空组直到不动点，支持子组先空父组后空；仅限 from_ids 范围，子树外空分组保留；两处 FK 均 ON DELETE CASCADE，故只删叶子防波及）；供 JsApi `batch_add_to_collection`/`batch_move_to_collection` 使用（JsApi 负责目标解析/创建与「不能移入源分组自身或其子分组」校验——`create_collection` 会复用同名顶层分组，故该校验在目标解析后统一执行；move 成功后无条件重建 manifest——`moved==0` 时成员关系仍可能变化，如成员已在目标、仅从源移除）
+- `MemeDB.add_memes_to_collection` 按新增关联计数。侧栏移动由 `LibraryService.batch_move_to_collection` 协调文件、成员关系与清单，目标已有图片时仍可移除来源关系并保留目标顺序。旧 `MemeDB.move_memes_to_collection` 会清理空组，不用于侧栏移动。
 - `memes.sort_order`: 自定义排序（拖拽更新），默认 0，查询 `ORDER BY sort_order ASC, updated_at DESC, id ASC`
 - `memes.rel_path`: 相对 `cache_dir` 的 POSIX 目录串，`''` 表示根目录（即「未分类」）。目录即分组的归属真源：解析/渲染/同步/备份均以 `rel_path` 为准，`(rel_path, filename)` 语义唯一（旧库重复 basename 由重建器按磁盘实测对齐）
 - `collections.derived`: `1` 表示目录派生分组。用途：豁免 `build_manifest()` 对空分组的删除（空派生分组保留，空手工分组仍删）；`mark_collection_derived`/`derived_collection_ids` 供重建器维护
@@ -431,7 +431,7 @@ tests/
 - **网格感知插入点**：MainWindow 采集未变换卡宽/步距与滚动后的内容原点（`originY = wrapTop + clientTop + startMargin - scrollTop`），`frontend/main/features/sorting/gridInteraction.ts` 的纯函数 `gridSlotIndex(geometry,x,y,total)` 直接给出全局绝对槽位；越界、末行空列与非法几何一律 `null`，不做 DOM 卡数钳制（旧 `gridMetrics()`/clamp 已删除）
 - **FLIP 让位动画**：虚拟行以全局槽位起点标识，跨行排序在一次渲染更新内移除旧位置的卡并插入新位置。以表情 ID 匹配前后可见的真卡，用贝塞尔曲线缓动独立 `translate` 及重排尺寸。拖动源卡由独立预览跟随指针，目标槽位只显示占位。切换分类时旧视口淡出、新结果淡入。系统减少动态效果时跳过这些动画。
 - 落点持久化：正 ID 分组内调用 `reorder_collection_members(collection_id, id[])` 更新 `meme_collections.sort_order`，全部/未分类走 `reorder_memes(id[])` 维护全局 `sort_order`；API 失败且原会话上下文仍有效时恢复基准顺序、toast 并按数据库重同步（旧代次只清会话，不 search、不 toast）
-- `canReorder()` 只决定网格手排。搜索、筛选、收藏夹、最近使用仍允许在整理模式下拖到侧栏正 ID 分组。松手复核目标，撤销网格排序预览后通过 `batch_add_to_collection(meme_ids, collection_id)` 加入已有分组，保留其他归属。
+- `canReorder()` 只决定网格手排。整理模式下拖到侧栏其他正 ID 分组，松手复核目标并撤销网格预览。默认 `batch_move_to_collection(meme_ids, source_id, collection_id)` 只移除来源关系，保留其他组和空源组。具体来源用当前组 ID，聚合视图用 0 按原图归属解析。松手时按住 Ctrl 或使用 Ctrl+Enter 则通过 `batch_add_to_collection` 复制分组引用，共用一份原图。
 - 加入分组期间底栏显示目标和提交张数。超过 150ms 后串行读取主窗 `collection_add_progress`，仅移动阶段按实际需搬动的原图计数。写入结束或卸载后停止轮询，旧进度不能覆盖新批次或刷新状态。
 - **标题栏动作布局**。标题栏提供更多、最小化和隐藏窗口。「−」通过 `minimize_window` 调用 pywebview 原生最小化，保留任务栏入口。「×」沿用 `hide_window`。导入、远端同步、重新扫描及设置入口在「更多」菜单。
 - **整理模式**。面包屑行图片总数右侧的「整理」使用 `ListChecks` 和 `aria-pressed`，`sortEnabled` 开关切换点选、拖拽和可见区框选，关闭时清空选择。框选以起手选择快照与命中集合做 XOR，滚动即取消。点选、全选和批量删除按 ID 工作。底部工具栏只显示已选数量、全选、取消选择和批量删除，并在网格外预留高度。ESC 依次处理右键菜单、活动手势、退出整理和隐藏窗口。

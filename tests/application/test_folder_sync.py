@@ -329,6 +329,49 @@ def test_scan_preserves_shared_members_across_moves_and_restart(tmp_path):
         container.remote_mutations.close()
 
 
+def test_sidebar_copy_then_move_keeps_one_original_after_restart(tmp_path):
+    # 复制后再把原组移动到已有目标，重启重扫仍保留其他组且不复活原组成员。
+    from PIL import Image
+
+    from ohmymeme.composition.container import Container
+
+    container = Container(tmp_path)
+    try:
+        root = container.assets.cache_dir
+        for name in ("source", "target", "other"):
+            (root / name).mkdir(parents=True)
+        Image.new("RGB", (2, 2), "red").save(root / "source" / "one.png")
+        assert container.folders.scan_and_rebuild()[0] == 1
+        db = container.db
+        groups = _groups(db)
+        source, target, other = (
+            groups[key][0] for key in ("source", "target", "other")
+        )
+        item = db.search()[0]["id"]
+        for group in (target, other):
+            assert container.catalog.batch_add_to_collection([item], group) == 1
+        assert db.get_by_id(item)["rel_path"] == "source"
+        assert container.catalog.batch_move_to_collection([item], source, target) == 1
+    finally:
+        container._delete_cleanup.shutdown()
+        container.db.close()
+        container.remote_mutations.close()
+
+    container = Container(tmp_path)
+    try:
+        assert container.folders.scan_and_rebuild()[0] == 0
+        db = container.db
+        assert _groups(db)["source"][0] == source
+        assert set(db.meme_collection_ids(item)) == {target, other}
+        row = db.get_by_id(item)
+        assert row["rel_path"] == "target"
+        assert list(root.rglob("*.png")) == [root / "target" / row["filename"]]
+    finally:
+        container._delete_cleanup.shutdown()
+        container.db.close()
+        container.remote_mutations.close()
+
+
 def test_scan_keeps_independent_group_order_when_members_change(tmp_path):
     # 两组共享原图并采用不同手排，移除中间成员时保留剩余排序值。
     config, root, db = _setup(tmp_path)

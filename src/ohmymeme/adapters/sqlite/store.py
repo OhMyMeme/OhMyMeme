@@ -605,15 +605,17 @@ class MemeDB:
                 f"UPDATE memes SET {', '.join(sets)} WHERE id=?", (*vals, meme_id)
             )
 
-    def update_meme_paths(self, paths):
+    def update_meme_paths(self, paths, *, preserve_updated_at=False):
         # 调用方在锁外搬文件，只提交仍匹配原位置的整批路径。
         for filename, rel_path, *_ in paths:
             if not is_safe_filename(filename) or not is_safe_dir(rel_path):
                 raise sqlite3.IntegrityError("nonportable_meme_path")
+        updated_at = (
+            "" if preserve_updated_at else ", updated_at=datetime('now','localtime')"
+        )
         with self._lock, self._write_transaction() as conn:
             updated = conn.executemany(
-                "UPDATE memes SET filename=?, rel_path=?, "
-                "updated_at=datetime('now','localtime') "
+                f"UPDATE memes SET filename=?, rel_path=?{updated_at} "
                 "WHERE id=? AND filename=? COLLATE BINARY "
                 "AND rel_path=? COLLATE BINARY",
                 paths,
@@ -809,22 +811,78 @@ class MemeDB:
 
     def collection_add_candidates(self, meme_ids, collection_id):
         # 一次取每批的图片位置和归属，按请求顺序返回尚未加入目标的图片。
+        for row, _ in self.collection_candidates(meme_ids, collection_id):
+            yield row
+
+    def collection_candidates(
+        self, meme_ids, collection_id, *, include_memberships=False
+    ):
+        # 每批读取图片及其直接成员关系。复制只查询尚未加入目标的图片。
         conn = self._get_conn()
         for start in range(0, len(meme_ids), 900):
             batch = meme_ids[start : start + 900]
             placeholders = ",".join("?" for _ in batch)
-            rows = conn.execute(
-                f"SELECT m.*, EXISTS (SELECT 1 FROM meme_collections "
-                "WHERE meme_id=m.id) AS has_collection FROM memes m "
-                f"WHERE m.id IN ({placeholders}) AND NOT EXISTS ("
-                "SELECT 1 FROM meme_collections "
-                "WHERE meme_id=m.id AND collection_id=?)",
-                (*batch, collection_id),
-            )
-            by_id = {row["id"]: dict(row) for row in rows}
+            if include_memberships:
+                rows = conn.execute(
+                    "SELECT m.*, mc.collection_id, mc.sort_order AS member_order, "
+                    "mc.source_mask FROM memes m LEFT JOIN meme_collections mc "
+                    f"ON mc.meme_id=m.id WHERE m.id IN ({placeholders})",
+                    batch,
+                )
+                by_id = {}
+                for row in rows:
+                    if row["id"] not in by_id:
+                        by_id[row["id"]] = (dict(row), {})
+                    if row["collection_id"] is not None:
+                        by_id[row["id"]][1][row["collection_id"]] = (
+                            row["member_order"],
+                            row["source_mask"],
+                        )
+            else:
+                rows = conn.execute(
+                    "SELECT m.*, EXISTS (SELECT 1 FROM meme_collections "
+                    "WHERE meme_id=m.id) AS has_collection FROM memes m "
+                    f"WHERE m.id IN ({placeholders}) AND NOT EXISTS ("
+                    "SELECT 1 FROM meme_collections "
+                    "WHERE meme_id=m.id AND collection_id=?)",
+                    (*batch, collection_id),
+                )
+                by_id = {row["id"]: (dict(row), None) for row in rows}
             for mid in batch:
                 if mid in by_id:
                     yield by_id[mid]
+
+    def change_collection_memberships(self, collection_id, removals, memberships):
+        # 新成员按输入顺序追加，已有成员和补偿记录使用明确的顺序与来源位。
+        with self._lock, self._write_transaction() as conn:
+            if removals:
+                removed = conn.executemany(
+                    "DELETE FROM meme_collections WHERE meme_id=? AND collection_id=?",
+                    removals,
+                ).rowcount
+                if removed != len(removals):
+                    raise sqlite3.IntegrityError("collection_members_changed")
+
+            next_order = None
+            updates = []
+            for meme_id, group_id, order, mask in memberships:
+                if order is None:
+                    if next_order is None:
+                        next_order = conn.execute(
+                            "SELECT COALESCE(MAX(sort_order), -1)+1 "
+                            "FROM meme_collections WHERE collection_id=?",
+                            (collection_id,),
+                        ).fetchone()[0]
+                    order = next_order
+                    next_order += 1
+                updates.append((meme_id, group_id, order, mask))
+            conn.executemany(
+                "INSERT INTO meme_collections "
+                "(meme_id, collection_id, sort_order, source_mask) "
+                "VALUES (?, ?, ?, ?) ON CONFLICT(meme_id, collection_id) DO UPDATE "
+                "SET sort_order=excluded.sort_order, source_mask=excluded.source_mask",
+                updates,
+            )
 
     def add_memes_to_collection(
         self,

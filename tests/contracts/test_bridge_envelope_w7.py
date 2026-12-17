@@ -65,6 +65,12 @@ def test_generated_window_contract_includes_real_arguments_and_results():
     ]
     assert batch_add["result"]["type"] == "integer"
     assert "batch_add_to_collection" not in settings
+    move = main["batch_move_to_collection"]
+    assert [item["name"] for item in move["arguments"]] == [
+        "meme_ids", "source_id", "collection_id"
+    ]
+    assert move["result"]["type"] == "integer"
+    assert "batch_move_to_collection" not in settings
     assert settings["save_settings"]["result"]["type"] == "boolean"
     assert settings["get_remote_orphans"]["arguments"][0]["optional"] is True
 
