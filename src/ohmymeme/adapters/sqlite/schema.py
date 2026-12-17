@@ -12,6 +12,12 @@ ANIMATION_TRIGGER = """CREATE TRIGGER IF NOT EXISTS invalidate_meme_animation
         UPDATE memes SET is_animated=NULL, animation_file_version=NULL WHERE id=NEW.id;
     END"""
 
+# v6 的本机扩展表有独立结构校验，既有图库的核心指纹保持有效。
+MEME_DESCRIPTIONS_SCHEMA = """CREATE TABLE meme_descriptions (
+    meme_id INTEGER PRIMARY KEY REFERENCES memes(id) ON DELETE CASCADE,
+    description TEXT NOT NULL
+)"""
+
 
 class UnknownDatabaseSchema(sqlite3.DatabaseError):
     """持久化格式不属于当前或支持的历史数据库。"""

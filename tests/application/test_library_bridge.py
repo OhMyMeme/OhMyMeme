@@ -55,6 +55,25 @@ def _add(container, name, rel_path=""):
     return container.db.add_meme(name, original_name=name, rel_path=rel_path)
 
 
+def test_image_info_roundtrip_and_identity_guard(bridge):
+    # 从桌面入口保存并回读，验证错误身份不能覆盖现有草稿。
+    container, _, _, api, _ = bridge
+    mid = _add(container, "cat.png", "动物")
+    group = container.db.create_collection("动物")
+    container.db.add_to_collection(mid, group)
+    original = api.get_meme_info(mid)["data"]
+    assert original["groups"] == ["动物"]
+    assert original["description"] == ""
+    digest = original["file_hash"]
+    assert api.save_meme_info(mid, digest, " 小猫 ", "趴键盘", ["困", " 困 "])["ok"]
+    assert not api.save_meme_info(mid, "changed", "其他", "", [])["ok"]
+    assert not api.save_meme_info(mid, digest, "  ", "", [])["ok"]
+    assert api.get_meme_info(mid)["data"] == {
+        **original, "name": "小猫", "description": "趴键盘", "tags": ["困"]
+    }
+    assert not api.get_meme_info(mid + 1)["ok"]
+
+
 def test_batch_add_to_collection_appends_and_preserves_physical_ownership(
     bridge, monkeypatch
 ):

@@ -101,6 +101,19 @@ class LibraryChildCollection:
 class LibraryPersistencePort(Protocol):
     def get_by_id(self, meme_id: int) -> LibraryMemeRow | None: ...
 
+    def get_meme_info(
+        self, meme_id: int
+    ) -> dict[str, int | str | list[str]] | None: ...
+
+    def save_meme_info(
+        self,
+        meme_id: int,
+        file_hash: str,
+        name: str,
+        description: str,
+        tags: Sequence[str],
+    ) -> None: ...
+
     def has_hash(self, file_hash: str) -> bool: ...
 
     def has_filename(self, filename: str, rel_path: str | None = None) -> bool: ...

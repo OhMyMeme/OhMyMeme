@@ -39,6 +39,23 @@ class MemeDbLibraryPort:
         return self._meme(row) if row is not None else None
 
     @_translate
+    def get_meme_info(self, meme_id: int) -> dict[str, int | str | list[str]] | None:
+        # 转发完整图片信息的单次快照。
+        return self._database.get_meme_info(meme_id)
+
+    @_translate
+    def save_meme_info(
+        self,
+        meme_id: int,
+        file_hash: str,
+        name: str,
+        description: str,
+        tags: Sequence[str],
+    ) -> None:
+        # 用图片身份约束整次元数据写入。
+        self._database.save_meme_info(meme_id, file_hash, name, description, list(tags))
+
+    @_translate
     def has_hash(self, file_hash: str) -> bool:
         return self._database.get_by_hash(file_hash) is not None
 

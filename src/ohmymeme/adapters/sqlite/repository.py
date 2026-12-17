@@ -18,6 +18,7 @@ from .schema import (
     ANIMATION_TRIGGER,
     FINAL_COLUMNS,
     INDEXES,
+    MEME_DESCRIPTIONS_SCHEMA,
     MIGRATIONS,
     PAGE_INDEX,
     SCHEMA,
@@ -36,6 +37,11 @@ _V5_FINGERPRINT = "7915a28b33eb2552bed1d1a8a0850de64076c57b8561ac19a732ee0544697
 SCHEMA_FINGERPRINT = hashlib.sha256(
     ("\n".join((*SCHEMA, *INDEXES, ANIMATION_TRIGGER))).encode("utf-8")
 ).hexdigest()
+_SCHEMA_FINGERPRINTS = {
+    4: _V4_FINGERPRINT,
+    5: _V5_FINGERPRINT,
+    SCHEMA_VERSION: SCHEMA_FINGERPRINT,
+}
 
 _GALLERY_FLAGS = {
     "animated": "m.is_animated",
@@ -153,10 +159,6 @@ class SqliteMemeRepository:
         tables, legacy, incremental = self._read_database_format(connection)
         if legacy and not migrate:
             raise UnknownDatabaseSchema("database requires offline migration")
-        if tables and not migrate and not incremental:
-            self._verify_schema(connection)
-            self._verify_portable_paths(connection)
-            self._verify_fingerprint(connection, SCHEMA_FINGERPRINT)
         for attempt in range(_MIGRATION_ATTEMPTS):
             try:
                 configure(connection)
@@ -165,6 +167,7 @@ class SqliteMemeRepository:
                 else:
                     connection.execute(PAGE_INDEX)
                     connection.execute(ANIMATION_TRIGGER)
+                    self._ensure_meme_descriptions(connection)
                 self._opened = True
                 return
             except sqlite3.OperationalError as error:
@@ -188,14 +191,12 @@ class SqliteMemeRepository:
         if not tables and version:
             raise UnknownDatabaseSchema("empty database has unexpected identity")
         incremental = application_id == APPLICATION_ID and version == 4
-        # 旧发行库只接受原始列集和固定指纹，备份候选同样先核验再升级。
-        if incremental or version == 5:
+        # 已标记的发行库及备份候选均先核验列集和指纹，再写入。
+        if incremental or version in (5, SCHEMA_VERSION):
             if application_id != APPLICATION_ID:
                 raise UnknownDatabaseSchema("database application identity mismatch")
             self._verify_schema(connection, version)
-            self._verify_fingerprint(
-                connection, _V4_FINGERPRINT if incremental else _V5_FINGERPRINT
-            )
+            self._verify_fingerprint(connection, _SCHEMA_FINGERPRINTS[version])
             self._verify_portable_paths(connection)
         legacy = bool(tables) and (
             application_id != APPLICATION_ID or version not in (4, SCHEMA_VERSION)
@@ -225,7 +226,7 @@ class SqliteMemeRepository:
         tables = self._table_names(connection)
         if "memes" not in tables:
             raise UnknownDatabaseSchema("legacy database has no memes table")
-        for table in tables:
+        for table in tables - {"meme_descriptions"}:
             expected = FINAL_COLUMNS[table]
             optional = {column for owner, column, _ in MIGRATIONS if owner == table}
             columns = {
@@ -379,7 +380,17 @@ class SqliteMemeRepository:
             self._verify_schema(connection)
             connection.execute(PAGE_INDEX)
             connection.execute(ANIMATION_TRIGGER)
+            self._ensure_meme_descriptions(connection)
             self._stamp_schema(connection)
+
+    @staticmethod
+    def _ensure_meme_descriptions(connection: sqlite3.Connection) -> None:
+        # 旧 v6 库仅补建空描述表，现有数据随 SQLite 整库备份。
+        connection.execute(
+            MEME_DESCRIPTIONS_SCHEMA.replace(
+                "CREATE TABLE", "CREATE TABLE IF NOT EXISTS", 1
+            )
+        )
 
     @staticmethod
     def _backfill_sources(connection):
@@ -470,9 +481,15 @@ class SqliteMemeRepository:
             return False
 
     def _assert_known_tables(self, connection: sqlite3.Connection) -> None:
-        unknown = self._table_names(connection) - TABLES
+        unknown = self._table_names(connection) - TABLES - {"meme_descriptions"}
         if unknown:
             raise UnknownDatabaseSchema(f"unknown database tables: {sorted(unknown)}")
+        row = connection.execute(
+            "SELECT sql FROM sqlite_schema "
+            "WHERE name='meme_descriptions' COLLATE NOCASE"
+        ).fetchone()
+        if row is not None and row[0] != MEME_DESCRIPTIONS_SCHEMA:
+            raise UnknownDatabaseSchema("invalid meme_descriptions schema")
 
     @staticmethod
     def _verify_fingerprint(connection, expected):
@@ -486,7 +503,10 @@ class SqliteMemeRepository:
     def _verify_schema(
         self, connection: sqlite3.Connection, version=SCHEMA_VERSION
     ) -> None:
-        if self._table_names(connection) != TABLES:
+        tables = self._table_names(connection)
+        if version == SCHEMA_VERSION:
+            tables = tables - {"meme_descriptions"}
+        if tables != TABLES:
             raise UnknownDatabaseSchema(
                 "database table set does not match final schema"
             )
@@ -543,11 +563,13 @@ class SqliteMemeRepository:
         if query.keyword:
             where.append(
                 "(m.filename LIKE ? OR m.original_name LIKE ? OR "
+                "m.id IN (SELECT meme_id FROM meme_descriptions "
+                "WHERE description LIKE ?) OR "
                 "m.id IN (SELECT mt.meme_id FROM meme_tags mt "
                 "JOIN tags t ON t.id = mt.tag_id WHERE t.name LIKE ?))"
             )
             keyword = f"%{query.keyword}%"
-            parameters.extend((keyword, keyword, keyword))
+            parameters.extend((keyword, keyword, keyword, keyword))
         if query.tags:
             placeholders = ",".join("?" for _ in query.tags)
             where.append(

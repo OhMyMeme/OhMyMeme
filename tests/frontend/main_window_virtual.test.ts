@@ -136,7 +136,6 @@ const CHILD_STUBS = {
   ImportMenu: true,
   InputDialog: true,
   SyncOverlay: true,
-  TagEditor: true,
   TransitionGroup: false,
   UpdateDialog: true,
 }
@@ -534,6 +533,50 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(calls.filter(call => call.method === 'save_gallery_sort').map(call => call.args)).toEqual([[gallerySort(defaultGalleryOptions())]])
   })
 
+  it('edits image info, keeps failed drafts and reads the saved details on reopen', async () => {
+    const handlers = baseHandlers(() => makeRange(50, 1))
+    const info = { ...makeRange(50, 1)[0], description: '', tags: ['旧'], groups: ['动物/猫'], file_size: 2048, mime_type: 'image/png' }
+    handlers['get_meme_info'] = () => info
+    handlers['save_meme_info'] = () => false
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 1])
+    wrappers.push(wrapper)
+    const open = async () => {
+      await wrapper.get('.meme-card[data-meme-id="50"]').trigger('contextmenu')
+      const menu = wrapper.getComponent({ name: 'ContextMenu' })
+      expect(menu.props('items')).toContainEqual({ action: 'image-info', label: '图片信息' })
+      menu.vm.$emit('action', 'image-info')
+      await flush()
+    }
+    await open()
+    expect(document.querySelector('.image-info')?.textContent).toContain('动物/猫')
+    const field = (id: string) => document.querySelector<HTMLInputElement>(`#image-${id}`)!
+    const button = (selector: string) => document.querySelector<HTMLButtonElement>(`.image-info ${selector}`)!
+    for (const [key, value] of Object.entries({ name: '小猫', description: '趴键盘', tag: '困' })) {
+      field(key).value = value
+      field(key).dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+    }
+    button('[aria-label="移除标签 旧"]').click()
+    field('tag').dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+    button('.save-info').click()
+    await flush()
+    expect(calls.find(call => call.method === 'save_meme_info')?.args).toEqual([50, 'h50', '小猫', '趴键盘', ['困']])
+    expect(document.querySelector('.image-info [role="alert"]')).toBeTruthy()
+    expect(field('description').value).toBe('趴键盘')
+    handlers['save_meme_info'] = () => {
+      Object.assign(info, { name: '小猫', description: '趴键盘', tags: ['困'] })
+      return true
+    }
+    button('.save-info').click()
+    await flush()
+    await open()
+    expect(field('name').value).toBe('小猫')
+    expect(button('[aria-label="移除标签 困"]')).toBeTruthy()
+    button('[aria-label="关闭图片信息"]').click()
+    await flush()
+    expect(calls.filter(call => call.method === 'save_meme_info')).toHaveLength(2)
+  })
+
   it('keeps image grouping out of context menus and creates empty subgroups under the clicked folder', async () => {
     const handlers = baseHandlers(() => makeRange(50, 1))
     handlers['get_collections'] = () => [{ id: 4, name: '宠物', count: 1, children: [{ id: 5, name: '小猫', count: 1 }] }]
@@ -546,7 +589,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
       await flush()
       await wrapper.get('.meme-card[data-meme-id="50"]').trigger('contextmenu')
       expect(menu.props('items').map((item: { action: string }) => item.action)).toEqual([
-        'rename', 'favorite', 'tag', ...(id ? ['remove-collection'] : []), 'delete',
+        'rename', 'favorite', 'image-info', ...(id ? ['remove-collection'] : []), 'delete',
       ])
       menu.vm.$emit('close')
     }

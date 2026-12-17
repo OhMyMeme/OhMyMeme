@@ -124,7 +124,7 @@ src/              # 源码根与固定运行时静态资产
     shared/      # 共用主题、token、Markdown 与 extension-state.ts
     main/        # 主窗口（Vite 构建，产物到 src/webui/dist/ohmymeme-desktop.js）
       app/       # App.vue provider 壳、MainWindow 启动/生命周期、Vite 入口与主窗口样式
-      features/  # memes/collections/tags/sorting/imports/sync/updates/dialogs
+      features/  # memes/collections/sorting/imports/sync/updates/dialogs
       shared/    # 唯一 pywebview bridge、转义/焦点工具、TS 类型与 generated DTO
     settings-vue/ # 主窗口内的设置和插件弹层，共用主前端产物
       app/       # App.vue provider 壳与初始化、SettingsShell 导航装配、Vite 入口与布局样式
@@ -268,10 +268,10 @@ tests/
 - 侧边栏圆形按钮 `.sidebar-toggle` 的圆心位于面板右侧分隔线上，分隔线和圆心随侧栏宽度一起移动。侧边栏由 180px 收到 0，分组树保持固定宽度，由外层裁切并在收起时设为 `inert`。窗口左缘只露出右向箭头的半圆按钮。系统减少动态效果时直接切换宽度。
 
 ### 数据库
-- 7 表: `memes`, `tags`, `meme_tags`, `collections`, `meme_collections`, `favorites`, `recent_uses`
-  - `tags`/`meme_tags`：DB 层方法（`get_all_tags`/`set_meme_tags`/`get_meme_tags`/`search` 标签筛选），已启用；右键表情「打标签」弹出标签编辑器（`showTagEditor`：点选已有标签/搜索过滤/输入新建，回车添加），`_set_tags` 覆盖式写入；`_prune_orphan_tags` 在 `_set_tags` 与 `delete_meme` 中清理无任何表情使用的孤儿标签（tagbar 不残留幽灵标签）
+- 图库相关表包括 `memes`、`meme_descriptions`、`tags`、`meme_tags`、`collections`、`meme_collections`、`favorites`、`recent_uses`。
+  - 右键「图片信息」由 `main/features/memes/ImageInfoDialog.vue` 按需调用 `get_meme_info`，展示原图属性和分组路径。`save_meme_info` 在同一事务中核对 ID 和内容哈希，更新展示名称、`meme_descriptions` 描述和 `meme_tags` 标签。描述表是 v6 本机扩展，随整库备份恢复。描述和标签不进同步清单。`_set_tags` 清理孤儿标签。
 - `PRAGMA journal_mode=WAL`, `PRAGMA foreign_keys=ON`
-- `MemeDB.search()`: 动态 WHERE, 多标签交集用 `HAVING COUNT = len(tags)`；keyword 除 `filename`/`original_name` LIKE 外同时匹配标签名（`meme_tags` JOIN `tags` 子查询 LIKE），`count()` 同步该逻辑
+- `MemeDB.search()` 和 `count()` 共用关键词条件，匹配文件名、展示名称、图片描述和标签名。多标签交集用 `HAVING COUNT = len(tags)`。
 - `MemeDB.add_tags_to_memes(meme_ids, tags)`: 批量合并追加标签（get-or-create + `INSERT OR IGNORE`，不清空各表情已有标签），返回实际存在的表情数；先过滤出实际存在的 meme id（外键开启时对缺失 id 写 `meme_tags` 会整批失败），批量写包 try/rollback/re-raise；供 JsApi `batch_add_tags` 使用
 - `MemeDB.add_memes_to_collection` 按新增关联计数。侧栏移动由 `LibraryService.batch_move_to_collection` 协调文件、成员关系与清单，目标已有图片时仍可移除来源关系并保留目标顺序。旧 `MemeDB.move_memes_to_collection` 会清理空组，不用于侧栏移动。
 - `memes.sort_order`: 自定义排序（拖拽更新），默认 0，查询 `ORDER BY sort_order ASC, updated_at DESC, id ASC`
@@ -335,7 +335,7 @@ tests/
 - `presentation/desktop/bottle_app.py` 的 `after_request` 加 `X-Content-Type-Options: nosniff` / `Referrer-Policy: no-referrer`；普通响应 `X-Frame-Options: DENY`，扩展 `/api/extensions/.../ui/...` 资产按专用路由允许 iframe 并设 CSP，`/api/` 路由 `Cache-Control: no-store`。
 - 文件名安全：`_safe_serve_filename`（webui）与同步计划的文件名规则拒绝含 `/` `\`、以 `.` `/` `\` `~` `..` 开头的名字；`_find_meme_file` 入口校验，远端 manifest 和 pull 暂存定位再次防御
 - 前端 XSS：两窗口共用 `frontend/shared/markdown.ts` 的 `esc()`/`renderMarkdown()`；通过现有 Bridge/Markdown 模块导出，动态文本默认使用 Vue 转义，仅转义后的更新说明允许 `v-html`
-- **键盘无障碍（主窗口）**：全局 `:focus-visible` 焦点环（2px `var(--primary)`）；meme 卡/文件夹卡 `role="button" tabindex="0"` + Enter/Space 复制或打开分组（整理模式下卡片 Enter/Space 为勾选切换），标签栏 span 同理（`aria-pressed`）；标题栏图标按钮全部带 `aria-label`；弹窗焦点管理：`frontend/main/shared/bridge.ts` 的 `rememberFocus()`/`restoreFocus()`/`trapTabFocus()`（模块级 `_focusTarget` 记录打开前焦点、关闭归还、Tab 在弹窗内循环），InputDialog/TagEditor 打开聚焦输入框、ConfirmDialog 默认聚焦「取消」（危险操作需显式点「确定」）；`#meme-grid.sort-enabled .meme-card:focus-visible` 为 2px 实线焦点环
+- **键盘无障碍（主窗口）**：全局 `:focus-visible` 焦点环。表情卡和文件夹卡使用 `role="button" tabindex="0"`，Enter 或 Space 复制、打开分组或切换勾选。标题栏图标按钮提供 `aria-label`。弹窗通过 `frontend/shared/focus.ts` 管理焦点。InputDialog 和 ImageInfoDialog 打开后聚焦输入框，ConfirmDialog 默认聚焦「取消」。
 - **弹层键盘与保存**：`WorkspacePanels.vue` 使用 Naive `NModal` 管理焦点与 Escape，设置页支持 Ctrl+Enter 保存。表单经 `markDirty()` 标记，关闭时有未保存改动会弹确认。只有当前打开的设置或插件页面可以处理对应关闭事件。
 - **关于页**：设置窗口左侧导航末项由 `frontend/settings-vue/features/about/AboutGroup.vue` 渲染 logo、版本/检查更新、Naive `NModal` 下载进度/重试及贡献者卡片。头像不外部直连：`routes/contributors.py` 注册 `/api/contributors`，宿主抓 SVG 后替换固定白底 rect 并返回 image/svg+xml，窗口负责调用路由注册；`@error` 隐藏图片并显示「贡献者名单加载失败」。
 - **色彩体系（H2）**：采用 Radix Colors（dark）原生色阶（`@radix-ui/colors` 3.0.0），单处维护于 `frontend/shared/tokens.ts` 并注入 `:root`，组件直接使用原生变量。普通文字用 11/12 档，选中底用 5 档或 alpha 3 档，边框用 6/7 档。宿主和官方插件的主按钮使用 `gray-1` 文字。默认和焦点态配 `blue-9`，计算对比度为 5.78:1。悬停和按下态配 `blue-10`，计算对比度为 6.76:1。`shared/theme.css` 提供独立的键盘焦点环。

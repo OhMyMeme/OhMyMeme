@@ -310,6 +310,17 @@ export type JsonValueModel =
       [k: string]: JsonValue;
     }
   | null;
+export type Description1 = string;
+export type FileHash2 = string;
+export type FileSize = number;
+export type Filename2 = string;
+export type Groups = string[];
+export type Height2 = number;
+export type Id11 = number;
+export type MimeType2 = string;
+export type Name10 = string;
+export type Tags1 = string[];
+export type Width2 = number;
 /**
  * Validated list of meme DTOs.
  *
@@ -382,8 +393,8 @@ export type RepositoryId3 = string | null;
 export type Url2 = string;
 export type RepositoryId4 = string;
 export type Depth = number;
-export type Id11 = number;
-export type Name10 = string;
+export type Id12 = number;
+export type Name11 = string;
 /**
  * Validated collection search list.
  *
@@ -493,7 +504,7 @@ export type ExpectedGeneration1 = number;
 export type PluginId9 = string;
 export type ServiceId2 = string;
 export type Count1 = number;
-export type Name11 = string;
+export type Name12 = string;
 
 export interface OhMyMemeBridgePayload {
   [k: string]: JsonValue;
@@ -1174,6 +1185,25 @@ export interface JsonObjectModel {
   [k: string]: JsonValue;
 }
 /**
+ * 主图库单张图片详情。
+ *
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "MemeInfo".
+ */
+export interface MemeInfo {
+  description: Description1;
+  file_hash: FileHash2;
+  file_size: FileSize;
+  filename: Filename2;
+  groups: Groups;
+  height: Height2;
+  id: Id11;
+  mime_type: MimeType2;
+  name: Name10;
+  tags: Tags1;
+  width: Width2;
+}
+/**
  * Validated filename-to-path map.
  *
  * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
@@ -1333,8 +1363,8 @@ export interface RepositorySelectBody {
  */
 export interface SearchCollection {
   depth: Depth;
-  id: Id11;
-  name: Name10;
+  id: Id12;
+  name: Name11;
 }
 /**
  * Complete settings DTO returned to the settings window.
@@ -1473,7 +1503,7 @@ export interface SyncPolicyBody {
  */
 export interface Tag2 {
   count: Count1;
-  name: Name11;
+  name: Name12;
 }
 
 export type BridgeResult<T> = { ok: true; status: 'success'; data: T; failures: [] } | { ok: true; status: 'partial'; data: T; failures: [JsonValue, ...JsonValue[]] } | { ok: false; status: 'error'; error: BridgeError };
@@ -1527,6 +1557,7 @@ export interface MainBridgeApi {
   get_download_progress(): Promise<BridgeResult<JsonObjectModel>>;
   get_init_data(): Promise<BridgeResult<BridgeInitData>>;
   get_meme_collection_paths(meme_ids: Array<number>): Promise<BridgeResult<StringList>>;
+  get_meme_info(meme_id: number): Promise<BridgeResult<MemeInfo>>;
   get_meme_path(meme_id: number): Promise<BridgeResult<string>>;
   get_meme_paths(meme_ids: Array<number>): Promise<BridgeResult<MemePaths>>;
   get_meme_tags(meme_id: number): Promise<BridgeResult<StringList>>;
@@ -1571,6 +1602,7 @@ export interface MainBridgeApi {
   run_auto_sync(): Promise<BridgeResult<JsonValue>>;
   run_downloaded_installer(): Promise<BridgeResult<boolean>>;
   save_gallery_sort(preferences: JsonObjectModel): Promise<BridgeResult<boolean>>;
+  save_meme_info(meme_id: number, file_hash: string, name: string, description: string, tags: Array<string>): Promise<BridgeResult<boolean>>;
   save_settings(settings: SettingsPatch): Promise<BridgeResult<boolean>>;
   search_collections(keyword?: string): Promise<BridgeResult<SearchCollectionList>>;
   search_memes(keyword?: string, tags?: Array<string> | null, collection_id?: number | null, offset?: number, limit?: number, options?: JsonObjectModel | null): Promise<BridgeResult<MemeList>>;

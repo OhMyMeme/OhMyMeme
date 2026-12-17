@@ -217,6 +217,22 @@ class Meme(BridgeModel):
     hover_to_play: bool | None = None
 
 
+class MemeInfo(BridgeModel):
+    """主图库单张图片详情。"""
+
+    id: int
+    filename: str
+    file_hash: str
+    name: str
+    description: str
+    tags: list[str]
+    groups: list[str]
+    width: int
+    height: int
+    file_size: int
+    mime_type: str
+
+
 class Collection(BridgeModel):
     """Main-window collection tree DTO."""
 
@@ -791,6 +807,10 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
     for name in settings_objects:
         specs[name] = _spec(_JSON_OBJECT, {"ok": False}, *argument_map.get(name, empty))
     if not settings_surface:
+        specs["get_meme_info"] = _spec(TypeAdapter(MemeInfo), None, integer)
+        specs["save_meme_info"] = _spec(
+            _BOOL, False, integer, string, string, string, TypeAdapter(list[str])
+        )
         specs["batch_add_to_collection"] = _spec(_INT, 0, integer_list, integer)
         specs["batch_move_to_collection"] = _spec(
             _INT, 0, integer_list, integer, integer
@@ -922,6 +942,7 @@ BRIDGE_SCHEMA_MODELS = (
     JsonBoolModel,
     JsonStringModel,
     Meme,
+    MemeInfo,
     Collection,
     Tag,
     Page,

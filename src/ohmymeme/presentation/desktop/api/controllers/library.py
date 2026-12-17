@@ -66,6 +66,14 @@ class LibraryController:
         # 查询标签。
         return self._catalog.get_tags()
 
+    def get_meme_info(self, meme_id):
+        # 读取原图属性和可编辑信息。
+        return self._catalog.get_meme_info(meme_id)
+
+    def save_meme_info(self, meme_id, file_hash, name, description, tags):
+        # 交给图库在同一写入操作内保存。
+        return self._catalog.save_meme_info(meme_id, file_hash, name, description, tags)
+
     def get_meme_tags(self, meme_id):
         # 查询表情标签。
         return self._catalog.get_meme_tags(meme_id)

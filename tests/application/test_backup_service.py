@@ -25,7 +25,10 @@ def test_backup_roundtrip_preserves_metadata_and_rejects_nonempty_restore(tmp_pa
             ImportBytes(_png_bytes(), "fixture.png")
         )
         meme_id = result.imported_ids[0]
-        assert source.catalog.set_meme_tags(meme_id, ["tag"])
+        info = source.catalog.get_meme_info(meme_id)
+        assert source.catalog.save_meme_info(
+            meme_id, info["file_hash"], "红色", "一片红色", ["tag"]
+        )
         assert source.catalog.toggle_favorite(meme_id)
         assert source.catalog.add_to_collection(meme_id, "group")
 
@@ -55,6 +58,7 @@ def test_backup_roundtrip_preserves_metadata_and_rejects_nonempty_restore(tmp_pa
         state = destination.backups.get_progress()
         assert state["status"] == "done", state
         assert destination.db.get_meme_tags(meme_id) == ["tag"]
+        assert destination.catalog.get_meme_info(meme_id)["description"] == "一片红色"
         assert destination.db.is_favorite(meme_id)
         assert destination.db.get_collections()[0][1] == "group"
         row = destination.db.get_by_id(meme_id)

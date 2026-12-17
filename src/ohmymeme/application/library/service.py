@@ -49,6 +49,28 @@ class LibraryService(LibraryQueries):
             publish_membership_manifest or build_manifest
         )
 
+    def get_meme_info(self, meme_id):
+        # 详情按需查询，避免把描述和成员路径带进图库分页。
+        info = self._persistence.get_meme_info(meme_id)
+        if info is None:
+            return False
+        return {**info, "groups": self.get_meme_collection_paths([meme_id])}
+
+    def save_meme_info(self, meme_id, file_hash, name, description, tags):
+        # 写入同一张原图的展示信息，文件名和分组归属不变。
+        name = name.strip()
+        if meme_id <= 0 or not name:
+            return False
+        if any("\0" in s for s in (name, description, *tags)):
+            return False
+        labels = tuple(dict.fromkeys(tag.strip() for tag in tags if tag.strip()))
+        return self._persist_and_build(
+            lambda: self._persistence.save_meme_info(
+                meme_id, file_hash, name, description.strip(), labels
+            ),
+            "library.save_meme_info",
+        )
+
     def set_meme_tags(self, meme_id: int, tags: Sequence[str] | None) -> bool:
         return self._persist(
             lambda: self._persistence.set_meme_tags(meme_id, tuple(tags or ())),

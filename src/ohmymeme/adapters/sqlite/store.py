@@ -4,6 +4,7 @@ import sqlite3
 import threading
 from contextlib import contextmanager
 from functools import lru_cache
+from os.path import splitext
 from pathlib import Path
 from typing import List, Optional, Set, Tuple
 
@@ -622,6 +623,68 @@ class MemeDB:
             ).rowcount
             if updated != len(paths):
                 raise sqlite3.IntegrityError("meme_paths_changed")
+
+    def get_meme_info(self, meme_id):
+        # 一条查询读取主记录、描述和标签，避免并发保存产生混合快照。
+        rows = (
+            self._get_conn()
+            .execute(
+                """SELECT m.id, m.filename, m.file_hash, m.original_name,
+                      m.width, m.height, m.file_size, m.mime_type,
+                      COALESCE(d.description, '') AS description, t.name AS tag
+               FROM memes m
+               LEFT JOIN meme_descriptions d ON d.meme_id=m.id
+               LEFT JOIN meme_tags mt ON mt.meme_id=m.id
+               LEFT JOIN tags t ON t.id=mt.tag_id
+               WHERE m.id=? ORDER BY mt.tag_id""",
+                (meme_id,),
+            )
+            .fetchall()
+        )
+        if not rows:
+            return None
+        row = rows[0]
+        return {
+            "id": row["id"],
+            "filename": row["filename"],
+            "file_hash": row["file_hash"],
+            "name": row["original_name"] or splitext(row["filename"])[0],
+            "description": row["description"],
+            "tags": [row["tag"] for row in rows if row["tag"] is not None],
+            "width": row["width"] or 0,
+            "height": row["height"] or 0,
+            "file_size": row["file_size"] or 0,
+            "mime_type": row["mime_type"] or "",
+        }
+
+    def save_meme_info(self, meme_id, file_hash, name, description, tags):
+        # 在写事务内复核图片版本，并保留仅显示用的回退名称。
+        with self.write_unit() as conn:
+            row = conn.execute(
+                "SELECT filename, original_name FROM memes WHERE id=? AND file_hash=?",
+                (meme_id, file_hash),
+            ).fetchone()
+            if row is None:
+                raise sqlite3.IntegrityError("meme_identity_changed")
+            if name != (row["original_name"] or splitext(row["filename"])[0]):
+                conn.execute(
+                    "UPDATE memes SET original_name=?, "
+                    "updated_at=datetime('now','localtime') "
+                    "WHERE id=?",
+                    (name, meme_id),
+                )
+            if description:
+                conn.execute(
+                    "INSERT INTO meme_descriptions(meme_id, description) VALUES (?, ?) "
+                    "ON CONFLICT(meme_id) DO UPDATE "
+                    "SET description=excluded.description",
+                    (meme_id, description),
+                )
+            else:
+                conn.execute(
+                    "DELETE FROM meme_descriptions WHERE meme_id=?", (meme_id,)
+                )
+            self._set_tags(conn, meme_id, tags)
 
     # --- 标签 ---
 

@@ -701,7 +701,7 @@ onUnmounted(() => {
       </button>
       <div class="meme-search">
         <Search :size="16" aria-hidden="true" />
-        <input ref="search" type="search" maxlength="1024" aria-label="按名称或标签搜索表情包" placeholder="搜索名称或标签"
+        <input ref="search" type="search" maxlength="1024" aria-label="按名称、描述或标签搜索表情包" placeholder="搜索名称、描述或标签"
           :value="keyword" :disabled="session === null || initError" @click="focusSearch(search)" @keydown.enter="focusSearch(search)"
           @input="changeKeyword(($event.target as HTMLInputElement).value)"
           @keydown.down.prevent="focusCard(0)" />

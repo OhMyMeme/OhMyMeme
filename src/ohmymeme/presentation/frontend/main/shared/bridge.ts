@@ -5,6 +5,7 @@ import type {
   JsonObjectModel,
   JsonValue,
   Meme,
+  MemeInfo,
 } from './generated/bridge'
 import { invoke, bridgeReady as ready, setReadiness } from '../../shared/bridge/client'
 import { BridgeError } from '../../shared/bridge/errors'
@@ -18,6 +19,8 @@ export type MainBridgeResults = {
   readonly count_memes: number
   readonly get_tags: readonly string[]
   readonly get_meme_tags: readonly string[]
+  readonly get_meme_info: MemeInfo
+  readonly save_meme_info: boolean
   readonly get_meme_collection_paths: readonly string[]
   readonly delete_collection_memes: boolean
   readonly get_init_data: JsonObjectModel
@@ -53,6 +56,7 @@ const listMethods = [
 ] as const
 const stringMethods = ['sync_test', 'get_current_version'] as const
 const booleanMethods = [
+  'save_meme_info',
   'delete_collection_memes',
   'start_native_drag', 'open_settings', 'open_project_page', 'resize_main_window', 'start_window_resize',
 ] as const
@@ -68,8 +72,17 @@ function includes<T extends string>(values: readonly T[], value: string): boolea
   return values.some((item) => item === value)
 }
 
+// 缺失字段不能作为空草稿保存，尤其是标签和描述。
+function validMemeInfo(value: JsonValue) {
+  if (!value || Array.isArray(value) || typeof value !== 'object') return false
+  return ['name', 'description', 'filename', 'file_hash', 'mime_type'].every(key => typeof value[key] === 'string')
+    && ['id', 'width', 'height', 'file_size'].every(key => Number.isSafeInteger(value[key]))
+    && [value['tags'], value['groups']].every(list => Array.isArray(list) && list.every(item => typeof item === 'string'))
+}
+
 function decodeMainResult(method: string, value: JsonValue | undefined): JsonValue | null {
   if (value === undefined
+    || (method === 'get_meme_info' && !validMemeInfo(value))
     || (includes(listMethods, method) && !Array.isArray(value))
     || (method === 'get_meme_collection_paths' && Array.isArray(value) && value.some(path => typeof path !== 'string' || !path.trim()))
     || (includes(stringMethods, method) && typeof value !== 'string')

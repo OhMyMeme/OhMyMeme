@@ -16,7 +16,8 @@ from .shared import _STARTUP_BG_COLOR
 
 _PICKER_WRITES = frozenset(
     "copy_meme record_meme_use remove_from_recent clear_recent toggle_favorite "
-    "rename_meme set_meme_tags delete_meme delete_memes delete_memes_confirmed "
+    "rename_meme set_meme_tags save_meme_info delete_meme delete_memes "
+    "delete_memes_confirmed "
     "delete_collection_memes delete_collection_tree confirm_collection_delete "
     "delete_all_local add_to_collection add_to_existing_collection "
     "batch_add_to_collection batch_move_to_collection "
@@ -36,6 +37,8 @@ _LIBRARY_METHODS = (
     LibraryController.get_tags,
     LibraryController.get_meme_tags,
     LibraryController.set_meme_tags,
+    LibraryController.get_meme_info,
+    LibraryController.save_meme_info,
     LibraryController.get_init_data,
     LibraryController.toggle_favorite,
     LibraryController.is_favorite,
@@ -265,6 +268,16 @@ class MainBridgeFacade(FacadeBase):
 
     def get_tags(self) -> list:
         return self._call("get_tags", (), [])
+
+    def get_meme_info(self, meme_id):
+        # 单张图片详情只提供给主窗。
+        return self._call("get_meme_info", (meme_id,), None)
+
+    def save_meme_info(self, meme_id, file_hash, name, description, tags):
+        # 带上读取时的内容哈希，避免写入替换后的原图。
+        return self._call(
+            "save_meme_info", (meme_id, file_hash, name, description, tags), False
+        )
 
     def get_meme_tags(self, meme_id):
         return self._call("get_meme_tags", (meme_id,), [])

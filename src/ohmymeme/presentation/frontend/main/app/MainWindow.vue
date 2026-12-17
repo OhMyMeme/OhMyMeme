@@ -17,7 +17,7 @@ import { useImportMenu } from '../features/imports/useImportMenu'
 import InputDialog from '../features/dialogs/InputDialog.vue'
 import SyncOverlay from '../components/SyncOverlay.vue'
 import { useSyncOverlay } from '../features/sync/useSyncOverlay'
-import TagEditor from '../features/tags/TagEditor.vue'
+import ImageInfoDialog from '../features/memes/ImageInfoDialog.vue'
 import UpdateDialog from '../features/updates/UpdateDialog.vue'
 import StartupOverlay from '../components/StartupOverlay.vue'
 import ExtensionToolbar from '../components/ExtensionToolbar.vue'
@@ -702,7 +702,7 @@ function onGridLostPointerCapture(e: PointerEvent) {
   if (drag.dragState.memeId != null && e.pointerId === drag.dragState.pointerId) cancelGridDrag('lost-capture')
 }
 
-const tagEditor = ref<InstanceType<typeof TagEditor> | null>(null)
+const imageInfo = ref<InstanceType<typeof ImageInfoDialog> | null>(null)
 const updateDialog = ref<InstanceType<typeof UpdateDialog> | null>(null)
 const inputDialog = ref<InstanceType<typeof InputDialog> | null>(null)
 const confirmDialog = ref<InstanceType<typeof ConfirmDialog> | null>(null)
@@ -1855,7 +1855,7 @@ function onMemeRightClick(e: MouseEvent, meme: Meme) {
   const items: MenuItem[] = [
     { action: 'rename', label: '重命名' },
     { action: 'favorite', label: meme.favorited ? '取消收藏' : '收藏' },
-    { action: 'tag', label: '打标签' },
+    { action: 'image-info', label: '图片信息' },
   ]
   if (sortEnabled.value && canReorder() && state.selectedIds.size === 1 && state.selectedIds.has(meme.id)) {
     items.unshift(
@@ -1963,13 +1963,8 @@ async function onCtxAction(action: string) {
       }
       break
     }
-    case 'tag': {
-      const tags = await tagEditor.value?.open(memeId)
-      if (tags == null) break
-      await api('set_meme_tags', memeId, tags)
-      // 同步已激活标签筛选，避免已删除标签继续筛
-      refreshTags()
-      refreshViewport()
+    case 'image-info': {
+      void imageInfo.value?.open(memeId)
       break
     }
     case 'new-subcollection': {
@@ -2030,6 +2025,17 @@ async function onCtxAction(action: string) {
     default:
       showToast(`${action} 功能开发中`)
   }
+}
+
+// 先移除已消失的筛选标签，再按当前搜索条件重取可见图片。
+async function refreshImageInfo() {
+  const tagsUpdated = await refreshTags().catch(() => false)
+  if (windowUnmounted) return
+  if (tagsUpdated) {
+    for (const tag of state.activeTags) if (!state.allTags.includes(tag)) state.activeTags.delete(tag)
+  }
+  const updated = await refreshViewport().catch(() => false)
+  if (!windowUnmounted) showToast(tagsUpdated && (updated || !state.loadError) ? '图片信息已保存' : '图片信息已保存，请刷新图库')
 }
 
 // 全选及手选都使用当前查询已选中的完整 ID 集合。
@@ -2659,7 +2665,7 @@ watch(folderCards, () => {
           size="medium"
           :value="state.searchQuery"
           :input-props="{ id: 'search', 'aria-label': '搜索表情包', autocomplete: 'off', spellcheck: 'false', style: 'padding-right:32px' }"
-          placeholder="搜索表情包"
+          placeholder="搜索名称、描述或标签"
           autofocus
           @input="onSearchInput"
         />
@@ -2940,7 +2946,7 @@ watch(folderCards, () => {
   </NModal>
   <ExtensionSlot ref="extensionMenu" slot="menus" menu-only @feedback="showToast" />
   <SyncOverlay v-bind="syncRun.view" @hide-progress="syncRun.hideProgress" @hide-done="syncRun.view.doneVisible = false" @cancel-warning="syncRun.confirm(false)" @confirm-warning="syncRun.confirm(true)" @cancel-targets="syncRun.cancelTargets" @confirm-targets="syncRun.confirmTargets" />
-  <TagEditor ref="tagEditor" />
+  <ImageInfoDialog ref="imageInfo" @saved="refreshImageInfo" />
   <UpdateDialog ref="updateDialog" />
   <InputDialog ref="inputDialog" />
   <ConfirmDialog ref="confirmDialog" />

@@ -12,6 +12,8 @@ _FALSE_IS_FAILURE = frozenset(
     {
         "save_settings",
         "set_meme_tags",
+        "get_meme_info",
+        "save_meme_info",
         "rename_meme",
         "delete_meme",
         "delete_collection_memes",

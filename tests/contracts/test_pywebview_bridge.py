@@ -149,6 +149,8 @@ MAIN_METHODS = (
     "animation_index_status",
     "get_tags",
     "get_meme_tags",
+    "get_meme_info",
+    "save_meme_info",
     "set_meme_tags",
     "get_init_data",
     "get_meme_path",

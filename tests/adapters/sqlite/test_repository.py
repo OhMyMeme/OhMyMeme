@@ -43,6 +43,209 @@ def test_library_port_translates_only_sqlite_errors(tmp_path, monkeypatch):
         database.close()
 
 
+def test_meme_info_preserves_fallback_and_matches_all_keyword_queries(tmp_path):
+    path = tmp_path / "store.db"
+    database = MemeDB(path)
+    port = MemeDbLibraryPort(database)
+    try:
+        meme_id = database.add_meme(
+            "still.image.png",
+            file_hash="original",
+            width=30,
+            height=40,
+            file_size=50,
+            tags=["old"],
+        )
+        other = database.add_meme("unrelated.png", tags=["Outdoor"])
+        hidden = database.add_meme("carrier.gif", stego_of_hash="original")
+        for item in (meme_id, other, hidden):
+            port.record_use(item)
+        info = port.get_meme_info(meme_id)
+        assert info == {
+            "id": meme_id,
+            "filename": "still.image.png",
+            "file_hash": "original",
+            "name": "still.image",
+            "description": "",
+            "tags": ["old"],
+            "width": 30,
+            "height": 40,
+            "file_size": 50,
+            "mime_type": "image/png",
+        }
+        with database.write_unit() as conn:
+            conn.execute(
+                "UPDATE memes SET updated_at='2001-01-01' WHERE id=?", (meme_id,)
+            )
+        description = "first line\nA quiet pond"
+        port.save_meme_info(
+            meme_id,
+            "original",
+            info["name"],
+            description,
+            [" outdoor ", "OUTDOOR", " ", "Water"],
+        )
+        port.save_meme_info(hidden, "", "carrier", description, ["Outdoor"])
+        assert port.get_meme_info(meme_id) == {
+            **info,
+            "description": description,
+            "tags": ["Outdoor", "Water"],
+        }
+        assert port.get_meme_info(999) is None
+        assert database.get_by_id(meme_id)["original_name"] == ""
+        assert database.get_by_id(meme_id)["updated_at"] == "2001-01-01"
+        assert port.get_all_tags() == ("Outdoor", "Water")
+        for keyword in ("still.image", "quiet pond", "Water"):
+            assert [
+                row.id
+                for row in port.search(keyword, ("Outdoor",), (), False, False, 0, 10)
+            ] == [meme_id]
+            assert port.count(keyword, ("Outdoor",), (), False, False) == 1
+            assert [row.id for row in port.get_recent(10, 0, keyword=keyword)] == [
+                meme_id
+            ]
+            assert port.count_recent(keyword=keyword) == 1
+
+        port.save_meme_info(meme_id, "original", "New name", "", [])
+        assert database.get_by_id(meme_id)["original_name"] == "New name"
+        assert database.get_by_id(meme_id)["updated_at"] != "2001-01-01"
+        assert port.get_meme_info(meme_id)["description"] == ""
+        assert port.count_recent(keyword="quiet pond") == 0
+        assert port.count_recent(keyword="New name") == 1
+    finally:
+        database.close()
+
+
+def test_meme_info_save_checks_identity_and_rolls_back_on_tag_failure(tmp_path):
+    database = MemeDB(tmp_path / "store.db")
+    port = MemeDbLibraryPort(database)
+    try:
+        meme_id = database.add_meme("image.png", file_hash="first", tags=["old"])
+        port.save_meme_info(meme_id, "first", "Original", "Old description", ["old"])
+        database.update_meme(meme_id, file_hash="replacement")
+        expected = port.get_meme_info(meme_id)
+        for target in (meme_id, 999):
+            with pytest.raises(LibraryPersistenceError, match="meme_identity_changed"):
+                port.save_meme_info(target, "first", "Changed", "Changed", [])
+        with database.write_unit() as conn:
+            conn.execute("""CREATE TRIGGER reject_bad_tag BEFORE INSERT ON tags
+                            WHEN NEW.name='bad'
+                            BEGIN SELECT RAISE(ABORT, 'bad tag'); END""")
+        with pytest.raises(LibraryPersistenceError, match="bad tag"):
+            port.save_meme_info(meme_id, "replacement", "Changed", "Changed", ["bad"])
+        assert port.get_meme_info(meme_id) == expected
+        port.delete_meme(meme_id)
+        assert (
+            database._get_conn()
+            .execute("SELECT COUNT(*) FROM meme_descriptions")
+            .fetchone()[0]
+            == 0
+        )
+    finally:
+        database.close()
+
+
+@pytest.fixture
+def original_v6_database(tmp_path):
+    path = tmp_path / "original-v6.db"
+    with sqlite3.connect(path) as connection:
+        register_collation(connection)
+        for statement in (*SCHEMA, *INDEXES, ANIMATION_TRIGGER):
+            connection.execute(statement)
+        connection.execute(f"PRAGMA application_id={APPLICATION_ID}")
+        connection.execute("PRAGMA user_version=6")
+        connection.execute(
+            "INSERT INTO schema_meta(key,value) VALUES('fingerprint',?)",
+            ("369ffd0e8a3c7a3e61703052f61a2f0ea596e7951a5bb449b0dbcbf7e85e04e0",),
+        )
+        connection.execute(
+            "INSERT INTO memes(id, filename, file_hash) VALUES(1,'old.png','old')"
+        )
+        connection.execute("INSERT INTO tags(id, name) VALUES(1, 'Old tag')")
+        connection.execute("INSERT INTO meme_tags(meme_id, tag_id) VALUES(1, 1)")
+    connection.close()
+    return path
+
+
+def test_meme_info_v6_compatibility_and_backup_round_trip(
+    original_v6_database, tmp_path
+):
+    path = original_v6_database
+    old_snapshot = path.read_bytes()
+    assert not SqliteMemeRepository(path).needs_legacy_migration()
+    assert path.read_bytes() == old_snapshot
+    old_backup = tmp_path / "old-backup.db"
+    old_backup.write_bytes(old_snapshot)
+    backup = tmp_path / "saved-backup.db"
+
+    database = MemeDB(path)
+    try:
+        port = MemeDbLibraryPort(database)
+        old_info = port.get_meme_info(1)
+        assert old_info["description"] == ""
+        assert old_info["tags"] == ["Old tag"]
+        port.save_meme_info(1, "old", "old", "Local description", old_info["tags"])
+        saved_info = port.get_meme_info(1)
+        assert saved_info == {**old_info, "description": "Local description"}
+        database.backup_to(str(backup))
+    finally:
+        database.close()
+
+    for candidate, expected in ((old_backup, old_info), (backup, saved_info)):
+        target_path = tmp_path / f"restored-{candidate.name}"
+        target = MemeDB(target_path)
+        try:
+            target.prepare_restore_source(str(candidate))
+            target.restore_from(str(candidate))
+        finally:
+            target.close()
+        reopened = MemeDB(target_path)
+        try:
+            assert MemeDbLibraryPort(reopened).get_meme_info(1) == expected
+            assert (
+                reopened._get_conn().execute("PRAGMA user_version").fetchone()[0] == 6
+            )
+        finally:
+            reopened.close()
+
+    reopened = MemeDB(path)
+    try:
+        assert MemeDbLibraryPort(reopened).get_meme_info(1) == saved_info
+    finally:
+        reopened.close()
+
+
+@pytest.mark.parametrize(
+    ("statement", "error"),
+    [
+        ("UPDATE schema_meta SET value='wrong'", "fingerprint"),
+        ("CREATE TABLE surprise(id INTEGER)", "unknown database tables"),
+        (
+            "CREATE TABLE meme_descriptions(meme_id INTEGER PRIMARY KEY, "
+            "description TEXT)",
+            "invalid meme_descriptions schema",
+        ),
+        (
+            "CREATE VIEW meme_descriptions AS SELECT id FROM memes",
+            "invalid meme_descriptions schema",
+        ),
+    ],
+)
+def test_v6_rejects_invalid_schema_before_writing(
+    original_v6_database, statement, error
+):
+    with sqlite3.connect(original_v6_database) as connection:
+        connection.execute(statement)
+    connection.close()
+    baseline = original_v6_database.read_bytes()
+    with pytest.raises(UnknownDatabaseSchema, match=error):
+        SqliteMemeRepository(original_v6_database).needs_legacy_migration()
+    for migrate in (False, True):
+        with pytest.raises(UnknownDatabaseSchema, match=error):
+            SqliteMemeRepository(original_v6_database).open(migrate=migrate)
+    assert original_v6_database.read_bytes() == baseline
+
+
 def test_typed_query_matches_legacy_results(tmp_path):
     # Given: all relation filters plus custom collection ordering
     database_path = tmp_path / "memes.db"
