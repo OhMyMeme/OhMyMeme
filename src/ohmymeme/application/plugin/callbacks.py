@@ -84,7 +84,14 @@ class PluginCallbacks:
                 params.get("arguments", {}),
             )
             if (
-                params["service"] == "library.import@1" and result.get("imported_ids")
+                params["service"] == "library.import@1"
+                and (
+                    result.get("imported_ids")
+                    or any(
+                        row["status"] in ("imported", "linked")
+                        for row in result.get("results", [])
+                    )
+                )
             ) or (
                 params["service"] == "library@1"
                 and params["method"] in ("apply_metadata", "apply_metadata_file")

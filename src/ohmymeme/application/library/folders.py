@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 
 
 class FolderRebuilder:
-    """按磁盘目录树覆盖式对齐派生分组与 rel_path，只读磁盘、只写数据库。
+    """按磁盘目录树对齐物理归属与 rel_path，保留其他显式成员关系。
 
     run() 返回的变更汇总键：
     - created：本次新建的派生分组数
@@ -108,6 +108,7 @@ class FolderRebuilder:
                 try:
                     self._db.update_meme(meme_id, filename=filename, rel_path=rel_dir)
                 except (OSError, FolderPersistenceError):
+                    members.setdefault(identity_key(stored), set()).add(meme_id)
                     skipped += 1
                     continue
                 aligned += 1
@@ -116,7 +117,7 @@ class FolderRebuilder:
         return members, aligned, skipped
 
     def _sync_collections(self, directories, members_by_dir):
-        # 按目录深度镜像派生分组并覆盖式同步成员，返回各类变更计数
+        # 按目录深度建立分组，按 source_mask 位1增量维护磁盘归属。
         counts = {
             "created": 0,
             "updated": 0,
@@ -125,8 +126,9 @@ class FolderRebuilder:
             "stale_skipped": 0,
         }
         group_ids: dict[str, int] = {}
+        collections = self._db.get_collections()
         existing: dict[tuple[str, int | None], int] = {}
-        for collection_id, name, parent_id, _ in self._db.get_collections():
+        for collection_id, name, parent_id, _ in collections:
             existing.setdefault((identity_key(name), parent_id), collection_id)
         try:
             derived_ids = set(self._db.derived_collection_ids())
@@ -164,49 +166,38 @@ class FolderRebuilder:
                     self._db.mark_collection_derived(collection_id)
                     derived_ids.add(collection_id)
                     counts["updated"] += 1
-                desired = members_by_dir.get(key, set())
-                current = {
-                    row["id"]
-                    for row in self._db.search(
-                        collection_id=collection_id, limit=999999
-                    )
-                }
-                if desired == current:
-                    group_ids[key] = collection_id
-                    continue
-                self._db.set_collection_members(collection_id, sorted(desired))
             except (OSError, FolderPersistenceError):
                 failed.add(key)
                 counts["stale_skipped"] += 1
                 continue
             group_ids[key] = collection_id
-            counts["members"] += len(desired - current)
-            counts["removed"] += len(current - desired)
-        for collection_id in self._derived_orphans(directories):
-            # 目录已消失的派生分组：保留分组但按磁盘清空幽灵成员
+        for key, collection_id in group_ids.items():
+            physical = members_by_dir.get(key, set())
             try:
-                current = {
-                    row["id"]
-                    for row in self._db.search(
-                        collection_id=collection_id, limit=999999
-                    )
-                }
-                if current:
-                    self._db.set_collection_members(collection_id, [])
-                    counts["removed"] += len(current)
+                added, deleted = self._db.sync_disk_collection_members(
+                    collection_id, sorted(physical)
+                )
+                counts["members"] += added
+                counts["removed"] += deleted
+            except (OSError, FolderPersistenceError):
+                counts["stale_skipped"] += 1
+        # 消失目录保留分组与显式关系，仅撤销仍带位1的磁盘归属。
+        synced_ids = set(group_ids.values())
+        for collection_id, _, _, _ in collections:
+            if collection_id in synced_ids:
+                continue
+            path = collection_rel_path(collections, collection_id)
+            if path and identity_key(path) in failed:
+                continue
+            try:
+                added, deleted = self._db.sync_disk_collection_members(
+                    collection_id, ()
+                )
+                counts["members"] += added
+                counts["removed"] += deleted
             except (OSError, FolderPersistenceError):
                 counts["stale_skipped"] += 1
         return counts
-
-    def _derived_orphans(self, directories):
-        # 计算目录已不存在的派生分组 id：按 name+parent 拼出各自目录路径
-        orphans = []
-        directory_keys = {identity_key(d) for d in directories}
-        for collection_id in self._db.derived_collection_ids():
-            path = collection_rel_path(self._db.get_collections(), collection_id)
-            if path and identity_key(path) not in directory_keys:
-                orphans.append(collection_id)
-        return orphans
 
     def _rebuild(self, summary: dict[str, int]) -> None:
         # 发生变更后按需重建 manifest，失败只记账不中断
@@ -219,7 +210,7 @@ class FolderRebuilder:
 
 
 class FolderSyncService:
-    """把重名/多对多收敛与目录重建组合成一条可复用的目录同步管线。
+    """把重名收敛与目录重建组合成一条可复用的目录同步管线。
 
     rebuild() 返回的键与 FolderRebuilder.run() 一致，另含收敛函数计数：
     - renamed：重名文件在磁盘原位改名并同步 DB 的数量
@@ -237,7 +228,6 @@ class FolderSyncService:
         import_service_factory=None,
         decode_stego=None,
         converge_names=None,
-        converge_members=None,
         invalidate_animation=None,
     ) -> None:
         self._config = config
@@ -249,7 +239,6 @@ class FolderSyncService:
         self._import_service_factory = import_service_factory
         self._stego_decoder = decode_stego
         self._converge_names = converge_names
-        self._converge_members = converge_members
         self._invalidate_animation = invalidate_animation
         self._manifest_pending = False
 
@@ -311,7 +300,6 @@ class FolderSyncService:
             summary.get(key, 0)
             for key in (
                 "renamed",
-                "moved",
                 "removed",
                 "created",
                 "updated",
@@ -365,20 +353,17 @@ class FolderSyncService:
 
     def _rebuild(self, cache_dir):
         # 仅使用 admission 后取得的固定根，不重新获取 mutation。
-        if self._converge_names is None or self._converge_members is None:
+        if self._converge_names is None:
             raise RuntimeError("folder_convergence_required")
         names = self._converge_names(cache_dir)
         self._manifest_pending |= bool(names["renamed"])
-        converge = self._converge_members(cache_dir)
-        self._manifest_pending |= self._has_changes(converge)
-        rebuild = FolderRebuilder(
-            cache_dir,
-            self._db,
-            self._scanner,
-        ).run()
-        summary = dict(converge)
-        for key, value in rebuild.items():
-            summary[key] = summary.get(key, 0) + value
+        summary = dict(
+            FolderRebuilder(
+                cache_dir,
+                self._db,
+                self._scanner,
+            ).run()
+        )
         summary["renamed"] = summary.get("renamed", 0) + names["renamed"]
         summary["stale_skipped"] = summary.get("stale_skipped", 0) + names["skipped"]
         return {key: value for key, value in summary.items() if value}

@@ -157,6 +157,121 @@ def test_unknown_plugin_imports_workspace_image_into_real_library(host):
     assert str(host.assets.cache_dir) not in json.dumps(result)
 
 
+@pytest.fixture
+def grouped(host):
+    # 仅替换分组提交，保留真实工作区检查和租约。
+    host.scope.action.update(
+        execution="task", task={"resources": ["library.transaction"]}
+    )
+    host.scope.revision = "r1"
+    host.sink = Mock()
+    host.services._sink_factory = lambda: host.sink
+    host.request = {
+        "collection_path": ["批次", "子组"],
+        "items": [{"client_id": "a", "path": "out/a.png", "original_name": "a.png"}],
+    }
+    host.submit = partial(_call, host, "library.import@1", "import_grouped_batch")
+    host.reply = {
+        "parent_id": 10,
+        "collection_id": 11,
+        "collection_path": ["批次2", "子组"],
+        "results": [{"client_id": "a", "status": "linked", "meme_id": 7}],
+    }
+    host.sink.import_grouped_batch.return_value = host.reply
+    return host
+
+
+def test_grouped_import_retry_and_rejection(grouped):
+    # 同一修订跨任务复用身份，改名后的实际路径由图库返回。
+    host = grouped
+    host.request["items"][0].update(tags=["猫"], position=0)
+    first = host.submit(host.request)
+    call = host.sink.import_grouped_batch.call_args
+    request, metadata = call.args[0][0]
+    assert request.path == (host.scope.workspace / "out/a.png").resolve()
+    assert metadata == {"client_id": "a", "tags": ["猫"], "position": 0}
+    assert call.kwargs["parent_id"] is call.kwargs["collection_id"] is None
+    assert not call.kwargs["cancelled"]()
+    tokens = {key: first[key] for key in ("batch_token", "collection_token")}
+    assert all(tokens.values())
+    assert set(first) == {"collection_path", "results", *tokens}
+    host.scope.task_id = "retry"
+    host.reply["collection_path"] = ["已改名", "新名称"]
+    retry = host.submit({**host.request, **tokens})
+    assert retry == {**first, "collection_path": ["已改名", "新名称"]}
+    call = host.sink.import_grouped_batch.call_args
+    assert (call.kwargs["parent_id"], call.kwargs["collection_id"]) == (10, 11)
+    host.reply.update(
+        parent_id=None,
+        collection_id=None,
+        results=[{"client_id": "a", "status": "rejected", "reason": "invalid_image"}],
+    )
+    for supplied in ({}, {"batch_token": tokens["batch_token"]}, tokens):
+        response = host.submit({**host.request, **supplied})
+        for key in tokens:
+            assert response[key] == supplied.get(key, "")
+    assert not host.scope.operation.leases
+    host.sink.import_batch.assert_not_called()
+
+
+def test_grouped_import_rejects_swapped_or_stale_tokens(grouped):
+    # 校验身份、包修订、父子关系和宿主重启边界。
+    host = grouped
+    first = host.submit(host.request)
+    host.reply.update(parent_id=20, collection_id=21)
+    other = host.submit(host.request)
+    child = first["collection_token"]
+    request = dict(host.request, batch_token=first["batch_token"], collection_token=child)
+    host.sink.reset_mock()
+    for token in ("", "10.fake", child, other["batch_token"]):
+        with pytest.raises(ValueError, match="invalid_import_token"):
+            host.submit(dict(request, batch_token=token))
+    with pytest.raises(ValueError, match="invalid_import_token"):
+        host.submit(dict(host.request, collection_token=child))
+    with pytest.raises(ValueError, match="invalid_import_token"):
+        host.submit(request, plugin_id="example.other")
+    host.scope.revision = "r2"
+    with pytest.raises(ValueError, match="invalid_import_token"):
+        host.submit(request)
+    host.scope.revision = "r1"
+    host.services = HostServices(lambda: host.sink, host.store)
+    with pytest.raises(ValueError, match="invalid_import_token"):
+        host.submit(request)
+    assert not host.sink.mock_calls
+
+
+def test_grouped_import_checks_all_items_before_lease(grouped):
+    # 任一非法条目阻止整批提交，不能由插件注入持久身份。
+    host = grouped
+    item = host.request["items"][0]
+    for patch in (
+        {"collection_path": ["a"]},
+        {"collection_path": ["a/b", "c"]},
+        {"collection_path": ["a", "thumbnails"]},
+        {"parent_id": 1},
+        {"items": [item, item]},
+        {"items": []},
+    ):
+        with pytest.raises(ValueError):
+            host.submit({**host.request, **patch})
+    for patch in (
+        {"position": True},
+        {"position": -1},
+        {"position": 2**63},
+        {"tags": [3]},
+        {"tags": "abc"},
+        {"path": "../outside"},
+        {"original_name": "../name"},
+        {"client_id": ""},
+    ):
+        with pytest.raises(ValueError):
+            host.submit(dict(host.request, items=[{**item, **patch}]))
+    host.scope.action["task"]["resources"] = ["library.read"]
+    with pytest.raises(ValueError, match="resource_declaration_required"):
+        host.submit(host.request)
+    assert not host.sink.mock_calls
+
+
 # 无效图片仍由 sink 计为 rejected，adapter 不引入另一套 decoder。
 def test_corrupt_image_rejection_and_decoder_error_belong_to_sink(host):
     bad = host.scope.workspace / "out" / "bad.png"

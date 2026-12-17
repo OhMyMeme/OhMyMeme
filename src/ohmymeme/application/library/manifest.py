@@ -4,7 +4,11 @@ import logging
 import os
 from collections import defaultdict
 
-from ohmymeme.domain.manifest import ManifestService, ManifestValidationError
+from ohmymeme.domain.manifest import (
+    ManifestService,
+    ManifestValidationError,
+    required_manifest_version,
+)
 from ohmymeme.domain.paths import is_safe_dir
 from ohmymeme.ports.manifest import ManifestFilesPort, ManifestPersistencePort
 
@@ -21,7 +25,7 @@ def _build_collection_tree(db, by_parent, empty_ids, derived_ids, parent_id=None
     items = []
     for cid, cname in by_parent.get(parent_id, ()):
         member_rows = db.search(collection_id=cid, limit=999999)
-        filenames = [mr["filename"] for mr in member_rows]
+        filenames = list(dict.fromkeys(mr["filename"] for mr in member_rows))
         children = _build_collection_tree(
             db, by_parent, empty_ids, derived_ids, parent_id=cid
         )
@@ -116,7 +120,8 @@ def build(db: ManifestPersistencePort, files: ManifestFilesPort, *, prune_empty=
     for cid, name, parent_id, _ in db.get_collections():
         by_parent[parent_id].append((cid, name))
     collections = _build_collection_tree(db, by_parent, empty_ids, derived_ids)
-    data = {"version": 5, "memes": memes, "collections": collections}
+    version = required_manifest_version(memes, collections)
+    data = {"version": version, "memes": memes, "collections": collections}
     try:
         write(data, files)
         if prune_empty:

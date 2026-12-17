@@ -40,5 +40,10 @@ class FolderPersistence:
             self._database.set_collection_members, collection_id, meme_ids
         )
 
+    def sync_disk_collection_members(self, collection_id, meme_ids):
+        return self._call(
+            self._database.sync_disk_collection_members, collection_id, meme_ids
+        )
+
     def get_by_filename(self, filename, rel_path=None):
         return self._call(self._database.get_by_filename, filename, rel_path)

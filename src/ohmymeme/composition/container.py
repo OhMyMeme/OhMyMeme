@@ -53,10 +53,7 @@ from ohmymeme.application.backup import BackupService
 from ohmymeme.application.imports.service import HostImportSink, ImageImportService
 from ohmymeme.application.library import manifest
 from ohmymeme.application.library.animation import AnimationIndex
-from ohmymeme.application.library.folder_convergence import (
-    converge_duplicate_names,
-    converge_memberships,
-)
+from ohmymeme.application.library.folder_convergence import converge_duplicate_names
 from ohmymeme.application.library.folders import FolderSyncService
 from ohmymeme.application.library.service import LibraryService
 from ohmymeme.application.library.transactions import LibraryWriteGate
@@ -391,7 +388,6 @@ class Container:
             converge_names=lambda _root: converge_duplicate_names(
                 self.db, folder_mover
             ),
-            converge_members=lambda _root: converge_memberships(self.db, folder_mover),
             invalidate_animation=self.animation_index.invalidate_changed,
         )
         self.settings = Settings(self.config, is_auto_start_enabled, set_auto_start)
@@ -641,8 +637,7 @@ class Container:
             else service.parse_data(data)
         )
         with self.remote_mutations.mutation("extension.library.metadata") as lease:
-            self.sync.apply_remote_order(projection.to_data(), lease=lease)
-            self.sync.apply_remote_collections(projection.to_data(), lease=lease)
+            self.db.apply_remote_metadata(projection.to_data())
             self.build_manifest()
             lease.commit()
 

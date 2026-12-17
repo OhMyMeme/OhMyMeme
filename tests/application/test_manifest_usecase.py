@@ -83,3 +83,73 @@ def test_manifest_mtimes_scan_each_directory_once_and_prefer_direct_path(
         ("old", "two.png"): "40",
     }
     assert calls == [root / "nested", root / "old", root]
+
+
+def test_build_selects_v5_for_single_group_and_v6_for_shared_or_root_grouped():
+    published = []
+    files = Mock()
+    files.modified_times.return_value = {}
+    files.publish.side_effect = published.append
+
+    single_db = Mock()
+    single_db.derived_collection_ids.return_value = {1, 2}
+    single_db.get_collections.return_value = [
+        (1, "TG-1", None, 0),
+        (2, "pack-a", 1, 0),
+    ]
+    single_db.search.side_effect = lambda **kwargs: (
+        [{"id": 1, "filename": "1.webp", "rel_path": "TG-1/pack-a"}]
+        if kwargs.get("collection_id") == 2
+        else []
+        if "collection_id" in kwargs
+        else [{"id": 1, "filename": "1.webp", "rel_path": "TG-1/pack-a"}]
+    )
+
+    build(single_db, files)
+    assert published[-1]["version"] == 5
+
+    shared_db = Mock()
+    shared_db.derived_collection_ids.return_value = {1, 2, 3}
+    shared_db.get_collections.return_value = [
+        (1, "TG-1", None, 0),
+        (2, "pack-a", 1, 0),
+        (3, "pack-b", 1, 1),
+    ]
+    rows = [
+        {"id": 1, "filename": "1.webp", "rel_path": "TG-1/pack-a"},
+        {"id": 2, "filename": "2.webp", "rel_path": "TG-1/pack-a"},
+        {"id": 3, "filename": "3.webp", "rel_path": "TG-1/pack-a"},
+        {"id": 4, "filename": "4.webp", "rel_path": "TG-1/pack-b"},
+        {"id": 5, "filename": "5.webp", "rel_path": "TG-1/pack-b"},
+    ]
+    by_collection = {
+        1: [],
+        2: [rows[0], rows[1], rows[2]],
+        3: [rows[3], rows[2], rows[4]],
+    }
+    shared_db.search.side_effect = lambda **kwargs: (
+        by_collection[kwargs["collection_id"]]
+        if "collection_id" in kwargs
+        else rows
+    )
+
+    build(shared_db, files)
+    assert published[-1]["version"] == 6
+    assert len(published[-1]["memes"]) == 5
+    children = published[-1]["collections"][0]["children"]
+    assert children == [
+        {"name": "pack-a", "filenames": ["1.webp", "2.webp", "3.webp"]},
+        {"name": "pack-b", "filenames": ["4.webp", "3.webp", "5.webp"]},
+    ]
+
+    root_grouped_db = Mock()
+    root_grouped_db.derived_collection_ids.return_value = {1}
+    root_grouped_db.get_collections.return_value = [(1, "pack-a", None, 0)]
+    root_grouped_db.search.side_effect = lambda **kwargs: (
+        [{"id": 1, "filename": "root.webp", "rel_path": ""}]
+        if kwargs.get("collection_id") == 1 or "collection_id" not in kwargs
+        else []
+    )
+
+    build(root_grouped_db, files)
+    assert published[-1]["version"] == 6

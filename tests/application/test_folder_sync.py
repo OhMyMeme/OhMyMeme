@@ -21,7 +21,6 @@ def converge_duplicate_names(cache_dir, db):
 
 def FolderSyncService(config, db, *args, **kwargs):
     kwargs.setdefault("converge_names", lambda root: converge_duplicate_names(root, db))
-    kwargs.setdefault("converge_members", lambda root: folder_convergence.converge_memberships(db, FolderMover(root, db)))
     kwargs.setdefault("mutation_coordinator", SimpleNamespace(mutation=lambda _name: nullcontext(None)))
     return _FolderSyncService(config, FolderPersistence(db), FolderScanner(), *args, **kwargs)
 
@@ -83,6 +82,9 @@ def test_persistence_translates_only_sqlite_errors():
     db.update_meme.side_effect = sqlite3.OperationalError("fixture")
     with pytest.raises(FolderPersistenceError):
         persistence.update_meme(1, rel_path="group")
+    db.sync_disk_collection_members.side_effect = sqlite3.OperationalError("fixture")
+    with pytest.raises(FolderPersistenceError):
+        persistence.sync_disk_collection_members(1, [1])
     db.update_meme.side_effect = ValueError("unexpected")
     with pytest.raises(ValueError, match="unexpected"):
         persistence.update_meme(1, rel_path="group")
@@ -108,17 +110,15 @@ def test_rebuild_matches_unicode_identity_and_preserves_disk_spelling(tmp_path):
         db.close()
 
 
-@pytest.mark.parametrize("phase", ["names", "memberships"])
-def test_convergence_alone_publishes_once(tmp_path, monkeypatch, phase):
+def test_convergence_alone_publishes_once(tmp_path, monkeypatch):
     # 只有收敛阶段改变持久状态时，外层也必须统一发布一次。
     config, cache_dir, db = _setup(tmp_path)
     publish = Mock()
-    names = {"renamed": int(phase == "names"), "skipped": 0}
-    members = {"moved": int(phase == "memberships"), "removed": 0}
+    names = {"renamed": 1, "skipped": 0}
     rebuilder = Mock()
     rebuilder.return_value.run.return_value = {"removed": 0}
     monkeypatch.setattr("ohmymeme.application.library.folders.FolderRebuilder", rebuilder)
-    service = FolderSyncService(config, db, publish, converge_names=Mock(return_value=names), converge_members=Mock(return_value=members))
+    service = FolderSyncService(config, db, publish, converge_names=Mock(return_value=names))
     service.rebuild()
     publish.assert_called_once_with()
     assert rebuilder.call_args.args[0] == cache_dir
@@ -137,7 +137,7 @@ def test_publish_failure_is_pending_without_further_changes(tmp_path, monkeypatc
             ]
         )
     monkeypatch.setattr(_FolderRebuilder, "run", Mock(return_value={}))
-    service = FolderSyncService(config, db, publish, converge_names=names, converge_members=Mock(return_value={}))
+    service = FolderSyncService(config, db, publish, converge_names=names)
     with pytest.raises(OSError, match="publish failed"):
         service.rebuild()
     assert service._manifest_pending
@@ -271,6 +271,177 @@ def test_external_move_updates_rel_path_membership_and_keeps_group(tmp_path):
     assert groups["alpha"][0] in db.derived_collection_ids()
 
 
+def test_scan_preserves_shared_members_across_moves_and_restart(tmp_path):
+    # 真实扫描管线中，空目录、已消失目录和根目录都可能有显式关系。
+    from PIL import Image
+
+    from ohmymeme.composition.container import Container
+
+    container = Container(tmp_path)
+    try:
+        root = container.assets.cache_dir
+        (root / "A").mkdir(parents=True)
+        (root / "B").mkdir()
+        (root / "shared").mkdir()
+        Image.new("RGB", (2, 2), "red").save(root / "A" / "one.png")
+        Image.new("RGB", (2, 2), "blue").save(root / "root.png")
+        scan = container.folders.scan_and_rebuild
+        assert scan()[0] == 2
+        db = container.db
+        groups = _groups(db)
+        a, b, shared = (groups[name][0] for name in ("A", "B", "shared"))
+        rows = {row["rel_path"]: row for row in db.search()}
+        item, loose = rows["A"]["id"], rows[""]["id"]
+        for group in (a, b, shared):
+            db.add_to_collection(loose, group)
+        db.add_to_collection(item, shared)
+        (root / "shared").rmdir()
+        assert scan() == (0, {})
+        assert (root / rows[""]["filename"]).is_file()
+        name = rows["A"]["filename"]
+        (root / "A" / name).replace(root / "B" / name)
+        (root / "A").rmdir()
+        added, summary = scan()
+        assert added == 0
+        assert summary["members"] == summary["removed"] == summary["aligned"] == 1
+        assert set(db.meme_collection_ids(item)) == {b, shared}
+        assert db.get_by_id(item)["rel_path"] == "B"
+    finally:
+        container._delete_cleanup.shutdown()
+        container.db.close()
+        container.remote_mutations.close()
+
+    container = Container(tmp_path)
+    try:
+        scan = container.folders.scan_and_rebuild
+        assert scan() == (0, {})
+        db = container.db
+        assert set(db.meme_collection_ids(loose)) == {a, b, shared}
+        assert set(db.meme_collection_ids(item)) == {b, shared}
+        (root / "B" / name).replace(root / name)
+        assert scan()[1]["removed"] == 1
+        assert db.meme_collection_ids(item) == [shared]
+        assert db.get_by_id(item)["rel_path"] == ""
+        assert scan() == (0, {})
+    finally:
+        container._delete_cleanup.shutdown()
+        container.db.close()
+        container.remote_mutations.close()
+
+
+def test_scan_keeps_independent_group_order_when_members_change(tmp_path):
+    # 两组共享原图并采用不同手排，移除中间成员时保留剩余排序值。
+    config, root, db = _setup(tmp_path)
+    try:
+        one, two, three = [
+            _place(root, db, "A", f"{n}.png", f"hash-{n}") for n in range(3)
+        ]
+        (root / "B").mkdir()
+        service = FolderSyncService(config, db)
+        service.rebuild()
+        groups = _groups(db)
+        a, b = groups["A"][0], groups["B"][0]
+        db.set_collection_members(a, [three, two, one])
+        db.set_collection_members(b, [one, three])
+        (root / "A" / "1.png").replace(root / "B" / "1.png")
+        assert service.rebuild() == {"aligned": 1, "members": 1, "removed": 1}
+        assert service.rebuild() == {}
+        rows = db._get_conn().execute(
+            "SELECT collection_id, meme_id, sort_order, source_mask "
+            "FROM meme_collections"
+        )
+        assert {tuple(row) for row in rows} == {
+            (a, three, 0, 1),
+            (a, one, 2, 1),
+            (b, one, 0, 2),
+            (b, three, 1, 2),
+            (b, two, 2, 1),
+        }
+    finally:
+        db.close()
+
+
+def test_disk_scan_maintains_dual_source_mask_and_order(tmp_path):
+    # 双来源按位1增删：命中 OR 1，移走或删目录只清位1，保留显式关系和顺序。
+    config, root, db = _setup(tmp_path)
+    try:
+        m0 = _place(root, db, "A", "m0.png", "hash-0")
+        m1 = _place(root, db, "", "m1.png", "hash-1")
+        m2 = _place(root, db, "B", "m2.png", "hash-2")
+        service = FolderSyncService(config, db)
+        service.rebuild()
+        groups = _groups(db)
+        a, b = groups["A"][0], groups["B"][0]
+        db.add_to_collection(m1, a)
+        db.add_to_collection(m1, b)
+        db.reorder_collection_members(a, [m1, m0])
+        db.reorder_collection_members(b, [m2, m1])
+
+        def snapshot():
+            rows = db._get_conn().execute(
+                "SELECT collection_id, meme_id, sort_order, source_mask "
+                "FROM meme_collections"
+            )
+            return {(cid, mid): (order, mask) for cid, mid, order, mask in rows}
+
+        assert snapshot() == {
+            (a, m1): (0, 2),
+            (a, m0): (1, 1),
+            (b, m2): (0, 1),
+            (b, m1): (1, 2),
+        }
+        assert service.rebuild() == {}
+
+        # 根文件移入已有显式关系的 A：source_mask 从 2 升级为 3，顺序保持 0。
+        (root / "m1.png").replace(root / "A" / "m1.png")
+        assert service.rebuild() == {"aligned": 1}
+        assert snapshot()[(a, m1)] == (0, 3)
+        assert snapshot()[(b, m1)] == (1, 2)
+        assert service.rebuild() == {}
+
+        # 从 A 移入同样有显式关系的 B：A 清位1降为 2，B 命中升为 3，顺序均不变。
+        (root / "A" / "m1.png").replace(root / "B" / "m1.png")
+        assert service.rebuild() == {"aligned": 1}
+        assert snapshot()[(a, m1)] == (0, 2)
+        assert snapshot()[(b, m1)] == (1, 3)
+        assert service.rebuild() == {}
+
+        # 从 B 移入无显式关系的新目录 C：B 保留显式(2)，C 新增纯磁盘成员(1)。
+        (root / "C").mkdir()
+        (root / "B" / "m1.png").replace(root / "C" / "m1.png")
+        assert service.rebuild() == {"created": 1, "aligned": 1, "members": 1}
+        c = _groups(db)["C"][0]
+        assert snapshot()[(b, m1)] == (1, 2)
+        assert snapshot()[(c, m1)] == (0, 1)
+
+        # C 中同时存在显式(m0)、双来源(m3)与纯磁盘(m1)成员；删除目录后仅移除纯磁盘。
+        m3 = _place(root, db, "C", "m3.png", "hash-3")
+        db.add_to_collection(m0, c)
+        with db.write_unit() as conn:
+            conn.execute(
+                "INSERT INTO meme_collections "
+                "(meme_id, collection_id, sort_order, source_mask) "
+                "VALUES (?, ?, 2, 3)",
+                (m3, c),
+            )
+        db.reorder_collection_members(c, [m0, m3, m1])
+        assert snapshot()[(c, m0)] == (0, 2)
+        assert snapshot()[(c, m3)] == (1, 3)
+        assert snapshot()[(c, m1)] == (2, 1)
+
+        (root / "C" / "m1.png").unlink()
+        (root / "C" / "m3.png").unlink()
+        (root / "C").rmdir()
+        assert service.rebuild() == {"removed": 1}
+        assert (c, m1) not in snapshot()
+        assert snapshot()[(c, m0)] == (0, 2)
+        assert snapshot()[(c, m3)] == (1, 2)
+        assert c in db.derived_collection_ids()
+        assert service.rebuild() == {}
+    finally:
+        db.close()
+
+
 def test_manual_group_without_directory_is_untouched(tmp_path):
     # Given: a manual group holding a member whose file is not on disk
     _config, cache_dir, db = _setup(tmp_path)
@@ -298,10 +469,10 @@ def test_manual_group_matching_directory_becomes_derived_with_disk_members(tmp_p
     # When: the rebuilder aligns the directory with the existing group
     summary = FolderRebuilder(cache_dir, db).run()
 
-    # Then: the group becomes derived and its membership is taken from disk
+    # 目录匹配只追加物理成员，保留原根目录图片的显式关系。
     assert manual in db.derived_collection_ids()
     assert summary["updated"] == 1
-    assert _member_ids(db, manual) == [kept]
+    assert _member_ids(db, manual) == [stray, kept]
 
 
 def test_second_run_reports_no_changes(tmp_path):

@@ -1,3 +1,5 @@
+import hmac
+import secrets
 import threading
 import time
 from collections import deque
@@ -5,7 +7,7 @@ from collections import deque
 from ohmymeme_plugin_sdk.validation import validate_json
 
 from ohmymeme.application.operations.contracts import ResourceKind
-from ohmymeme.domain.paths import is_safe_filename
+from ohmymeme.domain.paths import is_safe_filename, is_valid_group_name
 from ohmymeme.ports.imports import ImportPath
 from ohmymeme.ports.plugin_files import PluginFilesPort
 from ohmymeme.ports.plugin_stores import (
@@ -44,6 +46,7 @@ class HostServices:
         clock=time.monotonic,
     ):
         self._sink_factory = sink_factory
+        self._import_key = secrets.token_bytes(32)
         self._files = service_files
         self._settings = settings_store
         self._dialog = dialog
@@ -158,7 +161,7 @@ class HostServices:
                 raise ValueError("environment_runtime_missing")
             return self._python_environments.call(scope, method, arguments)
         methods = {
-            "library.import@1": {"import_batch"},
+            "library.import@1": {"import_batch", "import_grouped_batch"},
             "library@1": {
                 "snapshot",
                 "snapshot_file",
@@ -178,6 +181,8 @@ class HostServices:
         if service not in methods or method not in methods[service]:
             raise ValueError("unsupported_service_method")
         if service == "library.import@1":
+            if method == "import_grouped_batch":
+                return self._import_grouped(plugin_id, scope, arguments)
             return self._import(scope, arguments)
         if service == "library@1":
             return self._library_call(scope, method, arguments)
@@ -423,6 +428,121 @@ class HostServices:
                 "imported_ids": list(result.imported_ids),
                 "rejected": result.rejected,
             }
+
+    # 父组令牌的上级固定为空，子组令牌还绑定已验证的父组。
+    def _import_token(self, identity, parent, group):
+        payload = repr((identity, parent, group)).encode()
+        signature = hmac.digest(self._import_key, payload, "sha256").hex()
+        return f"{group}.{signature}"
+
+    # 失效或串用的令牌不能退回按名称创建。
+    def _import_group_id(self, identity, parent, token):
+        if isinstance(token, str) and token.isascii() and len(token) <= 84:
+            prefix = token.partition(".")[0]
+            if prefix.isdecimal():
+                group = int(prefix)
+                expected = self._import_token(identity, parent, group)
+                if hmac.compare_digest(token, expected):
+                    return group
+        raise ValueError("invalid_import_token")
+
+    # 完整验证所有工作区文件和成员参数后才进入短事务。
+    def _import_grouped(self, plugin_id, scope, arguments):
+        action = _scope(scope, "action")
+        resources = action.get("task", {}).get("resources", [])
+        if action.get("execution") != "task" or not {
+            "library.transaction",
+            "library.write",
+        }.intersection(resources):
+            raise ValueError("resource_declaration_required")
+        _arguments(
+            arguments,
+            required=("collection_path", "items"),
+            optional=("batch_token", "collection_token"),
+        )
+        names = arguments["collection_path"]
+        items = arguments["items"]
+        if (
+            type(names) is not list
+            or len(names) != 2
+            or not all(is_valid_group_name(name) for name in names)
+            or type(items) is not list
+            or not items
+        ):
+            raise ValueError("invalid_service_arguments")
+        identity = (plugin_id, _scope(scope, "revision"))
+        parent = child = None
+        if "batch_token" in arguments:
+            parent = self._import_group_id(identity, None, arguments["batch_token"])
+        if "collection_token" in arguments:
+            if parent is None:
+                raise ValueError("invalid_import_token")
+            child = self._import_group_id(
+                identity, parent, arguments["collection_token"]
+            )
+
+        requests = []
+        seen = set()
+        for item in items:
+            _arguments(
+                item,
+                required=("client_id", "path", "original_name"),
+                optional=("tags", "position"),
+            )
+            client_id = item["client_id"]
+            tags = item.get("tags", [])
+            position = item.get("position", 0)
+            if (
+                type(client_id) is not str
+                or not client_id.strip()
+                or client_id in seen
+                or not is_safe_filename(item["original_name"])
+                or type(tags) is not list
+                or any(type(tag) is not str or not tag.strip() for tag in tags)
+                or type(position) is not int
+                or not 0 <= position < 2**63
+            ):
+                raise ValueError("invalid_service_arguments")
+            seen.add(client_id)
+            path = self._files.local_file(_scope(scope, "workspace"), item["path"])
+            metadata = {
+                key: item[key]
+                for key in ("client_id", "tags", "position")
+                if key in item
+            }
+            requests.append((ImportPath(path, item["original_name"]), metadata))
+
+        with _scope(scope, "operation").lease(ResourceKind.DATABASE):
+            self._require_active(scope)
+            result = self._sink_factory().import_grouped_batch(
+                requests,
+                names,
+                parent_id=parent,
+                collection_id=child,
+                cancelled=lambda: self._cancelled(scope),
+            )
+        actual_parent = result["parent_id"] or parent
+        actual_child = result["collection_id"] or child
+        if (
+            (parent is not None and parent != actual_parent)
+            or (child is not None and child != actual_child)
+            or (actual_child is not None and actual_parent is None)
+        ):
+            raise ValueError("import_group_mismatch")
+        return {
+            "collection_path": result["collection_path"],
+            "batch_token": (
+                self._import_token(identity, None, actual_parent)
+                if actual_parent
+                else ""
+            ),
+            "collection_token": (
+                self._import_token(identity, actual_parent, actual_child)
+                if actual_child
+                else ""
+            ),
+            "results": result["results"],
+        }
 
     # 插件只能按自身内联 schema 读取和更新配置，任务可读取自己的密钥。
     def _config(self, plugin_id, descriptor, scope, method, arguments):

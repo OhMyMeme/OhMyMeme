@@ -11,7 +11,7 @@ from ohmymeme_plugin_sdk import (
     localize_descriptor,
     validate_value,
 )
-from ohmymeme_plugin_sdk.descriptor import PYTHON_ENVIRONMENT
+from ohmymeme_plugin_sdk.descriptor import GROUPED_IMPORT, PYTHON_ENVIRONMENT
 
 from ohmymeme.application.plugin.callbacks import PluginCallbacks
 from ohmymeme.application.plugin.catalog import PluginCatalog
@@ -384,6 +384,11 @@ class ExtensionHost:
     def _worker_features(self, descriptor):
         registry = self._command_registry
         features = self.services.available_features()
+        if any(
+            "library.import@1" in action.get("uses", [])
+            for action in descriptor.get("actions", [])
+        ):
+            features.append(GROUPED_IMPORT)
         if descriptor.get("runtime", {}).get("environment") is not None and callable(
             getattr(self.runtime, "environments", None)
         ):

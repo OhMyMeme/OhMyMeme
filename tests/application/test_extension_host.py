@@ -959,6 +959,8 @@ def test_long_lived_transactional_access_does_not_reserve_library_group(
     )
 
     def start(*args, **kwargs):
+        assert "library.import@1/import_grouped_batch" in kwargs["features"]
+
         class Handle:
             def call(self, method, params, timeout=None):
                 if method == "task.cancel":
@@ -978,6 +980,34 @@ def test_long_lived_transactional_access_does_not_reserve_library_group(
         value.coordinator.wait("cache.rescan", 5)
         assert rescanned.is_set()
         assert value.get_task(task["task_id"])["state"] == "running"
+        scope = value._tasks[task["task_id"]]
+        (scope.workspace / "image.png").write_bytes(value.executor.image)
+        changes = []
+        value.on_library_changed = lambda: changes.append(True)
+        arguments = {
+            "collection_path": ["批次", "分组"],
+            "items": [
+                {"client_id": "1", "path": "image.png", "original_name": "image.png"}
+            ],
+        }
+        for status in ("imported", "linked", "already_member"):
+            result = value.worker_call(
+                "future.unlisted",
+                "callback.call",
+                {
+                    "task_id": task["task_id"],
+                    "service": "library.import@1",
+                    "method": "import_grouped_batch",
+                    "arguments": arguments,
+                },
+            )
+            assert result["results"][0]["status"] == status
+            arguments["batch_token"] = result["batch_token"]
+            if status == "imported":
+                arguments["collection_path"][1] = "另一组"
+            else:
+                arguments["collection_token"] = result["collection_token"]
+        assert changes == [True, True]
     finally:
         release.set()
         value.coordinator.wait(task["task_id"], 5)

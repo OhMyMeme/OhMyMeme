@@ -139,8 +139,76 @@ class ImportFiles:
         ):
             path.unlink()
 
+    def original_matches(self, row):
+        # 只信任登记位置的普通文件，不递归猜测同名原图。
+        rel = row.get("rel_path") or ""
+        path = self._assets.resolve(row["filename"], rel)
+        try:
+            if (
+                path is None
+                or not path.is_file()
+                or path.is_symlink()
+                or path.resolve() != self.cache_dir.resolve() / rel / path.name
+            ):
+                return False
+            with path.open("rb") as stream:
+                return (
+                    hashlib.file_digest(stream, "sha256").hexdigest()
+                    == row["file_hash"]
+                )
+        except (OSError, RuntimeError):
+            return False
+
+    def group_exists(self, rel_path):
+        # 已占用的文件、链接也参与新组避让。
+        return os.path.lexists(self.cache_dir / rel_path)
+
+    def _group_path(self, rel_path):
+        # 创建和恢复均拒绝经过链接的目录。
+        if not rel_path or not is_safe_dir(rel_path):
+            raise RuntimeError("invalid_group_path")
+        path = self.cache_dir.resolve()
+        for part in rel_path.split("/"):
+            path /= part
+            if path.is_symlink() or path.is_junction() or path.resolve() != path:
+                raise RuntimeError("invalid_group_path")
+        return path
+
+    def validate_group_path(self, rel_path):
+        # 已绑定目录在写恢复日志前检查，避免回滚时再次遇到原有链接。
+        path = self._group_path(rel_path)
+        if path.exists() and not path.is_dir():
+            raise RuntimeError("invalid_group_path")
+
+    def create_groups(self, rel_path, directories):
+        # 全复用批次也要创建对应的真实目录。
+        self.cache_dir.mkdir(parents=True, exist_ok=True)
+        for rel in directories:
+            self._group_path(rel).mkdir()
+        if not self._group_path(rel_path).is_dir():
+            raise RuntimeError("invalid_group_path")
+
+    def rollback_groups(self, entries, directories):
+        # 崩溃可能发生在 replace 之后、状态落盘之前，只移除匹配的新增字节。
+        for entry in entries:
+            if entry["had_target"]:
+                continue
+            path = self._group_path(entry["rel_path"]) / entry["filename"]
+            if os.path.lexists(path):
+                if not self.original_matches(entry):
+                    raise RuntimeError("import_recovery_failed")
+                path.unlink()
+        for rel in reversed(directories):
+            path = self._group_path(rel)
+            if path.is_dir() and not any(path.iterdir()):
+                path.rmdir()
+        if self.cleanup_temporary():
+            raise RuntimeError("import_recovery_failed")
+
     def target_exists(self, filename, rel_path):
         target = self._assets.resolve(filename, rel_path) or self.cache_dir / filename
+        if target.is_symlink():
+            raise OSError("unsafe_import_target")
         return target.exists()
 
     def commit_bytes(self, data, extension, rel_path):

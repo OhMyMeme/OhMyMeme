@@ -8,10 +8,7 @@ from PIL import Image
 
 from ohmymeme.composition.container import Container
 from ohmymeme.adapters.filesystem.folder_moves import FolderMover
-from ohmymeme.application.library.folder_convergence import (
-    converge_duplicate_names,
-    converge_memberships,
-)
+from ohmymeme.application.library.folder_convergence import converge_duplicate_names
 from ohmymeme.application.library.folders import FolderSyncService
 from ohmymeme.adapters.filesystem.folder_scan import FolderScanner
 from ohmymeme.adapters.sqlite.folders import FolderPersistence
@@ -350,9 +347,6 @@ def test_webui_scan_and_rebuild_use_raw_import_inside_single_admission(storage):
         mutation_coordinator=container.remote_mutations,
         import_service_factory=container.create_import_service,
         converge_names=lambda _root: converge_duplicate_names(
-            container.db, FolderMover(container.assets, container.db)
-        ),
-        converge_members=lambda _root: converge_memberships(
             container.db, FolderMover(container.assets, container.db)
         ),
     )
