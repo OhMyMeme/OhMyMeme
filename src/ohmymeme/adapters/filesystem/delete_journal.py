@@ -106,8 +106,23 @@ class DeleteJournal:
     def preview_collection(self, collection_id, directory):
         # 文件数以磁盘为准，不暴露原图路径或数据库内容。
         record = self._inventory(collection_id, directory, preview=True)
+        scope = record["scope"]
+        groups = set(scope["groups"])
+        members = sum(len(groups.intersection(row["refs"])) for row in scope["entries"])
+        # 目录外的原图只移除引用，目录内仍有外部引用的原图将迁出。
+        outside = len(scope["entries"]) - len(record["entries"])
+        moved = sum(
+            1
+            for row in record["entries"]
+            if not groups.issuperset(row["refs"])
+            and f"{row['dir']}/{row['filename']}".removeprefix(directory + "/")
+            in record["files"]
+        )
         return {
             "ok": True,
+            "removed_members": members,
+            "preserved_originals": outside + moved,
+            "deleted_files": len(record["files"]) - moved,
             "total": len(record["files"]),
             "unregistered": len(record["extra"]),
             "has_children": record["has_children"],

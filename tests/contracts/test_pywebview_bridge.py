@@ -406,6 +406,9 @@ def test_collection_delete_bridge_preserves_preview_and_business_errors():
         "ok": True,
         "total": 8,
         "unregistered": 3,
+        "removed_members": 5,
+        "preserved_originals": 2,
+        "deleted_files": 6,
         "token": "scope",
         "has_children": False,
     }

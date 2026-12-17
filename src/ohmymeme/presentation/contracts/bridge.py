@@ -113,6 +113,9 @@ class CollectionDeleteSuccess(BridgeModel):
 class CollectionDeletePreview(CollectionDeleteSuccess):
     total: int = Field(ge=0, title="CollectionDeleteTotal")
     unregistered: int = Field(ge=0)
+    removed_members: int = Field(ge=0)
+    preserved_originals: int = Field(ge=0)
+    deleted_files: int = Field(ge=0)
     token: str = Field(min_length=1, title="CollectionDeleteToken")
     has_children: bool
 

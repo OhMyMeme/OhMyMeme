@@ -588,7 +588,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     const target = nested ? [4, '宠物'] : [5, '宠物/小猫']
     const confirmation = deferred<{ ok: boolean; error?: string }>()
     const scan = deferred<unknown>()
-    const scanned = { ok: true, total: 8, unregistered: 3, token: 'scope', has_children: nested }
+    const scanned = { ok: true, total: 8, unregistered: 3, removed_members: 5, preserved_originals: 2, deleted_files: 6, token: 'scope', has_children: nested }
     handlers['preview_collection_delete'] = () => scan.promise
     handlers['confirm_collection_delete'] = () => confirmation.promise
     const { wrapper, state, calls } = await setupMainWindow(handlers, [0, 0], 300, true)
@@ -631,6 +631,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(box.textContent).toContain('无法撤销')
     expect(box.textContent).toContain('实际有 8 张图片，其中 3 张未入库（如重复或超尺寸的图片）')
     expect(box.textContent).toContain('其他分组仍在使用的原图会保留')
+    expect(box.textContent).toContain('移除 5 条分组关系，保留 2 张原图，永久删除 6 个图片文件')
     if (choice === 'keep' || choice === 'cancel') {
       checkbox.click()
       await nextTick()

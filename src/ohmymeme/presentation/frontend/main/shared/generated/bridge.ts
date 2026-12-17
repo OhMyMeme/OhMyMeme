@@ -82,8 +82,11 @@ export type Name2 = string;
 export type ChildCollectionList = ChildCollection[];
 export type CollectionDeleteError = string;
 export type CollectionDeleteFailed = false;
+export type DeletedFiles = number;
 export type HasChildren = boolean;
 export type CollectionDeleteSucceeded = true;
+export type PreservedOriginals = number;
+export type RemovedMembers = number;
 export type CollectionDeleteToken = string;
 export type CollectionDeleteTotal = number;
 export type Unregistered = number;
@@ -602,8 +605,11 @@ export interface CollectionDeleteFailure {
  * via the `definition` "CollectionDeletePreview".
  */
 export interface CollectionDeletePreview {
+  deleted_files: DeletedFiles;
   has_children: HasChildren;
   ok: CollectionDeleteSucceeded;
+  preserved_originals: PreservedOriginals;
+  removed_members: RemovedMembers;
   token: CollectionDeleteToken;
   total: CollectionDeleteTotal;
   unregistered: Unregistered;

@@ -144,7 +144,7 @@ defineExpose({ open, openFolder })
                 {{ preview.has_children ? '本目录及子目录' : '本目录' }}实际有 {{ preview.total }} 张图片，其中 {{ preview.unregistered }} 张未入库<span v-if="preview.unregistered">（如重复或超尺寸的图片）</span>。
               </div>
               <div v-if="keepImages">原图会保留并移到上一级目录。</div>
-              <div v-else>将删除分组。其他分组仍在使用的原图会保留，目录内其余图片将永久删除。<strong>无法撤销。</strong></div>
+              <div v-else>将移除 {{ preview.removed_members }} 条分组关系，保留 {{ preview.preserved_originals }} 张原图，永久删除 {{ preview.deleted_files }} 个图片文件。其他分组仍在使用的原图会保留。<strong>无法撤销。</strong></div>
               <div v-if="preview.has_children">如需保留全部原图，请先处理子分组。</div>
             </template>
           </div>

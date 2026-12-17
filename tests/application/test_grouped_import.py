@@ -250,6 +250,11 @@ def test_delete_whole_batch_preserves_new_link_and_external_original(tmp_path):
         assert not media.confirm_collection_delete(parent, "first", before["token"], False)["ok"]
         assert source.db.count() == 3
         actual = media.preview_collection_delete(parent, "first")
+        assert actual["removed_members"] == 2
+        assert actual["preserved_originals"] == actual["deleted_files"] == 1
+        other = media.preview_collection_delete(second["parent_id"], "second")
+        assert other["total"] == other["deleted_files"] == 1
+        assert other["removed_members"] == 2 and other["preserved_originals"] == 1
         assert media.confirm_collection_delete(parent, "first", actual["token"], False)["ok"]
     finally:
         source.close()
