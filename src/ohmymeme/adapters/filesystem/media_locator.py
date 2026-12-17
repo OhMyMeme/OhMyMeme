@@ -3,6 +3,8 @@ from functools import lru_cache
 from pathlib import Path
 from stat import S_ISREG
 
+from PIL import Image
+
 from ohmymeme.domain.paths import is_delete_stage, is_safe_dir, is_safe_filename
 
 
@@ -58,7 +60,7 @@ def media_file_version(path):
     )
 
 
-class WebPAnimation:
+class AnimationHeader:
     _CACHE_SIZE = 20_000
 
     def __init__(self, assets):
@@ -68,7 +70,7 @@ class WebPAnimation:
         self._read = lru_cache(maxsize=self._CACHE_SIZE)(self._read_header)
 
     def __call__(self, row):
-        # 先用查询已取得的目录直连，避免对每个 WebP 额外查询数据库。
+        # 先用查询已取得的目录直连，避免为每张图片额外查询数据库。
         root = self._assets.cache_dir
         if not is_safe_filename(row.filename):
             return False
@@ -89,7 +91,7 @@ class WebPAnimation:
                 stat.st_mtime_ns,
                 stat.st_ctime_ns,
             )
-        except (OSError, ValueError):
+        except (OSError, ValueError, SyntaxError, Image.DecompressionBombError):
             return False
 
     def _find_fallback(self, root, filename, rel_path):
@@ -127,6 +129,10 @@ class WebPAnimation:
 
     @staticmethod
     def _read_header(path, *_file_version):
+        # 旧图库未标记的 PNG 只读帧数，不解码像素，默认预览帧不参与播放。
+        if path.suffix.lower() == ".png":
+            with Image.open(path, formats=["PNG"]) as image:
+                return image.n_frames > (2 if image.info.get("default_image") else 1)
         # 扩展 WebP 的 VP8X 动画位与后续 ICC/ANIM 块的偏移无关。
         with path.open("rb") as source:
             header = source.read(30)

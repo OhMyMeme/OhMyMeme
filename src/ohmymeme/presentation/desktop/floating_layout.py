@@ -17,6 +17,10 @@ _POSITION_KEYS = ("floating_x", "floating_y")
 _SIZE_KEYS = ("floating_width", "floating_height")
 _MOUSE_KEYS = (0x01, 0x02, 0x04, 0x05, 0x06)
 _PREVIEW_SIZE = 240
+_GWL_STYLE = -16
+_WS_THICKFRAME = 0x00040000
+_SWP_NOZORDER_NOACTIVATE = 0x0004 | 0x0010
+_SWP_FRAMECHANGED = 0x0020
 
 
 class _MonitorInfo(ctypes.Structure):
@@ -102,6 +106,18 @@ class _Windows:
         # Set pointer-sized signatures before passing HWNDs and message parameters.
         self.api = ctypes.WinDLL("user32", use_last_error=True)
         hwnd, uint, integer = wintypes.HWND, wintypes.UINT, ctypes.c_int
+        message = (hwnd, uint, wintypes.WPARAM, wintypes.LPARAM)
+        size = ctypes.c_size_t
+        subclass_proc = ctypes.WINFUNCTYPE(ctypes.c_ssize_t, *message, size, size)
+        controls = ctypes.WinDLL("comctl32", use_last_error=True)
+        self._subclass = controls.SetWindowSubclass
+        self._subclass.argtypes = (hwnd, subclass_proc, size, size)
+        self._remove_subclass = controls.RemoveWindowSubclass
+        self._remove_subclass.argtypes = (hwnd, subclass_proc, size)
+        self._default = controls.DefSubclassProc
+        self._default.argtypes = message
+        self._default.restype = ctypes.c_ssize_t
+        self._frame_proc = subclass_proc(self._frame_message)
         self.api.GetCursorPos.argtypes = (ctypes.POINTER(wintypes.POINT),)
         self.api.GetAsyncKeyState.argtypes = (integer,)
         self.api.GetAsyncKeyState.restype = ctypes.c_short
@@ -135,7 +151,7 @@ class _Windows:
             wintypes.BYTE,
             wintypes.DWORD,
         )
-        self.api.SendMessageW.argtypes = (hwnd, uint, wintypes.WPARAM, wintypes.LPARAM)
+        self.api.SendMessageW.argtypes = message
         self.api.SendMessageW.restype = ctypes.c_ssize_t
 
     @staticmethod
@@ -178,13 +194,42 @@ class _Windows:
         # The high bit reports current state. The shared low bit is unreliable.
         return {key for key in _MOUSE_KEYS if self.api.GetAsyncKeyState(key) & 0x8000}
 
+    def _frame_message(self, handle, message, wparam, lparam, subclass_id, _data):
+        # Keep the whole window as client area, including during native sizing.
+        if message == 0x0083:  # WM_NCCALCSIZE
+            return 0
+        if message == 0x0082:  # WM_NCDESTROY
+            self._remove_subclass(handle, self._frame_proc, subclass_id)
+        return self._default(handle, message, wparam, lparam)
+
+    def _keep_full_client(self, handle):
+        # Reinstalling the same callback and ID is safe after an HWND recreation.
+        if not self._subclass(handle, self._frame_proc, 1, 0):
+            raise ctypes.WinError(ctypes.get_last_error())
+
+    def _set_style(self, handle, style):
+        # A zero previous style is ambiguous unless Win32 also sets an error.
+        ctypes.set_last_error(0)
+        if not self.api.SetWindowLongW(handle, _GWL_STYLE, style):
+            error = ctypes.get_last_error()
+            if error:
+                raise ctypes.WinError(error)
+
+    def _refresh_frame(self, handle):
+        # Apply cached style changes in place and without taking focus.
+        flags = 0x0001 | 0x0002  # SWP_NOSIZE | SWP_NOMOVE
+        flags |= _SWP_NOZORDER_NOACTIVATE | _SWP_FRAMECHANGED
+        if not self.api.SetWindowPos(handle, None, 0, 0, 0, 0, flags):
+            raise ctypes.WinError(ctypes.get_last_error())
+
     def position(self, form, pos, size, scale):
         # Apply the target monitor's physical coordinates without activation.
         from System.Drawing import Size
 
         handle = self.handle(form)
+        self._keep_full_client(handle)
         form.MinimumSize = Size(*(round(value * scale) for value in FLOATING_MIN_SIZE))
-        flags = 0x0004 | 0x0010  # SWP_NOZORDER | SWP_NOACTIVATE
+        flags = _SWP_NOZORDER_NOACTIVATE | _SWP_FRAMECHANGED
         if not self.api.SetWindowPos(handle, None, *pos, *size, flags):
             raise ctypes.WinError(ctypes.get_last_error())
         expected = (*pos, pos[0] + size[0], pos[1] + size[1])
@@ -207,20 +252,32 @@ class _Windows:
             return False
         x, y = point
         coords = (x & 0xFFFF) | ((y & 0xFFFF) << 16)
-        hit = 2 if action == "move" else 17  # HTCAPTION / HTBOTTOMRIGHT
-        style_index, thick_frame = -16, 0x00040000  # GWL_STYLE / WS_THICKFRAME
-        style = self.api.GetWindowLongW(handle, style_index)
-        add_frame = action == "resize" and not style & thick_frame
-        if add_frame:
-            # Enable the sizing loop on a frameless form without refreshing its chrome.
-            self.api.SetWindowLongW(handle, style_index, style | thick_frame)
-        try:
+        self._keep_full_client(handle)
+        if action == "move":
             self.api.ReleaseCapture()
-            self.api.SendMessageW(handle, 0x00A1, hit, coords)  # WM_NCLBUTTONDOWN
+            self.api.SendMessageW(handle, 0x00A1, 2, coords)  # HTCAPTION
+            return True
+
+        style = self.api.GetWindowLongW(handle, _GWL_STYLE)
+        add_frame = not style & _WS_THICKFRAME
+        if add_frame:
+            # Win32 requires the sizing style, while WM_NCCALCSIZE keeps the chrome off.
+            self._set_style(handle, style | _WS_THICKFRAME)
+        try:
+            if add_frame:
+                self._refresh_frame(handle)
+            self.api.ReleaseCapture()
+            self.api.SendMessageW(handle, 0x00A1, 17, coords)  # HTBOTTOMRIGHT
         finally:
-            if add_frame and not form.IsDisposed:
-                current = self.api.GetWindowLongW(handle, style_index)
-                self.api.SetWindowLongW(handle, style_index, current & ~thick_frame)
+            if (
+                add_frame
+                and not form.IsDisposed
+                and form.IsHandleCreated
+                and self.handle(form) == handle
+            ):
+                current = self.api.GetWindowLongW(handle, _GWL_STYLE)
+                self._set_style(handle, current & ~_WS_THICKFRAME)
+                self._refresh_frame(handle)
         return True
 
     def show_preview(self, form, position, size):

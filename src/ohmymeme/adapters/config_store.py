@@ -191,6 +191,11 @@ class Config:
 
     def _migrate(self, raw):
         """配置文件版本迁移"""
+        # 旧版保存任何设置都会写入默认 hover，新版显式选择悬停后保留。
+        if raw.get("floating_animation") == "hover" and not raw.get(
+            "floating_animation_explicit"
+        ):
+            self.set("floating_animation", FLOATING_DEFAULTS["floating_animation"])
         # 同版本配置也可能在引入悬浮窗之前写入。
         if "floating_position" not in raw:
             legacy_position = raw.get("hotkey_show_at_mouse")
@@ -257,6 +262,10 @@ class Config:
                         for key in self._changes.keys() | patch.keys()
                     }
                     snapshot = self._snapshot(current) | patch
+                    if snapshot.get("floating_animation") == "hover":
+                        snapshot["floating_animation_explicit"] = True
+                    else:
+                        snapshot.pop("floating_animation_explicit", None)
                 with open(tmp, "w", encoding="utf-8") as f:
                     json.dump(snapshot, f, ensure_ascii=False, indent=2)
                     f.flush()

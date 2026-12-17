@@ -1,6 +1,6 @@
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 from PIL import Image, features
@@ -110,30 +110,95 @@ def test_outside_only_reports_new_button_press(panel):
     assert not layout.outside(window)
 
 
-def test_win32_resize_uses_bottom_right_hit_and_restores_style():
+@pytest.fixture
+def native_gesture(monkeypatch):
     windows = floating_layout._Windows.__new__(floating_layout._Windows)
     windows.api = Mock()
     windows.api.GetSystemMetrics.return_value = 0
     windows.api.WindowFromPoint.return_value = 81
     windows.api.GetAncestor.return_value = 80
-    windows.api.GetWindowLongW.side_effect = (0x10000000, 0x10040000)
     windows.handle = Mock(return_value=80)
     windows.buttons = Mock(return_value={1})
     windows.cursor = Mock(return_value=(-2, 130))
     windows.bounds = Mock(return_value=(-100, 10, 0, 150))
-    form = SimpleNamespace(Visible=True, IsDisposed=False)
-    assert windows.gesture(form, "resize")
-    windows.api.SendMessageW.assert_called_once_with(
-        80, 0x00A1, 17, (130 << 16) | 0xFFFE
-    )
-    assert [call.args for call in windows.api.SetWindowLongW.call_args_list] == [
-        (80, -16, 0x10040000),
-        (80, -16, 0x10000000),
-    ]
-    windows.api.SendMessageW.reset_mock()
+    windows._subclass = windows.api.SetWindowSubclass
+    windows._frame_proc = windows._frame_message
+    windows._remove_subclass = Mock()
+    windows._default = Mock(return_value=42)
+    monkeypatch.setattr(floating_layout.ctypes, "set_last_error", Mock(), raising=False)
+    form = SimpleNamespace(Visible=True, IsDisposed=False, IsHandleCreated=True)
+    return windows, form
+
+
+def test_win32_move_keeps_frame_style_and_ignores_released_button(native_gesture):
+    windows, form = native_gesture
     windows.buttons.return_value = set()
     assert not windows.gesture(form, "move")
     windows.api.SendMessageW.assert_not_called()
+    windows.buttons.return_value = {1}
+    assert windows.gesture(form, "move")
+    assert windows.api.mock_calls[-3:] == [
+        call.SetWindowSubclass(80, windows._frame_proc, 1, 0),
+        call.ReleaseCapture(),
+        call.SendMessageW(80, 0x00A1, 2, (130 << 16) | 0xFFFE),
+    ]
+    windows.api.SetWindowLongW.assert_not_called()
+    windows.api.SetWindowPos.assert_not_called()
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_win32_resize_refreshes_full_client_frame_and_restores_style(
+    native_gesture, interrupted
+):
+    windows, form = native_gesture
+    windows.api.GetWindowLongW.side_effect = (0x10000000, 0x14040000)
+    if interrupted:
+        windows.api.SendMessageW.side_effect = RuntimeError("sizing interrupted")
+        with pytest.raises(RuntimeError, match="sizing interrupted"):
+            windows.gesture(form, "resize")
+    else:
+        assert windows.gesture(form, "resize")
+    assert windows.api.mock_calls[-9:] == [
+        call.SetWindowSubclass(80, windows._frame_proc, 1, 0),
+        call.GetWindowLongW(80, -16),
+        call.SetWindowLongW(80, -16, 0x10040000),
+        call.SetWindowPos(80, None, 0, 0, 0, 0, 0x0037),
+        call.ReleaseCapture(),
+        call.SendMessageW(80, 0x00A1, 17, (130 << 16) | 0xFFFE),
+        call.GetWindowLongW(80, -16),
+        call.SetWindowLongW(80, -16, 0x14000000),
+        call.SetWindowPos(80, None, 0, 0, 0, 0, 0x0037),
+    ]
+
+
+def test_win32_frame_hook_keeps_client_rect_and_forwards_dpi_and_activation(
+    native_gesture,
+):
+    windows, _ = native_gesture
+    for wparam in (0, 1):
+        assert windows._frame_message(80, 0x0083, wparam, 99, 1, 0) == 0
+    windows._default.assert_not_called()
+    for message in (0x02E0, 0x0021, 0x0082):
+        assert windows._frame_message(80, message, 1, 99, 1, 0) == 42
+        windows._default.assert_called_with(80, message, 1, 99)
+    windows._remove_subclass.assert_called_once_with(80, windows._frame_proc, 1)
+
+
+def test_win32_position_reapplies_target_dpi_bounds_without_activation(
+    native_gesture, monkeypatch
+):
+    windows, form = native_gesture
+    size = Mock(return_value="minimum")
+    monkeypatch.setitem(sys.modules, "System.Drawing", SimpleNamespace(Size=size))
+    windows.bounds.return_value = (-500, 80, 0, 500)
+    windows.position(form, (-500, 80), (630, 720), 1.5)
+    size.assert_called_once_with(480, 510)
+    assert form.MinimumSize == "minimum"
+    assert windows.api.mock_calls == [
+        call.SetWindowSubclass(80, windows._frame_proc, 1, 0),
+        call.SetWindowPos(80, None, -500, 80, 630, 720, 0x0034),
+        call.SetWindowPos(80, None, -500, 80, 630, 720, 0x0034),
+    ]
 
 
 def test_win32_preview_passes_clicks_and_shows_without_activation(monkeypatch):

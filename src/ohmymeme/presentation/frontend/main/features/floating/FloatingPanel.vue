@@ -6,7 +6,7 @@ import {
 } from '@lucide/vue'
 import { applyDesignTokens } from '../../../shared/tokens'
 import { floatingBridge, floatingSettings, mediaUrl, type FloatingAction, type FloatingGroup, type FloatingGroupState, type FloatingMeme } from './floatingBridge'
-import { COLUMNS, GRID_GAP, useFloatingGrid } from './useFloatingGrid'
+import { GRID_GAP, useFloatingGrid } from './useFloatingGrid'
 
 const views = [
   { id: -3, label: '最近使用', icon: Clock },
@@ -42,7 +42,7 @@ const hovered = ref<number | null>(null)
 const reduceMotion = ref(false)
 const brokenOriginals = ref(new Set<number>())
 const grid = useFloatingGrid()
-const { total, errors, focused, top, height, width, tile, pitch, rowCount, rows } = grid
+const { total, errors, focused, top, height, width, tile, columns, pitch, rowCount, rows } = grid
 
 const menu = ref<{
   meme: FloatingMeme
@@ -199,7 +199,8 @@ const groupRows = computed(() => {
   append(null, 0)
   return result
 })
-const pageErrors = computed(() => [...new Set(rows.value.map(row => grid.pageFor(row * COLUMNS)))].filter(page => errors.has(page)))
+// 重试栏本身会改变视口高度，失败页保留到重试或切换查询。
+const pageErrors = computed(() => [...errors])
 const emptyMessage = computed(() => {
   if (keyword.value.trim()) return '没有匹配的表情包'
   if (collection.value === -3) return '还没有最近使用的表情包'
@@ -268,9 +269,32 @@ watch(scroll, (element) => {
   if (element) resizeObserver?.observe(element)
   measure()
 }, { flush: 'post' })
-watch([top, height, pitch, total], () => grid.loadVisible(), { flush: 'post' })
+// 连续改变列数时沿用最初的表情，防止反复取整让视口逐行向前漂移。
+let resizeAnchor: { index: number; fraction: number; scrollTop: number } | null = null
+watch([columns, pitch], async ([count, step], [oldCount, oldStep]) => {
+  const element = scroll.value
+  if (!element || !total.value) return
+  stopPreview()
+  const current = element.scrollTop / oldStep
+  if (!resizeAnchor || Math.abs(element.scrollTop - resizeAnchor.scrollTop) > 0.5) {
+    resizeAnchor = { index: Math.floor(current) * oldCount, fraction: current % 1, scrollTop: element.scrollTop }
+  }
+  const anchor = resizeAnchor
+  const index = element.contains(document.activeElement) ? focused.value : null
+  const version = queryGeneration
+  await nextTick()
+  if (version !== queryGeneration || element !== scroll.value || count !== columns.value || step !== pitch.value) return
+  element.scrollTop = (Math.floor(anchor.index / count) + anchor.fraction) * step
+  anchor.scrollTop = element.scrollTop
+  top.value = element.scrollTop
+  if (index !== null && (document.activeElement === document.body || element.contains(document.activeElement))) {
+    element.querySelector<HTMLElement>(`[data-index="${index}"]`)?.focus({ preventScroll: true })
+  }
+})
+watch(grid.visiblePages, () => grid.loadVisible(), { flush: 'post' })
 
 function refreshGrid(debounce = false) {
+  resizeAnchor = null
   clearTimeout(searchTimer)
   queryGeneration += 1
   stopPreview()
@@ -569,7 +593,7 @@ async function focusCard(index: number) {
   focused.value = index
   const scroller = scroll.value
   if (scroller) {
-    const y = Math.floor(index / COLUMNS) * pitch.value
+    const y = Math.floor(index / columns.value) * pitch.value
     if (y < top.value) scroller.scrollTop = y
     if (y + pitch.value > top.value + height.value) scroller.scrollTop = y + pitch.value - height.value
     top.value = scroller.scrollTop
@@ -592,7 +616,7 @@ function cardEnterReleased(event: KeyboardEvent, meme: FloatingMeme) {
 }
 
 function cardKeydown(event: KeyboardEvent, meme: FloatingMeme, index: number) {
-  const offsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -COLUMNS, ArrowDown: COLUMNS }
+  const offsets: Record<string, number> = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -columns.value, ArrowDown: columns.value }
   const offset = offsets[event.key]
   if (offset !== undefined || event.key === 'Home' || event.key === 'End') {
     event.preventDefault()
@@ -736,15 +760,15 @@ onUnmounted(() => {
         <button v-else-if="collection !== null" type="button" class="view-button" @click="selectCollection(null)">查看全部</button>
         <button v-else type="button" class="view-button" @click="runAction('main')">打开主图库</button>
       </div>
-      <div v-else class="grid-space" :style="{ height: `${rowCount * pitch - GRID_GAP}px`, '--tile': `${pitch - GRID_GAP}px`, '--gap': `${GRID_GAP}px` }">
+      <div v-else class="grid-space" :style="{ height: `${rowCount * pitch - GRID_GAP}px`, '--columns': columns, '--tile': `${pitch - GRID_GAP}px`, '--gap': `${GRID_GAP}px` }">
         <div v-for="row in rows" :key="row" class="meme-row" :style="{ top: `${row * pitch}px` }">
-          <template v-for="index in Math.min(COLUMNS, total - row * COLUMNS)" :key="index">
-            <template v-for="entry in [grid.itemAt(row * COLUMNS + index - 1)]" :key="entry?.id ?? index">
-              <button v-if="entry" type="button" class="meme-tile" :data-index="row * COLUMNS + index - 1"
-                :tabindex="(focused ?? (rows[0] ?? 0) * COLUMNS) === row * COLUMNS + index - 1 ? 0 : -1"
+          <template v-for="index in Math.min(columns, total - row * columns)" :key="index">
+            <template v-for="entry in [grid.itemAt(row * columns + index - 1)]" :key="entry?.id ?? index">
+              <button v-if="entry" type="button" class="meme-tile" :data-index="row * columns + index - 1"
+                :tabindex="(focused ?? (rows[0] ?? 0) * columns) === row * columns + index - 1 ? 0 : -1"
                 :aria-label="`${entry.original_name || entry.filename}${entry.favorited ? '，已收藏' : ''}`"
                 :title="entry.original_name || entry.filename"
-                @focus="focused = row * COLUMNS + index - 1" @keydown="cardKeydown($event, entry, row * COLUMNS + index - 1)"
+                @focus="focused = row * columns + index - 1" @keydown="cardKeydown($event, entry, row * columns + index - 1)"
                 @keyup.enter.prevent="cardEnterReleased($event, entry)" @focusout="enterPress = null"
                 @pointerenter="startPreview(entry, $event)" @pointerleave="hovered === entry.id && stopPreview()"
                 @pointerdown="startDrag($event, entry)" @mousedown.middle.prevent @click="activate($event, entry)"

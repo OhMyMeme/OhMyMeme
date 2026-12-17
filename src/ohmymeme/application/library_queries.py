@@ -361,7 +361,7 @@ class LibraryQueries:
             animated = is_gif
             if (
                 not is_gif
-                and lowered.endswith(".webp")
+                and lowered.endswith((".webp", ".png"))
                 and self._is_animated is not None
             ):
                 animated = self._is_animated(row)

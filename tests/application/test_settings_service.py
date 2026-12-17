@@ -76,6 +76,20 @@ def test_settings_when_reset_then_custom_cache_root_survives_and_platform_autost
     assert auto_start == [False]
 
 
+def test_floating_autoplay_migrates_once_and_preserves_explicit_modes(tmp_path):
+    # 旧默认值随任意保存写入，升级后手动设置的悬停模式仍应跨重启保留。
+    path = tmp_path / "config.json"
+    assert Config(path).get("floating_animation") == "always"
+    path.write_text('{"floating_animation":"hover"}', encoding="utf-8")
+    config = Config(path)
+    assert config.get("floating_animation") == "always"
+    config.save_patch({"floating_width": 600})
+    assert Config(path).get("floating_animation") == "always"
+    for mode in ("hover", "never", "always"):
+        config.save_patch({"floating_animation": mode})
+        assert Config(path).get("floating_animation") == mode
+
+
 def test_disabled_hotkey_survives_reload(tmp_path):
     # 显式禁用与缺少配置不同，重启后不能恢复默认组合键。
     path = tmp_path / "config.json"

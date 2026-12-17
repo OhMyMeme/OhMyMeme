@@ -187,7 +187,8 @@
 .floating-scroll {
   flex: 1 1 0;
   min-height: 0;
-  overflow: auto;
+  overflow: hidden auto;
+  scrollbar-gutter: stable;
   overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-width: thin;
@@ -196,14 +197,14 @@
 .grid-space {
   position: relative;
   margin-inline: auto;
-  width: calc(5 * var(--tile) + 4 * var(--gap));
+  width: calc(var(--columns) * (var(--tile) + var(--gap)) - var(--gap));
   max-width: 100%;
 }
 
 .meme-row {
   position: absolute;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
   inset-inline: 0;
   gap: var(--gap);
   height: var(--tile);

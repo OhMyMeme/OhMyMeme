@@ -4,7 +4,7 @@ from unittest.mock import Mock
 from ohmymeme.adapters.filesystem import media_locator
 from ohmymeme.adapters.filesystem.assets import AssetPaths
 from ohmymeme.adapters.filesystem.media_locator import (
-    WebPAnimation,
+    AnimationHeader,
     locate_in,
     resolve_in,
 )
@@ -40,7 +40,7 @@ def test_webp_fallback_reuses_existing_path_and_prefers_direct_files(
     (root / "old" / name).mkdir(parents=True)
     scan = Mock(wraps=media_locator._locate_nested)
     monkeypatch.setattr(media_locator, "_locate_nested", scan)
-    animated = WebPAnimation(assets)
+    animated = AnimationHeader(assets)
     row = SimpleNamespace(filename=name, rel_path="old", file_hash="content-hash")
 
     assert animated(row) is True

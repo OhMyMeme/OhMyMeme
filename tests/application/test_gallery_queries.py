@@ -1,5 +1,9 @@
-import pytest
+from types import SimpleNamespace
 
+import pytest
+from PIL import Image
+
+from ohmymeme.adapters.filesystem.media_locator import AnimationHeader
 from ohmymeme.adapters.sqlite.library import MemeDbLibraryPort
 from ohmymeme.adapters.sqlite.store import MemeDB
 from ohmymeme.application.library_queries import (
@@ -37,6 +41,21 @@ def gallery(tmp_path):
 
 def _ids(rows):
     return [row["id"] for row in rows]
+
+
+def test_unknown_png_animation_uses_file_header(gallery, tmp_path):
+    # 旧图库尚未建立动图索引时，首次查询也能区分静态 PNG 和 APNG。
+    _, database = gallery
+    with database.write_unit() as conn:
+        conn.execute("UPDATE memes SET is_animated=NULL WHERE filename='frames.png'")
+    probe = AnimationHeader(SimpleNamespace(cache_dir=tmp_path))
+    queries = LibraryQueries({}, MemeDbLibraryPort(database), probe)
+    path = tmp_path / "frames.png"
+    frame = Image.new("RGB", (4, 4), "red")
+    frame.save(path)
+    assert queries.search_memes("frames.png")[0]["is_animated"] is False
+    frame.save(path, save_all=True, append_images=[Image.new("RGB", (4, 4))])
+    assert queries.search_memes("frames.png")[0]["is_animated"] is True
 
 
 def test_picker_projects_all_group_levels_and_shared_memberships(gallery):

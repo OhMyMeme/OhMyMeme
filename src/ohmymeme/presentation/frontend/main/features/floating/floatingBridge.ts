@@ -61,7 +61,7 @@ export function floatingSettings(settings: Record<string, unknown>) {
     bar: settings['floating_bar'] !== false,
     preview: settings['floating_preview'] !== false,
     delay: typeof delay === 'number' && Number.isFinite(delay) ? Math.max(0, Math.min(delay, 5000)) : 350,
-    animation: animation === 'always' || animation === 'never' ? animation : 'hover',
+    animation: animation === 'hover' || animation === 'never' ? animation : 'always',
   }
 }
 

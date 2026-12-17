@@ -1,7 +1,6 @@
 import { computed, shallowReactive, ref } from 'vue'
 import { floatingBridge, type FloatingMeme } from './floatingBridge'
 
-export const COLUMNS = 5
 export const GRID_GAP = 6
 export const SEARCH_PAGE = 50
 
@@ -15,15 +14,23 @@ export function useFloatingGrid() {
   const height = ref(0)
   const width = ref(0)
   const tile = ref(72)
-  const pitch = computed(() => Math.min(tile.value, width.value > 0
-    ? (width.value - (COLUMNS - 1) * GRID_GAP) / COLUMNS : tile.value) + GRID_GAP)
-  const rowCount = computed(() => Math.ceil((total.value ?? 0) / COLUMNS))
+  // 以设置值为目标宽度，默认 72px 的格子在 64–80px 内均分可用空间。
+  const columns = computed(() => {
+    if (!width.value) return 5
+    const span = width.value + GRID_GAP
+    const maximum = Math.floor(span / (tile.value * 8 / 9 + GRID_GAP))
+    return Math.max(1, Math.min(maximum, Math.round(span / (tile.value + GRID_GAP))))
+  })
+  const pitch = computed(() => width.value
+    ? Math.min(tile.value * 10 / 9 + GRID_GAP, (width.value + GRID_GAP) / columns.value)
+    : tile.value + GRID_GAP)
+  const rowCount = computed(() => Math.ceil((total.value ?? 0) / columns.value))
   const firstRow = computed(() => Math.max(0, Math.min(rowCount.value - 1, Math.floor(top.value / pitch.value) - 2)))
   const lastRow = computed(() => Math.min(rowCount.value, Math.ceil((top.value + height.value) / pitch.value) + 2))
   const rows = computed(() => {
     const visible = Array.from({ length: Math.max(0, lastRow.value - firstRow.value) }, (_, i) => firstRow.value + i)
     if (focused.value !== null && focused.value < (total.value ?? 0)) {
-      const row = Math.floor(focused.value / COLUMNS)
+      const row = Math.floor(focused.value / columns.value)
       if (!visible.includes(row)) visible.push(row)
     }
     return visible.sort((a, b) => a - b)
@@ -46,6 +53,16 @@ export function useFloatingGrid() {
     return Math.floor(index / SEARCH_PAGE) * SEARCH_PAGE
   }
 
+  // 一行可以横跨分页边界，末行只计算实际存在的槽位。
+  const visiblePages = computed(() => {
+    const pages: number[] = []
+    const end = Math.min(total.value ?? 0, lastRow.value * columns.value)
+    for (let start = pageFor(firstRow.value * columns.value); start < end; start += SEARCH_PAGE) {
+      pages.push(start)
+    }
+    return pages
+  })
+
   function itemAt(index: number) {
     const start = pageFor(index)
     return pages.get(start)?.[index - start]
@@ -67,9 +84,9 @@ export function useFloatingGrid() {
         total.value = result.total
         pages.set(start, result.items)
         if (pages.size > 12) {
-          const visiblePage = pageFor(firstRow.value * COLUMNS)
+          const visiblePage = pageFor(firstRow.value * columns.value)
           const focusedPage = focused.value === null ? -1 : pageFor(focused.value)
-          const ranked = [...pages.keys()].filter(page => page !== start && page !== focusedPage)
+          const ranked = [...pages.keys()].filter(page => page !== start && page !== focusedPage && !visiblePages.value.includes(page))
             .sort((a, b) => Math.abs(b - visiblePage) - Math.abs(a - visiblePage))
           const furthest = ranked[0]
           if (furthest !== undefined) pages.delete(furthest)
@@ -85,11 +102,10 @@ export function useFloatingGrid() {
   }
 
   function loadVisible() {
-    if (total.value === null) return
-    for (let start = pageFor(firstRow.value * COLUMNS); start < lastRow.value * COLUMNS; start += SEARCH_PAGE) {
+    for (const start of visiblePages.value) {
       if (!errors.has(start)) void loadPage(start)
     }
   }
 
-  return { total, errors, focused, top, height, width, tile, pitch, rowCount, rows, reset, loadPage, loadVisible, pageFor, itemAt }
+  return { total, errors, focused, top, height, width, tile, columns, pitch, rowCount, rows, visiblePages, reset, loadPage, loadVisible, pageFor, itemAt }
 }

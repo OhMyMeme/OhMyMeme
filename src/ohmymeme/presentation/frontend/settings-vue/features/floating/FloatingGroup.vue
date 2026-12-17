@@ -61,8 +61,8 @@ const delayInput = { id: 's-floating-delay', inputmode: 'numeric' } as const
     <div class="form-group">
       <label for="s-floating-animation">动图播放</label>
       <select id="s-floating-animation" v-model="settings.floating_animation" @change="markDirty">
-        <option value="hover">悬停时播放</option>
         <option value="always">始终播放</option>
+        <option value="hover">悬停时播放</option>
         <option value="never">静止显示</option>
       </select>
     </div>
@@ -71,11 +71,12 @@ const delayInput = { id: 's-floating-delay', inputmode: 'numeric' } as const
   <section class="section" aria-labelledby="floating-appearance-title">
     <h3 id="floating-appearance-title" class="section-title">窗口与外观</h3>
     <div class="form-group">
-      <label for="s-floating-size">表情格大小（像素）</label>
+      <label for="s-floating-size">表情格目标宽度（像素）</label>
       <NInputNumber
         :value="settings.floating_size ?? null" :input-props="sizeInput" :min="40" :max="240" :precision="0" :show-button="false"
         @update:value="(value) => { if (value != null) { settings.floating_size = value; markDirty() } }"
       />
+      <p class="field-note">拖动窗口右下角可自动增减列数。默认宽度为 72 像素，每格在 64 到 80 像素之间调整。</p>
     </div>
     <div class="form-group">
       <label for="s-floating-opacity">不透明度（%）</label>

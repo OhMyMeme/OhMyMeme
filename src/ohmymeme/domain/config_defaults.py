@@ -14,7 +14,7 @@ FLOATING_DEFAULTS = {
     "floating_bar": True,
     "floating_preview": True,
     "floating_delay": 350,
-    "floating_animation": "hover",
+    "floating_animation": "always",
 }
 FLOATING_RANGES = {
     "floating_size": (40, 240),

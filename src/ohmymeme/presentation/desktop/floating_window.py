@@ -189,6 +189,7 @@ class FloatingWindow:
             hidden=True,
             focus=sys.platform != "win32",
             frameless=True,
+            shadow=sys.platform != "win32",
             easy_drag=False,
             on_top=self.cfg.get("floating_topmost", True),
             background_color="#111111",

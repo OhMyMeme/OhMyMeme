@@ -61,6 +61,77 @@ afterEach(() => {
 })
 
 describe('FloatingPanel', () => {
+  it('跨页加载失败后，重试栏压缩视口仍可重试', async () => {
+    const { api } = bridge()
+    const wrapper = await show()
+    const scroll = wrapper.get('.floating-scroll').element
+    Object.defineProperty(scroll, 'clientWidth', { value: 618 })
+    Object.defineProperty(scroll, 'clientHeight', { configurable: true, value: 245 })
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    api.floating_search.mockRejectedValueOnce(new Error('offline'))
+    scroll.scrollTop = 545
+    await wrapper.get('.floating-scroll').trigger('scroll')
+    await flushPromises()
+    expect(wrapper.find('.floating-status button').exists()).toBe(true)
+    Object.defineProperty(scroll, 'clientHeight', { value: 217 })
+    window.dispatchEvent(new Event('resize'))
+    await flushPromises()
+    await wrapper.get('.floating-status button').trigger('click')
+    await flushPromises()
+    expect(wrapper.find('.floating-status button').exists()).toBe(false)
+  })
+
+  it('默认直接加载动图，悬停和静止模式按设置切换，原图失败回退缩略图', async () => {
+    const { state } = bridge()
+    const wrapper = await show()
+    const source = () => wrapper.get('.meme-tile img').attributes('src')
+    expect(source()).toContain('/api/original/')
+    await wrapper.get('.meme-tile img').trigger('error')
+    expect(source()).toContain('/api/thumb/')
+    for (const mode of ['hover', 'never']) {
+      state.settings = { floating_animation: mode }
+      await notify('refresh')
+      const card = wrapper.get('.meme-tile')
+      expect(source()).toContain('/api/thumb/')
+      await card.trigger('pointerenter')
+      expect(source()).toContain(mode === 'hover' ? '/api/original/' : '/api/thumb/')
+      await card.trigger('pointerleave')
+      expect(source()).toContain('/api/thumb/')
+    }
+  })
+
+  it('调整窗口宽度时重新分列，保留可见项并使用新列数导航和跨页加载', async () => {
+    const { api } = bridge()
+    const wrapper = await show()
+    const scroll = wrapper.get('.floating-scroll').element
+    Object.defineProperty(scroll, 'clientHeight', { value: 150 })
+    async function resize(width: number, count: number) {
+      Object.defineProperty(scroll, 'clientWidth', { configurable: true, value: width })
+      window.dispatchEvent(new Event('resize'))
+      await flushPromises()
+      const style = (wrapper.get('.grid-space').element as HTMLElement).style
+      const size = parseFloat(style.getPropertyValue('--tile'))
+      expect(size).toBeGreaterThanOrEqual(64)
+      expect(size).toBeLessThanOrEqual(80)
+      expect(wrapper.get('.meme-row').findAll('.meme-tile')).toHaveLength(count)
+    }
+    await resize(306, 4)
+    await resize(384, 5)
+    scroll.scrollTop = 9 * 78
+    await wrapper.get('.floating-scroll').trigger('scroll')
+    await flushPromises()
+    expect(api.floating_search).toHaveBeenCalledWith('', -3, 50, 50)
+    await resize(618, 8)
+    expect(scroll.scrollTop).toBe(5 * 78)
+    await resize(384, 5)
+    expect(scroll.scrollTop).toBe(9 * 78)
+    await resize(618, 8)
+    await wrapper.get('[data-index="45"]').trigger('keydown', { key: 'ArrowDown' })
+    await flushPromises()
+    expect(document.activeElement?.getAttribute('data-index')).toBe('53')
+  })
+
   it('隐藏预载不查询，显示时初始化，远跳只装载目标附近的行', async () => {
     const { api, state } = bridge({ visible: false })
     const wrapper = await show()

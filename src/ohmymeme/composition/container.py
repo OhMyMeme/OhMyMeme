@@ -20,7 +20,10 @@ from ohmymeme.adapters.filesystem.folder_scan import FolderScanner
 from ohmymeme.adapters.filesystem.import_files import ImportFiles
 from ohmymeme.adapters.filesystem.journal import atomic_json_write
 from ohmymeme.adapters.filesystem.manifest_store import ManifestFiles
-from ohmymeme.adapters.filesystem.media_locator import WebPAnimation, media_file_version
+from ohmymeme.adapters.filesystem.media_locator import (
+    AnimationHeader,
+    media_file_version,
+)
 from ohmymeme.adapters.filesystem.pull_commit import PullCommitService
 from ohmymeme.adapters.filesystem.storage_recovery import StorageRecovery
 from ohmymeme.adapters.media.import_decoder import (
@@ -378,7 +381,7 @@ class Container:
             self.config,
             MemeDbLibraryPort(self.db),
             self.build_manifest,
-            is_animated=WebPAnimation(self.assets),
+            is_animated=AnimationHeader(self.assets),
             mutation_coordinator=self.remote_mutations,
             folder_mover=folder_mover,
         )
