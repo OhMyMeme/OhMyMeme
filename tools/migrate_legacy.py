@@ -22,6 +22,7 @@ if str(_SRC) not in sys.path:
 from ohmymeme.adapters.sqlite.connection import register_collation  # noqa: E402
 from ohmymeme.adapters.sqlite.legacy_migration import (  # noqa: E402
     _BACKUP_PREFIX,
+    _MANAGED_ENVIRONMENTS,
     _RECOVERY,
     _apply,
     _atomic_bytes,
@@ -586,6 +587,11 @@ def _convert_flat_backup(source, destination):
 def _restore_snapshot(data_dir, backup):
     inventory = _verify_snapshot(backup)
     protected = {_RECOVERY, "memes.db.lease"}
+    # 旧快照若已包含环境目录，仍按原库存恢复。
+    if _MANAGED_ENVIRONMENTS not in inventory["directories"] and (
+        _MANAGED_ENVIRONMENTS not in inventory["files"]
+    ):
+        protected.add(_MANAGED_ENVIRONMENTS)
     protected.update(
         p.name for p in data_dir.iterdir() if p.name.startswith(_BACKUP_PREFIX)
     )

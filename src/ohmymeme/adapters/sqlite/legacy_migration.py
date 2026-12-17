@@ -22,6 +22,7 @@ from ohmymeme.adapters.sqlite.repository import (
 
 logger = logging.getLogger(__name__)
 _BACKUP_PREFIX = "migration-backup-"
+_MANAGED_ENVIRONMENTS = "plugin-environments"
 _RECOVERY = ".migration-recovery.json"
 _SNAPSHOT = ".migration-snapshot.json"
 
@@ -240,6 +241,9 @@ def _snapshot(data_dir, database_path, backup):
             continue
         if item.is_symlink():
             raise ValueError(f"symlink_unsupported:{item}")
+        # 托管 venv 含指向解释器的链接，图库迁移与回滚均原位保留环境。
+        if item.name == _MANAGED_ENVIRONMENTS and item.is_dir():
+            continue
         if item.is_dir():
             shutil.copytree(item, backup / item.name, symlinks=True)
             if any(p.is_symlink() for p in (backup / item.name).rglob("*")):

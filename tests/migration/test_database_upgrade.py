@@ -445,6 +445,29 @@ def test_confirmed_startup_upgrades_v5_with_backup_and_source_mask_backfill(
     app.run.assert_called_once_with()
 
 
+def test_v5_upgrade_and_rollback_leave_managed_environment_in_place(tmp_path):
+    # venv 的解释器可以指向环境外，图库升级不复制它，恢复也不能删除它。
+    from ohmymeme.adapters.sqlite.legacy_migration import migrate_startup_library
+
+    path = tmp_path / "memes.db"
+    _v5_database(path)
+    env = tmp_path / "plugin-environments" / "example" / "bin"
+    env.mkdir(parents=True)
+    interpreter = env / "python"
+    try:
+        interpreter.symlink_to(sys.executable)
+    except OSError:
+        interpreter.write_bytes(b"python")
+    migrate_startup_library(path)
+    backup = next(tmp_path.glob("migration-backup-*"))
+    assert not (backup / "plugin-environments").exists()
+    (env / "active").write_bytes(b"keep")
+    assert main(["--data-dir", str(tmp_path), "--restore-backup", str(backup)]) == 0
+    assert interpreter.exists() and (env / "active").read_bytes() == b"keep"
+    with closing(sqlite3.connect(path)) as source:
+        assert source.execute("PRAGMA user_version").fetchone() == (5,)
+
+
 def test_invalid_v5_never_prompts_at_startup(tmp_path, fake_startup):
     path = tmp_path / "memes.db"
     _v5_database(path)
