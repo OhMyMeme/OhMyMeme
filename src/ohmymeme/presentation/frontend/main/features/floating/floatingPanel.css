@@ -135,7 +135,10 @@
   color: var(--gray-11);
 }
 
-.floating-panel .group-toggle { flex: none; }
+.floating-panel .group-toggle {
+  flex: none;
+  border-color: transparent;
+}
 
 .group-browser {
   display: flex;
@@ -161,7 +164,6 @@
   overflow: auto;
   overscroll-behavior: contain;
   list-style: none;
-  scrollbar-width: thin;
 }
 
 .group-row {
@@ -198,7 +200,6 @@
   scrollbar-gutter: stable;
   overflow-anchor: none;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 
 .grid-space {
@@ -290,7 +291,6 @@
   min-width: 0;
   overflow-x: auto;
   overscroll-behavior-inline: contain;
-  scrollbar-width: thin;
   gap: 2px;
 }
 
@@ -334,7 +334,6 @@
   padding: 4px;
   overflow: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
   border: 1px solid var(--gray-7);
   border-radius: var(--floating-radius);
   background: var(--gray-3);
