@@ -210,6 +210,15 @@ report/log 在取消后仍可用于报告清理结果；宿主必须独立复核
 宿主校验 task staging 后接入现有导入服务。SDK 的 `ImportResult(...).as_dict()`
 只投影 imported_ids/rejected，绝不反向 import 宿主或 Pillow。
 
+分组导入先检查 `context.supports("library.import@1/import_grouped_batch")`，再用
+`context.call("library.import@1", "import_grouped_batch", arguments)`。缺少能力时
+SDK 抛出 `grouped_import_unsupported`，插件应提示升级宿主。声明 `library.write`
+权限和 `library.import@1` 用途，长任务选择 `library.transaction` 资源。
+每批提交两级 `collection_path` 和含唯一 `client_id` 的 `items`，按 `results`
+逐项处理。续写同组时传回 `batch_token` 和 `collection_token`，同一主组新建子组
+仅传前者。省略未签发的空令牌，失效令牌禁止自动重建。详见
+[worker 协议](../../docs/plugin-worker-protocol.md)。
+
 ## Python 托管环境
 
 描述符的 `runtime` 在 `payloads` 与 `environment` 中选择一项。托管环境的

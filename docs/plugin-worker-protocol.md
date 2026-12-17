@@ -123,6 +123,10 @@ HostServices 从当前 worker 通道/owner/generation 绑定身份，复核 scop
 和资源 lease，不接受参数覆盖宿主身份。实际消费公共服务：
 
 - `library.import@1/import_batch` → `{imported_ids,rejected}`，经宿主真实 sink/事务。
+- `library.import@1/import_grouped_batch` 仅供声明 `uses: ["library.import@1"]`、拥有 `library.write` 权限的 task 使用。资源声明可选 `library.write` 或 `library.transaction`，长任务用后者，仅在提交时取得图库写门。worker 初始化的 `host.features` 须包含 `library.import@1/import_grouped_batch`，缺失时提示升级宿主，禁止退回扁平导入。
+  - 请求为 `{collection_path,items,batch_token?,collection_token?}`。`collection_path` 必须是主组、子组两个合法目录段。`items` 为非空数组，每项 `{client_id,path,original_name,tags?,position?}`。`client_id` 为批内唯一的非空字符串，`path` 指向当前工作区内的普通文件，使用 POSIX 相对路径，`original_name` 仅含文件名。`tags` 为非空字符串组成的数组，`position` 为从零开始的非负有符号 64 位整数。参数或路径非法时拒绝整批。
+  - 响应为 `{collection_path,batch_token,collection_token,results}`，返回实际两级名称和字符串令牌。每项结果 `{client_id,status,meme_id?,reason?}`，`imported` 新增原图和成员，`linked` 复用原图新增成员，`already_member` 表示已有成员，`rejected` 表示拒绝并附原因。
+  - 首批省略令牌。同一主组下新建子组只传 `batch_token`，续写或重试同一子组须同时传两个令牌。全拒绝时保留传入的令牌，未创建的层级返回空串，下次省略空串。宿主按插件、包修订、主组和子组身份验证签名，同一宿主实例内可跨任务使用。改名后按身份返回新名称。分组删除、父子关系变化、签名无效或宿主重启后调用失败，不能自动丢弃令牌按名重建。
 - `library@1/snapshot,export_file,apply_metadata,describe` → 有限图库/manifest 投影、
   workspace 导出或短元数据事务；describe 按真实 ID 返回资产信息，不猜内容变换后的哈希。
 - `config@1/read,patch`、`storage@1/get,put,delete`、`resource@1/resolve` → 自身命名空间/

@@ -554,6 +554,23 @@ def test_registration_boundaries():
         registrar.dispatch("one", None, 1)
 
 
+# 分组能力按方法协商，旧宿主上不发送扁平导入。
+def test_grouped_import_requires_host_feature():
+    service, method = "library.import@1", "import_grouped_batch"
+    calls = []
+
+    def call(service, method, arguments, timeout=None):
+        calls.append((service, method))
+        return {}
+
+    with pytest.raises(ValueError, match="grouped_import_unsupported"):
+        PluginContext("id", call, uses=[service]).call(service, method, {})
+    host = {"features": ["library.import@1/import_grouped_batch"]}
+    PluginContext("id", call, uses=[service], host=host).call(service, method, {})
+    assert calls == [(service, method)]
+    assert permission_for_call(service, method) == "library.write"
+
+
 # 上下文取消、授权和回调数据隔离不依赖运行时实现。
 def test_context_cancellation_and_callbacks():
     events = []

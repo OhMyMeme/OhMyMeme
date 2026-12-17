@@ -8,6 +8,7 @@ from .validation import ValidationError, validate_schema, validate_value
 
 SDK_API_VERSION = 3
 PYTHON_ENVIRONMENT = "python.environment@1"
+GROUPED_IMPORT = "library.import@1/import_grouped_batch"
 ENTRY_POINT_GROUP = "ohmymeme.plugins.v3"
 POINT_KINDS = {
     "import.dialog": frozenset({"view"}),

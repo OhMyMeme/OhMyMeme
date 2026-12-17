@@ -1,7 +1,7 @@
 from copy import deepcopy
 
 from .contracts import TaskCancelled
-from .descriptor import PYTHON_ENVIRONMENT, python_requirements
+from .descriptor import GROUPED_IMPORT, PYTHON_ENVIRONMENT, python_requirements
 from .validation import validate_json
 
 
@@ -115,6 +115,9 @@ class PluginContext:
             raise ValueError("service: not declared in uses")
         if not isinstance(method, str) or not method:
             raise ValueError("method: expected non-empty string")
+        if (service == "library.import@1" and method == "import_grouped_batch"
+                and not self.supports(GROUPED_IMPORT)):
+            raise ValueError("grouped_import_unsupported: upgrade host")
         if type(arguments) is not dict:
             raise ValueError("arguments: expected object")
         validate_json(arguments)
