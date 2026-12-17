@@ -1451,9 +1451,11 @@ export interface MainBridgeApi {
   delete_all_cloud(target?: string | null): Promise<BridgeResult<JsonObjectModel>>;
   delete_all_local(): Promise<BridgeResult<JsonObjectModel>>;
   delete_collection(collection_id: number): Promise<BridgeResult<boolean>>;
+  delete_collection_memes(collection_id: number, meme_ids: Array<number>): Promise<BridgeResult<boolean>>;
   delete_collection_tree(collection_id: number, directory: string): Promise<BridgeResult<boolean>>;
   delete_meme(meme_id: number): Promise<BridgeResult<boolean>>;
   delete_memes(meme_ids: Array<number>): Promise<BridgeResult<JsonValue>>;
+  delete_memes_confirmed(meme_ids: Array<number>, paths: Array<string>): Promise<BridgeResult<JsonValue>>;
   download_original_image(url: string): Promise<BridgeResult<JsonValue>>;
   download_update(url: string): Promise<BridgeResult<JsonObjectModel>>;
   export_logs(): Promise<BridgeResult<JsonObjectModel>>;
@@ -1463,6 +1465,7 @@ export interface MainBridgeApi {
   get_current_version(): Promise<BridgeResult<string>>;
   get_download_progress(): Promise<BridgeResult<JsonObjectModel>>;
   get_init_data(): Promise<BridgeResult<BridgeInitData>>;
+  get_meme_collection_paths(meme_ids: Array<number>): Promise<BridgeResult<StringList>>;
   get_meme_path(meme_id: number): Promise<BridgeResult<string>>;
   get_meme_paths(meme_ids: Array<number>): Promise<BridgeResult<MemePaths>>;
   get_meme_tags(meme_id: number): Promise<BridgeResult<StringList>>;

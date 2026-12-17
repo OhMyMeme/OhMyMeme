@@ -116,7 +116,7 @@ def stage_paths(root, record):
     # 清理凭据只能指向当前缓存根中的专用暂存目录。
     name = record["stage"]
     if (
-        record["version"] != 3
+        record["version"] not in (3, 4)
         or record["cache_root"] != str(root)
         or not is_delete_stage(name)
     ):

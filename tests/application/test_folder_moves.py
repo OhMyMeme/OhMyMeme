@@ -15,10 +15,6 @@ def converge_duplicate_names(cache_dir, db):
     return folder_convergence.converge_duplicate_names(db, FolderMover(cache_dir, db))
 
 
-def converge_memberships(cache_dir, db):
-    return folder_convergence.converge_memberships(db, FolderMover(cache_dir, db))
-
-
 def test_duplicate_rename_rolls_back_on_database_error(tmp_path, monkeypatch):
     import sqlite3
 
@@ -95,6 +91,26 @@ def test_add_to_collection_moves_file_and_writes_membership(tmp_path):
     # Then: repeating the same add is a no-op without a second move
     assert service.add_to_collection(meme, "pets") is True
     assert (cache_dir / "pets" / "one.png").is_file()
+
+
+def test_shared_manual_edit_preserves_other_order_and_relocates_only_owner(tmp_path):
+    # 两组共享一张原图，编辑任意一组不改变另一组的顺序。
+    root, db, _, service = _service(tmp_path)
+    shared = _place(root, db, "", "shared.png", "shared")
+    first = _place(root, db, "", "first.png", "first")
+    assert service.add_to_collection(shared, "A")
+    assert service.add_to_collection(first, "B")
+    assert service.add_to_collection(shared, "B")
+    groups = _group_ids(db)
+    assert service.get_meme_collection_paths([shared, first]) == ["A", "B"]
+    assert list(root.rglob("shared.png")) == [root / "A" / "shared.png"]
+    assert service.set_collection_members(groups["B"], [first])
+    assert (root / "A" / "shared.png").is_file()
+    assert service.set_collection_members(groups["B"], [first, shared])
+    assert service.remove_from_collection(shared, groups["A"])
+    assert list(root.rglob("shared.png")) == [root / "B" / "shared.png"]
+    assert [r["id"] for r in db.search(collection_id=groups["B"])] == [first, shared]
+    assert service.get_meme_collection_paths([shared]) == ["B"]
 
 
 def test_target_name_collision_uses_unique_hash_name(tmp_path):
@@ -374,31 +390,6 @@ def test_set_collection_members_moves_members_in_and_out(tmp_path):
     assert db.get_by_id(inside)["rel_path"] == ""
     assert db.meme_collection_ids(outside) == [collection]
     assert db.meme_collection_ids(inside) == []
-
-
-def test_converge_memberships_keeps_earliest_and_is_idempotent(tmp_path):
-    # Given: a legacy meme listed in three groups
-    cache_dir, db, _mover, service = _service(tmp_path)
-    meme = _place(cache_dir, db, "", "one.png", "h1")
-    first = db.create_collection("first")
-    second = db.create_collection("second")
-    third = db.create_collection("third")
-    db.add_to_collection(meme, first)
-    db.add_to_collection(meme, second)
-    db.add_to_collection(meme, third)
-
-    # When: the one-time convergence runs
-    summary = converge_memberships(cache_dir, db)
-
-    # Then: only the earliest relation survives and its directory holds the file
-    assert summary == {"kept": 1, "moved": 1, "removed": 2, "failed": 0}
-    assert (cache_dir / "first" / "one.png").is_file()
-    assert db.get_by_id(meme)["rel_path"] == "first"
-    assert db.meme_collection_ids(meme) == [first]
-
-    # Then: a second run changes nothing
-    again = converge_memberships(cache_dir, db)
-    assert again == {"kept": 0, "moved": 0, "removed": 0, "failed": 0}
 
 
 def test_converge_duplicate_names_renames_later_rows_in_place(tmp_path):

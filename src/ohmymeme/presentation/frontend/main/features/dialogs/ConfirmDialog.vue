@@ -9,6 +9,7 @@ import type { CollectionDeletePreview } from '../../shared/generated/bridge'
 const visible = ref(false)
 const title = ref('')
 const message = ref('')
+const affectedPaths = shallowRef<readonly string[] | undefined>()
 const folder = shallowRef<{ id: number; path: string } | null>(null)
 const keepImages = ref(false)
 const preview = ref<CollectionDeletePreview | null>(null)
@@ -20,10 +21,11 @@ const boxEl = ref<HTMLElement | null>(null)
 let resolveFn: ((v: boolean) => void) | null = null
 
 // 打开确认框并返回用户选择
-function open(t: string, msg: string, target?: { id: number; path: string }): Promise<boolean> {
+function open(t: string, msg: string, target?: { id: number; path: string }, paths?: readonly string[]): Promise<boolean> {
   if (confirming.value) return Promise.resolve(false)
   close(false)
   folder.value = target ?? null
+  affectedPaths.value = paths
   title.value = t
   message.value = msg
   visible.value = true
@@ -139,17 +141,28 @@ defineExpose({ open, openFolder })
             <div v-if="previewing">正在检查目录中的图片文件…</div>
             <template v-if="preview">
               <div class="folder-count">
-                {{ preview.has_children ? '本分组及子分组' : '本分组' }}实际有 {{ preview.total }} 张图片，其中 {{ preview.unregistered }} 张未入库<span v-if="preview.unregistered">（如重复或超尺寸的图片）</span>。
+                {{ preview.has_children ? '本目录及子目录' : '本目录' }}实际有 {{ preview.total }} 张图片，其中 {{ preview.unregistered }} 张未入库<span v-if="preview.unregistered">（如重复或超尺寸的图片）</span>。
               </div>
               <div v-if="keepImages">原图会保留并移到上一级目录。</div>
-              <div v-else>将永久删除分组和以上全部图片。<strong>无法撤销。</strong></div>
-              <div v-if="preview.has_children">含子分组时无法保留原图。请先处理子分组。</div>
+              <div v-else>将删除分组。其他分组仍在使用的原图会保留，目录内其余图片将永久删除。<strong>无法撤销。</strong></div>
+              <div v-if="preview.has_children">如需保留全部原图，请先处理子分组。</div>
             </template>
           </div>
           <div role="status">{{ confirming ? '正在处理删除请求…' : '' }}</div>
           <div class="folder-error" role="alert">{{ folderError }}</div>
         </template>
-        <template v-else>{{ message }}</template>
+        <template v-else>
+          {{ message }}
+          <template v-if="affectedPaths">
+            <div v-if="!affectedPaths.length">没有受影响的分组。</div>
+            <template v-else>
+              <div id="affected-title">受影响的分组（{{ affectedPaths.length }}）</div>
+              <ul class="affected-paths" tabindex="0" aria-labelledby="affected-title">
+                <li v-for="path in affectedPaths" :key="path"><bdi>{{ path }}</bdi></li>
+              </ul>
+            </template>
+          </template>
+        </template>
       </div>
       <div class="confirm-dialog-actions">
         <NCheckbox
@@ -159,8 +172,8 @@ defineExpose({ open, openFolder })
           :aria-disabled="preview.has_children || confirming"
           aria-describedby="folder-effect"
         >仅删除分组</NCheckbox>
-        <NButton v-if="!folder" type="error" @click="close(true)">确定</NButton>
         <NButton class="confirm-dialog-cancel" :disabled="confirming" @click="close(false)">取消</NButton>
+        <NButton v-if="!folder" type="error" @click="close(true)">{{ title }}</NButton>
         <NButton v-if="folderError && folder" @click="loadFolderPreview">重新预览</NButton>
         <NButton v-else-if="folder" :type="keepImages ? 'primary' : 'error'" :disabled="!preview || confirming" @click="confirmFolder">{{ keepImages ? '仅删除分组' : '永久删除' }}</NButton>
       </div>
@@ -174,7 +187,11 @@ defineExpose({ open, openFolder })
   border: 1px solid var(--gray-6);
   border-radius: var(--radius-lg);
   padding: 20px 24px;
-  width: 360px;
+  box-sizing: border-box;
+  width: min(408px, calc(100vw - 24px));
+  max-height: calc(100vh - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
   box-shadow: var(--shadow-lg);
 }
 
@@ -186,24 +203,31 @@ defineExpose({ open, openFolder })
 }
 
 .confirm-dialog-message {
+  overflow-wrap: anywhere;
   font-size: 13px;
   color: var(--gray-11);
   line-height: 1.6;
   margin-bottom: 16px;
 }
 
+.affected-paths {
+  max-height: 32vh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin: 4px 0 0;
+  padding-inline-start: 20px;
+  color: var(--gray-12);
+}
+
 .confirm-dialog-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
 }
 
 .folder-dialog {
-  box-sizing: border-box;
   width: min(416px, calc(100vw - 24px));
-  max-height: calc(100vh - 24px);
-  overflow: auto;
-  overscroll-behavior: contain;
   padding: 20px;
 }
 

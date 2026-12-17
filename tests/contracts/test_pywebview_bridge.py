@@ -134,6 +134,9 @@ MAIN_METHODS = (
     "rename_meme",
     "delete_meme",
     "delete_memes",
+    "delete_memes_confirmed",
+    "delete_collection_memes",
+    "get_meme_collection_paths",
     "get_collections",
     "get_child_collections",
     "search_collections",
@@ -358,6 +361,37 @@ def test_bridge_runtime_rejects_malformed_payload_without_calling_inner_service(
 
     facade = MainBridgeFacade(webui, TagInner(), Mock())
     assert facade.get_meme_tags(True)["error"]["code"] == "contract_violation"
+
+
+def test_collection_meme_delete_never_falls_back_to_global_deletion():
+    # 分组及媒体身份必须通过校验，查询失败不能返回空列表。
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from ohmymeme.presentation.desktop.api.controllers.media import MediaController
+
+    catalog, deletion, container = Mock(), Mock(), Mock()
+    container.create_media_controller.return_value = MediaController(
+        catalog, Mock(), Mock(), deletion
+    )
+    owner = SimpleNamespace(_cfg=Mock(), _container=container, schedule_hide=Mock())
+    api = JsApi(owner, catalog, Mock())
+    for group, ids in ((-2, [7]), (0, [7]), (True, [7]), (5, []), (5, [False]), (5, [0])):
+        assert api.delete_collection_memes(group, ids)["ok"] is False
+    catalog.delete_collection_memes.assert_not_called()
+    catalog.delete_collection_memes.side_effect = [True, False, RuntimeError()]
+    assert api.delete_collection_memes(5, [7, 8])["data"] is True
+    catalog.delete_collection_memes.assert_called_once_with(5, [7, 8])
+    assert api.delete_collection_memes(5, [7])["error"]["code"] == "operation_failed"
+    assert api.delete_collection_memes(5, [7])["error"]["code"] == "internal_error"
+    catalog.get_meme_collection_paths.side_effect = [["猫/橘猫"], [], [1], RuntimeError()]
+    assert api.get_meme_collection_paths([7])["data"] == ["猫/橘猫"]
+    catalog.get_meme_collection_paths.assert_called_once_with([7])
+    assert api.get_meme_collection_paths([8])["data"] == []
+    assert api.get_meme_collection_paths([7])["error"]["code"] == "contract_violation"
+    assert api.get_meme_collection_paths([7])["error"]["code"] == "internal_error"
+    deletion.delete.assert_not_called()
+    deletion.delete_many.assert_not_called()
 
 
 def test_collection_delete_bridge_preserves_preview_and_business_errors():

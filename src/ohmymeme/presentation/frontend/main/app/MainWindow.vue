@@ -711,8 +711,8 @@ const inputDialog = ref<InstanceType<typeof InputDialog> | null>(null)
 const confirmDialog = ref<InstanceType<typeof ConfirmDialog> | null>(null)
 
 // 统一确认对话框（替代原生 confirm，风格与重构主题一致）
-async function confirmAsk(title: string, message: string): Promise<boolean> {
-  return !!(await confirmDialog.value?.open(title, message))
+async function confirmAsk(title: string, message: string, paths?: readonly string[]): Promise<boolean> {
+  return !!(await confirmDialog.value?.open(title, message, undefined, paths))
 }
 
 // check_update 结果形状（桥接对象按运行时字段读取；卸载后不再弹窗）
@@ -1695,6 +1695,7 @@ async function buildSubgroupItems(): Promise<MenuItem[]> {
 async function onMemeRightClick(e: MouseEvent, meme: Meme) {
   e.preventDefault()
   e.stopPropagation()
+  const target = { collectionId: state.activeCollection, queryGen: state.queryGen, browseKey: browseKey.value }
   const posX = e.clientX
   const posY = e.clientY
   const items: MenuItem[] = [
@@ -1716,8 +1717,9 @@ async function onMemeRightClick(e: MouseEvent, meme: Meme) {
   if (state.activeCollection === -3) {
     items.push({ action: 'remove-recent', label: '从最近使用中删除' })
   }
-  items.push({ action: 'delete', label: '删除', danger: true })
-  ctx.show(items, { memeId: meme.id, filename: meme.filename, memeName: meme.name, favorited: meme.favorited }, posX, posY)
+  if (windowUnmounted || target.queryGen !== state.queryGen || target.browseKey !== browseKey.value) return
+  items.push({ action: 'delete', label: target.collectionId && target.collectionId > 0 ? '从当前分组删除' : '从全库删除', danger: true })
+  ctx.show(items, { ...target, memeId: meme.id, filename: meme.filename, memeName: meme.name, favorited: meme.favorited }, posX, posY)
 }
 
 async function onFolderRightClick(e: MouseEvent, folderId: number, folderName: string) {
@@ -1858,7 +1860,9 @@ async function onCtxAction(action: string) {
       break
     }
     case 'delete': {
-      if (await confirmAsk('删除表情包', '确定删除这个表情包吗？')) { await api('delete_meme', memeId); refreshViewport(); refreshCollections() }
+      if (t.collectionId === state.activeCollection && t.queryGen === state.queryGen && t.browseKey === browseKey.value) {
+        await deleteMemes([memeId], t.collectionId, false)
+      }
       break
     }
     case 'rename-collection': {
@@ -1890,35 +1894,56 @@ async function onCtxAction(action: string) {
   }
 }
 
-// 批量删除选中的表情包（整理模式操作栏）
-async function batchDelete() {
-  const ids = [...state.selectedIds]
-  if (ids.length === 0) return
-  if (!await confirmAsk('批量删除', `确定删除选中的 ${ids.length} 个表情包吗？此操作不可恢复。`)) return
-  // 后端异常或 pywebview 不可用：报错即中止，不刷新以免 UI 与 DB 不一致
-  let result: { ok?: boolean; deleted?: number } | null = null
+// 全选及手选都使用当前查询已选中的完整 ID 集合。
+function batchDelete() {
+  return deleteMemes([...state.selectedIds], state.activeCollection, true)
+}
+
+// 删除失败时保留恢复指引，供用户主动关闭。
+function deletionError(text: string) {
+  message.error(text, { duration: 0, closable: true })
+}
+
+let deleting = false
+// 等待预览和确认时绑定原查询、分组与选择，绝不将分组失败转为全库删除。
+async function deleteMemes(ids: number[], collectionId: number | null, batch: boolean) {
+  if (deleting || selectingAll.value || gridActionBusy.value || !ids.length || ids.some(id => id <= 0)) return
+  const gen = state.queryGen
+  const view = browseKey.value
+  const selected = new Set(ids)
+  const current = () => !windowUnmounted && state.queryGen === gen && browseKey.value === view
+    && state.activeCollection === collectionId && (!batch || sameSelection(selected, state.selectedIds))
+  const grouped = collectionId !== null && collectionId > 0
+  const groupPath = () => grouped ? collectionTrail(collectionId).map(item => item.name).join('/') : ''
+  const path = groupPath()
+  if (grouped && !path) return deletionError('找不到当前分组，请刷新后重试')
+  deleting = true
+  let deleted = ids.length
   try {
-    result = (await api('delete_memes', ids)) as { ok?: boolean; deleted?: number } | null
+    if (grouped) {
+      if (!await confirmAsk('从当前分组删除', `从「${path}」删除 ${ids.length} 个表情包？其他分组仍在使用的原图会保留。仅存放在当前分组且没有其他引用的原图将永久删除。`)) return
+      if (!current() || groupPath() !== path) return deletionError('分组或选择已变化，请重新确认')
+      if (await api('delete_collection_memes', collectionId, ids) !== true) return deletionError('从当前分组删除失败，请刷新后重试')
+    } else {
+      const paths = await api('get_meme_collection_paths', ids)
+      if (!current()) return
+      if (!paths) return deletionError('无法查询受影响的分组，请重试')
+      if (!await confirmAsk('从全库永久删除', `将从整个图库和所有分组删除 ${ids.length} 个表情包及其原图。此操作无法撤销。`, paths)) return
+      if (!current()) return deletionError('视图或选择已变化，请重新确认')
+      const result = await api('delete_memes_confirmed', ids, [...paths]) as { ok?: boolean; deleted?: number; changed?: boolean } | null
+      if (result?.changed) return deletionError('删除范围已变化，请重新确认')
+      if (!result?.ok || !result.deleted) return deletionError('删除失败，请刷新后重试')
+      deleted = result.deleted
+    }
   } catch {
-    showToast('批量删除失败')
+    if (!windowUnmounted) deletionError('删除失败，请刷新后重试')
     return
+  } finally {
+    deleting = false
   }
-  if (!result?.ok) {
-    showToast('批量删除失败')
-    return
-  }
-  if (result.deleted === 0) {
-    // 后端一个都没删掉（所选 id 在库中已不存在），刷新以对齐 UI
-    showToast('没有删除任何表情包')
-    await refreshViewport()
-    refreshCollections()
-    refreshTags()
-    return
-  }
-  showToast(`已删除 ${result.deleted ?? ids.length} 个表情包`)
-  await refreshViewport()
-  refreshCollections()
-  refreshTags()
+  if (windowUnmounted) return
+  showToast(deleted ? `已${grouped ? '从当前分组' : '从全库'}删除 ${deleted} 个表情包` : '没有删除任何表情包')
+  await Promise.allSettled([refreshViewport(!current()), refreshCollections(), refreshTags()])
 }
 
 // 全选：按当前查询全量选择（仅取 id 集合，失败不改动现有选择）

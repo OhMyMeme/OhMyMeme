@@ -522,6 +522,7 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "rename_meme",
         "set_meme_tags",
         "delete_meme",
+        "delete_collection_memes",
         "add_to_collection",
         "add_to_existing_collection",
         "set_collection_members",
@@ -590,6 +591,9 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         ),
         "delete_meme": (integer,),
         "delete_memes": (integer_list,),
+        "delete_memes_confirmed": (integer_list, TypeAdapter(list[str])),
+        "delete_collection_memes": (integer, integer_list),
+        "get_meme_collection_paths": (integer_list,),
         "get_child_collections": (integer,),
         "search_collections": (string,),
         "get_collection_members": (integer,),
@@ -684,6 +688,7 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
         "get_init_data",
         "copy_meme",
         "delete_memes",
+        "delete_memes_confirmed",
         "set_collection_members_new",
         "create_subcollection",
         "check_update",
@@ -776,6 +781,9 @@ def _build_specs(settings_surface: bool = False) -> dict[str, MethodSpec]:
     )
     specs["get_meme_tags"] = _spec(
         TypeAdapter(StringList), None, *argument_map["get_meme_tags"]
+    )
+    specs["get_meme_collection_paths"] = _spec(
+        TypeAdapter(StringList), None, *argument_map["get_meme_collection_paths"]
     )
     specs["get_collections"] = _spec(
         TypeAdapter(CollectionList), None, *argument_map.get("get_collections", empty)

@@ -1248,7 +1248,7 @@ def test_virtual_grid_experience_static_contract():
     assert 'tabindex="-1"' in main_window
 
     # 初始化成功后按当前视口刷新，失败时保留初始化重试入口。
-    assert "if (initOk) await refreshViewport()" in main_window
+    assert re.search(r"if \(initOk\)\s*\{[^{}]*await refreshViewport\(\)\s*\}", main_window)
     # 总数和重试在常驻面包屑右侧，回顶按钮仍在滚动容器外。
     assert 'class="grid-foot grid-status" aria-live="polite"' in main_window
     assert main_window.index('id="breadcrumb"') < main_window.index('class="grid-foot grid-status"')

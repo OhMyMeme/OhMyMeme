@@ -142,7 +142,8 @@ def move_memes(cache_dir, db, meme_ids, target_rel) -> dict:
 class FolderMover:
     """把分组操作映射为 cache_dir 内的文件与目录移动。"""
 
-    def __init__(self, cache_dir, db) -> None:
+    def __init__(self, cache_dir, db, cleanup=None) -> None:
+        self._cleanup = cleanup
         self._assets = cache_dir if isinstance(cache_dir, AssetPaths) else None
         self._root = None if self._assets is not None else Path(cache_dir)
         self._db = db
@@ -155,22 +156,37 @@ class FolderMover:
     def collection_rel_path(self, collection_id) -> str:
         return collection_rel_path(self._db.get_collections(), collection_id)
 
-    def delete_leaf(self, collection_id):
-        # 移到上一级目录后一次提交归属，应用服务负责正常路径的清单重建。
+    def delete_leaf(self, collection_id, rebuild):
+        # 移到上一级目录后一次提交归属，清单发布后再移除日志。
+        return self._delete(collection_id, rebuild)
+
+    def delete_members(self, collection_id, meme_ids, rebuild):
+        # 仅删除本组直接成员，整批共享一个恢复日志。
+        return self._delete(collection_id, rebuild, meme_ids)
+
+    def _delete(self, collection_id, rebuild, meme_ids=None):
+        # 由调用方持写租约，提交异常后按数据库实际身份判断方向。
         assets = self._assets or AssetPaths(self._cache_dir.parent, self._cache_dir)
-        journal = DeleteJournal(assets, self._db, lambda: None)
+        journal = DeleteJournal(assets, self._db, rebuild, self._cleanup)
         record = None
         try:
-            record = journal.prepare_collection(
-                collection_id, self.collection_rel_path(collection_id), keep=True
-            )
+            if meme_ids is None:
+                record = journal.prepare_collection(
+                    collection_id, self.collection_rel_path(collection_id), keep=True
+                )
+            else:
+                record = journal.prepare_members(collection_id, meme_ids)
             journal.stage(record)
             journal.commit_collection(record)
         except (OSError, RuntimeError, sqlite3.Error):
             logger.exception("删除分组失败")
             if record is None:
                 return False
-        return journal.recover(manifest_already_built=True)
+        try:
+            return journal.recover()
+        except (OSError, RuntimeError, sqlite3.Error):
+            logger.exception("恢复分组删除失败")
+            return False
 
     def rename_duplicate(self, filename, meme_id, rel_path, file_hash) -> bool:
         # 原位改名和数据库更新成对执行，失败尽力回滚。

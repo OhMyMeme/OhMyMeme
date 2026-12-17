@@ -69,6 +69,32 @@ class LibraryService(LibraryQueries):
             lease,
         )
 
+    def get_meme_collection_paths(self, meme_ids):
+        # 保留所有实际成员的完整路径，读取失败时禁止继续全库删除。
+        mover = self._folder_mover
+        if mover is None:
+            raise LibraryPersistenceError("folder_mover_required")
+        groups = {
+            group
+            for mid in set(meme_ids)
+            for group in mover.other_collections(mid, None)
+        }
+        paths = {mover.collection_rel_path(group) for group in groups}
+        if "" in paths:
+            raise LibraryPersistenceError("collection_changed")
+        return sorted(paths, key=lambda name: (name.casefold(), name))
+
+    def delete_collection_memes(self, collection_id, meme_ids):
+        # 在同一写租约内由删除日志复核成员、保留共享文件并提交。
+        mover = self._folder_mover
+        ids = list(dict.fromkeys(meme_ids))
+        if mover is None or collection_id <= 0 or not ids or min(ids) <= 0:
+            return False
+        return self._persist(
+            lambda: mover.delete_members(collection_id, ids, self._build_manifest),
+            "library.delete_collection_memes",
+        )
+
     def delete_all_metadata(self, lease: RemoteMutationLease | None = None) -> bool:
         if lease is not None:
             if self._mutation_coordinator is None:
@@ -119,7 +145,7 @@ class LibraryService(LibraryQueries):
         return self._persistence.is_favorite(meme_id)
 
     def add_to_collection(self, meme_id: int, name: str) -> bool:
-        # 加入分组：get-or-create 分组（含建目录）、移动文件、写入唯一成员关系
+        # 首次归组移动原图，其他组只增加成员关系。
         if not is_valid_group_name(name):
             return False
 
@@ -129,11 +155,11 @@ class LibraryService(LibraryQueries):
                 return False
             return self._assign_member(meme_id, collection_id)
 
-        return self._persist(operation, "library.add_to_collection")
+        return self._persist_and_build(operation, "library.add_to_collection")
 
     def add_to_existing_collection(self, meme_id: int, collection_id: int) -> bool:
-        # 加入已有分组：移动文件并写入唯一成员关系
-        return self._persist(
+        # 新成员不得覆盖已有分组的手排。
+        return self._persist_and_build(
             lambda: self._assign_member(meme_id, collection_id),
             "library.add_to_existing_collection",
         )
@@ -219,7 +245,7 @@ class LibraryService(LibraryQueries):
                 lambda: self._persistence.delete_collection(collection_id),
                 "library.delete_collection",
             )
-        return self._persist_and_build(
+        return self._persist(
             lambda: self._delete_collection_dir(collection_id),
             "library.delete_collection",
         )
@@ -286,17 +312,32 @@ class LibraryService(LibraryQueries):
         return self._persist(self._persistence.clear_recent, "library.clear_recent")
 
     def remove_from_collection(self, meme_id: int, collection_id: int) -> bool:
-        # 移出成员：文件回到根目录（未分类）并删除成员关系
+        # 仅移出当前组。原图位于该组时才需要重新定位。
         def operation() -> bool:
-            if not self._move_to_root(meme_id):
-                return False
-            self._persistence.remove_from_collection(meme_id, collection_id)
+            moves = []
+            mover = self._folder_mover
+            if mover is not None:
+                if collection_id not in mover.other_collections(meme_id, None):
+                    return False
+                rel = mover.collection_rel_path(collection_id)
+                row = self._persistence.get_by_id(meme_id)
+                if row is None or not rel:
+                    return False
+                if row.rel_path == rel:
+                    if not self._relocate_member(meme_id, collection_id):
+                        return False
+                    moves.append((meme_id, rel))
+            try:
+                self._persistence.remove_from_collection(meme_id, collection_id)
+            except (OSError, LibraryPersistenceError):
+                self._rollback_moves(moves)
+                raise
             return True
 
-        return self._persist(operation, "library.remove_from_collection")
+        return self._persist_and_build(operation, "library.remove_from_collection")
 
     def _add_imported_to_collection(self, name: str, meme_ids: Sequence[int]) -> int:
-        # 渠道自动分组：建分组（含目录）后逐文件移入并写入唯一成员关系
+        # 自动分组同样保留其他已有成员关系。
         if not is_valid_group_name(name):
             return -1
         collection_id = self._persistence.create_collection(name)
@@ -325,25 +366,38 @@ class LibraryService(LibraryQueries):
         rel = self._folder_mover.collection_rel_path(collection_id)
         return self._folder_mover.move_meme(meme_id, rel) is None
 
-    def _move_to_root(self, meme_id: int) -> bool:
-        # 把表情文件移回根目录（未分类）
+    def _relocate_member(self, meme_id, collection_id):
+        # 优先保留在仍引用该图片的分组，最后一次移出才放回根目录。
         if self._folder_mover is None:
             return True
+        others = self._folder_mover.other_collections(meme_id, collection_id)
+        if others:
+            return self._move_into(meme_id, min(others))
         return self._folder_mover.move_meme(meme_id, "") is None
 
-    def _strip_other_memberships(self, meme_id: int, keep_id: int) -> None:
-        # 唯一归属：删除该表情在其它分组的关系（无移动语义时保留旧多对多）
-        if self._folder_mover is None:
-            return
-        for other_id in self._folder_mover.other_collections(meme_id, keep_id):
-            self._persistence.remove_from_collection(meme_id, other_id)
-
     def _assign_member(self, meme_id: int, collection_id: int) -> bool:
-        # 移动文件到分组目录后写入唯一成员关系
-        if not self._move_into(meme_id, collection_id):
-            return False
-        self._persistence.add_to_collection(meme_id, collection_id)
-        self._strip_other_memberships(meme_id, collection_id)
+        # 对已归组的图片只添加引用，避免跨组移动原图。
+        mover = self._folder_mover
+        moves = []
+        if mover is not None:
+            if not mover.collection_rel_path(collection_id):
+                return False
+            groups = mover.other_collections(meme_id, None)
+            if collection_id in groups:
+                return True
+            if groups:
+                if not self._ensure_collection_dir(collection_id):
+                    return False
+            else:
+                row = self._persistence.get_by_id(meme_id)
+                if row is None or not self._move_into(meme_id, collection_id):
+                    return False
+                moves.append((meme_id, row.rel_path or ""))
+        try:
+            self._persistence.add_to_collection(meme_id, collection_id)
+        except (OSError, LibraryPersistenceError):
+            self._rollback_moves(moves)
+            raise
         return True
 
     def _rollback_moves(self, moves) -> None:
@@ -355,7 +409,7 @@ class LibraryService(LibraryQueries):
                 logger.warning("成员变更回滚失败: id=%s -> %s", meme_id, original_rel)
 
     def _sync_members(self, collection_id: int, meme_ids: Sequence[int]) -> bool:
-        # 名单内文件移入、名单外原成员移回根目录，任一失败回滚本次全部移动
+        # 仅搬动首次归组和物理位置被移出的文件。
         target_ids = [int(x) for x in dict.fromkeys(meme_ids)]
         if self._folder_mover is None:
             self._persistence.set_collection_members(collection_id, target_ids)
@@ -375,7 +429,9 @@ class LibraryService(LibraryQueries):
             if row is None:
                 continue
             original = row.rel_path or ""
-            if original != rel:
+            if original != rel and not self._folder_mover.other_collections(
+                meme_id, None
+            ):
                 originals[meme_id] = original
                 pending.append(meme_id)
         outgoing = [
@@ -396,18 +452,12 @@ class LibraryService(LibraryQueries):
                 if failed:
                     self._rollback_moves(moves)
                     return False
-            if outgoing:
-                result = self._folder_mover.move_memes(outgoing, "")
-                failed = set(result["failed"])
-                moves.extend(
-                    (meme_id, rel) for meme_id in outgoing if meme_id not in failed
-                )
-                if failed:
+            for meme_id in outgoing:
+                if not self._relocate_member(meme_id, collection_id):
                     self._rollback_moves(moves)
                     return False
+                moves.append((meme_id, rel))
             self._persistence.set_collection_members(collection_id, target_ids)
-            for meme_id in target_ids:
-                self._strip_other_memberships(meme_id, collection_id)
             return True
         except (OSError, LibraryPersistenceError):
             self._rollback_moves(moves)
@@ -431,7 +481,9 @@ class LibraryService(LibraryQueries):
             if row is None:
                 continue
             original = row.rel_path or ""
-            if original != rel:
+            if original != rel and not self._folder_mover.other_collections(
+                meme_id, None
+            ):
                 originals[meme_id] = original
                 pending.append(meme_id)
         moves = []
@@ -449,8 +501,6 @@ class LibraryService(LibraryQueries):
                     self._drop_created_dir(rel, existed)
                     return False
             self._persistence.set_collection_members(collection_id, meme_ids)
-            for meme_id in meme_ids:
-                self._strip_other_memberships(meme_id, collection_id)
             return True
         except (OSError, LibraryPersistenceError):
             self._rollback_moves(moves)
@@ -467,7 +517,7 @@ class LibraryService(LibraryQueries):
         # 只允许移出叶组，文件与元数据的提交由同一份日志保护。
         if self._persistence.get_child_collections(collection_id):
             return False
-        return self._folder_mover.delete_leaf(collection_id)
+        return self._folder_mover.delete_leaf(collection_id, self._build_manifest)
 
     def _rename_collection_dir(self, collection_id: int, new_name: str) -> bool:
         # 目录原子改名后改分组名并更新子树 rel_path 前缀，任一步失败回滚

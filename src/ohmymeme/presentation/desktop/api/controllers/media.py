@@ -42,6 +42,20 @@ class MediaController:
         # 批量删除保留输入去重及实际删除计数。
         return self._deletion.delete_many(meme_ids)
 
+    def delete_memes_confirmed(self, meme_ids, paths):
+        # 全库删除只允许影响已确认的路径。
+        return self._deletion.delete_many(meme_ids, expected_paths=paths)
+
+    def delete_collection_memes(self, collection_id, meme_ids):
+        # 分组删除只能交给核对成员归属的图库用例。
+        if collection_id <= 0 or not meme_ids or any(mid <= 0 for mid in meme_ids):
+            return False
+        return self._catalog.delete_collection_memes(collection_id, meme_ids)
+
+    def get_meme_collection_paths(self, meme_ids):
+        # 全库删除前展示所有受影响的分组路径。
+        return self._catalog.get_meme_collection_paths(meme_ids)
+
     def delete_collection_tree(self, collection_id, directory):
         # 永久删除与普通移出分组分开，防止旧调用误删媒体。
         return self._deletion.delete_collection_tree(collection_id, directory)

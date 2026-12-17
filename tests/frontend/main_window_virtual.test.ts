@@ -520,6 +520,61 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(calls.filter(call => call.method === 'save_gallery_sort').map(call => call.args)).toEqual([[gallerySort(defaultGalleryOptions())]])
   })
 
+  it.each(['single', 'failure', 'stale menu', 'stale confirmation', 'filtered batch', 'changed selection', 'global', 'global batch', 'changed paths', 'preview failed'])('meme deletion scope: %s', async choice => {
+    const handlers = baseHandlers(() => makeRange(50, 3))
+    const grouped = ['single', 'failure', 'stale menu', 'stale confirmation', 'filtered batch', 'changed selection'].includes(choice)
+    const batch = ['filtered batch', 'changed selection', 'global batch'].includes(choice)
+    handlers['get_collections'] = () => [{ id: 4, name: '宠物', children: [{ id: 5, name: '小猫', count: 3 }] }]
+    handlers['get_child_collections'] = () => []
+    handlers['delete_collection_memes'] = () => choice !== 'failure'
+    handlers['delete_memes_confirmed'] = () => choice === 'changed paths'
+      ? { ok: false, deleted: 0, changed: true } : { ok: true, deleted: batch ? 2 : 1 }
+    handlers['get_meme_collection_paths'] = () => choice === 'preview failed' ? null : ['宠物/小猫', '旅行']
+    handlers['search_memes'] = args => args[0] === '猫' ? makeRange(51, 2) : makeRange(50, 3)
+    handlers['count_memes'] = args => args[0] === '猫' ? 2 : 3
+    const { wrapper, state, model, calls } = await setupMainWindow(handlers, [0, 1], 300, true)
+    wrappers.push(wrapper)
+    state.activeCollection = grouped ? 5 : choice === 'global batch' ? -2 : null
+    if (batch) state.searchQuery = '猫'
+    await model.search()
+    await flush()
+    calls.length = 0
+    if (batch) {
+      await enableSortMode(wrapper)
+      const buttons = wrapper.get('#organize-bar').findAll('button')
+      await buttons[0]!.trigger('click')
+      await flush()
+      expect([...state.selectedIds]).toEqual([51, 52])
+      await buttons[2]!.trigger('click')
+    } else {
+      await wrapper.get('.meme-card[data-meme-id="50"]').trigger('contextmenu')
+      await flush()
+      if (choice === 'stale menu') state.activeCollection = null
+      wrapper.getComponent({ name: 'ContextMenu' }).vm.$emit('action', 'delete')
+    }
+    await flush()
+    const box = document.querySelector<HTMLElement>('.confirm-dialog-box')
+    if (choice === 'stale menu' || choice === 'preview failed') expect(box).toBeNull()
+    else {
+      expect(box!.textContent).toContain('宠物/小猫')
+      expect(box!.textContent).toContain(grouped ? '其他分组' : '从全库永久删除')
+      expect(box!.textContent).toContain(grouped ? '没有其他引用的原图将永久删除' : '旅行')
+      if (choice === 'stale confirmation') state.activeCollection = null
+      if (choice === 'changed selection') state.selectedIds = new Set([51])
+      const confirm = box!.querySelector<HTMLButtonElement>('button:not(.confirm-dialog-cancel)')!
+      expect(confirm.textContent).toContain(grouped ? '从当前分组删除' : '从全库永久删除')
+      if (!grouped) expect(box!.querySelectorAll('.affected-paths li')).toHaveLength(2)
+      confirm.click()
+      await flush()
+    }
+    if (grouped) expect(calls.some(call => call.method === 'get_meme_collection_paths')).toBe(false)
+    const expected = ['failure', 'single', 'filtered batch'].includes(choice)
+      ? [{ method: 'delete_collection_memes', args: [5, batch ? [51, 52] : [50]] }]
+      : ['global', 'global batch', 'changed paths'].includes(choice)
+        ? [{ method: 'delete_memes_confirmed', args: [batch ? [51, 52] : [50], ['宠物/小猫', '旅行']] }] : []
+    expect(calls.filter(call => call.method.startsWith('delete_'))).toEqual(expected)
+  })
+
   it.each(['cancel', 'keep', 'permanent', 'active', 'other', 'failure', 'preview failure'])('sidebar folder deletion: %s', async choice => {
     const handlers = baseHandlers(() => makeRange(50, 1))
     const child = { id: 5, name: '小猫', count: 1 }
@@ -575,6 +630,7 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(confirm.textContent).toContain('永久删除')
     expect(box.textContent).toContain('无法撤销')
     expect(box.textContent).toContain('实际有 8 张图片，其中 3 张未入库（如重复或超尺寸的图片）')
+    expect(box.textContent).toContain('其他分组仍在使用的原图会保留')
     if (choice === 'keep' || choice === 'cancel') {
       checkbox.click()
       await nextTick()

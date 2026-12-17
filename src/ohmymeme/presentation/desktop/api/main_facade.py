@@ -51,6 +51,9 @@ _MEDIA_METHODS = (
     MediaController.start_native_drag,
     MediaController.delete_meme,
     MediaController.delete_memes,
+    MediaController.delete_memes_confirmed,
+    MediaController.delete_collection_memes,
+    MediaController.get_meme_collection_paths,
     MediaController.delete_collection_tree,
     MediaController.preview_collection_delete,
     MediaController.confirm_collection_delete,
@@ -263,6 +266,23 @@ class MainBridgeFacade(FacadeBase):
 
     def delete_memes(self, meme_ids: list) -> dict:
         return self._call("delete_memes", (meme_ids,), {"ok": False, "deleted": 0})
+
+    def delete_memes_confirmed(self, meme_ids: list, paths: list) -> dict:
+        # 在宿主写门内核对确认框所列分组。
+        return self._call(
+            "delete_memes_confirmed",
+            (meme_ids, paths),
+            {"ok": False, "deleted": 0},
+            preserve_failure=True,
+        )
+
+    def delete_collection_memes(self, collection_id: int, meme_ids: list) -> bool:
+        # 保留当前分组身份，失败时禁止改走全库删除。
+        return self._call("delete_collection_memes", (collection_id, meme_ids), False)
+
+    def get_meme_collection_paths(self, meme_ids: list) -> list:
+        # 查询失败和没有受影响分组必须可区分。
+        return self._call("get_meme_collection_paths", (meme_ids,), None)
 
     def get_collections(self) -> list:
         return self._call("get_collections", (), [])

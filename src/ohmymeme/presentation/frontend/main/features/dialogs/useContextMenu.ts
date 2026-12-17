@@ -11,6 +11,9 @@ export interface MenuItem {
 
 export interface MenuTrigger {
   memeId?: number
+  collectionId?: number | null
+  queryGen?: number
+  browseKey?: string
   filename?: string
   memeName?: string
   favorited?: boolean | undefined

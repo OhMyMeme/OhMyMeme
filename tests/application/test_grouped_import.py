@@ -1,5 +1,6 @@
 import json
 from contextlib import closing
+from unittest.mock import Mock
 from zipfile import ZipFile
 
 import pytest
@@ -201,6 +202,69 @@ def test_shared_batch_backup_rescan_delete_and_reopen(tmp_path, owner):
         assert len(list(reopened.assets.cache_dir.rglob("*.png"))) == 5
     finally:
         reopened.close()
+
+
+def test_member_delete_replays_manifest_before_removing_journal(tmp_path, monkeypatch):
+    # 数据库已提交但清单发布失败，重启后应补发清单并清理缩略图。
+    root = tmp_path / "library"
+    source = Container(root)
+    try:
+        result = source.create_import_sink().import_grouped_batch(
+            [item(tmp_path, "one", "red")], ["batch", "A"]
+        )
+        mid = result["results"][0]["meme_id"]
+        thumb = source.assets.thumbnail_dir / f"{mid}_test.png"
+        thumb.parent.mkdir(parents=True, exist_ok=True)
+        thumb.write_bytes(b"cached")
+        marker = source.assets.data_dir / ".ohmymeme-delete-recovery.json"
+        monkeypatch.setattr(source.catalog, "_build_manifest", Mock(side_effect=OSError))
+        assert not source.catalog.delete_collection_memes(result["collection_id"], [mid])
+        assert source.db.count() == 0 and marker.exists() and thumb.exists()
+    finally:
+        source.close()
+    restored = Container(root)
+    try:
+        assert not marker.exists() and not thumb.exists()
+        saved = json.loads(restored.assets.manifest_path.read_text(encoding="utf-8"))
+        assert saved["memes"] == []
+    finally:
+        restored.close()
+
+
+def test_delete_whole_batch_preserves_new_link_and_external_original(tmp_path):
+    # 首次预览之后新增跨批引用，重新确认后只回收没有外部引用的原图。
+    root = tmp_path / "library"
+    source = Container(root)
+    try:
+        sink = source.create_import_sink()
+        shared = item(tmp_path, "shared", "red", position=1)
+        unique = item(tmp_path, "unique", "blue", position=0)
+        first = sink.import_grouped_batch([unique, shared], ["first", "A"])
+        parent = first["parent_id"]
+        mid = first["results"][1]["meme_id"]
+        media = source.create_media_controller(source.catalog, Mock())
+        before = media.preview_collection_delete(parent, "first")
+        second = sink.import_grouped_batch(
+            [item(tmp_path, "other", "green", position=0), shared], ["second", "B"]
+        )
+        assert not media.confirm_collection_delete(parent, "first", before["token"], False)["ok"]
+        assert source.db.count() == 3
+        actual = media.preview_collection_delete(parent, "first")
+        assert media.confirm_collection_delete(parent, "first", actual["token"], False)["ok"]
+    finally:
+        source.close()
+    restored = Container(root)
+    try:
+        restored.folders.scan_and_rebuild()
+        assert restored.db.count() == 2
+        assert members(restored.db, second["collection_id"])[1] == (mid, 1)
+        row = restored.db.get_by_id(mid)
+        assert row["rel_path"] == "second/B"
+        assert restored.assets.resolve(row["filename"], row["rel_path"]).read_bytes() == (
+            tmp_path / "shared.png"
+        ).read_bytes()
+    finally:
+        restored.close()
 
 
 def test_group_identity_rename_collision_and_deletion(library, tmp_path):

@@ -367,7 +367,7 @@ class Container:
         )
         self.pull_commit.recover()
         self.resource_locator = ResourceLocator.for_runtime(self.config.data_dir)
-        folder_mover = FolderMover(self.assets, self.db)
+        folder_mover = FolderMover(self.assets, self.db, cleanup.cleanup)
         self.catalog = LibraryService(
             self.config,
             MemeDbLibraryPort(self.db),

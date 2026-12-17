@@ -14,6 +14,7 @@ _FALSE_IS_FAILURE = frozenset(
         "set_meme_tags",
         "rename_meme",
         "delete_meme",
+        "delete_collection_memes",
         "add_to_collection",
         "add_to_existing_collection",
         "set_collection_members",

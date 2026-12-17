@@ -192,6 +192,21 @@ def test_gallery_pages_project_favorites_in_the_sql_query(bridge):
     assert any("idx_memes_page" in row[3] for row in plan)
 
 
+def test_delete_rechecks_new_membership_before_staging(bridge):
+    # 确认期间新增引用，旧路径列表不得授权删除原图。
+    container, _, _, api, _ = bridge
+    mid = _add(container, "shared.png", "left")
+    paths = api.get_meme_collection_paths([mid])["data"]
+    container.db.add_to_collection(mid, container.db.create_collection("new"))
+    rejected = api.delete_memes_confirmed([mid], paths)
+    assert rejected.get("data") == {"ok": False, "deleted": 0, "changed": True}, rejected
+    assert container.db.get_by_id(mid)
+    assert (container.assets.cache_dir / "left/shared.png").exists()
+    latest = api.get_meme_collection_paths([mid])["data"]
+    result = api.delete_memes_confirmed([mid], latest)
+    assert result.get("data") == {"ok": True, "deleted": 1}, result
+
+
 def test_bridge_batch_delete_scans_thumbnails_once_and_forgets_exact_path(
     bridge, monkeypatch
 ):

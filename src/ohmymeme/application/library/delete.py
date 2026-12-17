@@ -60,10 +60,11 @@ class DeleteMedia:
         result = self._delete([meme_id])
         return result["ok"] and result["deleted"] == 1
 
-    def delete_many(self, meme_ids):
+    def delete_many(self, meme_ids, expected_paths=None):
         # 去重保序，整批元数据由单个数据库事务提交。
         return self._delete(
-            list(dict.fromkeys(int(value) for value in (meme_ids or [])))
+            list(dict.fromkeys(int(value) for value in (meme_ids or []))),
+            expected_paths=expected_paths,
         )
 
     def delete_all(self):
@@ -100,10 +101,14 @@ class DeleteMedia:
         except Exception as error:
             return _failure(error)
 
-    def _delete(self, ids, collection=None):
+    def _delete(self, ids, collection=None, expected_paths=None):
         # marker 的数据库精确身份决定恢复方向，不以异常猜提交。
         with self._gate.mutation("library.delete_memes") as lease:
             self._journal.recover()
+            # 确认后到获得写门期间可能新增引用，暂存前再次核对影响范围。
+            if expected_paths is not None:
+                if self._catalog.get_meme_collection_paths(ids) != expected_paths:
+                    return {"ok": False, "deleted": 0, "changed": True}
             all_records = ids is None
             if all_records:
                 ids = self._all_ids()

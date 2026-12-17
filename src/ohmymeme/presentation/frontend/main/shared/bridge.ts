@@ -18,6 +18,8 @@ export type MainBridgeResults = {
   readonly count_memes: number
   readonly get_tags: readonly string[]
   readonly get_meme_tags: readonly string[]
+  readonly get_meme_collection_paths: readonly string[]
+  readonly delete_collection_memes: boolean
   readonly get_init_data: JsonObjectModel
   readonly get_collections: readonly Collection[]
   readonly get_child_collections: readonly Collection[]
@@ -46,10 +48,11 @@ declare global {
 
 const listMethods = [
   'search_memes', 'get_tags', 'get_meme_tags', 'get_collections',
-  'get_child_collections', 'get_collection_members',
+  'get_child_collections', 'get_collection_members', 'get_meme_collection_paths',
 ] as const
 const stringMethods = ['sync_test', 'get_current_version'] as const
 const booleanMethods = [
+  'delete_collection_memes',
   'start_native_drag', 'open_settings', 'open_project_page', 'resize_main_window', 'start_window_resize',
 ] as const
 const objectMethods = [
@@ -67,6 +70,7 @@ function includes<T extends string>(values: readonly T[], value: string): boolea
 function decodeMainResult(method: string, value: JsonValue | undefined): JsonValue | null {
   if (value === undefined
     || (includes(listMethods, method) && !Array.isArray(value))
+    || (method === 'get_meme_collection_paths' && Array.isArray(value) && value.some(path => typeof path !== 'string' || !path.trim()))
     || (includes(stringMethods, method) && typeof value !== 'string')
     || (includes(booleanMethods, method) && typeof value !== 'boolean')
     || (includes(objectMethods, method) && (value === null || Array.isArray(value) || typeof value !== 'object'))) {
