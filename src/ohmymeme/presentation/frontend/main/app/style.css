@@ -140,6 +140,40 @@ body {
   z-index: 1;
 }
 
+#search-wrap.has-search-providers .search-clear { right: 72px; }
+
+#search-wrap .search-provider-button {
+  position: absolute;
+  top: 50%;
+  right: 4px;
+  width: 64px;
+  transform: translateY(-50%);
+  z-index: 1;
+}
+
+/* 扩展搜索按钮额外占用 72px，提前让搜索框独占一行。 */
+@media (min-width: 480px) and (max-width: 640px) {
+  #titlebar.has-search-providers {
+    --titlebar-action-gap: 2px;
+    height: auto;
+    grid-template-columns: minmax(0, 1fr) minmax(var(--titlebar-side-width), 1fr);
+    gap: 4px 6px;
+    padding: 4px 6px;
+  }
+
+  #titlebar.has-search-providers .titlebar__left { overflow: hidden; }
+
+  #titlebar.has-search-providers #search-wrap {
+    grid-row: 2;
+    grid-column: 1 / -1;
+  }
+
+  #titlebar.has-search-providers .titlebar__actions {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
+
 @media (max-width: 480px) {
   #titlebar {
     --titlebar-action-gap: 2px;

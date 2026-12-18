@@ -18,6 +18,8 @@ import InputDialog from '../features/dialogs/InputDialog.vue'
 import SyncOverlay from '../components/SyncOverlay.vue'
 import { useSyncOverlay } from '../features/sync/useSyncOverlay'
 import ImageInfoDialog from '../features/memes/ImageInfoDialog.vue'
+import SearchProviderDialog from '../features/memes/SearchProviderDialog.vue'
+import { searchArguments } from '../features/memes/searchProvider'
 import UpdateDialog from '../features/updates/UpdateDialog.vue'
 import StartupOverlay from '../components/StartupOverlay.vue'
 import ExtensionToolbar from '../components/ExtensionToolbar.vue'
@@ -53,8 +55,11 @@ const extensions = useExtensionState()
 const extensionMenu = ref<InstanceType<typeof ExtensionSlot> | null>(null)
 const extensionTools = computed(() => extensionRows(extensions, 'menus'))
 const contextMenuExtensions = computed(() => extensionRows(extensions, 'context_menu'))
+const searchProviders = computed(() => extensionRows(extensions, 'search_provider'))
+const searchProviderDialog = ref<InstanceType<typeof SearchProviderDialog> | null>(null)
+const textSearchAvailable = computed(() => !!searchArguments(state.searchQuery, 0))
 const menuPanel = ref<string | null>(null)
-const extensionToolOpen = computed(() => menuPanel.value !== null || extensionMenu.value?.opened === true)
+const extensionToolOpen = computed(() => menuPanel.value !== null || extensionMenu.value?.opened === true || searchProviderDialog.value?.opened === true)
 const titleMenuOpen = ref(false)
 const canAutoSync = computed(() => connectionState.targets.value.some(row => row.policy?.sync_auto_fetch_index || row.policy?.sync_auto_sync))
 const canSyncManually = computed(() => connectionState.targets.value.length > 0)
@@ -1545,6 +1550,7 @@ async function handleCopy(meme: Meme) {
 
 // 卡片点击/回车：整理模式=勾选切换；普通模式=复制（拖拽/框选手势后的首次点击由 ignoreClick 吞掉）
 function onCardClick(meme: Meme, pointer = true) {
+  if (ctx.visible.value) return
   if (pointer && ignoreClick) { ignoreClick = false; return }
   if (interactionBusy.value) return
   if (sortEnabled.value) { toggleSelected(meme.id); return }
@@ -1681,6 +1687,24 @@ function runPanelAction(key: string) {
   else if (key === 'retry') void connectionState.refreshAll()
   else if (key === 'status') syncRun.reopen()
   else if ((key === 'push' || key === 'pull') && canSyncManually.value) void syncRun.start(key, connectionState.targets.value)
+}
+
+// 菜单打开时由 NDropdown 接管键盘事件，卡片不抢占 Enter 或 Space。
+function onCardKeydown(event: KeyboardEvent, meme: Meme) {
+  if (ctx.visible.value || event.defaultPrevented) return
+  event.preventDefault()
+  onCardClick(meme, false)
+}
+
+// 显式进入扩展搜索，普通关键词输入和防抖搜索不调用插件。
+function openTextProviderSearch() {
+  if (!textSearchAvailable.value || !searchProviders.value.length || interactionBusy.value) return
+  searchProviderDialog.value?.open(state.searchQuery)
+}
+
+async function copyProviderResult(id: number, name: string) {
+  const ok = await copyMeme(id).catch(() => false)
+  if (!windowUnmounted) showToast(ok ? `${name} 已复制` : '复制失败')
 }
 
 function onSyncDone() {
@@ -1854,17 +1878,20 @@ function currentView() {
 }
 
 // 打开菜单时固定右键目标，后续选择变化不改变本次操作。
-function onMemeRightClick(e: MouseEvent, meme: Meme) {
+function onMemeRightClick(e: MouseEvent | KeyboardEvent, meme: Meme) {
+  if (!('clientX' in e) && !searchProviders.value.length) return
   e.preventDefault()
   e.stopPropagation()
   const target = { collectionId: state.activeCollection, queryGen: state.queryGen, browseKey: browseKey.value }
-  const posX = e.clientX
-  const posY = e.clientY
+  const bounds = (e.currentTarget as HTMLElement).getBoundingClientRect()
+  const posX = 'clientX' in e ? e.clientX : bounds.left + 8
+  const posY = 'clientY' in e ? e.clientY : bounds.top + 8
   const items: MenuItem[] = [
     { action: 'rename', label: '重命名' },
     { action: 'favorite', label: meme.favorited ? '取消收藏' : '收藏' },
     { action: 'image-info', label: '图片信息' },
   ]
+  if (searchProviders.value.length) items.push({ action: 'search-by-image', label: '以图搜图', disabled: interactionBusy.value })
   if (sortEnabled.value && canReorder() && state.selectedIds.size === 1 && state.selectedIds.has(meme.id)) {
     items.unshift(
       { action: 'move-previous', label: '前移一位', disabled: !canMoveSelected(-1) },
@@ -1974,6 +2001,12 @@ async function onCtxAction(action: string) {
   ctx.hide()
   const t = ctx.trigger.value
   if (action.startsWith('extension:')) return invokeContextExtensionAction(action, t)
+  if (action === 'search-by-image') {
+    if (t.extensionRevision !== extensions.revision.value || !searchProviders.value.length || interactionBusy.value
+      || !t.memeId || t.queryGen !== state.queryGen || t.browseKey !== browseKey.value) return
+    searchProviderDialog.value?.open('', t.memeId, t.memeName)
+    return
+  }
   // 触发上下文可选字段统一窄化，避免把 undefined 传入桥接参数
   const memeId = t.memeId ?? 0
   const memeName = t.memeName ?? ''
@@ -2447,6 +2480,10 @@ watch([galleryOpen, activePanel, importVisible, extensionToolOpen], () => syncMo
 // ESC：右键菜单 → 活动框选/排序手势 → 整理模式 → 隐藏窗口。
 function onDocKeydown(e: KeyboardEvent) {
   if (modalOpen || activePanel.value || importVisible.value || extensionToolOpen.value || e.defaultPrevented) return
+  if (ctx.visible.value) {
+    if (e.key === 'Escape' && !e.repeat) ctx.hide()
+    return
+  }
   if (sortEnabled.value && e.altKey && (e.key === 'ArrowUp' || e.key === 'ArrowDown')
     && e.target instanceof Element && e.target.closest('#grid-wrap')) {
     e.preventDefault()
@@ -2454,7 +2491,6 @@ function onDocKeydown(e: KeyboardEvent) {
     return
   }
   if (e.key !== 'Escape' || e.repeat) return
-  if (ctx.visible.value) { ctx.hide(); return }
   if (marqueeSession) { cancelMarquee('esc'); return }
   if (drag.dragState.active || drag.dragState.saving) { cancelGridDrag('esc'); return }
   if (sortEnabled.value) { toggleSort(); return }
@@ -2706,21 +2742,23 @@ watch(folderCards, () => {
 
 <template>
   <div id="app">
-    <header id="titlebar" @mousedown="onTitlebarMouseDown">
+    <header id="titlebar" :class="{ 'has-search-providers': searchProviders.length }" @mousedown="onTitlebarMouseDown">
       <div class="titlebar__left">
         <button type="button" class="logo" aria-label="OhMyMeme GitHub 项目页" title="双击打开 GitHub 项目页" @dblclick="openProjectPage" @keydown.enter.prevent="openProjectPage" @keydown.space.prevent="openProjectPage">OhMy<span>Meme</span></button>
       </div>
-      <div id="search-wrap">
+      <div id="search-wrap" :class="{ 'has-search-providers': searchProviders.length }">
         <NInput
           class="search-input"
           size="medium"
           :value="state.searchQuery"
-          :input-props="{ id: 'search', 'aria-label': '搜索表情包', autocomplete: 'off', spellcheck: 'false', style: 'padding-right:32px' }"
+          :input-props="{ id: 'search', 'aria-label': '搜索表情包', autocomplete: 'off', spellcheck: 'false', style: `padding-right:${searchProviders.length ? 104 : 32}px` }"
           placeholder="搜索名称、描述或标签"
           autofocus
           @input="onSearchInput"
         />
         <NButton v-if="state.searchQuery" class="search-clear" quaternary circle size="tiny" title="清除搜索" aria-label="清除搜索" @click="clearSearch"><X :size="16" /></NButton>
+        <NButton v-if="searchProviders.length" class="search-provider-button" quaternary size="tiny"
+          title="扩展搜索（输入 1–500 个字符）" :disabled="!textSearchAvailable || interactionBusy" @click="openTextProviderSearch">扩展搜索</NButton>
       </div>
       <div class="titlebar__actions">
         <div class="titlebar__extensions">
@@ -2881,14 +2919,16 @@ watch(folderCards, () => {
                       tabindex="0"
                       :aria-pressed="sortEnabled ? state.selectedIds.has(entry.meme.id) : undefined"
                        :aria-label="entry.meme.name"
-                       :aria-keyshortcuts="sortEnabled && canReorder() ? 'Alt+ArrowUp Alt+ArrowDown' : undefined"
-                      @click="onCardClick(entry.meme)"
-                      @contextmenu="onMemeRightClick($event, entry.meme)"
+                       :aria-keyshortcuts="[sortEnabled && canReorder() ? 'Alt+ArrowUp Alt+ArrowDown' : '', searchProviders.length ? 'Shift+F10' : ''].filter(Boolean).join(' ') || undefined"
+                       @click="onCardClick(entry.meme)"
+                       @contextmenu="onMemeRightClick($event, entry.meme)"
+                       @keydown.shift.f10.self="onMemeRightClick($event, entry.meme)"
+                       @keydown.context-menu.self="onMemeRightClick($event, entry.meme)"
                       @pointerdown="onCardPointerDown($event, entry.meme, $event.currentTarget as HTMLElement)"
                       @mouseenter="onCardMouseEnter(entry.meme)"
                       @mouseleave="onCardMouseLeave(entry.meme)"
-                      @keydown.enter.prevent="onCardClick(entry.meme, false)"
-                      @keydown.space.prevent="onCardClick(entry.meme, false)"
+                      @keydown.enter.self="onCardKeydown($event, entry.meme)"
+                      @keydown.space.self="onCardKeydown($event, entry.meme)"
                     >
                       <img :src="memeSrc(entry.meme)" :alt="entry.meme.name" loading="lazy" draggable="false">
                       <span v-if="state.selectedIds.has(entry.meme.id)" class="select-badge"><Check :size="12" /></span>
@@ -2975,6 +3015,7 @@ watch(folderCards, () => {
 
   <WindowResizeGrip />
   <WorkspacePanels :panel="activePanel" @close="activePanel = null" />
+  <SearchProviderDialog ref="searchProviderDialog" :providers="searchProviders" :revision="extensions.revision.value" @copy="copyProviderResult" />
   <ImportMenu v-model:make-group="importMakeGroup" :visible="importVisible" :pending="importPending" @close="closeImport" @local="importLocal" @folder="importFolder" @clipboard="importClipboard" />
   <NModal :show="menuPanel !== null" preset="card" :title="menuPanelTitle" :aria-label="menuPanelTitle" style="width: min(360px, 95vw)" @update:show="!$event && (menuPanel = null)">
     <NSpace vertical class="menu-panel-actions" style="max-height: 65vh; overflow: auto">

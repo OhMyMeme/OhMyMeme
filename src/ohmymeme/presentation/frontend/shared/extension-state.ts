@@ -181,7 +181,7 @@ export function useExtensionState() {
 // 变更成功后撤销旧会话并刷新所有同窗消费者。
 export function notifyExtensionsChanged() { window.dispatchEvent(new Event(extensionChangeEvent)) }
 
-export type ContributionSlot = 'imports' | 'settings' | 'menus' | 'context_menu'
+export type ContributionSlot = 'imports' | 'settings' | 'menus' | 'context_menu' | 'search_provider'
 
 // SDK 支持单一类型和联合类型，整数也满足 number。
 function permitsType(type: unknown, expected: string): boolean {
@@ -274,7 +274,7 @@ function acceptsEmptyArguments(schema: unknown): boolean {
 }
 
 export function extensionRows(state: ReturnType<typeof createExtensionState>, slot?: ContributionSlot, pluginId?: string) {
-  const points = { imports: 'import.dialog', settings: 'settings.section', menus: 'menu.item', context_menu: 'main.context_menu' }
+  const points = { imports: 'import.dialog', settings: 'settings.section', menus: 'menu.item', context_menu: 'main.context_menu', search_provider: 'main.search_provider' }
   return state.plugins.value.filter(plugin => (!pluginId || plugin.id === pluginId) && plugin.effective_enabled !== false && state.canUse(plugin)).flatMap(plugin =>
     (Array.isArray(plugin.point_projection?.points) ? plugin.point_projection.points : []).flatMap(contribution => {
       const renderer = contribution?.renderer as ContributionSlot
@@ -286,6 +286,12 @@ export function extensionRows(state: ReturnType<typeof createExtensionState>, sl
       if (renderer === 'context_menu') {
         // 插件详情的通用入口没有图片上下文，不能用空参数启动右键动作。
         if (slot !== 'context_menu' || !declared || declared.view || declared.action !== contribution.action || !action || !acceptsContextMenuArguments(action['input_schema'])) return []
+      } else if (renderer === 'search_provider') {
+        if (slot !== 'search_provider' || !declared || declared.view || contribution.view
+          || declared.action !== contribution.action || action?.execution !== 'task'
+          || action.background === true || action['interaction'] !== 'none'
+          || !isObject(action['task']) || action['task']['cancellable'] !== true
+          || typeof plugin.generation !== 'number' || !Number.isSafeInteger(plugin.generation) || plugin.generation < 0) return []
       } else if (contribution.view) {
         if (!declared?.view || contribution.view.kind !== 'iframe' || declared.view.entry !== contribution.view.entry
           || declared.view.assets_root !== contribution.view.assets_root || !Array.isArray(contribution.actions)

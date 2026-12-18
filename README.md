@@ -100,6 +100,10 @@ macOS 和 Linux 目前没有托盘入口。请先确认快捷键能呼出悬浮�
 
 支持图片右键菜单的插件可在主图库中直接使用。右键已选图片时，动作作用于整组选图。右键其他图片时，只处理该图。已启动的扩展任务可在「更多 → 扩展任务」查看。
 
+开发版安装并启用支持 `search-provider` v1 的插件后，在主窗口输入一句描述，点击「扩展搜索」，或右键一张图库图片选择「以图搜图」。在弹窗中选好提供方，点击「搜索」才会提交。普通关键词搜索仍在本机执行。结果按插件给出的相关性排列，最多显示 100 张，点击图片即可复制，图库原有排序不变。
+
+使用前请核对插件的隐私说明，查询文字或参考图片可能会发往模型服务。[AI 识图助手](plugins/ai.assistant/README.md) 分别控制远端文本与图片外发授权。它将查询或参考图转换为概念，在本机匹配已有描述和标签。没有描述和标签的图片需要先打标。
+
 0.8.0 将第三方平台导入、云端同步和局域网互联都拆分为按需安装的插件，宿主本身只保留通用的图库能力：
 
 | 使用场景 | 官方可选插件 |
@@ -211,6 +215,8 @@ Linux 需先按工作流安装系统库，并将最后一行换成 `mise exec --
 [插件工作流](.github/workflows/plugins.yml) 读取 `PLUGIN_INPUT_URL` / `PLUGIN_INPUT_SHA256`（夜间构建读取 `NIGHTLY_PLUGIN_INPUT_URL` / `NIGHTLY_PLUGIN_INPUT_SHA256`）。离线归档根目录的 `revision` 必须填写工作流检出的**主仓完整提交号**（该提交同时锁定 SDK 与插件子模块），每个目标目录下须包含 `<插件 ID>/<tag>/payload.lock.json`、同级 `wheelhouse/` 及锁文件引用的许可文件。
 
 自动组装按平台校验 CPython 和 uv 的归档摘要，将带 `venv` 的完整 Python、标准库、SDK3、uv 和 Windows 原生启动器打入独立的 `worker-runtime`。预制运行时用于标签构建时也须声明 `managed_environment` 并带可执行的 uv。无需复制开发机 `.venv`。插件单独分发，离线 ZIP 自带依赖，托管插件安装时由内置 Python 和 uv 创建独立环境，下载依赖可能需要联网。
+
+预制运行时中的 SDK 版本须与构建时的宿主 API 一致。源码运行遇到 `runtime_sdk_incompatible` 时，可用 `mise run prepare-runtime` 按源码更新开发缓存。若自行提供了 `src/worker-runtime/`，该目录优先，须自行更新其中的完整运行时。`runtime_sdk_invalid` 表示 SDK 版本声明或库存未通过校验。
 
 </details>
 

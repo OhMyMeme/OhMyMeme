@@ -18,7 +18,7 @@ interface MenuTask {
 export const menuTasks = reactive(new Map<string, MenuTask>())
 export const menuInvocations = reactive(new Set<string>())
 const backgroundStarts = reactive(new Map<string, Omit<TaskIdentity, 'task_id'>>())
-const readTimeoutMs = 5_000
+const taskRequestTimeoutMs = 5_000
 
 const states = new Map([
   ['pending', '等待运行'], ['running', '运行中'], ['completed', '已完成'],
@@ -128,7 +128,7 @@ export async function readMenuTask(task: MenuTask) {
     if (!ownsRead()) return
     task.readFailure = '读取任务状态超时，请重试。'
     releaseRead(task, controller, true)
-  }, readTimeoutMs)
+  }, taskRequestTimeoutMs)
   task.reading = { controller, timer }
   try {
     const response = await extensionRequest('/tasks/' + encodeURIComponent(task.identity.task_id), undefined, 'GET', controller.signal)
@@ -148,14 +148,21 @@ export async function stopMenuTask(task: MenuTask) {
   task.stopping = true
   task.stopFailure = ''
   if (task.reading) releaseRead(task, task.reading.controller, true)
+  // 只限制取消回执的等待时间，任务是否退出仍由后续快照决定。
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), taskRequestTimeoutMs)
   try {
-    const response = await extensionRequest('/tasks/' + encodeURIComponent(task.identity.task_id) + '/cancel', {})
+    const response = await extensionRequest('/tasks/' + encodeURIComponent(task.identity.task_id) + '/cancel', {}, 'POST', controller.signal)
     acceptTaskSnapshot(task, response['task'])
     if (menuTaskRunning(task) && !task.cancelRequested) throw new Error('宿主尚未接受停止请求')
     task.readFailure = ''
     return task.snapshot
   } catch (e) {
-    if (e instanceof BridgeError && e.code === 'not_found') menuTasks.delete(task.identity.task_id)
+    if (controller.signal.aborted) task.stopFailure = '请求停止超时，请重试。'
+    else if (e instanceof BridgeError && e.code === 'not_found') menuTasks.delete(task.identity.task_id)
     else task.stopFailure = `请求停止失败，请重试。${e instanceof Error ? e.message : String(e)}`
-  } finally { task.stopping = false }
+  } finally {
+    clearTimeout(timer)
+    task.stopping = false
+  }
 }

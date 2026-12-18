@@ -997,6 +997,8 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     handlers['start_window_drag'] = () => true
     const { wrapper, calls } = await setupMainWindow(handlers, [0, 0])
     wrappers.push(wrapper)
+    expect(wrapper.get('#titlebar').classes()).not.toContain('has-search-providers')
+    expect(wrapper.find('.search-provider-button').exists()).toBe(false)
     const tree = wrapper.get('#tree').element
     const toggle = wrapper.get<HTMLButtonElement>('.sidebar-toggle')
     expect(toggle.attributes('aria-expanded')).toBe('true')
@@ -1130,6 +1132,135 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     const requests = fetcher.mock.calls.filter(([url]) => url === '/api/extensions/example.inspect/invoke')
     expect(requests).toHaveLength(1)
     expect(JSON.parse(String(requests[0]?.[1]?.body))).toEqual({ action: action.id, arguments: { meme_ids: [51, 52] }, expected_generation: 4 })
+  })
+
+  it('扩展搜索仅响应显式提交，按所选提供方及宿主复核后的排名展示并复制图片', async () => {
+    const action = { id: 'search', execution: 'task', interaction: 'none', task: { cancellable: true } }
+    const row = { id: 'search', point: 'main.search_provider', label: '搜索图片', action: action.id }
+    const plugins = ['example.a', 'example.b'].map(id => ({ id, schema_version: 3, can_use: true, generation: 4,
+      descriptor: { actions: [action], contributes: [row] }, point_projection: { points: [{ ...row, renderer: 'search_provider', execution: 'task' }] } }))
+    const task = { plugin_id: 'example.b', action_id: 'search', task_id: 'search-task', generation: 4, state: 'running' }
+    let pluginError = ''
+    const fetcher = vi.fn(async (url: string, _options?: RequestInit) => {
+      const data = url === '/api/extensions' ? { api_version: 3, plugins }
+        : url.endsWith('/invoke') ? { ok: true, result: task }
+        : url.endsWith('/search-results') ? { ok: true, items: [
+          { id: 52, name: 'meme 52', filename: 'f52.png' }, { id: 50, name: 'meme 50', filename: 'f50.png' },
+        ] }
+        : url.endsWith('/search-task') ? { task: { ...task, state: 'completed', result: { version: 1,
+          hits: [{ id: 52, score: 0.9 }, { id: 999, score: 0.8 }, { id: 50, score: 0.7 }], error_code: pluginError } } }
+        : { connections: [] }
+      return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) }
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const handlers = baseHandlers(() => makeRange(50, 3))
+    handlers['copy_meme'] = () => ({ ok: true })
+    const { wrapper, calls } = await setupMainWindow(handlers, [0, 1])
+    wrappers.push(wrapper)
+    expect(wrapper.get('#titlebar').classes()).toContain('has-search-providers')
+    await wrapper.get('#search').setValue('猫猫')
+    await flush(12)
+    expect(fetcher.mock.calls.some(([url]) => url.endsWith('/invoke'))).toBe(false)
+    await wrapper.get('.search-provider-button').trigger('click')
+    await flush()
+    expect(fetcher.mock.calls.some(([url]) => url.endsWith('/invoke'))).toBe(false)
+    const select = document.querySelector<HTMLSelectElement>('#search-provider-select')!
+    select.value = `extension:${JSON.stringify(['example.b', row.id])}`
+    select.dispatchEvent(new Event('change', { bubbles: true }))
+    await flush()
+    document.querySelector<HTMLButtonElement>('.provider-controls button')!.click()
+    await flush(15)
+    const invocation = fetcher.mock.calls.find(([url]) => url.endsWith('/invoke'))!
+    expect(invocation[0]).toBe('/api/extensions/example.b/invoke')
+    expect(JSON.parse(String(invocation[1]?.body))).toEqual({ action: 'search', arguments: { version: 1, query: '猫猫', image_id: 0, limit: 100 }, expected_generation: 4 })
+    expect(JSON.parse(String(fetcher.mock.calls.find(([url]) => url.endsWith('/search-results'))?.[1]?.body))).toEqual({ ids: [52, 999, 50] })
+    expect(calls.filter(call => call.method === 'get_meme_info')).toHaveLength(0)
+    expect(Array.from(document.querySelectorAll('.provider-hit img'), img => img.getAttribute('src'))).toEqual(['/api/thumb/52/f52.png', '/api/thumb/50/f50.png'])
+    document.querySelector<HTMLButtonElement>('.provider-hit')!.click()
+    await flush()
+    expect(calls).toContainEqual({ method: 'copy_meme', args: [52] })
+    pluginError = 'provider_specific_failure'
+    document.querySelector<HTMLButtonElement>('.provider-controls button')!.click()
+    await flush(15)
+    expect(document.querySelector('.provider-status')?.textContent).toContain('搜索未完成，请检查插件设置与授权')
+    expect(document.querySelector('.provider-status')?.textContent).not.toContain(pluginError)
+    expect(document.querySelectorAll('.provider-hit')).toHaveLength(0)
+    expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/search-results'))).toHaveLength(1)
+  })
+
+  it('以图搜图固定右键图片，关闭后取消迟到的启动任务', async () => {
+    const action = { id: 'search', execution: 'task', interaction: 'none', task: { cancellable: true } }
+    const row = { id: 'search', point: 'main.search_provider', label: '搜索图片', action: action.id }
+    const plugin = { id: 'example.image', schema_version: 3, can_use: true, generation: 2,
+      descriptor: { actions: [action], contributes: [row] }, point_projection: { points: [{ ...row, renderer: 'search_provider', execution: 'task' }] } }
+    const task = { plugin_id: plugin.id, action_id: action.id, task_id: 'late-task', generation: 2, state: 'running' }
+    const start = deferred<unknown>()
+    const fetcher = vi.fn(async (url: string, _options?: RequestInit) => {
+      const data = url === '/api/extensions' ? { api_version: 3, plugins: [plugin] }
+        : url.endsWith('/invoke') ? await start.promise
+        : url.endsWith('/cancel') ? { task: { ...task, state: 'cancelled', cancel_requested: true } }
+        : { connections: [] }
+      return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) }
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const { wrapper } = await setupMainWindow(baseHandlers(() => makeRange(50, 3)), [0, 1])
+    wrappers.push(wrapper)
+    const menu = wrapper.getComponent({ name: 'ContextMenu' })
+    await wrapper.get('.meme-card[data-meme-id="51"]').trigger('contextmenu')
+    expect(menu.props('items')).toContainEqual(expect.objectContaining({ action: 'search-by-image' }))
+    menu.vm.$emit('action', 'search-by-image')
+    await flush()
+    expect(document.querySelector('.provider-source')?.textContent).toContain('meme 51')
+    document.querySelector<HTMLButtonElement>('.provider-controls button')!.click()
+    await flush()
+    expect(JSON.parse(String(fetcher.mock.calls.find(([url]) => url.endsWith('/invoke'))?.[1]?.body))).toEqual({ action: 'search', arguments: { version: 1, query: '', image_id: 51, limit: 100 }, expected_generation: 2 })
+    const { NModal } = await import('naive-ui')
+    wrapper.getComponent({ name: 'SearchProviderDialog' }).getComponent(NModal).vm.$emit('update:show', false)
+    start.resolve({ ok: true, result: task })
+    await flush()
+    expect(fetcher.mock.calls.filter(([url]) => url.endsWith('/cancel'))).toHaveLength(1)
+    expect(fetcher.mock.calls.some(([url]) => url.endsWith('/search-results'))).toBe(false)
+  })
+
+  it('Shift+F10 打开图片菜单后 Enter 与 Space 交给菜单，关闭后才允许复制或勾选', async () => {
+    const action = { id: 'search', execution: 'task', interaction: 'none', task: { cancellable: true } }
+    const row = { id: 'search', point: 'main.search_provider', label: '搜索图片', action: action.id }
+    const plugin = { id: 'example.image', schema_version: 3, can_use: true, generation: 2,
+      descriptor: { actions: [action], contributes: [row] }, point_projection: { points: [{ ...row, renderer: 'search_provider', execution: 'task' }] } }
+    vi.stubGlobal('fetch', async (url: string) => ({ ok: true, json: async () => ({ ok: true, status: 'success',
+      data: url === '/api/extensions' ? { api_version: 3, plugins: [plugin] } : { connections: [] }, failures: [] }) }))
+    const handlers = baseHandlers(() => makeRange(50, 3))
+    handlers['copy_meme'] = () => ({ ok: true })
+    const { wrapper, state, calls } = await setupMainWindow(handlers, [0, 1])
+    wrappers.push(wrapper)
+    const card = wrapper.get<HTMLElement>('.meme-card[data-meme-id="51"]')
+    const menu = wrapper.getComponent({ name: 'ContextMenu' })
+    const propagated: KeyboardEvent[] = []
+    const capture = (event: KeyboardEvent) => propagated.push(event)
+    document.addEventListener('keydown', capture)
+    try {
+      card.element.focus()
+      await card.trigger('keydown', { key: 'F10', shiftKey: true })
+      expect(menu.props('visible')).toBe(true)
+      expect(menu.props('items')).toContainEqual(expect.objectContaining({ action: 'search-by-image' }))
+      for (const key of ['Enter', ' ']) await card.trigger('keydown', { key })
+      expect(propagated.map(event => [event.key, event.defaultPrevented])).toEqual([['Enter', false], [' ', false]])
+      expect(calls.filter(call => call.method === 'copy_meme')).toHaveLength(0)
+      await card.trigger('keydown', { key: 'Escape' })
+      expect(menu.props('visible')).toBe(false)
+      await card.trigger('keydown', { key: 'Enter' })
+      expect(calls).toContainEqual({ method: 'copy_meme', args: [51] })
+      await enableSortMode(wrapper)
+      await card.trigger('keydown', { key: 'F10', shiftKey: true })
+      expect(menu.props('visible')).toBe(true)
+      await card.trigger('keydown', { key: 'Enter' })
+      await card.trigger('keydown', { key: ' ' })
+      expect(state.selectedIds.size).toBe(0)
+      await card.trigger('keydown', { key: 'Escape' })
+      await card.trigger('keydown', { key: ' ' })
+      expect(state.selectedIds.has(51)).toBe(true)
+      expect(calls.filter(call => call.method === 'copy_meme')).toHaveLength(1)
+    } finally { document.removeEventListener('keydown', capture) }
   })
 
   it('图片右键单选可调用限一张的动作，多选隐藏并阻止旧菜单调用', async () => {
