@@ -1,6 +1,7 @@
 {
   "schema_version": 1,
   "ids": [
+    "ai.assistant",
     "source.douyin",
     "source.qq-mobile",
     "source.qqnt",
@@ -13,6 +14,7 @@
     "transport.lan"
   ],
   "full_tokens": [
+    "ai.assistant",
     "ftp_host",
     "ftp_password",
     "ftp_path",
@@ -23,6 +25,7 @@
     "ftp_user",
     "lan_port",
     "lan_secret",
+    "ohmymeme_plugin_ai_assistant",
     "ohmymeme_plugin_douyin",
     "ohmymeme_plugin_lan",
     "ohmymeme_plugin_qq_mobile",
@@ -75,6 +78,7 @@
     "webdav_user"
   ],
   "short_tokens": [
+    "assistant",
     "douyin",
     "ftp",
     "lan",
