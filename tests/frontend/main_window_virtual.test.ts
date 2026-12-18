@@ -1101,6 +1101,113 @@ describe('MainWindow 虚拟网格拖拽接线', () => {
     expect(calls.every(call => call.method !== 'open_settings')).toBe(true)
   })
 
+  it('图片右键动作固定打开时的选图和代次，仅向声明的动作传参', async () => {
+    const action = { id: 'inspect', execution: 'request', input_schema: { type: 'object', additionalProperties: false,
+      properties: { meme_ids: { type: 'array' } }, required: ['meme_ids'] } }
+    const row = { id: 'inspect', point: 'main.context_menu', label: '检查选图', action: action.id, when: { selection_count_gt: 1 } }
+    const plugin = { id: 'example.inspect', schema_version: 3, can_use: true, effective_enabled: true, generation: 4,
+      descriptor: { actions: [action], contributes: [row] }, point_projection: { points: [{ ...row, renderer: 'context_menu', execution: 'request' }] } }
+    const fetcher = vi.fn(async (url: string, _options?: RequestInit) => {
+      const data = url === '/api/extensions' ? { api_version: 3, plugins: [plugin] } : url.endsWith('/invoke') ? { result: 'ok' } : { connections: [] }
+      return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) }
+    })
+    vi.stubGlobal('fetch', fetcher)
+    const { wrapper, state } = await setupMainWindow(baseHandlers(() => makeRange(50, 3)), [0, 1], 300, true)
+    wrappers.push(wrapper)
+    await enableSortMode(wrapper)
+    state.selectedIds = new Set([51, 52])
+    const menu = wrapper.getComponent({ name: 'ContextMenu' })
+    await wrapper.get('.meme-card[data-meme-id="50"]').trigger('contextmenu')
+    expect(menu.props('items')).not.toContainEqual(expect.objectContaining({ label: row.label }))
+    await wrapper.get('.meme-card[data-meme-id="51"]').trigger('contextmenu')
+    const key = `extension:${JSON.stringify([plugin.id, row.id])}`
+    expect(menu.props('items').slice(-3)).toEqual([expect.objectContaining({ divider: true }),
+      { action: key, label: row.label, disabled: false }, expect.objectContaining({ action: 'delete' })])
+    state.selectedIds.clear()
+    menu.vm.$emit('action', key)
+    menu.vm.$emit('action', key)
+    await flush()
+    const requests = fetcher.mock.calls.filter(([url]) => url === '/api/extensions/example.inspect/invoke')
+    expect(requests).toHaveLength(1)
+    expect(JSON.parse(String(requests[0]?.[1]?.body))).toEqual({ action: action.id, arguments: { meme_ids: [51, 52] }, expected_generation: 4 })
+  })
+
+  it('图片右键单选可调用限一张的动作，多选隐藏并阻止旧菜单调用', async () => {
+    const ids = { type: 'array', maxItems: 1, items: { type: 'integer' } }
+    const actions = [{ properties: { meme_ids: ids } }, { additionalProperties: ids }].map((schema, index) => ({
+      id: `single${index}`, execution: 'request', input_schema: { type: 'object', ...schema },
+    }))
+    const rows = actions.map(({ id }) => ({ id, label: id, action: id, point: 'main.context_menu' }))
+    const plugin = { id: 'example.single', schema_version: 3, can_use: true, effective_enabled: true, generation: 7,
+      descriptor: { actions, contributes: rows }, point_projection: { points: rows.map(row => ({ ...row, renderer: 'context_menu', execution: 'request' })) } }
+    const requests: unknown[] = []
+    vi.stubGlobal('fetch', async (url: string, options?: RequestInit) => {
+      if (url.endsWith('/invoke')) requests.push(JSON.parse(String(options?.body)))
+      const data = url === '/api/extensions' ? { api_version: 3, plugins: [plugin] } : url.endsWith('/invoke') ? { result: 'ok' } : { connections: [] }
+      return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) }
+    })
+    const { wrapper, state } = await setupMainWindow(baseHandlers(() => makeRange(50, 3)), [0, 1], 300, true)
+    wrappers.push(wrapper)
+    await enableSortMode(wrapper)
+    state.selectedIds = new Set([51])
+    const card = wrapper.get('.meme-card[data-meme-id="51"]')
+    const menu = wrapper.getComponent({ name: 'ContextMenu' })
+    const keys = rows.map(row => `extension:${JSON.stringify([plugin.id, row.id])}`)
+    for (const key of keys) {
+      await card.trigger('contextmenu')
+      expect(menu.props('items')).toContainEqual(expect.objectContaining({ action: key, disabled: false }))
+      menu.vm.$emit('action', key)
+      await flush()
+    }
+    expect(requests).toEqual(rows.map(row => ({ action: row.id, arguments: { meme_ids: [51] }, expected_generation: 7 })))
+    state.selectedIds.add(52)
+    await card.trigger('contextmenu')
+    for (const key of keys) {
+      expect(menu.props('items')).not.toContainEqual(expect.objectContaining({ action: key }))
+      menu.vm.$emit('action', key)
+      await flush()
+    }
+    expect(requests).toHaveLength(2)
+  })
+
+  it('图片右键隐藏不兼容动作，后台任务启动失败后允许重新点击', async () => {
+    const ids = { type: 'array', items: { type: 'integer' } }
+    const actions = [
+      { properties: { meme_ids: ids } },
+      { properties: { meme_ids: { type: 'array', items: { type: 'string' } } } },
+      { additionalProperties: { type: 'string' } },
+      { properties: { meme_ids: ids, collection_id: { type: 'integer' } }, required: ['collection_id'] },
+    ].map((schema, index) => ({ id: `action${index}`, execution: 'task', background: true, input_schema: { type: 'object', ...schema } }))
+    const rows = actions.map(({ id }) => ({ id, label: id, action: id, point: 'main.context_menu' }))
+    const plugin = { id: 'example.retry', schema_version: 3, can_use: true, effective_enabled: true, generation: 5,
+      descriptor: { actions, contributes: rows }, point_projection: { points: rows.map(row => ({ ...row, renderer: 'context_menu', execution: 'task' })) } }
+    const task = { plugin_id: plugin.id, action_id: 'action0', task_id: 'context-retry', generation: 5, state: 'running' }
+    let attempts = 0
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url.endsWith('/invoke') && ++attempts === 1) throw new Error('启动失败')
+      const data = url === '/api/extensions' ? { api_version: 3, plugins: [plugin] } : url.endsWith('/invoke') ? { result: task } : { connections: [] }
+      return { ok: true, json: async () => ({ ok: true, status: 'success', data, failures: [] }) }
+    })
+    const { wrapper } = await setupMainWindow(baseHandlers(() => makeRange(50, 1)), [0, 1])
+    const { menuInvocations, menuTasks } = await import('../../src/ohmymeme/presentation/frontend/shared/extension-menu-tasks')
+    wrappers.push(wrapper)
+    const menu = wrapper.getComponent({ name: 'ContextMenu' })
+    const key = `extension:${JSON.stringify([plugin.id, task.action_id])}`
+    try {
+      for (let attempt = 1; attempt <= 2; attempt++) {
+        await wrapper.get('.meme-card[data-meme-id="50"]').trigger('contextmenu')
+        const items = menu.props('items').filter((item: { action: string }) => item.action.startsWith('extension:'))
+        expect(items).toEqual([{ action: key, label: task.action_id, disabled: false }])
+        menu.vm.$emit('action', key)
+        expect(menuInvocations.has(key)).toBe(true)
+        await flush()
+        expect(menuInvocations.has(key)).toBe(false)
+        expect(attempts).toBe(attempt)
+        expect(menuTasks.get(task.task_id)?.background).toBe(attempt === 2 ? true : undefined)
+      }
+    } finally { menuTasks.delete(task.task_id) }
+  })
+
   it('dispatches same-named extension menu actions and views using their active plugin identity', async () => {
     const action = { id: 'run', execution: 'request', input_schema: { type: 'object', additionalProperties: false } }
     const required = { id: 'needs-input', execution: 'request', input_schema: { type: 'object', properties: { name: { type: 'string', default: 'example' } }, required: ['name'] } }

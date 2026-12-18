@@ -79,6 +79,19 @@ class PluginFiles:
             target.unlink(missing_ok=True)
             raise
 
+    # 预览只发布至当前工作区，编码或摘要失败均回收目标。
+    def export_preview(self, workspace, suffix, render):
+        workspace = Path(workspace).resolve()
+        fd, output = tempfile.mkstemp(prefix="preview-", suffix=suffix, dir=workspace)
+        os.close(fd)
+        target = Path(output)
+        try:
+            metadata = render(target)
+            return {**metadata, **self._projection(workspace, target)}
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+
     # 摘要只校验当前声明的包内资源，不添加网络获取或签名机制。
     def resource(self, root, value, digest):
         path = self.local_file(root, value)

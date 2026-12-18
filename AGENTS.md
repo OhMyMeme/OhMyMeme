@@ -187,6 +187,8 @@ tests/
 ```
 
 ## js_api 桥接规范
+
+- `host_api 3.1.0` 的 `library@1/query` 只返回无路径的图库投影，`export_preview` 经 `adapters/media/preview.py` 编码到工作区，`patch_metadata` 按内容哈希核对后在短事务中更新，仅改名重建清单。`main.context_menu` 为稳定动作扩展点，只在图片右键上下文注入目标，协议见 [worker 文档](docs/plugin-worker-protocol.md)。
 - 主 WebView 的图库、窗口和设置经 `JsApi` 的显式 Bridge 调用，参数与结果限 JSON。缩略图走 `/api/thumb/{id}`。不得为新来源增加专属方法、动态 Bridge 或任意 execute。
 - `plugin.json` 是 SDK3 唯一声明源：`schema_version: 3`、引擎范围、`ohmymeme.plugins.v3` 入口、完整平台 payload、settings/schema、actions、services、contributes、resources、migrations、permissions、triggers 与版本依赖。`create_plugin()` 返回独立实例并显式 `register(registrar)`；注册集合与声明一致，不按前端传来的名称做任意 `getattr`。
 - `ExtensionHost` 负责已安装描述符、资格、动作/任务、配置快照和 generation；`PackageStore` 负责静态安装/活动版本，`PluginSettingsStore` 负责命名空间/归档/加密。SDK3 不依赖旧固定 provider registry、旧 action 矩阵或来源枚举；旧 SDK1/2 项只列出需升级，不能由新 worker 执行。

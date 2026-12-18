@@ -19,6 +19,7 @@ const emit = defineEmits<{
 
 // MenuItem 转 NDropdown 选项（保留子菜单、危险色与禁用态）
 function toOption(item: MenuItem): Record<string, unknown> {
+  if (item.divider) return { type: 'divider', key: item.action }
   const option: Record<string, unknown> = {
     key: item.action,
     label: item.label,

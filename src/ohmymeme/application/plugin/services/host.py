@@ -4,9 +4,15 @@ import threading
 import time
 from collections import deque
 
+from ohmymeme_plugin_sdk import (
+    LIBRARY_EXPORT_PREVIEW,
+    LIBRARY_PATCH_METADATA,
+    LIBRARY_QUERY,
+)
 from ohmymeme_plugin_sdk.validation import validate_json
 
 from ohmymeme.application.operations.contracts import ResourceKind
+from ohmymeme.domain.manifest import ManifestValidationError, validate_manifest_text
 from ohmymeme.domain.paths import is_safe_filename, is_valid_group_name
 from ohmymeme.ports.imports import ImportPath
 from ohmymeme.ports.plugin_files import PluginFilesPort
@@ -33,6 +39,112 @@ def _scope(scope, name):
     return scope[name] if isinstance(scope, dict) else getattr(scope, name)
 
 
+# 布尔值不能作为图库身份。
+def _positive(value):
+    return type(value) is int and 1 <= value < 2**63
+
+
+# 仅接受有界查询和显式过滤条件。
+def _validate_query(args):
+    _arguments(
+        args,
+        optional=(
+            "ids",
+            "after_id",
+            "limit",
+            "missing_description",
+            "untagged",
+            "collection_id",
+            "exclude_collection_ids",
+        ),
+    )
+    for key in ("ids", "exclude_collection_ids"):
+        values = args.get(key, [])
+        if (
+            type(values) is not list
+            or len(values) > 200
+            or not all(map(_positive, values))
+        ):
+            raise ValueError("invalid_service_arguments")
+    after = args.get("after_id", 0)
+    limit = args.get("limit", 50)
+    if (
+        type(after) is not int
+        or not 0 <= after < 2**63
+        or not _positive(limit)
+        or limit > 200
+        or type(args.get("missing_description", False)) is not bool
+        or type(args.get("untagged", False)) is not bool
+        or (
+            args.get("collection_id") is not None
+            and not _positive(args["collection_id"])
+        )
+    ):
+        raise ValueError("invalid_service_arguments")
+
+
+# 在写入前逐项核对补丁，避免部分接受非法批次。
+def _validate_patch(action, args):
+    if action.get("execution") == "task" and not {
+        "library.transaction",
+        "library.write",
+    }.intersection(action.get("task", {}).get("resources", [])):
+        raise ValueError("resource_declaration_required")
+    _arguments(args, required=("items",))
+    items = args["items"]
+    if type(items) is not list or not 1 <= len(items) <= 100:
+        raise ValueError("invalid_service_arguments")
+    for item in items:
+        _arguments(
+            item,
+            required=("meme_id", "expected_file_hash"),
+            optional=(
+                "description",
+                "description_mode",
+                "name",
+                "name_mode",
+                "add_tags",
+                "remove_tags",
+            ),
+        )
+        if (
+            not _positive(item["meme_id"])
+            or not isinstance(item["expected_file_hash"], str)
+            or not item["expected_file_hash"].strip()
+            or item.get("description_mode", "if_empty")
+            not in ("if_empty", "replace", "append")
+            or item.get("name_mode", "if_empty") not in ("if_empty", "replace")
+        ):
+            raise ValueError("invalid_service_arguments")
+        for key, limit in (("description", 4000), ("name", 255)):
+            text = item.get(key)
+            if text is not None and (
+                not isinstance(text, str) or "\0" in text or len(text) > limit
+            ):
+                raise ValueError("invalid_service_arguments")
+        name = item.get("name")
+        if name is not None:
+            try:
+                validate_manifest_text(name)
+            except ManifestValidationError:
+                raise ValueError("invalid_service_arguments") from None
+            if "\x7f" in name:
+                raise ValueError("invalid_service_arguments")
+        for key in ("add_tags", "remove_tags"):
+            tags = item.get(key, [])
+            if (
+                type(tags) is not list
+                or len(tags) > 64
+                or any(
+                    not isinstance(tag, str)
+                    or "\0" in tag
+                    or not 1 <= len(tag.strip()) <= 64
+                    for tag in tags
+                )
+            ):
+                raise ValueError("invalid_service_arguments")
+
+
 class HostServices:
     # 仅持有宿主工厂与配置服务，不向插件暴露它们的持久路径。
     def __init__(
@@ -52,6 +164,7 @@ class HostServices:
         self._dialog = dialog
         self._python_environments = None
         self._library = None
+        self._metadata = {}
         self._transfers = None
         self._path_grants: PluginPathGrantsPort | None = None
         self._path_authorized = None
@@ -126,8 +239,36 @@ class HostServices:
         self._python_environments = tasks
 
     # 容器注入公共图库投影、导出和元数据提交，不向插件暴露持久路径。
-    def bind_library(self, snapshot, export_file, apply_metadata, describe):
+    def bind_library(
+        self,
+        snapshot,
+        export_file,
+        apply_metadata,
+        describe,
+        *,
+        query=None,
+        export_preview=None,
+        patch_metadata=None,
+    ):
         self._library = (snapshot, export_file, apply_metadata, describe)
+        self._metadata = {
+            "query": query,
+            "export_preview": export_preview,
+            "patch_metadata": patch_metadata,
+        }
+
+    # 仅公布当前描述符有权使用且已绑定的方法。
+    def library_features(self, permissions):
+        return [
+            feature
+            for permission, feature in (
+                ("read", LIBRARY_QUERY),
+                ("read", LIBRARY_EXPORT_PREVIEW),
+                ("write", LIBRARY_PATCH_METADATA),
+            )
+            if permission in permissions
+            and callable(self._metadata.get(feature.split("/")[1]))
+        ]
 
     # 共享设置是显式投影能力，不是完整 Config 的序列化出口。
     def bind_transfers(self, transfers):
@@ -169,6 +310,9 @@ class HostServices:
                 "apply_metadata",
                 "apply_metadata_file",
                 "describe",
+                "query",
+                "export_preview",
+                "patch_metadata",
             },
             "settings.transfer@1": {"export", "apply"},
             "config@1": {"read", "patch"},
@@ -320,6 +464,40 @@ class HostServices:
     def _library_call(self, scope, method, arguments):
         if self._library is None:
             raise ValueError("service_unavailable:library@1")
+        if method in self._metadata:
+            callback = self._metadata[method]
+            if callback is None:
+                raise ValueError("service_unavailable:library@1")
+            with _scope(scope, "operation").lease(ResourceKind.DATABASE):
+                self._require_active(scope)
+                if method == "query":
+                    _validate_query(arguments)
+                    return callback(**arguments)
+                if method == "patch_metadata":
+                    _validate_patch(_scope(scope, "action"), arguments)
+                    return callback(arguments["items"])
+                _arguments(
+                    arguments,
+                    required=("meme_id",),
+                    optional=("max_edge", "format", "animated_grid"),
+                )
+                meme_id = arguments["meme_id"]
+                edge = arguments.get("max_edge", 768)
+                fmt = arguments.get("format", "jpeg")
+                grid = arguments.get("animated_grid", True)
+                if (
+                    not _positive(meme_id)
+                    or type(edge) is not int
+                    or not 64 <= edge <= 1024
+                    or fmt not in ("jpeg", "png", "webp")
+                    or type(grid) is not bool
+                ):
+                    raise ValueError("invalid_service_arguments")
+                return self._files.export_preview(
+                    _scope(scope, "workspace"),
+                    "." + fmt,
+                    lambda path: callback(meme_id, path, edge, fmt, grid),
+                )
         required = {
             "snapshot": (),
             "snapshot_file": (),

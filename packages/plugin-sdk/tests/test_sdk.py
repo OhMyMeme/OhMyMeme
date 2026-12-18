@@ -7,6 +7,10 @@ from pathlib import Path
 import pytest
 
 from ohmymeme_plugin_sdk import (
+    HOST_API_VERSION,
+    LIBRARY_EXPORT_PREVIEW,
+    LIBRARY_PATCH_METADATA,
+    LIBRARY_QUERY,
     ImportResult,
     PluginContext,
     Registrar,
@@ -23,6 +27,18 @@ from ohmymeme_plugin_sdk import (
 )
 from ohmymeme_plugin_sdk.descriptor import host_api_matches
 from ohmymeme_plugin_sdk.worker import PluginWorker, WorkerContext
+
+
+def test_library_features_and_host_version():
+    assert HOST_API_VERSION == "3.1.0"
+    for expression in (">=3,<4", ">=3.0,<4", ">=3.1,<4"):
+        assert host_api_matches(expression)
+    assert not host_api_matches(">=3.2,<4")
+    assert not host_api_matches(">=3.1,<4", "3.0.0")
+    for feature in (LIBRARY_QUERY, LIBRARY_EXPORT_PREVIEW, LIBRARY_PATCH_METADATA):
+        service, method = feature.split("/")
+        expected = "library.write" if method == "patch_metadata" else "library.read"
+        assert permission_for_call(service, method) == expected
 
 
 @pytest.mark.parametrize("expression,version,expected", [

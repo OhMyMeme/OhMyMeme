@@ -12,6 +12,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from ohmymeme_plugin_sdk.descriptor import HOST_API_VERSION
+
 from ohmymeme.domain.plugin_repository import distribution_platform
 
 from .runtime import process_tree
@@ -757,7 +759,7 @@ class Supervisor:
                     "generation": generation,
                     "protocol_version": 3,
                     "host": {
-                        "host_api": "3.0",
+                        "host_api": HOST_API_VERSION,
                         "features": list(features or []),
                         "grants": list(grants or []),
                         "points": points or [],

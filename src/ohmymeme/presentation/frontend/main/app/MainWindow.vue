@@ -8,7 +8,7 @@ import GalleryControls from '../features/memes/GalleryControls.vue'
 import { defaultGalleryOptions, gallerySort, hasGalleryQuery, type GalleryOptions } from '../features/memes/galleryOptions'
 import { useDragSort, type DragDirection, type DragDropResult, type PointerSample, type ScrollFrame } from '../features/sorting/useDragSort'
 import { applyMarqueeSelection, buildDropOrder, gridSlotIndex, normalizeMarqueeRect, rectIntersects, type GridGeometry, type RectLike } from '../features/sorting/gridInteraction'
-import { useContextMenu, type MenuItem } from '../features/dialogs/useContextMenu'
+import { useContextMenu, type MenuItem, type MenuTrigger } from '../features/dialogs/useContextMenu'
 import ContextMenu from '../features/dialogs/ContextMenu.vue'
 import CollectionTreeNode from '../features/collections/CollectionTreeNode.vue'
 import ConfirmDialog from '../features/dialogs/ConfirmDialog.vue'
@@ -26,8 +26,9 @@ import WorkspacePanels from '../../settings-vue/app/WorkspacePanels.vue'
 import ExtensionSlot from '../../settings-vue/features/plugins/ExtensionSlot.vue'
 import type { Meme } from '../shared/types'
 import { api } from '../shared/bridge'
-import { extensionRows, useConnectionState, useExtensionState } from '../../shared/extension-state'
-import { menuTasks } from '../../shared/extension-menu-tasks'
+import { acceptsContextMenuArguments, buildContextMenuArguments, extensionPath, extensionRequest, extensionRows, matchesWhen, useConnectionState, useExtensionState } from '../../shared/extension-state'
+import { menuInvocations, menuTasks, rememberBackgroundStart, rememberMenuTask } from '../../shared/extension-menu-tasks'
+import type { InvokeBody } from '../shared/generated/bridge'
 import { NButton, NInput, NTag, NSpin, NDropdown, NModal, NSpace, useMessage, type DropdownDividerOption, type DropdownGroupOption, type DropdownOption, type DropdownRenderOption } from 'naive-ui'
 import { ListChecks, ArrowUp, ChevronRight, Minus, X, Heart, Folder, ImagePlus, Check, Ellipsis, Cloud, CloudUpload, CloudDownload, RefreshCw, Puzzle, Settings } from '@lucide/vue'
 
@@ -51,6 +52,7 @@ const connectionState = useConnectionState()
 const extensions = useExtensionState()
 const extensionMenu = ref<InstanceType<typeof ExtensionSlot> | null>(null)
 const extensionTools = computed(() => extensionRows(extensions, 'menus'))
+const contextMenuExtensions = computed(() => extensionRows(extensions, 'context_menu'))
 const menuPanel = ref<string | null>(null)
 const extensionToolOpen = computed(() => menuPanel.value !== null || extensionMenu.value?.opened === true)
 const titleMenuOpen = ref(false)
@@ -1845,7 +1847,13 @@ function onWindowMouseUp(e: MouseEvent) {
   }
 }
 
-// 图片归组统一由整理模式处理，右键菜单无需查询分组。
+// 工具栏和右键菜单共用同一视图标识。
+function currentView() {
+  const id = state.activeCollection
+  return id === -4 ? 'uncategorized' : id === -3 ? 'recent' : id === -2 ? 'favorites' : id && id > 0 ? 'collection' : 'all'
+}
+
+// 打开菜单时固定右键目标，后续选择变化不改变本次操作。
 function onMemeRightClick(e: MouseEvent, meme: Meme) {
   e.preventDefault()
   e.stopPropagation()
@@ -1869,8 +1877,18 @@ function onMemeRightClick(e: MouseEvent, meme: Meme) {
   if (state.activeCollection === -3) {
     items.push({ action: 'remove-recent', label: '从最近使用中删除' })
   }
+  const memeIds = state.selectedIds.has(meme.id) ? [...state.selectedIds] : [meme.id]
+  const matches = contextMenuExtensions.value.filter(row =>
+    acceptsContextMenuArguments(row.action?.['input_schema'], target.collectionId, memeIds)
+    && matchesWhen(row.contribution.when, {
+      view: currentView(), selectionCount: memeIds.length, searchActive: Boolean(state.searchQuery.trim() || state.activeTags.size),
+    }))
+  if (matches.length) {
+    items.push({ action: 'divider-extensions', label: '', divider: true })
+    for (const row of matches) items.push({ action: row.key, label: row.contribution.label, disabled: menuInvocations.has(row.key) })
+  }
   items.push({ action: 'delete', label: target.collectionId && target.collectionId > 0 ? '从当前分组删除' : '从全库删除', danger: true })
-  ctx.show(items, { ...target, memeId: meme.id, filename: meme.filename, memeName: meme.name, favorited: meme.favorited }, posX, posY)
+  ctx.show(items, { ...target, memeIds, extensionRevision: extensions.revision.value, memeId: meme.id, filename: meme.filename, memeName: meme.name, favorited: meme.favorited }, posX, posY)
 }
 
 // 只有顶层分组支持手动新建子分组。
@@ -1920,9 +1938,42 @@ async function deleteFolder(id: number) {
   if (!refreshed) message.warning('分组已删除，请重新扫描以刷新分组列表')
 }
 
+// 复核贡献身份，任务与更多菜单共用启动保护和进度记录。
+async function invokeContextExtensionAction(key: string, trigger: MenuTrigger) {
+  const row = contextMenuExtensions.value.find(item => item.key === key)
+  const ids = trigger.memeIds ?? (trigger.memeId ? [trigger.memeId] : [])
+  const collectionId = trigger.collectionId ?? null
+  if (!row?.action || trigger.extensionRevision !== extensions.revision.value
+    || !ids.length || !acceptsContextMenuArguments(row.action['input_schema'], collectionId, ids)) {
+    showToast('扩展已变化，请重新打开右键菜单')
+    return
+  }
+  if (menuInvocations.has(key)) return
+  menuInvocations.add(key)
+  const generation = row.plugin.generation
+  const label = row.contribution.label
+  try {
+    const body: InvokeBody = { action: row.action.id, arguments: buildContextMenuArguments(row.action['input_schema'], ids, collectionId) }
+    if (typeof generation === 'number') body.expected_generation = generation
+    const invoke = () => extensionRequest(extensionPath(row.plugin.id) + '/invoke', body).then(response => response['result'])
+    if (row.action.execution === 'task') {
+      if (row.action.background === true && typeof generation === 'number') {
+        await rememberBackgroundStart(invoke, row.plugin.id, row.action.id, label, generation)
+      } else rememberMenuTask(await invoke(), row.plugin.id, row.action.id, label, generation)
+      showToast(`已启动：${label}，可在「更多 → 扩展任务」查看`)
+    } else {
+      await invoke()
+      showToast(`已完成：${label}`)
+    }
+  } catch (error) {
+    showToast(`${label} 失败：${error instanceof Error ? error.message : String(error)}，请重试`)
+  } finally { menuInvocations.delete(key) }
+}
+
 async function onCtxAction(action: string) {
   ctx.hide()
   const t = ctx.trigger.value
+  if (action.startsWith('extension:')) return invokeContextExtensionAction(action, t)
   // 触发上下文可选字段统一窄化，避免把 undefined 传入桥接参数
   const memeId = t.memeId ?? 0
   const memeName = t.memeName ?? ''
@@ -2673,7 +2724,7 @@ watch(folderCards, () => {
       </div>
       <div class="titlebar__actions">
         <div class="titlebar__extensions">
-          <ExtensionToolbar :view="state.activeCollection === -4 ? 'uncategorized' : state.activeCollection === -3 ? 'recent' : state.activeCollection === -2 ? 'favorites' : state.activeCollection ? 'collection' : 'all'" :selection-count="state.selectedIds.size" :search-active="!!state.searchQuery" />
+          <ExtensionToolbar :view="currentView()" :selection-count="state.selectedIds.size" :search-active="!!state.searchQuery" />
         </div>
         <NDropdown v-model:show="titleMenuOpen" trigger="click" placement="bottom-end" :options="titleMenuOptions" @select="onTitleMenuSelect">
           <NButton id="title-more" class="icon-btn" quaternary title="更多操作" aria-label="更多操作" aria-haspopup="menu" :aria-expanded="titleMenuOpen">

@@ -2,6 +2,10 @@ from .context import PluginContext
 from .contracts import ImportResult, TaskCancelled
 from .descriptor import (
     ENTRY_POINT_GROUP,
+    HOST_API_VERSION,
+    LIBRARY_EXPORT_PREVIEW,
+    LIBRARY_PATCH_METADATA,
+    LIBRARY_QUERY,
     SDK_API_VERSION,
     descriptor_schema,
     host_api_matches,
@@ -18,10 +22,14 @@ from .validation import (
     validate_value,
 )
 
-__version__ = "3.0.0"
+__version__ = "3.1.0"
 
 __all__ = [
     "ENTRY_POINT_GROUP",
+    "HOST_API_VERSION",
+    "LIBRARY_EXPORT_PREVIEW",
+    "LIBRARY_PATCH_METADATA",
+    "LIBRARY_QUERY",
     "SDK_API_VERSION",
     "ImportResult",
     "PluginContext",

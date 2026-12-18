@@ -260,7 +260,7 @@ def _parse_collections(entries, parent_path):
 def _text(value):
     if not isinstance(value, str):
         raise ManifestValidationError("invalid_text")
-    _validate_text(value)
+    validate_manifest_text(value)
     normalized = unicodedata.normalize("NFC", value)
     if not normalized:
         raise ManifestValidationError("invalid_text")
@@ -269,13 +269,13 @@ def _text(value):
 
 def _validate_json_value(value):
     if isinstance(value, str):
-        _validate_text(value)
+        validate_manifest_text(value)
         return
     if isinstance(value, dict):
         for key, item in value.items():
             if not isinstance(key, str):
                 raise ManifestValidationError("invalid_object_key")
-            _validate_text(key)
+            validate_manifest_text(key)
             _validate_json_value(item)
         return
     if isinstance(value, list):
@@ -311,7 +311,8 @@ def _validate_canonical_value(value):
     raise ManifestValidationError("invalid_json_value")
 
 
-def _validate_text(value):
+# 清单解析和写前准入共用控制字符与代理码位规则。
+def validate_manifest_text(value):
     for character in value:
         point = ord(character)
         if point <= 0x1F:

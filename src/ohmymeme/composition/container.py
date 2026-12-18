@@ -31,6 +31,7 @@ from ohmymeme.adapters.media.import_decoder import (
     decode_stego,
     inspect_animation,
 )
+from ohmymeme.adapters.media.preview import render_preview
 from ohmymeme.adapters.network.fetch_policy import FetchPolicy
 from ohmymeme.adapters.platform.hotkey import GlobalHotkey
 from ohmymeme.adapters.platform.system import is_auto_start_enabled, set_auto_start
@@ -470,6 +471,9 @@ class Container:
             self._extension_export_file,
             self._extension_apply_metadata,
             self._extension_describe,
+            query=self.db.query_memes_metadata,
+            export_preview=self._extension_export_preview,
+            patch_metadata=self._extension_patch_metadata,
         )
         runtime = IsolatedRuntime(
             (
@@ -620,6 +624,52 @@ class Container:
                 if source.stat().st_size > 64 * 1024 * 1024:
                     raise ValueError("asset_too_large")
                 shutil.copyfile(source, destination)
+
+    # 切根与原图变更期间不允许读取不一致的预览。
+    def _extension_export_preview(
+        self, meme_id, destination, max_edge, fmt, animated_grid
+    ):
+        with self.assets.storage_switch_lock:
+            with self.remote_mutations.mutation("extension.library.export_preview"):
+                row = self.db.get_by_id(meme_id)
+                if not row or row.get("stego_of_hash"):
+                    raise ValueError("asset_missing")
+                source = self.assets.resolve(row["filename"], row["rel_path"])
+                if not source.is_file():
+                    raise ValueError("asset_missing")
+                if source.stat().st_size > 64 * 1024 * 1024:
+                    raise ValueError("asset_too_large")
+                return render_preview(
+                    source,
+                    destination,
+                    max_edge=max_edge,
+                    fmt=fmt,
+                    animated_grid=animated_grid,
+                )
+
+    # 描述和标签仅保存在本机，只有改名影响同步清单。
+    def _extension_patch_metadata(self, items):
+        with self.remote_mutations.mutation(
+            "extension.library.patch_metadata"
+        ) as lease:
+            published = False
+
+            # 同一连接读取待提交名称，发布失败由写事务回滚整批。
+            def publish():
+                nonlocal published
+                self.build_manifest(prune_empty=False)
+                published = True
+
+            with self._manifest_lock:
+                try:
+                    results, _ = self.db.patch_memes_metadata(items, on_rename=publish)
+                except Exception:
+                    # 发布后 SQLite 提交失败，按已回滚的数据库重新生成清单。
+                    if published:
+                        self.build_manifest(prune_empty=False)
+                    raise
+            lease.commit()
+            return {"results": results}
 
     # 验证后复用公共排序/分组投影，仍由宿主掌握图库提交和 lease。
     def _extension_describe(self, ids):

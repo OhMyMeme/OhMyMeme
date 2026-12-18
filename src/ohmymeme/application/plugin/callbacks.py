@@ -94,7 +94,16 @@ class PluginCallbacks:
                 )
             ) or (
                 params["service"] == "library@1"
-                and params["method"] in ("apply_metadata", "apply_metadata_file")
+                and (
+                    params["method"] in ("apply_metadata", "apply_metadata_file")
+                    or (
+                        params["method"] == "patch_metadata"
+                        and any(
+                            row.get("status") == "updated"
+                            for row in result.get("results", [])
+                        )
+                    )
+                )
             ):
                 notify = self._library_changed()
                 if notify is not None:

@@ -385,6 +385,13 @@ class ExtensionHost:
         registry = self._command_registry
         features = self.services.available_features()
         if any(
+            "library@1" in entry.get("uses", [])
+            for group in ("actions", "services")
+            for entry in descriptor.get(group, [])
+        ):
+            permissions = set(descriptor.get("permissions", {}).get("library", []))
+            features.extend(self.services.library_features(permissions))
+        if any(
             "library.import@1" in action.get("uses", [])
             for action in descriptor.get("actions", [])
         ):
@@ -410,7 +417,7 @@ class ExtensionHost:
             and getattr(registry, "enabled", False) is True
         ):
             features.append("x-commands")
-        return features
+        return list(dict.fromkeys(features))
 
     def revoke_permissions(self, plugin_id):
         # 后续动作、服务调用和回调立即重新读取授权。

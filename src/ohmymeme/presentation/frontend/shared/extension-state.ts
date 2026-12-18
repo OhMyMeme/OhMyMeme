@@ -6,6 +6,7 @@ import type { SyncPolicy } from '../main/shared/generated/bridge'
 export interface ExtensionAction { id: string; execution: 'request' | 'task'; background?: boolean; [key: string]: unknown }
 export interface ExtensionContribution {
   id: string; point: string; label: string
+  when?: { view?: 'all' | 'uncategorized' | 'collection' | 'recent' | 'favorites'; has_selection?: boolean; selection_count_gt?: number; search_active?: boolean; plugin_enabled?: boolean }
   view?: { kind: 'iframe'; entry: string; assets_root: string }; actions?: string[]; action?: string
 }
 export interface ProjectedContribution extends ExtensionContribution { renderer: string; execution?: 'request' | 'task'; order?: number }
@@ -180,7 +181,87 @@ export function useExtensionState() {
 // 变更成功后撤销旧会话并刷新所有同窗消费者。
 export function notifyExtensionsChanged() { window.dispatchEvent(new Event(extensionChangeEvent)) }
 
-export type ContributionSlot = 'imports' | 'settings' | 'menus'
+export type ContributionSlot = 'imports' | 'settings' | 'menus' | 'context_menu'
+
+// SDK 支持单一类型和联合类型，整数也满足 number。
+function permitsType(type: unknown, expected: string): boolean {
+  return type === expected || (Array.isArray(type) && type.includes(expected))
+}
+
+function permitsId(type: unknown): boolean {
+  return permitsType(type, 'integer') || permitsType(type, 'number')
+}
+
+// 图片与分组 ID 共用 SDK 数值边界，空分组只检查类型和枚举。
+function acceptsIdValue(schema: Record<string, unknown>, value: number | null): boolean {
+  const { type, enum: values, minimum, maximum, exclusiveMinimum, exclusiveMaximum } = schema
+  if (values !== undefined && (!Array.isArray(values) || !values.includes(value))) return false
+  if (value === null) return type === undefined || permitsType(type, 'null')
+  return Number.isSafeInteger(value) && (type === undefined || permitsId(type))
+    && (minimum === undefined || (typeof minimum === 'number' && value >= minimum))
+    && (maximum === undefined || (typeof maximum === 'number' && value <= maximum))
+    && (exclusiveMinimum === undefined || (typeof exclusiveMinimum === 'number' && value > exclusiveMinimum))
+    && (exclusiveMaximum === undefined || (typeof exclusiveMaximum === 'number' && value < exclusiveMaximum))
+}
+
+// 目录投影只核验类型，打开和点击菜单时按实际选图逐项核验。
+function acceptsIds(schema: unknown, ids?: readonly number[]): boolean {
+  if (!isObject(schema) || !permitsType(schema['type'], 'array')) return false
+  const { items, minItems, maxItems, enum: values } = schema
+  if (items !== undefined && (!isObject(items) || !permitsId(items['type']))) return false
+  if (ids === undefined) return true
+  if (minItems !== undefined && (typeof minItems !== 'number' || ids.length < minItems)) return false
+  if (maxItems !== undefined && (typeof maxItems !== 'number' || ids.length > maxItems)) return false
+  if (values !== undefined && (!Array.isArray(values) || !values.some(candidate =>
+    Array.isArray(candidate) && candidate.length === ids.length && ids.every((id, index) => candidate[index] === id)))) return false
+  return items === undefined || ids.every(id => acceptsIdValue(items, id))
+}
+
+// 目录投影先校验类型，菜单打开时再按实际分组核验必填值。
+export function acceptsContextMenuArguments(schema: unknown, collectionId?: number | null, memeIds?: readonly number[]): boolean {
+  if (!isObject(schema) || schema['type'] !== 'object') return false
+  const { properties, required, additionalProperties } = schema
+  if (required !== undefined && (!Array.isArray(required) || required.some(key => key !== 'meme_ids' && key !== 'collection_id'))) return false
+  if (properties !== undefined && !isObject(properties)) return false
+  const collection = properties?.['collection_id']
+  const needsCollection = required?.includes('collection_id')
+  if (collection === undefined) {
+    if (needsCollection) return false
+  } else {
+    if (!isObject(collection)) return false
+    const type = collection['type']
+    if (type !== undefined && !permitsId(type) && !permitsType(type, 'null')) return false
+    if (collectionId !== undefined && (collectionId !== null || needsCollection) && !acceptsIdValue(collection, collectionId)) return false
+  }
+  const ids = properties?.['meme_ids']
+  if (ids !== undefined) return acceptsIds(ids, memeIds)
+  return additionalProperties === undefined || additionalProperties === true || acceptsIds(additionalProperties, memeIds)
+}
+
+// 按声明注入参数，不向封闭对象增加未知字段。
+export function buildContextMenuArguments(schema: unknown, memeIds: number[], collectionId: number | null): Record<string, number[] | number | null> {
+  if (!isObject(schema)) return {}
+  const properties = isObject(schema['properties']) ? schema['properties'] : {}
+  const args: Record<string, number[] | number | null> = {}
+  if (Object.hasOwn(properties, 'meme_ids') || schema['additionalProperties'] !== false) args['meme_ids'] = memeIds
+  const collection = properties['collection_id']
+  if (isObject(collection) && acceptsIdValue(collection, collectionId)) args['collection_id'] = collectionId
+  return args
+}
+
+// 已启用插件的条件只能引用当前视图、目标选择和搜索状态。
+export function matchesWhen(when: ExtensionContribution['when'], context: {
+  view: NonNullable<ExtensionContribution['when']>['view']; selectionCount: number; searchActive: boolean
+}): boolean {
+  if (when === undefined) return true
+  return isObject(when) && Object.entries(when).every(([key, value]) => {
+    if (key === 'view') return value === context.view
+    if (key === 'has_selection') return value === (context.selectionCount > 0)
+    if (key === 'selection_count_gt') return typeof value === 'number' && Number.isInteger(value) && value >= 0 && context.selectionCount > value
+    if (key === 'search_active') return value === context.searchActive
+    return key === 'plugin_enabled' && value === true
+  })
+}
 
 // 宿主已校验 schema 结构。仅检查 SDK3 对空对象实际应用的约束，默认值不会补入参数。
 function acceptsEmptyArguments(schema: unknown): boolean {
@@ -193,7 +274,7 @@ function acceptsEmptyArguments(schema: unknown): boolean {
 }
 
 export function extensionRows(state: ReturnType<typeof createExtensionState>, slot?: ContributionSlot, pluginId?: string) {
-  const points = { imports: 'import.dialog', settings: 'settings.section', menus: 'menu.item' }
+  const points = { imports: 'import.dialog', settings: 'settings.section', menus: 'menu.item', context_menu: 'main.context_menu' }
   return state.plugins.value.filter(plugin => (!pluginId || plugin.id === pluginId) && plugin.effective_enabled !== false && state.canUse(plugin)).flatMap(plugin =>
     (Array.isArray(plugin.point_projection?.points) ? plugin.point_projection.points : []).flatMap(contribution => {
       const renderer = contribution?.renderer as ContributionSlot
@@ -202,7 +283,10 @@ export function extensionRows(state: ReturnType<typeof createExtensionState>, sl
         || typeof contribution.label !== 'string' || !contribution.label.trim()) return []
       const declared = plugin.descriptor?.contributes.find(item => item.id === contribution.id && item.point === contribution.point)
       const action = contribution.view ? undefined : plugin.descriptor?.actions.find(item => item.id === contribution.action && item.execution === contribution.execution)
-      if (contribution.view) {
+      if (renderer === 'context_menu') {
+        // 插件详情的通用入口没有图片上下文，不能用空参数启动右键动作。
+        if (slot !== 'context_menu' || !declared || declared.view || declared.action !== contribution.action || !action || !acceptsContextMenuArguments(action['input_schema'])) return []
+      } else if (contribution.view) {
         if (!declared?.view || contribution.view.kind !== 'iframe' || declared.view.entry !== contribution.view.entry
           || declared.view.assets_root !== contribution.view.assets_root || !Array.isArray(contribution.actions)
           || !contribution.actions.every(id => declared.actions?.includes(id) && plugin.descriptor?.actions.some(item => item.id === id))) return []

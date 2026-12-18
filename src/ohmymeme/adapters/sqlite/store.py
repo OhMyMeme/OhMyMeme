@@ -1,5 +1,6 @@
 """SQLite元数据管理 - 零依赖"""
 
+import json
 import sqlite3
 import threading
 from contextlib import contextmanager
@@ -624,6 +625,167 @@ class MemeDB:
             if updated != len(paths):
                 raise sqlite3.IntegrityError("meme_paths_changed")
 
+    # 单条语句读取同一快照，分组过滤只展开指定子树。
+    def query_memes_metadata(
+        self,
+        *,
+        ids=None,
+        after_id=0,
+        limit=50,
+        missing_description=False,
+        untagged=False,
+        collection_id=None,
+        exclude_collection_ids=(),
+    ):
+        clauses = ["COALESCE(m.stego_of_hash, '') = ''"]
+        params = []
+        if ids is None:
+            clauses.append("m.id > ?")
+            params.append(after_id)
+        else:
+            unique = list(dict.fromkeys(ids))
+            clauses.append("m.id IN (" + ",".join("?" * len(unique)) + ")")
+            params.extend(unique)
+        if missing_description:
+            clauses.append(
+                "NOT EXISTS (SELECT 1 FROM meme_descriptions d "
+                "WHERE d.meme_id=m.id AND TRIM(d.description) != '')"
+            )
+        if untagged:
+            clauses.append(
+                "NOT EXISTS (SELECT 1 FROM meme_tags mt WHERE mt.meme_id=m.id)"
+            )
+        for roots, operator in (
+            ([collection_id] if collection_id else [], "IN"),
+            (exclude_collection_ids, "NOT IN"),
+        ):
+            if roots:
+                marks = ",".join("?" * len(roots))
+                clauses.append(f"""m.id {operator} (
+                    WITH RECURSIVE subtree(id) AS (
+                        SELECT id FROM collections WHERE id IN ({marks})
+                        UNION SELECT c.id FROM collections c
+                        JOIN subtree s ON c.parent_id=s.id
+                    ) SELECT meme_id FROM meme_collections
+                    WHERE collection_id IN subtree
+                )""")
+                params.extend(roots)
+        rows = (
+            self._get_conn()
+            .execute(
+                f"""
+            SELECT m.id, m.filename, m.file_hash, m.original_name,
+                COALESCE(d.description, '') AS description,
+                COALESCE(m.width,0) AS width, COALESCE(m.height,0) AS height,
+                COALESCE(m.file_size,0) AS file_size,
+                COALESCE(m.mime_type,'') AS mime_type,
+                m.is_animated, COALESCE(m.updated_at,'') AS updated_at,
+                (SELECT json_group_array(name) FROM (
+                    SELECT t.name FROM meme_tags mt JOIN tags t ON t.id=mt.tag_id
+                    WHERE mt.meme_id=m.id ORDER BY mt.tag_id)) AS tags,
+                (SELECT json_group_array(collection_id) FROM (
+                    SELECT collection_id FROM meme_collections WHERE meme_id=m.id
+                    ORDER BY collection_id)) AS collection_ids
+            FROM memes m LEFT JOIN meme_descriptions d ON d.meme_id=m.id
+            WHERE {' AND '.join(clauses)} ORDER BY m.id LIMIT ?
+        """,
+                (*params, limit + 1 if ids is None else len(ids)),
+            )
+            .fetchall()
+        )
+        more = ids is None and len(rows) > limit
+        items = []
+        for row in rows[:limit] if more else rows:
+            item = dict(row)
+            item["name"] = item.pop("original_name") or splitext(item["filename"])[0]
+            for field in ("tags", "collection_ids"):
+                item[field] = json.loads(item[field])
+            animated = item["is_animated"]
+            item["is_animated"] = (
+                bool(animated)
+                if animated is not None
+                else (
+                    item["mime_type"].lower() == "image/gif"
+                    or item["filename"].lower().endswith(".gif")
+                )
+            )
+            items.append(item)
+        return {
+            "items": items,
+            "has_more": more,
+            "next_after_id": items[-1]["id"] if more else None,
+        }
+
+    # 同批补丁按顺序应用，单项校验失败不写入任何字段。
+    def patch_memes_metadata(self, items, *, on_rename=None):
+        results = []
+        renamed = tags_changed = False
+        with self.write_unit() as conn:
+            for patch in items:
+                key = patch["meme_id"]
+                result = {"meme_id": key, "status": "missing"}
+                results.append(result)
+                row = conn.execute(
+                    """SELECT filename, file_hash, original_name FROM memes
+                    WHERE id=? AND COALESCE(stego_of_hash, '') = ''""",
+                    (key,),
+                ).fetchone()
+                if row is None:
+                    continue
+                if row["file_hash"] != patch["expected_file_hash"]:
+                    result["status"] = "conflict"
+                    continue
+                record = conn.execute(
+                    "SELECT description FROM meme_descriptions WHERE meme_id=?", (key,)
+                ).fetchone()
+                old = description = record[0] if record else ""
+                if patch.get("description") is not None:
+                    text = patch["description"].strip()
+                    mode = patch.get("description_mode", "if_empty")
+                    if mode == "replace" or not old.strip():
+                        description = text
+                    elif mode == "append" and text not in old:
+                        description = old + "\n" + text
+                    if len(description) > 4000:
+                        result.update(status="rejected", reason="description_too_long")
+                        continue
+                current = {tag.casefold(): tag for tag in self.get_meme_tags(key)}
+                tags = current.copy()
+                for tag in patch.get("remove_tags", []):
+                    tags.pop(tag.strip().casefold(), None)
+                for tag in patch.get("add_tags", []):
+                    tags.setdefault(tag.strip().casefold(), tag.strip())
+                if len(tags) > 64:
+                    result.update(status="rejected", reason="too_many_tags")
+                    continue
+                original = row["original_name"] or ""
+                name = (patch.get("name") or "").strip()
+                rename = bool(
+                    name
+                    and name != original
+                    and (not original.strip() or patch.get("name_mode") == "replace")
+                )
+                if not rename and description == old and tags.keys() == current.keys():
+                    result["status"] = "unchanged"
+                    continue
+                if description != old:
+                    self._set_description(conn, key, description)
+                if tags.keys() != current.keys():
+                    self._set_tags(conn, key, list(tags.values()), prune=False)
+                    tags_changed = True
+                conn.execute(
+                    "UPDATE memes SET original_name=?, "
+                    "updated_at=datetime('now','localtime') WHERE id=?",
+                    (name if rename else row["original_name"], key),
+                )
+                renamed |= rename
+                result["status"] = "updated"
+            if tags_changed:
+                self._prune_orphan_tags(conn)
+            if renamed and on_rename is not None:
+                on_rename()
+        return results, renamed
+
     def get_meme_info(self, meme_id):
         # 一条查询读取主记录、描述和标签，避免并发保存产生混合快照。
         rows = (
@@ -673,18 +835,20 @@ class MemeDB:
                     "WHERE id=?",
                     (name, meme_id),
                 )
-            if description:
-                conn.execute(
-                    "INSERT INTO meme_descriptions(meme_id, description) VALUES (?, ?) "
-                    "ON CONFLICT(meme_id) DO UPDATE "
-                    "SET description=excluded.description",
-                    (meme_id, description),
-                )
-            else:
-                conn.execute(
-                    "DELETE FROM meme_descriptions WHERE meme_id=?", (meme_id,)
-                )
+            self._set_description(conn, meme_id, description)
             self._set_tags(conn, meme_id, tags)
+
+    # 空描述不保留占位记录。
+    def _set_description(self, conn, meme_id, description):
+        if description:
+            conn.execute(
+                "INSERT INTO meme_descriptions(meme_id, description) VALUES (?, ?) "
+                "ON CONFLICT(meme_id) DO UPDATE "
+                "SET description=excluded.description",
+                (meme_id, description),
+            )
+        else:
+            conn.execute("DELETE FROM meme_descriptions WHERE meme_id=?", (meme_id,))
 
     # --- 标签 ---
 
@@ -694,7 +858,7 @@ class MemeDB:
             "DELETE FROM tags WHERE id NOT IN (SELECT DISTINCT tag_id FROM meme_tags)"
         )
 
-    def _set_tags(self, conn, meme_id: int, tags: List[str]):
+    def _set_tags(self, conn, meme_id: int, tags: List[str], *, prune=True):
         conn.execute("DELETE FROM meme_tags WHERE meme_id=?", (meme_id,))
         for tag in tags:
             tag = tag.strip()
@@ -710,7 +874,8 @@ class MemeDB:
                 "INSERT OR IGNORE INTO meme_tags (meme_id, tag_id) VALUES (?, ?)",
                 (meme_id, tag_id),
             )
-        self._prune_orphan_tags(conn)
+        if prune:
+            self._prune_orphan_tags(conn)
 
     def set_meme_tags(self, meme_id: int, tags: List[str]):
         with self._lock, self._write_transaction() as conn:

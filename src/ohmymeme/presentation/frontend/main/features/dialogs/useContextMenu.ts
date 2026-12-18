@@ -11,6 +11,8 @@ export interface MenuItem {
 
 export interface MenuTrigger {
   memeId?: number
+  memeIds?: number[]
+  extensionRevision?: number
   collectionId?: number | null
   queryGen?: number
   browseKey?: string

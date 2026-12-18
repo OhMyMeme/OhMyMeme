@@ -4,7 +4,7 @@ import { flushPromises, mount } from '@vue/test-utils'
 import type { VueWrapper } from '@vue/test-utils'
 import ExtensionSlot from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionSlot.vue'
 import ExtensionManager from '../../src/ohmymeme/presentation/frontend/settings-vue/features/plugins/ExtensionManager.vue'
-import { createConnectionState, createExtensionState, extensionStatus, notifyExtensionsChanged, useConnectionState } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
+import { acceptsContextMenuArguments, buildContextMenuArguments, createConnectionState, createExtensionState, extensionRows, extensionStatus, matchesWhen, notifyExtensionsChanged, useConnectionState } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
 import type { ExtensionPlugin } from '../../src/ohmymeme/presentation/frontend/shared/extension-state'
 import { readiness } from '../../src/ohmymeme/presentation/frontend/shared/bridge/client'
 
@@ -17,6 +17,84 @@ const path = '/api/extensions/' + encodeURIComponent(id)
 const taskId = 'opaque/task?one'
 const taskPath = '/api/extensions/tasks/' + encodeURIComponent(taskId)
 const wrappers: VueWrapper[] = []
+
+describe('图片右键扩展', () => {
+  const schema = { type: 'object', properties: { meme_ids: { type: 'array' }, collection_id: { type: 'integer' } }, additionalProperties: false, required: ['meme_ids'] }
+  it('按声明注入目标与可空分组', () => {
+    expect(acceptsContextMenuArguments(schema)).toBe(true)
+    expect(acceptsContextMenuArguments({ type: 'object' })).toBe(true)
+    expect(acceptsContextMenuArguments({ type: 'object', additionalProperties: false })).toBe(false)
+    expect(acceptsContextMenuArguments({ ...schema, required: ['other'] })).toBe(false)
+    expect(acceptsContextMenuArguments({ ...schema, properties: { meme_ids: { type: 'integer' } } })).toBe(false)
+    expect(buildContextMenuArguments(schema, [3, 2], null)).toEqual({ meme_ids: [3, 2] })
+    expect(buildContextMenuArguments(schema, [3], 8)).toEqual({ meme_ids: [3], collection_id: 8 })
+    expect(buildContextMenuArguments({ type: 'object' }, [3], 8)).toEqual({ meme_ids: [3] })
+    expect(buildContextMenuArguments({ ...schema, properties: { collection_id: { type: ['integer', 'null'] } } }, [3], null)).toEqual({ collection_id: null })
+  })
+  it('核对数组元素、附加属性和当前分组的类型', () => {
+    for (const type of ['number', 'integer', ['integer', 'null']]) {
+      const ids = { type: ['array', 'null'], items: { type } }
+      expect(acceptsContextMenuArguments({ ...schema, properties: { meme_ids: ids } })).toBe(true)
+      expect(acceptsContextMenuArguments({ type: 'object', additionalProperties: ids })).toBe(true)
+    }
+    for (const ids of [{ type: 'string' }, { type: 'array', items: { type: 'string' } }]) {
+      expect(acceptsContextMenuArguments({ ...schema, properties: { meme_ids: ids } })).toBe(false)
+      expect(acceptsContextMenuArguments({ type: 'object', additionalProperties: ids })).toBe(false)
+    }
+    const required = { ...schema, required: ['meme_ids', 'collection_id'] }
+    expect(acceptsContextMenuArguments(required, null)).toBe(false)
+    expect(acceptsContextMenuArguments(required, 3)).toBe(true)
+    expect(acceptsContextMenuArguments(schema, null)).toBe(true)
+    const withGroup = (type: string | string[]) => ({ ...required, properties: { ...schema.properties, collection_id: { type } } })
+    expect(acceptsContextMenuArguments(withGroup(['number', 'null']), null)).toBe(true)
+    expect(acceptsContextMenuArguments(withGroup('string'), 3)).toBe(false)
+    expect(acceptsContextMenuArguments(withGroup('null'), 3)).toBe(false)
+  })
+  it.each(['explicit', 'additional'])('按实际选图核验数组长度、枚举与 ID 边界（%s）', mode => {
+    const accepts = (array: Record<string, unknown>, ids: number[]) => acceptsContextMenuArguments(
+      mode === 'explicit' ? { ...schema, properties: { meme_ids: array } } : { type: 'object', additionalProperties: array }, null, ids)
+    const single = { type: 'array', minItems: 1, maxItems: 1, items: { type: 'integer' } }
+    expect(accepts(single, [3])).toBe(true)
+    expect(accepts(single, [3, 4])).toBe(false)
+    expect(accepts(single, [])).toBe(false)
+    const pairs = { type: 'array', enum: [[3, 4], [5, 6]] }
+    expect(accepts(pairs, [3, 4])).toBe(true)
+    expect(accepts(pairs, [4, 3])).toBe(false)
+    expect(accepts(pairs, [3])).toBe(false)
+    const items = { type: 'number', minimum: 2, maximum: 6, exclusiveMinimum: 1, exclusiveMaximum: 7, enum: [1, 2, 6, 7] }
+    expect(accepts({ type: 'array', items }, [2, 6])).toBe(true)
+    for (const id of [1, 3, 7]) expect(accepts({ type: 'array', items }, [2, id])).toBe(false)
+    for (const bound of [{ minimum: 4 }, { maximum: 2 }, { exclusiveMinimum: 3 }, { exclusiveMaximum: 3 }, { enum: [2, 4] }]) {
+      const restricted = { type: 'integer', ...bound }
+      expect(accepts({ type: 'array', items: restricted }, [3])).toBe(false)
+      expect(acceptsContextMenuArguments({ ...schema, properties: { ...schema.properties, collection_id: restricted } }, 3, [2])).toBe(false)
+    }
+  })
+  it('按右键实际目标数、视图和搜索状态匹配', () => {
+    const context = { view: 'collection' as const, selectionCount: 2, searchActive: true }
+    expect(matchesWhen(undefined, context)).toBe(true)
+    expect(matchesWhen({}, context)).toBe(true)
+    expect(matchesWhen({ view: 'collection', has_selection: true, selection_count_gt: 1, search_active: true, plugin_enabled: true }, context)).toBe(true)
+    for (const condition of [{ view: 'recent' }, { has_selection: false }, { selection_count_gt: 2 }, { search_active: false }, { plugin_enabled: false }] as const) {
+      expect(matchesWhen(condition, context)).toBe(false)
+    }
+  })
+  it('仅接收已启用且声明与投影一致的动作', () => {
+    const state = createExtensionState()
+    const row = { id: 'inspect', point: 'main.context_menu', label: '检查图片', action, execution: 'task' as const, renderer: 'context_menu' }
+    const entry = { id: action, execution: 'task' as const, input_schema: schema }
+    state.plugins.value = [{ id, schema_version: 3, can_use: true, descriptor: { actions: [entry], contributes: [row] }, point_projection: { points: [row], diagnostics: [] } }]
+    state.canUse = plugin => plugin.can_use
+    expect(extensionRows(state, 'context_menu').map(value => value.action?.id)).toEqual([action])
+    expect(extensionRows(state, 'menus')).toEqual([])
+    expect(extensionRows(state, undefined, id)).toEqual([])
+    entry.input_schema = { ...schema, required: ['other'] }
+    expect(extensionRows(state, 'context_menu')).toEqual([])
+    entry.input_schema = schema
+    state.plugins.value[0]!.can_use = false
+    expect(extensionRows(state, 'context_menu')).toEqual([])
+  })
+})
 
 // 对象存储测试只使用未知插件、未知服务以及可控 HTTP 替身。
 function connectionFixture() {

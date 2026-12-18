@@ -18,5 +18,10 @@ class PluginFilesPort(Protocol):
         self, workspace: Path, name: str, export: Callable[[str, Path], object]
     ) -> dict: ...
 
+    # 在工作区生成预览及其完整性投影。
+    def export_preview(
+        self, workspace: Path, suffix: str, render: Callable[[Path], dict]
+    ) -> dict: ...
+
     # 解析包内声明资源并按需校验摘要。
     def resource(self, root: Path, value: str, digest: str | None) -> str: ...

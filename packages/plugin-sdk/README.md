@@ -1,9 +1,21 @@
 # 插件 SDK 3
 
-独立分发包 `ohmymeme-plugin-sdk==3.0.0`，Python ≥3.12，仅标准库。
+独立分发包 `ohmymeme-plugin-sdk==3.1.0`，Python ≥3.12，仅标准库。
 本包提供契约与纯标准库 worker 协议实现，不提供解释器或宿主业务实现，不加载任何具体来源。
 worker、RPC 和 bootstrap 由独立 runtime 实现消费这些契约。
 wheel 包含 PEP 561 的 `py.typed` 标记，类型检查器可读取公开接口的内联类型声明。
+
+## 图库与图片右键动作
+
+`host_api 3.1.0` 保持 `schema_version: 3`。依赖新方法时声明 `engines.host_api` 为 `>=3.1,<4`，在动作或服务的 `uses` 中加入 `library@1`，并检查 `host.features`。包根导出 `HOST_API_VERSION` 和下列特性常量。
+
+| 特性常量 | 回调与权限 | 调用约定 |
+| --- | --- | --- |
+| `LIBRARY_QUERY` | `library@1/query`，`library.read` | 用 `ids` 查最多 200 张，或按 `after_id` 和 `limit` 分页。返回 `items`、`has_more`、`next_after_id`。 |
+| `LIBRARY_EXPORT_PREVIEW` | `library@1/export_preview`，`library.read` | 必填 `meme_id`。可设 `max_edge`、`format`、`animated_grid`，返回工作区相对路径、摘要和预览属性。 |
+| `LIBRARY_PATCH_METADATA` | `library@1/patch_metadata`，`library.write` | `items` 每批 1 至 100 项，每项携带 `meme_id` 和查询取得的 `expected_file_hash`，按需传入描述、标签增删和名称。任务须声明 `library.transaction` 或 `library.write` 资源。逐项检查 `results`。 |
+
+稳定扩展点 `main.context_menu` 只支持 `action`。`input_schema` 使用对象，声明整数数组 `meme_ids` 接收右键目标。可选的 `collection_id` 仅在声明后注入，全部视图下允许 `null` 才传空值。若该字段必填且不允许空值，全部视图自动隐藏该动作。只接受这两个必填字段。`when` 可限制视图、选择数量、搜索与启用状态。完整字段和错误语义见[协议](../../docs/plugin-worker-protocol.md)。
 
 bootstrap 按 runtime.json 构造封闭 `sys.path`：stdlib 路径、解释器目录（可执行文件
 所在目录，embeddable 的 `_socket.pyd`/`_ssl.pyd` 等原生标准库扩展在此）、SDK、

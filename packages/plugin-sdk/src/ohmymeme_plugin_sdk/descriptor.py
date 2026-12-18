@@ -7,6 +7,10 @@ from pathlib import Path, PurePosixPath
 from .validation import ValidationError, validate_schema, validate_value
 
 SDK_API_VERSION = 3
+HOST_API_VERSION = "3.1.0"
+LIBRARY_QUERY = "library@1/query"
+LIBRARY_EXPORT_PREVIEW = "library@1/export_preview"
+LIBRARY_PATCH_METADATA = "library@1/patch_metadata"
 PYTHON_ENVIRONMENT = "python.environment@1"
 GROUPED_IMPORT = "library.import@1/import_grouped_batch"
 ENTRY_POINT_GROUP = "ohmymeme.plugins.v3"
@@ -33,6 +37,9 @@ SERVICE_PERMISSIONS = {
     "settings.transfer@1": None,
 }
 LIBRARY_METHOD_PERMISSIONS = {
+    "query": "library.read",
+    "export_preview": "library.read",
+    "patch_metadata": "library.write",
     "snapshot": "library.read", "snapshot_file": "library.read",
     "export_file": "library.read", "describe": "library.read",
     "apply_metadata": "library.write", "apply_metadata_file": "library.write",
@@ -70,7 +77,7 @@ def python_requirements(values):
 
 
 # 版本约束仅接受明确比较项；版本的缺省分量按零补齐。
-def host_api_matches(expression, version="3.0.0"):
+def host_api_matches(expression, version=HOST_API_VERSION):
     def parse(value):
         match = re.fullmatch(
             r"(0|[1-9][0-9]*)(?:\.(0|[1-9][0-9]*))?(?:\.(0|[1-9][0-9]*))?"
