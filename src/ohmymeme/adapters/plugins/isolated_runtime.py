@@ -12,7 +12,8 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from ohmymeme_plugin_sdk.descriptor import HOST_API_VERSION
+from ohmymeme_plugin_sdk.descriptor import HOST_API_VERSION, host_api_matches
+from ohmymeme_plugin_sdk.runtime_bundle import runtime_sdk_version
 
 from ohmymeme.domain.plugin_repository import distribution_platform
 
@@ -369,6 +370,23 @@ class IsolatedRuntime:
             raise IsolatedRuntimeError("runtime_missing", "stdlib missing")
         return document, launcher, executable, bootstrap
 
+    # SDK 随独立解释器交付，插件的引擎范围必须同时覆盖宿主与实际 SDK。
+    def _check_sdk(self, document, api):
+        try:
+            version = runtime_sdk_version(
+                self.root,
+                document["sdk_root"],
+                require_inventory=(
+                    document.get("provenance", {}).get("kind")
+                    == "locked-runtime-artifact"
+                ),
+            )
+            compatible = host_api_matches(api, version) and host_api_matches(api)
+        except (OSError, ValueError, TypeError, AttributeError) as error:
+            raise IsolatedRuntimeError("runtime_sdk_invalid", str(error)) from error
+        if not compatible:
+            raise IsolatedRuntimeError("runtime_sdk_incompatible", version)
+
     # 纯文件解析，不启动解释器或导入插件。
     def resolve_descriptor(self, descriptor, package_dir):
         if any(
@@ -377,6 +395,9 @@ class IsolatedRuntime:
         ):
             raise IsolatedRuntimeError("parallel_not_supported")
         document, launcher, executable, bootstrap = self._runtime_layout()
+        api = descriptor.get("engines", {}).get("host_api")
+        if api is not None:
+            self._check_sdk(document, api)
         package = Path(package_dir).resolve()
         tags = _target_tags(document)
         managed = descriptor.get("runtime", {}).get("environment")

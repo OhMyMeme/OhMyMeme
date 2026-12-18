@@ -1,4 +1,4 @@
-from ohmymeme_plugin_sdk import validate_value
+from ohmymeme_plugin_sdk.descriptor import validate_action_result
 
 from ohmymeme.application.plugin.points import point_specs
 
@@ -84,7 +84,7 @@ class PluginTaskRunner:
             if operation.cancel_requested:
                 return
             self._mark_healthy(scope)
-            scope.result = scope.handle.call(
+            result = scope.handle.call(
                 "action.invoke",
                 {
                     "task_id": scope.task_id,
@@ -96,7 +96,10 @@ class PluginTaskRunner:
                 },
                 timeout=scope.worker_timeout,
             )
-            validate_value(scope.result, scope.action["result_schema"])
+            # 任务快照只发布通过协议校验的结果。
+            scope.result = validate_action_result(
+                scope.descriptor, scope.action, result, scope.arguments
+            )
         except Exception as error:
             if operation.cancel_requested:
                 scope.result = None

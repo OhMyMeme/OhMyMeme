@@ -1,6 +1,6 @@
 """Public extension HTTP request and response projections."""
 
-from typing import ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
@@ -314,6 +314,21 @@ class EnabledBody(HttpModel):
     enabled: bool
 
 
+class SearchResultsBody(EmptyBody):
+    ids: list[Annotated[int, Field(gt=0, le=2**53 - 1)]] = Field(max_length=100)
+
+
+class SearchResultItem(EmptyBody):
+    id: int = Field(gt=0, le=2**53 - 1)
+    name: str
+    filename: str
+
+
+class HttpSearchResults(EmptyBody):
+    ok: Literal[True]
+    items: list[SearchResultItem] = Field(max_length=100)
+
+
 class InvokeBody(HttpModel):
     action: str
     arguments: dict[str, JsonValue] = Field(default_factory=dict)
@@ -325,6 +340,7 @@ HTTP_CONTRACTS: dict[
     str, tuple[type[BaseModel] | type[BinaryBody] | None, type[BaseModel] | None]
 ] = {
     "extensions": (None, HttpCatalog),
+    "search_results": (SearchResultsBody, HttpSearchResults),
     "connections": (None, HttpConnections),
     "save_sync_policy": (SyncPolicyBody, HttpSyncPolicy),
     "migrate_connection": (EmptyBody, HttpSuccess),

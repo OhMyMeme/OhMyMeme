@@ -14,6 +14,7 @@ from unittest.mock import Mock
 from xml.etree import ElementTree
 
 import pytest
+from ohmymeme_plugin_sdk.descriptor import HOST_API_VERSION
 from ohmymeme_plugin_sdk.runtime_bundle import (
     copy_runtime_bundle,
     validate_runtime_bundle,
@@ -75,6 +76,14 @@ def runtime_fixture(tmp_path, target="Windows"):
         "worker",
     ):
         files[f"executor/ohmymeme_plugin_sdk/{name}.py"] = b"# mock SDK source\n"
+    files["executor/ohmymeme_plugin_sdk/__init__.py"] = (
+        f'__version__ = "{HOST_API_VERSION}"\n'.encode("utf-8")
+    )
+    files["executor/ohmymeme_plugin_sdk/descriptor.py"] = (
+        f'SDK_API_VERSION = 3\nHOST_API_VERSION = "{HOST_API_VERSION}"\n'.encode(
+            "utf-8"
+        )
+    )
     for name, data in files.items():
         path = root / name
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -154,6 +163,22 @@ def test_copy_preserves_complete_inventory_and_sdk(tmp_path, target):
     assert tree_bytes(destination) == before
     document = json.loads((destination / "runtime.json").read_text("utf-8"))
     assert document["provenance"]["release_verified"] is False
+
+
+@pytest.mark.parametrize("version", ["3.0.0", "3.1.0"])
+def test_build_inventory_rejects_sealed_old_sdk(tmp_path, version):
+    root = runtime_fixture(tmp_path)
+    sdk = root / "executor/ohmymeme_plugin_sdk"
+    (sdk / "__init__.py").write_text(f'__version__ = "{version}"\n', "utf-8")
+    declaration = "SDK_API_VERSION = 3\n"
+    if version == "3.0.0":
+        declaration += 'def host_api_matches(expression, version="3.0.0"):\n    pass\n'
+    else:
+        declaration += f'HOST_API_VERSION = "{version}"\n'
+    (sdk / "descriptor.py").write_text(declaration, "utf-8")
+    seal(root)
+    with pytest.raises(ValueError, match="SDK version must match build host API"):
+        validate_runtime_bundle(root, "Windows")
 
 
 @pytest.mark.parametrize(

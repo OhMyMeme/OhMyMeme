@@ -254,12 +254,20 @@ export type Preview2 = string;
 export type RequiresSourceConfirmation = boolean;
 export type Plugins2 = RepositoryPlugin[];
 export type Preview3 = string;
-export type MigrationRequired = string[];
+export type Filename2 = string;
+export type Id11 = number;
+export type Name10 = string;
+/**
+ * @maxItems 100
+ */
+export type Items = SearchResultItem[];
 export type Ok12 = true;
+export type MigrationRequired = string[];
 export type Ok13 = true;
 export type Ok14 = true;
 export type Ok15 = true;
 export type Ok16 = true;
+export type Ok17 = true;
 export type ActionId = string | null;
 export type CancelRequested = boolean | null;
 export type Cancellable = boolean | null;
@@ -270,7 +278,7 @@ export type TaskId = string;
 export type Cancelled = boolean | null;
 export type Error = string | null;
 export type Imported = number | null;
-export type Ok17 = boolean;
+export type Ok18 = boolean;
 export type Rejected = number | null;
 export type Action1 = string;
 export type ExpectedGeneration = number | null;
@@ -313,12 +321,12 @@ export type JsonValueModel =
 export type Description1 = string;
 export type FileHash2 = string;
 export type FileSize = number;
-export type Filename2 = string;
+export type Filename3 = string;
 export type Groups = string[];
 export type Height2 = number;
-export type Id11 = number;
+export type Id12 = number;
 export type MimeType2 = string;
-export type Name10 = string;
+export type Name11 = string;
 export type Tags1 = string[];
 export type Width2 = number;
 /**
@@ -328,12 +336,12 @@ export type Width2 = number;
  * via the `definition` "MemeList".
  */
 export type MemeList = Meme[];
-export type Items = JsonValue[];
+export type Items1 = JsonValue[];
 export type Limit = number;
 export type Offset = number;
 export type Total = number;
 export type Error1 = "contract_violation" | "extension_error";
-export type Ok18 = false;
+export type Ok19 = false;
 /**
  * Extension configuration draft envelope.
  *
@@ -341,7 +349,7 @@ export type Ok18 = false;
  * via the `definition` "PluginConfigGetResponse".
  */
 export type PluginConfigGetResponse = PluginConfigGetSuccess | PluginBridgeFailure;
-export type Ok19 = true;
+export type Ok20 = true;
 /**
  * Extension configuration update envelope.
  *
@@ -349,7 +357,7 @@ export type Ok19 = true;
  * via the `definition` "PluginConfigPatchResponse".
  */
 export type PluginConfigPatchResponse = PluginConfigPatchSuccess | PluginBridgeFailure;
-export type Ok20 = true;
+export type Ok21 = true;
 /**
  * Extension request result envelope.
  *
@@ -357,7 +365,7 @@ export type Ok20 = true;
  * via the `definition` "PluginInvokeResponse".
  */
 export type PluginInvokeResponse = PluginInvokeSuccess | PluginBridgeFailure;
-export type Ok21 = true;
+export type Ok22 = true;
 /**
  * Extension catalog result envelope.
  *
@@ -376,7 +384,7 @@ export type Plugins3 = {
  * via the `definition` "PluginTaskResponse".
  */
 export type PluginTaskResponse = PluginTaskSuccess | PluginBridgeFailure;
-export type Ok22 = true;
+export type Ok23 = true;
 export type Force = boolean;
 export type RepositoryId = string;
 export type PluginId6 = string;
@@ -393,8 +401,8 @@ export type RepositoryId3 = string | null;
 export type Url2 = string;
 export type RepositoryId4 = string;
 export type Depth = number;
-export type Id12 = number;
-export type Name11 = string;
+export type Id13 = number;
+export type Name12 = string;
 /**
  * Validated collection search list.
  *
@@ -402,6 +410,10 @@ export type Name11 = string;
  * via the `definition` "SearchCollectionList".
  */
 export type SearchCollectionList = SearchCollection[];
+/**
+ * @maxItems 100
+ */
+export type Ids = number[];
 export type AutoPlayGif2 = boolean;
 export type AutoStart = boolean;
 export type CacheDir = string;
@@ -504,7 +516,7 @@ export type ExpectedGeneration1 = number;
 export type PluginId9 = string;
 export type ServiceId2 = string;
 export type Count1 = number;
-export type Name12 = string;
+export type Name13 = string;
 
 export interface OhMyMemeBridgePayload {
   [k: string]: JsonValue;
@@ -1066,11 +1078,28 @@ export interface HttpRepositoryPreview {
 }
 /**
  * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "HttpSearchResults".
+ */
+export interface HttpSearchResults {
+  items: Items;
+  ok: Ok12;
+}
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "SearchResultItem".
+ */
+export interface SearchResultItem {
+  filename: Filename2;
+  id: Id11;
+  name: Name10;
+}
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
  * via the `definition` "HttpSettings".
  */
 export interface HttpSettings {
   migration_required: MigrationRequired;
-  ok: Ok12;
+  ok: Ok13;
   schema: Schema;
   values: Values;
   [k: string]: unknown;
@@ -1086,7 +1115,7 @@ export interface Values {
  * via the `definition` "HttpSettingsSaved".
  */
 export interface HttpSettingsSaved {
-  ok: Ok13;
+  ok: Ok14;
   values: Values1;
   [k: string]: unknown;
 }
@@ -1098,7 +1127,7 @@ export interface Values1 {
  * via the `definition` "HttpSuccess".
  */
 export interface HttpSuccess {
-  ok: Ok14;
+  ok: Ok15;
   [k: string]: unknown;
 }
 /**
@@ -1106,7 +1135,7 @@ export interface HttpSuccess {
  * via the `definition` "HttpSyncPolicy".
  */
 export interface HttpSyncPolicy {
-  ok: Ok15;
+  ok: Ok16;
   policy: SyncPolicy;
   [k: string]: unknown;
 }
@@ -1115,7 +1144,7 @@ export interface HttpSyncPolicy {
  * via the `definition` "HttpTask".
  */
 export interface HttpTask {
-  ok: Ok16;
+  ok: Ok17;
   task: TaskProjection;
   [k: string]: unknown;
 }
@@ -1152,7 +1181,7 @@ export interface ImportResult {
   cancelled?: Cancelled;
   error?: Error;
   imported?: Imported;
-  ok: Ok17;
+  ok: Ok18;
   rejected?: Rejected;
 }
 /**
@@ -1194,12 +1223,12 @@ export interface MemeInfo {
   description: Description1;
   file_hash: FileHash2;
   file_size: FileSize;
-  filename: Filename2;
+  filename: Filename3;
   groups: Groups;
   height: Height2;
-  id: Id11;
+  id: Id12;
   mime_type: MimeType2;
-  name: Name10;
+  name: Name11;
   tags: Tags1;
   width: Width2;
 }
@@ -1226,7 +1255,7 @@ export interface NoSyncConnection {}
  * via the `definition` "Page".
  */
 export interface Page {
-  items: Items;
+  items: Items1;
   limit: Limit;
   offset: Offset;
   total: Total;
@@ -1239,7 +1268,7 @@ export interface Page {
  */
 export interface PluginBridgeFailure {
   error: Error1;
-  ok: Ok18;
+  ok: Ok19;
 }
 /**
  * Plugin-owned schema and masked draft settings.
@@ -1248,7 +1277,7 @@ export interface PluginBridgeFailure {
  * via the `definition` "PluginConfigGetSuccess".
  */
 export interface PluginConfigGetSuccess {
-  ok: Ok19;
+  ok: Ok20;
   schema: Schema1;
   values: Values2;
 }
@@ -1265,7 +1294,7 @@ export interface Values2 {
  * via the `definition` "PluginConfigPatchSuccess".
  */
 export interface PluginConfigPatchSuccess {
-  ok: Ok20;
+  ok: Ok21;
   values: Values3;
 }
 export interface Values3 {
@@ -1278,7 +1307,7 @@ export interface Values3 {
  * via the `definition` "PluginInvokeSuccess".
  */
 export interface PluginInvokeSuccess {
-  ok: Ok21;
+  ok: Ok22;
   result: JsonValue;
 }
 /**
@@ -1298,7 +1327,7 @@ export interface PluginListSuccess {
  * via the `definition` "PluginTaskSuccess".
  */
 export interface PluginTaskSuccess {
-  ok: Ok22;
+  ok: Ok23;
   task: Task;
 }
 export interface Task {
@@ -1363,8 +1392,15 @@ export interface RepositorySelectBody {
  */
 export interface SearchCollection {
   depth: Depth;
-  id: Id12;
-  name: Name11;
+  id: Id13;
+  name: Name12;
+}
+/**
+ * This interface was referenced by `OhMyMemeBridgePayload`'s JSON-Schema
+ * via the `definition` "SearchResultsBody".
+ */
+export interface SearchResultsBody {
+  ids: Ids;
 }
 /**
  * Complete settings DTO returned to the settings window.
@@ -1503,7 +1539,7 @@ export interface SyncPolicyBody {
  */
 export interface Tag2 {
   count: Count1;
-  name: Name12;
+  name: Name13;
 }
 
 export type BridgeResult<T> = { ok: true; status: 'success'; data: T; failures: [] } | { ok: true; status: 'partial'; data: T; failures: [JsonValue, ...JsonValue[]] } | { ok: false; status: 'error'; error: BridgeError };
@@ -1692,6 +1728,7 @@ export interface ExtensionHttpRoutes {
   "POST /api/extensions/repositories/install": BridgeResult<HttpInstall>;
   "POST /api/extensions/repositories/preview": BridgeResult<HttpRepositoryPreview>;
   "POST /api/extensions/repositories/remove": BridgeResult<HttpSuccess>;
+  "POST /api/extensions/search-results": BridgeResult<HttpSearchResults>;
   "POST /api/extensions/tasks/<task_id>/cancel": BridgeResult<HttpTask>;
 }
 export interface ExtensionHttpRequests {
@@ -1720,5 +1757,6 @@ export interface ExtensionHttpRequests {
   "POST /api/extensions/repositories/install": { body: RepositoryInstallBody; };
   "POST /api/extensions/repositories/preview": { body: RepositoryPreviewBody; };
   "POST /api/extensions/repositories/remove": { body: RepositorySelectBody; };
+  "POST /api/extensions/search-results": { body: SearchResultsBody; };
   "POST /api/extensions/tasks/<task_id>/cancel": { "task_id": string; body: EmptyBody; };
 }

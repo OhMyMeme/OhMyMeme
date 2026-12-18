@@ -16,6 +16,7 @@ from ohmymeme.adapters.plugins.isolated_runtime import (
     Supervisor,
 )
 from ohmymeme.adapters.plugins.runtime import process_tree
+from ohmymeme.application.plugin.catalog import PluginCatalog
 
 
 # 写入最小结构化 fixture。
@@ -63,6 +64,108 @@ def seal(root):
         if path.is_file() and path != root / "inventory.json"
     }
     write_json(root / "inventory.json", {"schema_version": 1, "files": files})
+
+
+@pytest.mark.parametrize("version", ["3.0.0", "3.1.0", "3.2.0"])
+@pytest.mark.parametrize("sealed", [False, True])
+def test_runtime_sdk_version_qualifies_declared_plugin_range(
+    tmp_path, monkeypatch, version, sealed
+):
+    runtime, package, descriptor = fixture_runtime(tmp_path)
+    sdk = runtime.root / "executor/ohmymeme_plugin_sdk"
+    (sdk / "__init__.py").write_text(
+        f'__version__ = "{version}"\nraise AssertionError("must not import")\n', "utf-8"
+    )
+    declaration = "SDK_API_VERSION = 3\n"
+    if version == "3.0.0":
+        declaration += 'def host_api_matches(expression, version="3.0.0"):\n    pass\n'
+    else:
+        declaration += f'HOST_API_VERSION = "{version}"\n'
+    (sdk / "descriptor.py").write_text(declaration, "utf-8")
+    if sealed:
+        seal(runtime.root)
+    descriptor["engines"] = {"host_api": ">=3.0,<4"}
+    descriptor["display_name"] = "Example"
+    descriptor["actions"] = [{"id": "run", "execution": "task"}]
+    descriptor["contributes"] = [
+        {"id": "run", "point": "main.toolbar", "label": "Run", "action": "run"}
+    ]
+    monkeypatch.setattr(
+        "ohmymeme.application.plugin.catalog.load_descriptor", lambda _: descriptor
+    )
+    catalog = PluginCatalog(
+        {},
+        SimpleNamespace(
+            resolve=lambda _: {
+                "version": "1.0.0",
+                "active": "rev",
+                "package_dir": package,
+            }
+        ),
+        lambda: runtime,
+        lambda: object(),
+        lambda _: {
+            "effective": True,
+            "generation": 0,
+            "changing": False,
+            "healthy": set(),
+            "failures": set(),
+        },
+        lambda: (),
+    )
+    assert runtime.status(descriptor, package)["environment_compatible"] is True
+    assert catalog.status(descriptor["id"])["can_use"] is True
+    descriptor["engines"]["host_api"] = ">=3.2,<4"
+    status = runtime.status(descriptor, package)
+    assert status["environment_compatible"] is (version == "3.2.0")
+    assert status["reason"] == (
+        "" if version == "3.2.0" else "runtime_sdk_incompatible"
+    )
+    row = catalog.status(descriptor["id"])
+    assert row["can_use"] is (version == "3.2.0")
+    assert bool(row["point_projection"]["points"]) is row["can_use"]
+    if version != "3.2.0":
+        descriptor["runtime"] = {"environment": {"code_root": "code"}}
+        assert (
+            runtime.status(descriptor, package)["reason"] == "runtime_sdk_incompatible"
+        )
+
+
+@pytest.mark.parametrize(
+    "failure", ["missing", "invalid", "mismatch", "hash", "inventory", "duplicate"]
+)
+def test_runtime_sdk_version_invalid_fails_static_qualification(tmp_path, failure):
+    runtime, package, descriptor = fixture_runtime(tmp_path)
+    sdk = runtime.root / "executor/ohmymeme_plugin_sdk"
+    descriptor["engines"] = {"host_api": ">=3.2,<4"}
+    (sdk / "__init__.py").write_text('__version__ = "3.2.0"\n', "utf-8")
+    declaration = 'SDK_API_VERSION = 3\nHOST_API_VERSION = "3.2.0"\n'
+    (sdk / "descriptor.py").write_text(declaration, "utf-8")
+    if failure == "missing":
+        (sdk / "descriptor.py").unlink()
+    elif failure == "invalid":
+        (sdk / "__init__.py").write_text('__version__ = str("3.2.0")\n', "utf-8")
+    elif failure == "mismatch":
+        (sdk / "descriptor.py").write_text(
+            declaration.replace("3.2.0", "3.1.0"), "utf-8"
+        )
+    elif failure == "hash":
+        seal(runtime.root)
+        (sdk / "descriptor.py").write_text(declaration + "# changed", "utf-8")
+    elif failure == "inventory":
+        path = runtime.root / "runtime.json"
+        document = json.loads(path.read_text("utf-8"))
+        document["provenance"] = {"kind": "locked-runtime-artifact"}
+        write_json(path, document)
+    else:
+        (runtime.root / "inventory.json").write_text(
+            '{"schema_version":1,"schema_version":1,"files":{}}', "utf-8"
+        )
+    assert runtime.status(descriptor, package) == {
+        "environment_compatible": False,
+        "runtime_health": "untested",
+        "reason": "runtime_sdk_invalid",
+    }
 
 
 # 假进程仅模拟退出状态，不执行任何 OS 进程操作。

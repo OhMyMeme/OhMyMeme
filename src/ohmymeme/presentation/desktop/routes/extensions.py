@@ -38,6 +38,7 @@ from ohmymeme.presentation.contracts.http import (
     RepositoryPreviewBody,
     RepositorySaveBody,
     RepositorySelectBody,
+    SearchResultsBody,
     SyncPolicyBody,
 )
 
@@ -181,8 +182,19 @@ class Host(Protocol):
     def status(self, plugin_id: str) -> dict[str, JsonValue]: ...
 
 
+class SearchRow(TypedDict):
+    id: int
+    name: str
+    filename: str
+
+
+class LibraryReader(Protocol):
+    def query_memes_metadata(self, *, ids: list[int]) -> dict[str, object]: ...
+
+
 class Container(Protocol):
     extensions: Host | None
+    db: LibraryReader
 
 
 class Owner(Protocol):
@@ -208,7 +220,7 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
         host = container.extensions if container is not None else None
     except AttributeError:
         return
-    if host is None:
+    if container is None or host is None:
         return
 
     def json_object() -> dict[str, JsonValue]:
@@ -434,6 +446,24 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
     def extensions() -> dict[str, JsonValue]:
         # 列表只做静态发现，不启动 worker。
         return {"api_version": 3, "plugins": host.list_plugins()}
+
+    @app.route("/api/extensions/search-results", method="POST")
+    @reply
+    def search_results() -> dict[str, JsonValue]:
+        # 复用图库可见性过滤，按提供方排名去重，不向页面透传原始记录。
+        payload = SearchResultsBody.model_validate(bottle.request.json, strict=True)
+        ids = list(dict.fromkeys(payload.ids))
+        if not ids:
+            return {"ok": True, "items": []}
+        page = container.db.query_memes_metadata(ids=ids)
+        visible = {row["id"]: row for row in cast(list[SearchRow], page["items"])}
+        items: list[JsonValue] = []
+        for key in ids:
+            if row := visible.get(key):
+                items.append(
+                    {"id": key, "name": row["name"], "filename": row["filename"]}
+                )
+        return {"ok": True, "items": items}
 
     @app.route("/api/extensions/connections")
     @reply
@@ -723,6 +753,7 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
 
     _ = (
         extensions,
+        search_results,
         connections,
         save_sync_policy,
         migrate_connection,

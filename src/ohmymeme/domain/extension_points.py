@@ -80,6 +80,16 @@ POINTS = MappingProxyType(
                 frozenset({"action"}),
             ),
             PointSpec(
+                "main.search_provider",
+                1,
+                "action",
+                "search_provider",
+                "3.2",
+                "stable",
+                False,
+                frozenset({"action"}),
+            ),
+            PointSpec(
                 "status.item",
                 1,
                 "action",

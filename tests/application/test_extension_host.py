@@ -279,6 +279,79 @@ def test_unknown_plugin_reaches_real_library_commit(host):
     assert not value._tasks[ref["task_id"]].workspace.exists()
 
 
+def test_search_provider_task_validates_at_host_boundary(host, tmp_path, monkeypatch):
+    from ohmymeme_plugin_sdk.descriptor import _SEARCH_INPUT, _SEARCH_RESULT
+
+    from ohmymeme.application.plugin import tasks
+
+    value, _, _ = host
+    declaration = descriptor()
+    plugin_id = "future.search"
+    declaration["id"] = plugin_id
+    declaration["runtime"]["entry_point"]["name"] = plugin_id
+    declaration["engines"]["host_api"] = ">=3.2,<4"
+    declaration["actions"] = [{
+        "id": "retrieve", "execution": "task", "uses": [],
+        "input_schema": _SEARCH_INPUT, "result_schema": _SEARCH_RESULT,
+        "task": {"cancellable": True, "concurrency": "single", "resources": []},
+    }]
+    declaration["contributes"] = [{
+        "id": "search", "point": "main.search_provider", "label": "Search",
+        "action": "retrieve",
+    }]
+    package = tmp_path / "search.zip"
+    with zipfile.ZipFile(package, "w") as archive:
+        archive.writestr("plugin.json", json.dumps(declaration))
+        add_payload(archive)
+    value.install_zip(package)
+    status = value.status(plugin_id)
+    assert status["can_use"] is True
+    assert status["point_projection"]["points"][0]["renderer"] == "search_provider"
+    starts = []
+    result = {"version": 1, "hits": [{"id": 1, "score": 0.9}], "error_code": ""}
+
+    def start(*args, **kwargs):
+        starts.append(args)
+        return SimpleNamespace(call=lambda *_args, **_kwargs: result)
+
+    monkeypatch.setattr(value.executor, "start", start)
+    arguments = {"version": 1, "query": "猫", "image_id": 0, "limit": 1}
+    with pytest.raises(ValueError, match="search_provider"):
+        value.invoke_action(plugin_id, "retrieve", {**arguments, "image_id": 1})
+    assert starts == []
+
+    def invoke():
+        ref = value.invoke_action(
+            plugin_id, "retrieve", arguments, expected_generation=status["generation"]
+        )
+        value.coordinator.wait(ref["task_id"], 5)
+        return value.get_task(ref["task_id"])
+
+    task = invoke()
+    assert task["state"] == "completed" and task["result"] == result
+    result["hits"] = [{"id": 1, "score": 1}, {"id": 2, "score": 0.8}]
+    validating = threading.Event()
+    resume = threading.Event()
+    validate = tasks.validate_action_result
+
+    def delayed_validation(*args):
+        # 固定轮询发生在收到超量结果之后、校验完成之前。
+        validating.set()
+        assert resume.wait(5)
+        return validate(*args)
+
+    monkeypatch.setattr(tasks, "validate_action_result", delayed_validation)
+    ref = value.invoke_action(plugin_id, "retrieve", arguments)
+    try:
+        assert validating.wait(5)
+        assert value.get_task(ref["task_id"])["result"] is None
+    finally:
+        resume.set()
+    value.coordinator.wait(ref["task_id"], 5)
+    task = value.get_task(ref["task_id"])
+    assert task["state"] == "failed" and task["result"] is None
+
+
 @pytest.mark.filterwarnings("ignore::pytest.PytestUnhandledThreadExceptionWarning")
 def test_task_workspace_retained_until_failed_lease_release_retries(host, monkeypatch):
     value, _, _ = host

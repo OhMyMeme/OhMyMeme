@@ -1,9 +1,12 @@
+import ast
 import hashlib
 import json
 import re
 import shutil
 import stat
 from pathlib import Path
+
+from .descriptor import HOST_API_VERSION
 
 
 # 所有验证只检查显式输入字节，不启动解释器或授予发布批准。
@@ -53,6 +56,79 @@ def _inside(root, name):
 def _digest(path):
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+# 读取唯一的顶层字面量声明，不执行 SDK 代码。
+def _literal_assignment(tree, name):
+    values = [
+        node.value
+        for node in tree.body
+        if isinstance(node, ast.Assign)
+        and any(
+            isinstance(target, ast.Name) and target.id == name
+            for target in node.targets
+        )
+    ]
+    _require(len(values) <= 1, "duplicate SDK version declaration: " + name)
+    if not values:
+        return None
+    _require(isinstance(values[0], ast.Constant), "nonliteral SDK version: " + name)
+    return values[0].value
+
+
+# 以实际 SDK 版本文件为准；有库存时同时核对这些文件的字节摘要。
+def runtime_sdk_version(root, sdk_root, *, inventory=None, require_inventory=False):
+    root = Path(root).resolve(strict=True)
+    if inventory is None:
+        path = _inside(root, "inventory.json")
+        if path.exists() or require_inventory:
+            document = _document(path)
+            inventory = document.get("files")
+            _require(
+                document.get("schema_version") == 1 and isinstance(inventory, dict),
+                "invalid inventory schema",
+            )
+    sdk = _inside(root, sdk_root) / "ohmymeme_plugin_sdk"
+    trees = {}
+    for name in ("__init__.py", "descriptor.py"):
+        path = _inside(root, (sdk / name).relative_to(root).as_posix())
+        _require(path.is_file(), "SDK version file missing: " + name)
+        raw = path.read_bytes()
+        if inventory is not None:
+            expected = inventory.get(path.relative_to(root).as_posix())
+            _require(
+                hashlib.sha256(raw).hexdigest() == expected,
+                "SDK version inventory mismatch: " + name,
+            )
+        try:
+            trees[name] = ast.parse(raw, filename=name)
+        except (SyntaxError, ValueError) as error:
+            raise ValueError(
+                "worker_runtime_invalid: invalid SDK version source"
+            ) from error
+    version = _literal_assignment(trees["__init__.py"], "__version__")
+    protocol = _literal_assignment(trees["descriptor.py"], "SDK_API_VERSION")
+    host_api = _literal_assignment(trees["descriptor.py"], "HOST_API_VERSION")
+    _require(
+        type(protocol) is int
+        and protocol == 3
+        and isinstance(version, str)
+        and bool(re.fullmatch(r"3\.(0|[1-9]\d*)\.(0|[1-9]\d*)", version)),
+        "invalid SDK version declaration",
+    )
+    # SDK 3.0.0 通过 host_api_matches 的默认参数公布版本。
+    if host_api is None and version == "3.0.0":
+        definitions = [
+            node
+            for node in trees["descriptor.py"].body
+            if isinstance(node, ast.FunctionDef) and node.name == "host_api_matches"
+        ]
+        if len(definitions) == 1 and definitions[0].args.defaults:
+            default = definitions[0].args.defaults[-1]
+            if isinstance(default, ast.Constant):
+                host_api = default.value
+    _require(host_api == version, "SDK and host API version mismatch")
+    return version
 
 
 # 对完整离线工件逐文件验证，仅匹配显式目标 OS，不声称 ABI 或真实执行通过。
@@ -188,6 +264,8 @@ def validate_runtime_bundle(source, target):
         _require(
             path.is_file() and path.stat().st_size > 0, "SDK member missing: " + name
         )
+    sdk_version = runtime_sdk_version(root, document["sdk_root"], inventory=files)
+    _require(sdk_version == HOST_API_VERSION, "SDK version must match build host API")
     if target == "Windows":
         launcher = _inside(root, document.get("launcher"))
         expected = document.get("launcher_sha256")

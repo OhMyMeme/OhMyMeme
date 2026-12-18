@@ -9,7 +9,13 @@ from types import MappingProxyType
 
 from .context import PluginContext
 from .contracts import TaskCancelled
-from .descriptor import PYTHON_ENVIRONMENT, host_api_matches, permission_for_call
+from .descriptor import (
+    PYTHON_ENVIRONMENT,
+    host_api_matches,
+    permission_for_call,
+    validate_action_arguments,
+    validate_action_result,
+)
 from .object_store import ObjectStoreSessions, workspace
 from .registry import Registrar
 from .rpc import RpcChannel, RpcError
@@ -320,7 +326,7 @@ class PluginWorker:
             self.drained.clear()
         try:
             arguments = params.get("arguments", {})
-            validate_value(arguments, spec["input_schema"])
+            validate_action_arguments(self._descriptor, spec, arguments)
             if (
                 type(params.get("settings", {})) is not dict
                 or type(params.get("secrets", {})) is not dict
@@ -339,7 +345,7 @@ class PluginWorker:
             )
             result = self._registrar.dispatch(action_id, context, arguments)
             context.check_cancelled()
-            return result
+            return validate_action_result(self._descriptor, spec, result, arguments)
         except TaskCancelled:
             self._services.cancel_owner(task_id)
             raise RpcError("task_cancelled", "task cancelled") from None

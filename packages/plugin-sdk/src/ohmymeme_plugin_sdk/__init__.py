@@ -22,7 +22,7 @@ from .validation import (
     validate_value,
 )
 
-__version__ = "3.1.0"
+__version__ = "3.2.0"
 
 __all__ = [
     "ENTRY_POINT_GROUP",

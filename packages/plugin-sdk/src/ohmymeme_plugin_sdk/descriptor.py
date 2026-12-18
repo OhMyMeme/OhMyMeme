@@ -1,4 +1,5 @@
 import json
+import math
 import re
 from copy import deepcopy
 from importlib.resources import files
@@ -7,13 +8,14 @@ from pathlib import Path, PurePosixPath
 from .validation import ValidationError, validate_schema, validate_value
 
 SDK_API_VERSION = 3
-HOST_API_VERSION = "3.1.0"
+HOST_API_VERSION = "3.2.0"
 LIBRARY_QUERY = "library@1/query"
 LIBRARY_EXPORT_PREVIEW = "library@1/export_preview"
 LIBRARY_PATCH_METADATA = "library@1/patch_metadata"
 PYTHON_ENVIRONMENT = "python.environment@1"
 GROUPED_IMPORT = "library.import@1/import_grouped_batch"
 ENTRY_POINT_GROUP = "ohmymeme.plugins.v3"
+SEARCH_PROVIDER_POINT = "main.search_provider"
 POINT_KINDS = {
     "import.dialog": frozenset({"view"}),
     "settings.section": frozenset({"view"}),
@@ -21,8 +23,100 @@ POINT_KINDS = {
     "main.toolbar": frozenset({"action"}),
     "main.panel": frozenset({"view"}),
     "main.context_menu": frozenset({"action"}),
+    SEARCH_PROVIDER_POINT: frozenset({"action"}),
     "status.item": frozenset({"action"}),
 }
+
+_SEARCH_INPUT = {
+    "type": "object",
+    "required": ["version", "query", "image_id", "limit"],
+    "additionalProperties": False,
+    "properties": {
+        "version": {"type": "integer", "enum": [1]},
+        "query": {"type": "string", "maxLength": 500},
+        "image_id": {"type": "integer", "minimum": 0, "maximum": 2**53 - 1},
+        "limit": {"type": "integer", "minimum": 1, "maximum": 100},
+    },
+}
+_SEARCH_RESULT = {
+    "type": "object",
+    "required": ["version", "hits", "error_code"],
+    "additionalProperties": False,
+    "properties": {
+        "version": {"type": "integer", "enum": [1]},
+        "hits": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["id", "score"],
+                "additionalProperties": False,
+                "properties": {
+                    "id": {"type": "integer", "minimum": 1, "maximum": 2**53 - 1},
+                    "score": {"type": "number"},
+                },
+            },
+        },
+        "error_code": {"type": "string"},
+    },
+}
+
+
+# 固定扩展点必须声明完整的封闭对象结构，运行时统一执行值域校验。
+def _search_schema_shape(schema, expected):
+    if schema.get("type") != expected["type"]:
+        return False
+    if expected["type"] == "object":
+        properties = schema.get("properties", {})
+        return (
+            schema.get("additionalProperties") is False
+            and set(schema.get("required", [])) == set(expected["required"])
+            and properties.keys() == expected["properties"].keys()
+            and all(
+                _search_schema_shape(properties[key], value)
+                for key, value in expected["properties"].items()
+            )
+        )
+    if expected["type"] == "array":
+        return _search_schema_shape(schema.get("items", {}), expected["items"])
+    return True
+
+
+# 按声明识别搜索动作，不依赖插件自选的动作名。
+def _search_provider_action(descriptor, action_id):
+    return any(
+        row.get("point") == SEARCH_PROVIDER_POINT and row.get("action") == action_id
+        for row in descriptor.get("contributes", [])
+    )
+
+
+# 宿主和 worker 共用固定搜索协议，插件 schema 不能放宽接口值域。
+def validate_action_arguments(descriptor, action, arguments):
+    validate_value(arguments, action["input_schema"])
+    if _search_provider_action(descriptor, action["id"]):
+        validate_value(arguments, _SEARCH_INPUT)
+        query = arguments["query"]
+        if (query and not query.strip()) or bool(query) == bool(arguments["image_id"]):
+            raise ValidationError("search_provider: exactly one search target required")
+    return arguments
+
+
+# 同时约束返回条数和可跨 JSON 传递的分数。
+def validate_action_result(descriptor, action, result, arguments):
+    validate_value(result, action["result_schema"])
+    if _search_provider_action(descriptor, action["id"]):
+        validate_value(result, _SEARCH_RESULT)
+        if len(result["hits"]) > arguments["limit"]:
+            raise ValidationError("search_provider: too many hits")
+        for hit in result["hits"]:
+            try:
+                finite = math.isfinite(hit["score"])
+            except OverflowError:
+                finite = False
+            if not finite:
+                raise ValidationError("search_provider: score must be finite")
+    return result
+
+
 # None 表示作用域由宿主按服务规则复核，不等于 OS 沙箱或自动授权。
 SERVICE_PERMISSIONS = {
     "library.import@1": ("library", "write"),
@@ -408,7 +502,8 @@ def normalize_descriptor(document, root=None):
         _interaction(service)
         _uses_permissions(service["uses"], result.get("permissions", {}))
     _migrations(result)
-    action_ids = {item["id"] for item in result["actions"]}
+    actions = {item["id"]: item for item in result["actions"]}
+    action_ids = set(actions)
     task_actions = {
         item["id"] for item in result["actions"]
         if item["execution"] == "task" and item["interaction"] == "none"
@@ -458,6 +553,23 @@ def normalize_descriptor(document, root=None):
                 raise ValidationError(
                     "descriptor: contribution requires view or declared action"
                 )
+            if point == SEARCH_PROVIDER_POINT:
+                action = actions[contribution["action"]]
+                if (
+                    action["execution"] != "task"
+                    or not action["task"]["cancellable"]
+                    or action["interaction"] != "none"
+                    or action.get("background", False)
+                ):
+                    raise ValidationError(
+                        "descriptor: search_provider requires cancellable task "
+                        "without interaction or background confirmation"
+                    )
+                if (
+                    not _search_schema_shape(action["input_schema"], _SEARCH_INPUT)
+                    or not _search_schema_shape(action["result_schema"], _SEARCH_RESULT)
+                ):
+                    raise ValidationError("descriptor: invalid search_provider schema")
             continue
         if "actions" not in contribution:
             raise ValidationError("descriptor: view requires actions")

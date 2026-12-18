@@ -11,7 +11,11 @@ from ohmymeme_plugin_sdk import (
     localize_descriptor,
     validate_value,
 )
-from ohmymeme_plugin_sdk.descriptor import GROUPED_IMPORT, PYTHON_ENVIRONMENT
+from ohmymeme_plugin_sdk.descriptor import (
+    GROUPED_IMPORT,
+    PYTHON_ENVIRONMENT,
+    validate_action_arguments,
+)
 
 from ohmymeme.application.plugin.callbacks import PluginCallbacks
 from ohmymeme.application.plugin.catalog import PluginCatalog
@@ -759,7 +763,7 @@ class ExtensionHost:
             raise ValueError("stale_generation")
         return generation
 
-    # 参数与配置校验只消费插件自己的 schema。
+    # 参数校验同时复核稳定扩展点协议和插件声明。
     def _start(
         self,
         plugin_id,
@@ -783,7 +787,9 @@ class ExtensionHost:
                 raise ValueError("action_execution_mismatch")
             if self._plugin_busy(plugin_id):
                 raise ValueError("plugin_busy")
-            arguments = validate_value(copy.deepcopy(arguments), action["input_schema"])
+            arguments = validate_action_arguments(
+                descriptor, action, copy.deepcopy(arguments)
+            )
             interaction = action.get("interaction", "none")
             if interaction != "none" and (pin or command_chain is not None):
                 raise ValueError("interaction_unsupported")
@@ -855,7 +861,9 @@ class ExtensionHost:
                 raise ValueError("action_execution_mismatch")
             if self._plugin_busy(plugin_id):
                 raise ValueError("plugin_busy")
-            arguments = validate_value(copy.deepcopy(arguments), action["input_schema"])
+            arguments = validate_action_arguments(
+                descriptor, action, copy.deepcopy(arguments)
+            )
             self.migrate_settings(plugin_id)
             values = self.settings.read(
                 plugin_id, descriptor["settings"]["schema"], include_secrets=True

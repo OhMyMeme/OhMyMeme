@@ -1,6 +1,6 @@
 # 插件 SDK 3
 
-独立分发包 `ohmymeme-plugin-sdk==3.1.0`，Python ≥3.12，仅标准库。
+独立分发包 `ohmymeme-plugin-sdk==3.2.0`，Python ≥3.12，仅标准库。
 本包提供契约与纯标准库 worker 协议实现，不提供解释器或宿主业务实现，不加载任何具体来源。
 worker、RPC 和 bootstrap 由独立 runtime 实现消费这些契约。
 wheel 包含 PEP 561 的 `py.typed` 标记，类型检查器可读取公开接口的内联类型声明。
@@ -17,10 +17,22 @@ wheel 包含 PEP 561 的 `py.typed` 标记，类型检查器可读取公开接�
 
 稳定扩展点 `main.context_menu` 只支持 `action`。`input_schema` 使用对象，声明整数数组 `meme_ids` 接收右键目标。可选的 `collection_id` 仅在声明后注入，全部视图下允许 `null` 才传空值。若该字段必填且不允许空值，全部视图自动隐藏该动作。只接受这两个必填字段。`when` 可限制视图、选择数量、搜索与启用状态。完整字段和错误语义见[协议](../../docs/plugin-worker-protocol.md)。
 
+## 搜索提供方
+
+`host_api 3.2.0` 提供 `main.search_provider` 稳定贡献点（search-provider v1）。声明 `engines.host_api` 为 `>=3.2,<4`，贡献通过 `action` 引用可取消的 task，`interaction` 为 `none`，省略 `background` 或设为 `false`。按实际回调声明权限和 `uses`。
+
+- 输入 `{version:1,query:string,image_id:integer,limit:integer}`，文本（最多 500 字符，至少一个非空白字符）与正整数图库 ID 二选一，另一字段为 `0` 或 `""`，`limit` 为 1 至 100。查询和命中的图库 ID 均不得超过 `Number.MAX_SAFE_INTEGER`。
+- 结果 `{version:1,hits:[{id:integer,score:number}],error_code:string}`。`id` 为正整数，分数为有限数，命中数量不得超过 `limit`，按提供方返回的排名排列。成功时 `error_code` 为 `""`。
+- action 的 `input_schema`、`result_schema` 及 `hits` 元素均使用封闭对象（`additionalProperties: false`），声明上述字段的类型，并将所有字段列入 `required`。SDK worker 与宿主均校验固定协议及动作声明。
+
+目录投影给出 `renderer: "search_provider"` 和 `execution: "task"`，调用、查询和取消沿用 SDK3 action/task 接口。
+
 bootstrap 按 runtime.json 构造封闭 `sys.path`：stdlib 路径、解释器目录（可执行文件
 所在目录，embeddable 的 `_socket.pyd`/`_ssl.pyd` 等原生标准库扩展在此）、SDK、
 插件 payload/site-packages。解释器目录属 runtime 内部，同时进入模块来源允许根；
 `built-in`/`frozen` 模块直接放行，但其下名为 `site-packages`/`Scripts` 的路径不放行。
+
+宿主静态检查实际独立 SDK 的版本声明，有库存时一并核对版本文件的 SHA-256。插件的 `engines.host_api` 须同时覆盖当前宿主和独立 SDK 的 API 版本。旧 SDK 3.0.0 的字面量版本声明格式仍可识别，兼容的旧插件可继续使用。需要新 API 的插件在 SDK 过旧时显示 `runtime_sdk_incompatible`，版本文件或库存异常显示 `runtime_sdk_invalid`。没有库存的手动运行时仍须提供有效版本声明。构建宿主使用的完整库存要求 SDK 版本与构建宿主 API 一致。
 
 ## 描述符
 

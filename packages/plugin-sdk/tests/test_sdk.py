@@ -25,15 +25,19 @@ from ohmymeme_plugin_sdk import (
     validate_schema,
     validate_value,
 )
-from ohmymeme_plugin_sdk.descriptor import host_api_matches
+from ohmymeme_plugin_sdk.descriptor import (
+    host_api_matches,
+    validate_action_arguments,
+    validate_action_result,
+)
 from ohmymeme_plugin_sdk.worker import PluginWorker, WorkerContext
 
 
 def test_library_features_and_host_version():
-    assert HOST_API_VERSION == "3.1.0"
-    for expression in (">=3,<4", ">=3.0,<4", ">=3.1,<4"):
+    assert HOST_API_VERSION == "3.2.0"
+    for expression in (">=3,<4", ">=3.0,<4", ">=3.1,<4", ">=3.2,<4"):
         assert host_api_matches(expression)
-    assert not host_api_matches(">=3.2,<4")
+    assert not host_api_matches(">=3.3,<4")
     assert not host_api_matches(">=3.1,<4", "3.0.0")
     for feature in (LIBRARY_QUERY, LIBRARY_EXPORT_PREVIEW, LIBRARY_PATCH_METADATA):
         service, method = feature.split("/")
@@ -322,6 +326,126 @@ def test_transactional_library_access_is_an_explicit_task_resource():
     value = document()
     value["actions"][0]["task"]["resources"] = ["library.transaction"]
     assert normalize_descriptor(value)["actions"][0]["task"]["resources"] == ["library.transaction"]
+
+
+def search_document():
+    value = document()
+    value["engines"]["host_api"] = ">=3.2,<4"
+    value["actions"][0].update(
+        uses=[],
+        input_schema={
+            "type": "object", "additionalProperties": False,
+            "required": ["version", "query", "image_id", "limit"],
+            "properties": {
+                "version": {"type": "integer"}, "query": {"type": "string"},
+                "image_id": {"type": "integer"}, "limit": {"type": "integer"},
+            },
+        },
+        result_schema={
+            "type": "object", "additionalProperties": False,
+            "required": ["version", "hits", "error_code"],
+            "properties": {
+                "version": {"type": "integer"}, "error_code": {"type": "string"},
+                "hits": {"type": "array", "items": {
+                    "type": "object", "additionalProperties": False,
+                    "required": ["id", "score"],
+                    "properties": {
+                        "id": {"type": "integer"}, "score": {"type": "number"},
+                    },
+                }},
+            },
+        },
+    )
+    value["contributes"] = [{
+        "id": "search", "point": "main.search_provider", "label": "搜索",
+        "action": "import",
+    }]
+    return value
+
+
+def test_search_provider_declaration_requires_cancellable_task_and_schema():
+    value = search_document()
+    normalize_descriptor(value)
+    for change in (
+        lambda action: action["task"].update(cancellable=False),
+        lambda action: action.update(background=True),
+        lambda action: action.update(input_schema={"type": "object"}),
+        lambda action: action["result_schema"]["properties"]["hits"]["items"]
+        ["properties"].update(score={"type": "string"}),
+    ):
+        changed = deepcopy(value)
+        change(changed["actions"][0])
+        with pytest.raises(ValidationError, match="search_provider"):
+            normalize_descriptor(changed)
+    action = value["actions"][0]
+    action.pop("task")
+    action["execution"] = "request"
+    with pytest.raises(ValidationError, match="search_provider"):
+        normalize_descriptor(value)
+
+
+def test_search_provider_fixed_input_and_output_values():
+    descriptor = normalize_descriptor(search_document())
+    action = descriptor["actions"][0]
+    text = {"version": 1, "query": "猫", "image_id": 0, "limit": 2}
+    image = {**text, "query": "", "image_id": 5}
+    for arguments in (text, image):
+        assert validate_action_arguments(descriptor, action, arguments) == arguments
+    for changes in (
+        {"query": ""}, {"image_id": 1}, {"query": "x" * 501}, {"limit": 0},
+        {"limit": 101}, {"version": 2}, {"image_id": -1}, {"limit": True},
+        {"version": True}, {"query": None}, {"extra": 1},
+        {"query": "  "}, {"query": " ", "image_id": 1},
+        {"query": "", "image_id": 2**53},
+    ):
+        with pytest.raises(ValidationError):
+            validate_action_arguments(descriptor, action, {**text, **changes})
+    result = {"version": 1, "hits": [{"id": 5, "score": -0.5}], "error_code": ""}
+    assert validate_action_result(descriptor, action, result, text) == result
+    assert validate_action_result(
+        descriptor, action, {**result, "hits": [], "error_code": "unavailable"}, text,
+    )["error_code"] == "unavailable"
+    for changes in (
+        {"version": 2}, {"error_code": None}, {"hits": [{"id": 0, "score": 1}]},
+        {"hits": [{"id": True, "score": 1}]},
+        {"hits": [{"id": 2**53, "score": 1}]},
+        {"hits": [{"id": 1, "score": True}]},
+        {"hits": [{"id": 1, "score": float("inf")}]},
+        {"hits": [{"id": 1, "score": 10 ** 400}]},
+        {"hits": result["hits"] * 3}, {"extra": 1},
+    ):
+        with pytest.raises(ValidationError):
+            validate_action_result(descriptor, action, {**result, **changes}, text)
+
+
+def test_worker_search_provider_checks_fixed_protocol(tmp_path):
+    from ohmymeme_plugin_sdk.rpc import RpcError
+
+    descriptor = normalize_descriptor(search_document())
+    worker = PluginWorker(descriptor["id"], tmp_path, tmp_path, 1)
+    worker._descriptor = descriptor
+    worker._registrar = Registrar(descriptor["actions"])
+    calls = []
+    result = {"version": 1, "hits": [{"id": 1, "score": 0.5}], "error_code": ""}
+
+    def handler(_context, arguments):
+        calls.append(arguments)
+        return result
+
+    worker._registrar.action("import", handler)
+    worker._registrar.freeze()
+    params = {
+        "action": "import", "task_id": "search", "workspace": str(tmp_path),
+        "arguments": {"version": 1, "query": "猫", "image_id": 0, "limit": 1},
+    }
+    with pytest.raises(RpcError, match="action_failed"):
+        worker.invoke({**params, "arguments": {**params["arguments"], "image_id": 1}})
+    assert calls == []
+    assert worker.invoke(params) == result
+    result["hits"].append({"id": 3, "score": 0.2})
+    with pytest.raises(RpcError, match="action_failed"):
+        worker.invoke(params)
+    assert worker.drained.is_set()
 
 
 # 基础类型、空值、typed enum 以及结构和数值界限必须严格。

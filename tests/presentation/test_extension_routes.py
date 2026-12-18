@@ -71,11 +71,39 @@ def routes(tmp_path):
         HTTPResponse=HTTPResponse,
     )
     register_extension_routes(
-        SimpleNamespace(_container=SimpleNamespace(extensions=host), _port=51234),
+        SimpleNamespace(
+            _container=SimpleNamespace(extensions=host, db=host.db), _port=51234
+        ),
         App(),
         bottle,
     )
     return callbacks, host, bottle, tmp_path
+
+
+def test_search_results_keep_visible_ranked_thumbnails_only(routes):
+    # 已删除或隐藏的成员不再返回，插件不能决定原图路径。
+    callbacks, host, bottle, _ = routes
+    search = callbacks[("POST", "/api/extensions/search-results")]
+    bottle.request.json = {"ids": []}
+    assert search()["data"] == {"ok": True, "items": []}
+    host.db.query_memes_metadata.assert_not_called()
+    first = {"id": 8, "filename": "cat.png", "name": "猫"}
+    second = {"id": 2, "filename": "dog.png", "name": "狗"}
+    host.db.query_memes_metadata.return_value = {
+        "items": [dict(second, description="private"), dict(first, tags=["private"])]
+    }
+    bottle.request.json = {"ids": [8, 3, 2, 8]}
+    assert search()["data"] == {"ok": True, "items": [first, second]}
+    host.db.query_memes_metadata.assert_called_once_with(ids=[8, 3, 2])
+
+
+@pytest.mark.parametrize("ids", [[True], [0], [2**53], ["1"], [1] * 101])
+def test_search_results_reject_invalid_ids(routes, ids):
+    # 在读取图库前拒绝无效或超量输入。
+    callbacks, host, bottle, _ = routes
+    bottle.request.json = {"ids": ids}
+    assert not callbacks[("POST", "/api/extensions/search-results")]()["ok"]
+    host.db.query_memes_metadata.assert_not_called()
 
 
 def test_static_list_does_not_invoke_business(routes):
