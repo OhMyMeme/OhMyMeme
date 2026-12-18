@@ -379,6 +379,9 @@ describe('握手等待与菜单任务', () => {
     expect(replies(old.post, 'pending')).toHaveLength(0)
     expect(fresh.post).toHaveBeenLastCalledWith({ type: 'background.tasks', sdk: 3, background_starting: [], background_tasks: [task()] }, '*')
     expect(JSON.stringify(fresh.post.mock.calls)).not.toMatch(/never in init|private progress|private result/)
+    send(fresh.source, { type: 'task.get', request_id: 'running', task_id: taskId })
+    await flushPromises()
+    expect(fresh.post).toHaveBeenLastCalledWith({ type: 'result', request_id: 'running', result: richTask }, '*')
     expect(f.fetcher.mock.calls.some(([url]) => url === taskPath + '/cancel')).toBe(false)
     send(old.source, { type: 'task.cancel', request_id: 'stale', task_id: taskId })
     for (const forbidden of [privateTask.task_id, 'other-plugin', 'old-generation', 'other-contribution']) {
@@ -405,6 +408,13 @@ describe('握手等待与菜单任务', () => {
     const finalFrame = await connect()
     expect(finalFrame.post).toHaveBeenLastCalledWith({ type: 'background.tasks', sdk: 3, background_starting: [], background_tasks: [] }, '*')
     expect(menuTasks.get(taskId)?.snapshot['state']).toBe('cancelled')
+    send(finalFrame.source, { type: 'task.get', request_id: 'terminal', task_id: taskId })
+    await flushPromises()
+    expect(finalFrame.post).toHaveBeenLastCalledWith({ type: 'result', request_id: 'terminal', result: { ...task(), state: 'cancelled', cancel_requested: true } }, '*')
+    // jsdom 的 postMessage 不强制结构化克隆，逐条复核真实发送的消息。
+    for (const [message] of [...fresh.post.mock.calls, ...finalFrame.post.mock.calls]) {
+      expect(() => structuredClone(message)).not.toThrow()
+    }
     expect(menuTasks.has('pruned')).toBe(false)
   })
 

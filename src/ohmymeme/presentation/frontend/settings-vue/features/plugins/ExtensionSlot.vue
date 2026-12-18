@@ -198,13 +198,18 @@ watch(ready, (initialized, _previous, onCleanup) => {
     const serialized = JSON.stringify(theme)
     if (serialized === previous) return
     previous = serialized
-    target?.postMessage({ type: 'theme', sdk: 3, theme }, '*')
+    if (target) postFrame(target, { type: 'theme', sdk: 3, theme })
   }
   const observer = new MutationObserver(update)
   observer.observe(document.documentElement, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] })
   motion?.addEventListener?.('change', update)
   onCleanup(() => { observer.disconnect(); motion?.removeEventListener?.('change', update) })
 }, { flush: 'sync' })
+
+// JSON 协议在发送边界统一去掉嵌套 Vue Proxy，避免结构化克隆失败。
+function postFrame(target: Window, message: Record<string, unknown>) {
+  target.postMessage(JSON.parse(JSON.stringify(message)), '*')
+}
 
 // 仅向已握手且仍有效的当前 iframe 投递变更后的完整快照。
 watchEffect(() => {
@@ -216,7 +221,7 @@ watchEffect(() => {
   if (serialized === lastBackground) return
   lastBackground = serialized
   for (const task of snapshot.background_tasks) adoptedTasks.add(task.task_id)
-  target.postMessage({ type: 'background.tasks', sdk: 3, ...snapshot }, '*')
+  postFrame(target, { type: 'background.tasks', sdk: 3, ...snapshot })
 })
 
 // sandbox 的 null origin 不作认证；始终绑定当前 contentWindow 与会话。
@@ -257,12 +262,10 @@ async function receive(event: MessageEvent) {
       const background = backgroundSnapshot(row.plugin.id, generation, backgroundActions.value)
       lastBackground = JSON.stringify(background)
       for (const task of background.background_tasks) adoptedTasks.add(task.task_id)
-      // JSON 协议快照去掉深层 Vue Proxy，不能只对顶层对象 toRaw。
-      const payload = JSON.parse(JSON.stringify({ type: 'init', sdk: 3, plugin: row.plugin, contribution: row.contribution, settings: settings.value, migration_required: migrationRequired.value,
+      postFrame(target, { type: 'init', sdk: 3, plugin: row.plugin, contribution: row.contribution, settings: settings.value, migration_required: migrationRequired.value,
         actions: frameActions.value, ...background,
         ...(row.contribution.point === 'settings.section' && { sync_services: sync.services(row.plugin) }),
-        theme: themeSnapshot(motionPreference()) }))
-      target.postMessage(payload, '*')
+        theme: themeSnapshot(motionPreference()) })
       frameGeneration = generation
       ready.value = true
       clearFrameTimers()
@@ -275,7 +278,6 @@ async function receive(event: MessageEvent) {
     if (data['type'] === 'sync.request') {
       if (row.contribution.point !== 'settings.section') throw new Error('sync_unavailable')
       result = await sync.request(row.plugin, data, () => ownsFrame() && ready.value && state.canUse(row.plugin) && frameGeneration === generation)
-      result = JSON.parse(JSON.stringify(result))
     } else if (data['type'] === 'call') {
       if (typeof data['name'] !== 'string' || !row.contribution.actions?.includes(data['name'])) throw new Error('action_not_allowed')
       const action = row.plugin.descriptor?.actions.find(a => a.id === data['name'])
@@ -321,20 +323,20 @@ async function receive(event: MessageEvent) {
     if (state.loading.value) await state.waitForRefresh()
     if (!ownsFrame()) return
     if (!state.canUse(row.plugin)) throw new Error(state.loading.value ? 'state_refreshing' : 'state_unavailable')
-    target.postMessage({ type: 'result', request_id: data['request_id'], result }, '*')
+    postFrame(target, { type: 'result', request_id: data['request_id'], result })
   } catch (e) {
     if (ownsFrame()) {
       if (initializing) failFrame('扩展界面初始化失败，请重试。')
       else if (data['type'] === 'sync.request') {
-        target.postMessage({ type: 'error', request_id: data['request_id'], error: '同步操作失败，请检查已保存的连接和服务状态后重试。' }, '*')
+        postFrame(target, { type: 'error', request_id: data['request_id'], error: '同步操作失败，请检查已保存的连接和服务状态后重试。' })
       }
       else if (data['type'] === 'call' && e instanceof BridgeError && e.code === 'stale_generation') {
-        target.postMessage({ type: 'error', request_id: data['request_id'], error: e.code }, '*')
+        postFrame(target, { type: 'error', request_id: data['request_id'], error: e.code })
         close()
         feedback.value = '插件版本或运行环境已变化，请重新打开扩展界面。'
         emit('feedback', feedback.value)
         void state.refresh()
-      } else target.postMessage({ type: 'error', request_id: data['request_id'], error: e instanceof Error ? e.message : String(e) }, '*')
+      } else postFrame(target, { type: 'error', request_id: data['request_id'], error: e instanceof Error ? e.message : String(e) })
     }
   } finally {
     if (initializing && initializingSession === current) initializingSession = undefined
