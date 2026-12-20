@@ -34,7 +34,7 @@ if (!inputs.length) throw new Error('No OpenUI pages found')
 for (const input of inputs) {
   const base = dirname(join(root, input))
   const descriptor = JSON.parse(read(join(base, 'plugin.json')))
-  const entries = descriptor.contributes.filter(c => c.view?.kind === 'iframe').map(c => c.view.entry)
+  const entries = [...new Set(descriptor.contributes.filter(c => c.view?.kind === 'iframe').map(c => c.view.entry))]
   if (entries.length !== 1 || !/^src\/[\w-]+\/ui\/index\.html$/.test(entries[0])) throw new Error(`Invalid UI entry: ${input}`)
   const target = dirname(join(base, entries[0]))
   const { html, script: scriptName, syncService } = compilePage(read(join(root, input)))
