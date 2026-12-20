@@ -537,7 +537,7 @@ describe('握手等待与菜单任务', () => {
     await vi.advanceTimersByTimeAsync(800)
     expect(otherReads).toBe(2)
     expect(slowSignal?.aborted).toBe(false)
-    const stop = observer.get('li button').element as HTMLButtonElement
+    const stop = observer.findAll('button').find(button => button.text() === '停止任务')!.element as HTMLButtonElement
     stop.click()
     stop.click()
     expect(slowSignal?.aborted).toBe(true)
@@ -650,7 +650,7 @@ describe('握手等待与菜单任务', () => {
     await observer.findAll('button').find(button => button.text() === '刷新任务')!.trigger('click')
     await flushPromises()
     expect(observer.text()).toContain('运行中')
-    expect(observer.text()).toContain('"done": 3')
+    expect(observer.text()).toContain('done：3')
     observer.findAllComponents(stubs.Modal).at(-1)!.vm.$emit('update:show', false)
     await flushPromises()
     expect(f.fetcher.mock.calls.filter(([url]) => url.endsWith('/cancel'))).toHaveLength(0)

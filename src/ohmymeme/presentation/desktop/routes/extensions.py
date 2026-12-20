@@ -674,6 +674,12 @@ def register_extension_routes(owner: Owner, app: App, bottle: Bottle) -> None:
         # 任务查询不会重新运行入口。
         return {"ok": True, "task": host.get_task(task_id)}
 
+    @app.route("/api/extensions/tasks/<task_id>/logs")
+    @reply
+    def task_logs(task_id: str) -> dict[str, JsonValue]:
+        # 日志查询只读取已登记的任务，不启动 worker 或重新执行动作。
+        return {"ok": True, "logs": host.task_logs(task_id)}
+
     @app.route("/api/extensions/tasks/<task_id>/cancel", method="POST")
     @reply
     def cancel(task_id: str) -> dict[str, JsonValue]:

@@ -3,7 +3,7 @@ import { extensionRequest, isObject } from './extension-state'
 import { BridgeError } from './bridge/errors'
 
 interface TaskIdentity { task_id: string; plugin_id: string; action_id: string; generation: string | number }
-interface MenuTask {
+export interface MenuTask {
   identity: TaskIdentity
   background: boolean
   label: string
@@ -13,6 +13,18 @@ interface MenuTask {
   cancelRequested: boolean
   readFailure: string
   stopFailure: string
+}
+
+export interface MenuTaskLogEntry {
+  task_id: string | null
+  level: 'debug' | 'info' | 'warning' | 'error'
+  message: string
+}
+
+export interface MenuTaskLogs {
+  entries: MenuTaskLogEntry[]
+  bytes: number
+  dropped: number
 }
 
 export const menuTasks = reactive(new Map<string, MenuTask>())
@@ -140,6 +152,21 @@ export async function readMenuTask(task: MenuTask) {
       else task.readFailure = `读取任务状态失败，请重试。${e instanceof Error ? e.message : String(e)}`
     }
   } finally { releaseRead(task, controller, false) }
+}
+
+export async function readMenuTaskLogs(task: MenuTask): Promise<MenuTaskLogs> {
+  const response = await extensionRequest('/tasks/' + encodeURIComponent(task.identity.task_id) + '/logs', undefined, 'GET')
+  const value = response['logs']
+  if (!isObject(value) || !Array.isArray(value['entries'])) throw new Error('扩展任务日志响应无效')
+  const entries = value['entries'].filter((entry): entry is MenuTaskLogEntry => isObject(entry)
+    && (entry['task_id'] === null || typeof entry['task_id'] === 'string')
+    && (entry['level'] === 'debug' || entry['level'] === 'info' || entry['level'] === 'warning' || entry['level'] === 'error')
+    && typeof entry['message'] === 'string')
+  return {
+    entries,
+    bytes: typeof value['bytes'] === 'number' ? value['bytes'] : 0,
+    dropped: typeof value['dropped'] === 'number' ? value['dropped'] : 0,
+  }
 }
 
 export async function stopMenuTask(task: MenuTask) {

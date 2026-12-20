@@ -464,15 +464,30 @@ body {
 
 /* Tagbar */
 #tagbar {
+  position: relative;
   padding: 4px 12px;
   padding-left: var(--main-edge-inset);
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   gap: 6px;
   flex-shrink: 0;
   border-bottom: 1px solid var(--gray-6);
-  max-height: 52px;
-  overflow-y: auto;
+  min-height: 30px;
+  max-height: 36px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  white-space: nowrap;
+  scrollbar-width: thin;
+}
+
+#tagbar::after {
+  content: '';
+  position: absolute;
+  inset-block: 0;
+  right: 0;
+  width: 40px;
+  pointer-events: none;
+  background: linear-gradient(90deg, transparent, var(--gray-2));
 }
 
 #tagbar .tag {

@@ -968,6 +968,14 @@ class ExtensionHost:
     def worker_logs(self, plugin_id):
         return self.callbacks.logs(plugin_id)
 
+    def task_logs(self, task_id):
+        # 任务日志只返回同一任务身份的记录，避免把插件其他任务混入面板。
+        with self._lock:
+            scope = self._tasks.get(task_id)
+            if scope is None:
+                raise KeyError("task_missing")
+            return self.callbacks.logs(scope.plugin_id, task_id)
+
     def export_worker_logs(self, plugin_id):
         return self.callbacks.export_logs(plugin_id)
 

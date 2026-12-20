@@ -232,6 +232,22 @@ def test_patch_metadata(library):
         patch(name="denied")
 
 
+def test_patch_metadata_keeps_tags_scoped_to_each_meme(library):
+    app, _, call = library
+    first = app.db.add_meme("first.png", "f" * 64)
+    second = app.db.add_meme("second.png", "s" * 64)
+    result = call(
+        "patch_metadata",
+        items=[
+            {"meme_id": first, "expected_file_hash": "f" * 64, "add_tags": ["猫"]},
+            {"meme_id": second, "expected_file_hash": "s" * 64, "add_tags": ["狗"]},
+        ],
+    )
+    assert [item["status"] for item in result["results"]] == ["updated", "updated"]
+    assert app.db.get_meme_tags(first) == ["猫"]
+    assert app.db.get_meme_tags(second) == ["狗"]
+
+
 def test_patch_validates_all_names_before_write(library):
     app, _, call = library
     key = app.db.add_meme("a.png", "a")

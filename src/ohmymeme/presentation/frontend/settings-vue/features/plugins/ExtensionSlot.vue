@@ -4,9 +4,10 @@ import { NButton, NModal } from 'naive-ui'
 import { RefreshCw } from '@lucide/vue'
 import { extensionPath, extensionRequest, extensionRows, isObject, useExtensionState } from '../../../shared/extension-state'
 import type { ContributionSlot, ExtensionContribution, ExtensionPlugin } from '../../../shared/extension-state'
-import { abortMenuTaskReads, acceptTaskSnapshot, backgroundSnapshot, backgroundTask, canStopMenuTask, menuInvocations, menuTaskRunning, menuTasks, menuTaskStatus, readMenuTask, refreshBackgroundTasks, rememberBackgroundStart, rememberMenuTask, stopMenuTask } from '../../../shared/extension-menu-tasks'
+import { abortMenuTaskReads, acceptTaskSnapshot, backgroundSnapshot, backgroundTask, canStopMenuTask, menuInvocations, menuTaskRunning, menuTasks, menuTaskStatus, readMenuTask, readMenuTaskLogs, refreshBackgroundTasks, rememberBackgroundStart, rememberMenuTask, stopMenuTask } from '../../../shared/extension-menu-tasks'
 import { BridgeError } from '../../../shared/bridge/errors'
 import type { InvokeBody } from '../../../main/shared/generated/bridge'
+import type { MenuTask, MenuTaskLogs } from '../../../shared/extension-menu-tasks'
 import { designTokenNames, pluginColors } from '../../../shared/tokens'
 import { usePluginSync } from '../../../shared/plugin-sync'
 
@@ -35,6 +36,10 @@ let loadingTimer: number | undefined
 let deadline: number | undefined
 let refreshTimedOut = false
 const taskPanelOpen = ref(false)
+const logTask = ref<MenuTask | null>(null)
+const taskLogs = ref<MenuTaskLogs | null>(null)
+const logsLoading = ref(false)
+const logsError = ref('')
 const tasks = new Map<string, Record<string, unknown>>()
 const adoptedTasks = new Set<string>()
 const requests = new Set<string>()
@@ -154,6 +159,42 @@ async function activate(key: string) {
 }
 
 function openTasks() { taskPanelOpen.value = true }
+
+function recordValue(value: unknown) {
+  return value !== null && typeof value === 'object' ? value as Record<string, unknown> : undefined
+}
+
+function taskProgressLines(task: MenuTask) {
+  const progress = recordValue(task.snapshot['progress'])
+  if (!progress || Object.keys(progress).length === 0) return ['等待插件上报首个进度。']
+  const lines: string[] = []
+  const processed = progress['processed']
+  const total = progress['total']
+  if (typeof processed === 'number' && typeof total === 'number') lines.push(`已处理 ${processed}/${total}`)
+  for (const [key, label] of [['updated', '更新'], ['skipped', '跳过'], ['failed', '失败']] as const) {
+    if (typeof progress[key] === 'number') lines.push(`${label} ${progress[key]}`)
+  }
+  const current = progress['current_name'] ?? progress['current'] ?? progress['message']
+  if (typeof current === 'string' && current) lines.push(current)
+  if (!lines.length) lines.push(...Object.entries(progress).map(([key, value]) => `${key}：${typeof value === 'string' ? value : JSON.stringify(value)}`))
+  return lines
+}
+
+function taskResultLines(task: MenuTask) {
+  const result = recordValue(task.snapshot['result'])
+  if (!result) return []
+  return Object.entries(result).filter(([key]) => key !== 'failed_items').map(([key, value]) => `${key}：${typeof value === 'string' ? value : JSON.stringify(value)}`)
+}
+
+async function openTaskLogs(task: MenuTask) {
+  logTask.value = task
+  taskLogs.value = null
+  logsError.value = ''
+  logsLoading.value = true
+  try { taskLogs.value = await readMenuTaskLogs(task) }
+  catch (error) { logsError.value = `读取任务日志失败。${error instanceof Error ? error.message : String(error)}` }
+  finally { logsLoading.value = false }
+}
 
 // 仅面板可见时轮询。关闭或卸载只解除观察，任务身份保留在共享状态。
 const tasksToPoll = () => [...menuTasks.values()].filter(task => menuTaskRunning(task) && !task.readFailure)
@@ -397,15 +438,30 @@ onUnmounted(() => { disposed = true; close(); window.removeEventListener('messag
     <NModal v-if="menuOnly" v-model:show="taskPanelOpen" preset="card" title="扩展任务" :mask-closable="false" style="width: min(560px, 95vw)">
       <ul class="extension-task-list">
         <li v-for="task in menuTasks.values()" :key="task.identity.task_id">
-          <strong>{{ task.label }}</strong> · {{ task.identity.plugin_id }}
-          <p role="status">{{ menuTaskStatus(task) }}</p>
-          <pre v-if="task.snapshot['progress'] != null">{{ JSON.stringify(task.snapshot['progress'], null, 2) }}</pre>
-          <p v-if="task.snapshot['error']" role="alert">{{ task.snapshot['error'] }}</p>
+           <div class="task-heading"><strong>{{ task.label }}</strong><span>{{ task.identity.plugin_id }}</span><NButton size="tiny" quaternary @click="openTaskLogs(task)">查看日志</NButton></div>
+           <p class="task-status" role="status">{{ menuTaskStatus(task) }}</p>
+           <div class="task-progress"><span v-for="line in taskProgressLines(task)" :key="line">{{ line }}</span></div>
+           <p class="task-help">进度由插件按阶段上报。显示“等待插件上报首个进度”表示当前还没有可读字段，不代表任务失败。</p>
+           <div v-if="taskResultLines(task).length" class="task-result"><span v-for="line in taskResultLines(task)" :key="line">{{ line }}</span></div>
+           <p v-if="task.snapshot['error']" role="alert">{{ task.snapshot['error'] }}</p>
           <p v-if="task.readFailure" role="alert">{{ task.readFailure }} <NButton size="small" :disabled="task.stopping" @click="readMenuTask(task)">刷新任务</NButton></p>
           <p v-if="task.stopFailure" role="alert">{{ task.stopFailure }}</p>
           <NButton v-if="canStopMenuTask(task)" size="small" :disabled="task.stopping" @click="stopMenuTask(task)">停止任务</NButton>
         </li>
       </ul>
+    </NModal>
+    <NModal v-if="logTask" :show="true" preset="card" title="任务日志" :mask-closable="false" style="width: min(680px, 95vw)" @update:show="!$event && (logTask = null)">
+      <p class="task-log-caption">{{ logTask.label }} · {{ logTask.identity.task_id }}</p>
+      <p v-if="logsLoading" role="status">正在读取日志…</p>
+      <p v-else-if="logsError" role="alert">{{ logsError }}</p>
+      <div v-else-if="taskLogs" class="task-log-list">
+        <p v-if="!taskLogs.entries.length" class="task-help">当前任务没有日志记录。</p>
+        <div v-for="(entry, index) in taskLogs.entries" :key="`${index}-${entry.message}`" class="task-log-entry" :data-level="entry.level">
+          <span class="task-log-level">{{ entry.level }}</span><span>{{ entry.message }}</span>
+        </div>
+        <p v-if="taskLogs.dropped" class="task-help">较早的 {{ taskLogs.dropped }} 条日志因容量限制已丢弃。</p>
+      </div>
+      <div class="frame-actions"><NButton size="small" @click="logTask = null">关闭</NButton></div>
     </NModal>
   </div>
 </template>
@@ -414,6 +470,18 @@ onUnmounted(() => { disposed = true; close(); window.removeEventListener('messag
 .extension-actions { display: flex; flex-wrap: wrap; gap: 8px; }
 .extension-task-list { max-height: 60vh; overflow: auto; overscroll-behavior: contain; padding-inline-start: 20px; overflow-wrap: anywhere; }
 .extension-task-list pre { white-space: pre-wrap; }
+.extension-task-list li { list-style: none; margin: 0 0 16px; padding: 12px; border: 1px solid var(--gray-6); border-radius: 8px; }
+.task-heading { display: flex; align-items: center; gap: 8px; }
+.task-heading span { color: var(--gray-11); font-size: 12px; margin-right: auto; }
+.task-status { margin: 8px 0 4px; font-weight: 600; }
+.task-progress, .task-result { display: flex; flex-wrap: wrap; gap: 6px 12px; color: var(--gray-12); font-size: 13px; }
+.task-progress span, .task-result span { white-space: pre-wrap; }
+.task-help, .task-log-caption { color: var(--gray-11); font-size: 12px; }
+.task-log-list { max-height: 55vh; overflow: auto; border: 1px solid var(--gray-6); border-radius: 6px; padding: 8px; }
+.task-log-entry { display: grid; grid-template-columns: 64px 1fr; gap: 8px; padding: 5px 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.5 ui-monospace, SFMono-Regular, Consolas, monospace; }
+.task-log-level { color: var(--gray-11); }
+.task-log-entry[data-level="error"] .task-log-level { color: var(--red-11); }
+.task-log-entry[data-level="warning"] .task-log-level { color: var(--amber-11); }
 .import-row:focus-visible { outline: 2px solid var(--blue-11); outline-offset: 2px; }
 .frame-body { position: relative; height: min(540px, calc(100vh - 156px)); min-height: 120px; }
 .frame-body p { position: absolute; inset: 0; display: grid; place-items: center; color: var(--gray-11); }

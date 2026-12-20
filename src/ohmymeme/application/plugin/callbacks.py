@@ -146,7 +146,13 @@ class PluginCallbacks:
                 message = raw.decode("utf-8", errors="ignore")
                 size = len(message.encode("utf-8"))
                 state = self._logs.setdefault(
-                    plugin_id, {"items": deque(), "bytes": 0, "dropped": 0}
+                    plugin_id,
+                    {
+                        "items": deque(),
+                        "bytes": 0,
+                        "dropped": 0,
+                        "dropped_by_task": {},
+                    },
                 )
                 while state["items"] and (
                     len(state["items"]) >= 256 or state["bytes"] + size > 262144
@@ -154,9 +160,16 @@ class PluginCallbacks:
                     old = state["items"].popleft()
                     state["bytes"] -= len(old["message"].encode("utf-8"))
                     state["dropped"] += 1
+                    dropped_task = old.get("task_id")
+                    dropped_by_task = state["dropped_by_task"]
+                    dropped_by_task[dropped_task] = (
+                        dropped_by_task.get(dropped_task, 0) + 1
+                    )
                 level = params.get("level")
+                task_id = params.get("task_id")
                 state["items"].append(
                     {
+                        "task_id": task_id if isinstance(task_id, str) else None,
                         "level": (
                             level
                             if level in ("debug", "info", "warning", "error")
@@ -178,16 +191,25 @@ class PluginCallbacks:
             ):
                 scope.progress = copy.deepcopy(params.get("value", {}))
 
-    def logs(self, plugin_id):
+    def logs(self, plugin_id, task_id=None):
         # 原始插件日志可能含敏感内容，不额外收集设置或动作参数。
         with self._condition:
             state = self._logs.get(plugin_id)
             if state is None:
                 return {"entries": [], "bytes": 0, "dropped": 0}
+            entries = list(state["items"])
+            dropped = state["dropped"]
+            if task_id is not None:
+                entries = [
+                    entry for entry in entries if entry.get("task_id") == task_id
+                ]
+                dropped = state["dropped_by_task"].get(task_id, 0)
             return {
-                "entries": copy.deepcopy(list(state["items"])),
-                "bytes": state["bytes"],
-                "dropped": state["dropped"],
+                "entries": copy.deepcopy(entries),
+                "bytes": sum(
+                    len(entry["message"].encode("utf-8")) for entry in entries
+                ),
+                "dropped": dropped,
             }
 
     def export_logs(self, plugin_id):
