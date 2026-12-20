@@ -477,18 +477,10 @@ body {
   overflow-x: auto;
   overflow-y: hidden;
   white-space: nowrap;
-  scrollbar-width: thin;
+  scrollbar-width: none;
 }
 
-#tagbar::after {
-  content: '';
-  position: absolute;
-  inset-block: 0;
-  right: 0;
-  width: 40px;
-  pointer-events: none;
-  background: linear-gradient(90deg, transparent, var(--gray-2));
-}
+#tagbar::-webkit-scrollbar { display: none; }
 
 #tagbar .tag {
   font-size: 11px;

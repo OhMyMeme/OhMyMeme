@@ -634,6 +634,20 @@ function onGridBlankMouseDown(e: MouseEvent) {
   startMarqueeSession(e.clientX, e.clientY, MOUSE_POINTER_ID, 'mouse')
 }
 
+// 标签过多时用鼠标滚轮横向浏览，不显示原生滚动条占用界面空间。
+function scrollTagbar(e: WheelEvent) {
+  const element = e.currentTarget
+  if (!(element instanceof HTMLElement)) return
+  const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
+  if (!delta) return
+  const max = element.scrollWidth - element.clientWidth
+  if (max <= 0) return
+  const next = Math.max(0, Math.min(max, element.scrollLeft + delta))
+  if (next === element.scrollLeft) return
+  e.preventDefault()
+  element.scrollLeft = next
+}
+
 // 移动：过 8px 门槛进入 selecting（稳定 wrap 捕获指针），随后按需单帧重算
 function applyMarqueeMove(session: MarqueeSession, clientX: number, clientY: number, preventDefault: () => void) {
   if (!marqueeSessionValid(session)) { cancelMarquee('invalid'); return }
@@ -2839,7 +2853,7 @@ watch(folderCards, () => {
         <span v-if="sortEnabled && hasGalleryQuery(state.gallery)">可拖到左侧分组。恢复默认排序并清空筛选后可在网格内手动排序。</span>
         </div>
 
-        <div v-if="state.allTags.length" id="tagbar">
+        <div v-if="state.allTags.length" id="tagbar" @wheel="scrollTagbar">
           <NTag
             v-for="tag in state.allTags"
             :key="tag"
