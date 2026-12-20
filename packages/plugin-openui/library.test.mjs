@@ -35,9 +35,8 @@ test('secret changes require an explicit operation and no initial value', () => 
 
 test('secret input exposes direct actions and no initial value', () => {
   const { html } = compilePage('root = Page("test", "app.js", [SecretInput("key", "操作", "新值")])')
-  assert.match(html, /data-secret-action="key" data-operation="keep" aria-pressed="true"/)
-  assert.match(html, /data-secret-action="key" data-operation="set" aria-pressed="false"/)
-  assert.match(html, /data-secret-action="key" data-operation="clear" aria-pressed="false"/)
+  assert.match(html, /data-secret-clear="key" aria-pressed="false"/)
+  assert.doesNotMatch(html, /data-secret-action=/)
   assert.match(html, /type="password" autocomplete="new-password"/)
   assert.doesNotMatch(html, /<input[^>]+ value=/)
 })

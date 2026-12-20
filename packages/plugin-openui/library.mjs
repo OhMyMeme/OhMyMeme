@@ -119,13 +119,13 @@ function secret({ key, label, next }) {
 <label>${escape(next)}<input data-setting="${key}" data-type="secret" type="password" autocomplete="new-password" disabled></label>`
 }
 
-// 需要连续输入密钥时提供单输入框和显式操作按钮。
+// 需要连续输入密钥时只展示输入和清除动作，空值由业务脚本解释为保持。
 function secretInput({ key, label, next }) {
-  const action = (operation, text) => `<button type="button" data-secret-action="${key}" data-operation="${operation}" aria-pressed="${operation === 'keep'}">${text}</button>`
+  const action = `<button type="button" data-secret-clear="${key}" aria-pressed="false">清除已保存值</button>`
   return `<div class="full">
 <label for="${escape(key)}">${escape(next)}</label>
 <input id="${escape(key)}" data-setting="${escape(key)}" data-type="secret" type="password" autocomplete="new-password" aria-describedby="secret-state-${escape(key)}">
-<div class="row" role="group" aria-label="${escape(label)}操作">${action('keep', '保留当前')}${action('set', '替换')}${action('clear', '清除')}</div>
+<div class="row" role="group" aria-label="${escape(label)}操作">${action}</div>
 <small id="secret-state-${escape(key)}"></small></div>`
 }
 
