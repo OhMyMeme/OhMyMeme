@@ -119,6 +119,16 @@ function secret({ key, label, next }) {
 <label>${escape(next)}<input data-setting="${key}" data-type="secret" type="password" autocomplete="new-password" disabled></label>`
 }
 
+// 需要连续输入密钥时提供单输入框和显式操作按钮。
+function secretInput({ key, label, next }) {
+  const action = (operation, text) => `<button type="button" data-secret-action="${key}" data-operation="${operation}" aria-pressed="${operation === 'keep'}">${text}</button>`
+  return `<div class="full">
+<label for="${escape(key)}">${escape(next)}</label>
+<input id="${escape(key)}" data-setting="${escape(key)}" data-type="secret" type="password" autocomplete="new-password" aria-describedby="secret-state-${escape(key)}">
+<div class="row" role="group" aria-label="${escape(label)}操作">${action('keep', '保留当前')}${action('set', '替换')}${action('clear', '清除')}</div>
+<small id="secret-state-${escape(key)}"></small></div>`
+}
+
 // 保存操作始终可见，反馈状态与表单一起保留。
 function saveBar({ save, test }) {
   return `<div class="save-bar"><div class="row">${button({ id: 'save', label: save })}${button({ id: 'test', label: test })}</div>
@@ -194,6 +204,7 @@ export const library = createLibrary({
     component('Setting', { key: id, label: text, kind: z.enum(['string', 'integer', 'boolean']), initial: text, options: settingOptions.optional() }, setting),
     component('Choice', { key: id, label: text, initial: text, items: choices, full: flag }, p => `<label${p.full ? ' class="full"' : ''}>${escape(p.label)}<select ${binding(p.key, 'string', p.initial)}>${options(p.items)}</select></label>`),
     component('Secret', { key: id, label: text, next: text }, secret),
+    component('SecretInput', { key: id, label: text, next: text }, secretInput),
     component('SaveBar', { save: text, test: text, note: text }, saveBar),
     component('SyncControls', { service: id }, syncControls),
   ],
