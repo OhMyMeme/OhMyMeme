@@ -1,4 +1,4 @@
-from .context import PluginContext
+from .context import PluginContext, logged_action
 from .contracts import ImportResult, TaskCancelled
 from .descriptor import (
     ENTRY_POINT_GROUP,
@@ -33,6 +33,7 @@ __all__ = [
     "SDK_API_VERSION",
     "ImportResult",
     "PluginContext",
+    "logged_action",
     "Registrar",
     "TaskCancelled",
     "ValidationError",

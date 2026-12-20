@@ -20,6 +20,7 @@ from ohmymeme_plugin_sdk import (
     descriptor_schema,
     load_descriptor,
     localize_descriptor,
+    logged_action,
     normalize_descriptor,
     permission_for_call,
     validate_schema,
@@ -746,6 +747,28 @@ def test_context_cancellation_and_callbacks():
         context.call("library.import@1", "import_batch", {})
     context.report({"phase": "cleanup"})
     assert events[-1] == {"phase": "cleanup"}
+
+
+def test_logged_action_reports_safe_lifecycle():
+    events = []
+    context = PluginContext(
+        "id", lambda *args, **kwargs: {}, log=lambda level, message: events.append(
+            (level, message)
+        )
+    )
+
+    def run(ctx, arguments):
+        return {"ok": True}
+
+    assert logged_action("测试", run)(context, {}) == {"ok": True}
+    assert events == [("info", "测试 开始"), ("info", "测试 完成")]
+
+    def fail(ctx, arguments):
+        raise RuntimeError("secret response")
+
+    with pytest.raises(RuntimeError, match="secret response"):
+        logged_action("失败测试", fail)(context, {})
+    assert events[-1] == ("error", "失败测试 失败")
 
 
 # 无状态插件获得封闭空配置，但原始声明及各次解析结果不互相污染。

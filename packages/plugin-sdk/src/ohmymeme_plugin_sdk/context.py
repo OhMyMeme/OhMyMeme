@@ -1,4 +1,5 @@
 from copy import deepcopy
+from functools import wraps
 
 from .contracts import TaskCancelled
 from .descriptor import GROUPED_IMPORT, PYTHON_ENVIRONMENT, python_requirements
@@ -145,3 +146,24 @@ class PluginContext:
             raise ValueError("message: expected string")
         if self._log is not None:
             self._log(level, message)
+
+
+def logged_action(name, handler):
+    # 为 action 提供统一生命周期日志，不记录参数、密钥或异常原文。
+    @wraps(handler)
+    def run(context, arguments):
+        context.log("info", "%s 开始" % name)
+        try:
+            result = handler(context, arguments)
+        except Exception as error:
+            from .contracts import TaskCancelled
+
+            if isinstance(error, TaskCancelled):
+                context.log("info", "%s 已取消" % name)
+            else:
+                context.log("error", "%s 失败" % name)
+            raise
+        context.log("info", "%s 完成" % name)
+        return result
+
+    return run
