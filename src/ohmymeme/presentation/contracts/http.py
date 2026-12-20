@@ -138,6 +138,22 @@ class HttpTask(HttpSuccess):
     task: TaskProjection
 
 
+class TaskLogEntry(HttpModel):
+    task_id: str | None
+    level: Literal["debug", "info", "warning", "error"]
+    message: str
+
+
+class TaskLogsProjection(HttpModel):
+    entries: list[TaskLogEntry]
+    bytes: int
+    dropped: int
+
+
+class HttpTaskLogs(HttpSuccess):
+    logs: TaskLogsProjection
+
+
 class HttpInvoke(HttpSuccess):
     result: JsonValue
 
@@ -362,6 +378,7 @@ HTTP_CONTRACTS: dict[
     "enabled": (EnabledBody, HttpPlugin),
     "invoke": (InvokeBody, HttpInvoke),
     "task": (None, HttpTask),
+    "task_logs": (None, HttpTaskLogs),
     "cancel": (EmptyBody, HttpTask),
     "settings": (None, HttpSettings),
     "save_settings": (JsonBody, HttpSettingsSaved),

@@ -401,6 +401,24 @@ def test_task_projection_rejects_invalid_identity(routes):
     assert result["error"]["code"] == "contract_violation"
 
 
+def test_task_logs_returns_task_scoped_projection(routes):
+    callbacks, host, bottle, _ = routes
+    expected = {
+        "entries": [
+            {"task_id": "task:1", "level": "info", "message": "started"}
+        ],
+        "bytes": 7,
+        "dropped": 0,
+    }
+    host.task_logs.return_value = expected
+
+    result = callbacks[("GET", "/api/extensions/tasks/<task_id>/logs")]("task:1")
+
+    assert result["data"] == {"ok": True, "logs": expected}
+    assert bottle.response.status == 200
+    host.task_logs.assert_called_once_with("task:1")
+
+
 def test_non_json_unknown_plugin_field_returns_structured_error(routes):
     callbacks, host, bottle, _ = routes
     host.list_plugins.return_value = [
