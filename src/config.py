@@ -102,6 +102,7 @@ class Config:
         # 缓存设置
         "cache_max_size_mb": 500,
         "thumbnail_size": 150,
+        "grid_zoom": 0,
         "cache_dir": "",  # 自定义表情包存储目录（空=默认 data_dir/cache）
         # 本地备份
         "backup_dir": "",  # 自定义备份输出目录（空=默认 data_dir/backups）

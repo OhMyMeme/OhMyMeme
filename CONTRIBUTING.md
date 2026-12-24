@@ -78,6 +78,7 @@ python -m pytest tests/ -v
 
 - `test_core.py` 等为 unittest 风格，`test_startup.py` 为全生命周期集成测试（mock WebUI）
 - 网格拖拽槽位回归探针：`tests/fixtures/grid_slot_probe.cjs`（Node 脚本）
+- 图片列表缩放配置测试用 `python -m pytest tests/test_cloud_direct.py -k grid_zoom`。前端构建后，在主窗口检查 Ctrl+滚轮缩放、普通滚动、重启保留和 Ctrl+0 复位。
 - 热键测试夹具下通过 `PYTEST_CURRENT_TEST` 环境变量禁用真实文件日志，避免污染 `hotkey.log`
 - 微信 keyfinder 的 C++ 测试在 CI 独立 job 运行（`cmake -DWKF_BUILD_TESTS=ON` + ctest，覆盖 Windows 与 Linux）
 

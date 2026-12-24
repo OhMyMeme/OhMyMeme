@@ -13,6 +13,7 @@ const state = reactive({
   allTags: [] as string[],
   searchQuery: '',
   sortMode: 'manifest',
+  gridZoom: 0,
   total: 0,
   page: 1,
   pageCount: 1,
@@ -45,6 +46,8 @@ export function useMemes() {
     const data = await api('get_init_data')
     if (data) {
       applyTheme(data.theme)
+      const level = data.grid_zoom
+      state.gridZoom = Number.isInteger(level) && level >= -3 && level <= 4 ? level : 0
       state.memes = data.memes || []
       state.allTags = data.tags || []
       state.collections = data.collections || []

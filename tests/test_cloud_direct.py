@@ -649,6 +649,18 @@ def test_sort_mode_with_cloud(js):
     ]
 
 
+def test_grid_zoom(js, tmp_path):
+    """网格缩放只存本机配置，非法档位不覆盖已保存值"""
+    assert js.api.get_init_data()["grid_zoom"] == 0
+    for level in (-3, 4, 0):
+        assert js.api.save_grid_zoom(level) == {"ok": True}
+        assert js.api.get_init_data()["grid_zoom"] == level
+        assert Config(tmp_path / "config.json").get("grid_zoom") == level
+    for invalid in (-4, 5, True, "1", 1.5, None):
+        assert not js.api.save_grid_zoom(invalid)["ok"]
+    assert js.cfg.get("grid_zoom") == 0
+
+
 def test_save_sort_mode(js):
     assert js.api.save_sort_mode("name_asc") == {"ok": True}
     assert js.api._cfg.get("sort_mode") == "name_asc"
