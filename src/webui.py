@@ -2781,8 +2781,11 @@ class JsApi:
         """保存本机图片网格缩放档位"""
         if type(level) is not int or not -3 <= level <= 4:
             return {"ok": False, "error": "invalid grid zoom"}
-        self._cfg.set("grid_zoom", level)
-        self._cfg.save()
+        try:
+            self._cfg.save(grid_zoom=level)
+        except OSError:
+            logger.warning("图片大小保存失败", exc_info=True)
+            return {"ok": False, "error": "图片大小保存失败"}
         return {"ok": True}
 
     def save_sort_mode(self, mode) -> dict:

@@ -288,12 +288,16 @@ class Config:
         self._data["version"] = _CONFIG_VERSION
         self._dirty = True
 
-    def save(self):
+    def save(self, *, grid_zoom=None):
         """持久化到磁盘（加锁 + 原子替换：先写临时文件再 os.replace，
         避免写入中途失败/断电破坏原配置文件）"""
         import tempfile
 
         with self._lock:
+            # 缩放先随快照落盘，写入失败时保留内存中的原档位。
+            data = self._data
+            if grid_zoom is not None:
+                data = {**data, "grid_zoom": grid_zoom}
             self._path.parent.mkdir(parents=True, exist_ok=True)
             fd, tmp = tempfile.mkstemp(
                 prefix=".config-",
@@ -302,7 +306,7 @@ class Config:
             )
             try:
                 with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(self._data, f, ensure_ascii=False, indent=2)
+                    json.dump(data, f, ensure_ascii=False, indent=2)
                 os.replace(tmp, self._path)
             except BaseException:
                 try:
@@ -310,6 +314,8 @@ class Config:
                 except OSError:
                     pass
                 raise
+            if grid_zoom is not None:
+                self._data["grid_zoom"] = grid_zoom
             self._dirty = False
 
     @property

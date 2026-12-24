@@ -560,6 +560,22 @@ def test_push_file_bad_filename(lan_env):
     sock.close()
 
 
+@pytest.mark.parametrize("allow_secret", [False, True])
+def test_grid_zoom_stays_local(tmp_path, monkeypatch, allow_secret):
+    """局域网和 USB 共用的配置收发始终跳过本机缩放"""
+    cfg = Config(tmp_path / "config.json")
+    cfg.save(grid_zoom=2)
+    monkeypatch.setattr(lan, "get_config", lambda: cfg)
+    monkeypatch.setitem(lan._lan_state, "allow_secret_config", allow_secret)
+    server = lan.LanServer()
+    assert "grid_zoom" not in server._cmd_get_config({})["config"]
+    msg = {"config": {"grid_zoom": -3, "theme": "light"}}
+    assert server._cmd_send_config(msg)["ok"]
+    assert cfg.get("theme") == "light"
+    assert cfg.get("grid_zoom") == 2
+    assert Config(tmp_path / "config.json").get("grid_zoom") == 2
+
+
 def test_get_config_no_secrets(lan_env):
     cfg, db, tmp = lan_env
     cfg.set("ftp_password", "hunter2")

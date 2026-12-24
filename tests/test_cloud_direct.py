@@ -661,6 +661,22 @@ def test_grid_zoom(js, tmp_path):
     assert js.cfg.get("grid_zoom") == 0
 
 
+def test_grid_zoom_save_failure(js, tmp_path, monkeypatch):
+    """写盘失败后，其他设置的保存也不会带入失败档位"""
+    assert js.api.save_grid_zoom(2)["ok"]
+
+    def fail_replace(*args):
+        raise PermissionError("config is read-only")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(config_module.os, "replace", fail_replace)
+        assert not js.api.save_grid_zoom(3)["ok"]
+    assert js.api.get_init_data()["grid_zoom"] == 2
+    assert Config(tmp_path / "config.json").get("grid_zoom") == 2
+    assert js.api.save_sort_mode("name_asc")["ok"]
+    assert Config(tmp_path / "config.json").get("grid_zoom") == 2
+
+
 def test_save_sort_mode(js):
     assert js.api.save_sort_mode("name_asc") == {"ok": True}
     assert js.api._cfg.get("sort_mode") == "name_asc"

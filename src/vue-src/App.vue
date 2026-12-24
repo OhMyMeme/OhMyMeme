@@ -227,7 +227,11 @@ onMounted(() => {
     const applySettings = (s: any) => {
       if (s && gen === settingsRefreshGen) {
         applyTheme(s.theme)
-        if (s.grid_zoom === 0) setGridZoom(0)
+        if (s.grid_zoom === 0) {
+          savedZoom = 0
+          state.gridZoom = 0
+          clearHoverPreview()
+        }
         state.hoverZoom = s.hover_zoom !== false
         state.windowResizeEnabled = s.window_resize_enabled === true
         syncWinResizeHandles()
@@ -1303,10 +1307,11 @@ async function onDrop(e: DragEvent) {
 
 const gridSize = computed(() => Math.round(112 * 1.24 ** state.gridZoom) + 'px')
 let savingZoom = false
+let savedZoom: number | null = null
 
 // 立即重排，串行保存并合并桥接等待期间的滚轮变化
 async function setGridZoom(level: number) {
-  if (level === state.gridZoom || level < -3 || level > 4) return
+  if (savedZoom === null || level === state.gridZoom || level < -3 || level > 4) return
   clearHoverPreview()
   state.gridZoom = level
   if (savingZoom) return
@@ -1314,7 +1319,13 @@ async function setGridZoom(level: number) {
   do {
     level = state.gridZoom
     const result = await api('save_grid_zoom', level)
-    if (!result?.ok && level === state.gridZoom) showToast('图片大小保存失败')
+    if (result?.ok) savedZoom = level
+    else if (level === state.gridZoom) {
+      state.gridZoom = savedZoom
+      clearHoverPreview()
+      showToast('图片大小保存失败')
+      break
+    }
   } while (level !== state.gridZoom)
   savingZoom = false
 }
@@ -1419,6 +1430,7 @@ onUnmounted(() => {
 
 ;(async () => {
   await loadInitData()
+  savedZoom = state.gridZoom
   syncWinResizeHandles()
   ;(window as any).__ommPluginsReadyResolve?.()
   // 配置无 guide=ok（新装或旧版升级）时启动即弹设置向导；启动动画遮罩 z-index 更高，动画结束后自然露出
