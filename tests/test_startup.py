@@ -1581,6 +1581,92 @@ def test_theme_settings_persist_refresh_and_reset(tmp_path, monkeypatch):
     assert main.get_settings()["theme"] == "dark"
 
 
+# 两个设置入口均忽略外部档位，重置时仅保留指定配置。
+def test_grid_zoom_settings_reset(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    import src.platform_util as platform_util
+    import src.webui as webui
+
+    monkeypatch.setattr(platform_util, "set_auto_start", lambda enabled: None)
+    monkeypatch.setattr(webui, "_cloud_reset", lambda: None)
+    monkeypatch.setattr(webui, "webview", SimpleNamespace(windows=[]), raising=False)
+    cfg = Config(tmp_path / "config.json")
+    cfg.set("guide", "ok")
+    cfg.set("cache_dir", str(tmp_path / "cache"))
+    for cls in (webui.JsApi, webui.SettingsApi):
+        api = cls.__new__(cls)
+        api._cfg = cfg
+        api._webui = SimpleNamespace(_on_hotkey_change=lambda hotkey: None)
+        cfg.set_and_save("grid_zoom", 2)
+        api.save_settings({"grid_zoom": 99})
+        assert cfg.get("grid_zoom") == 2
+        api.reset_settings()
+        for current in (cfg, Config(tmp_path / "config.json")):
+            assert current.get("grid_zoom") == Config.DEFAULTS["grid_zoom"]
+            assert current.get("guide") == "ok"
+            assert current.get("cache_dir") == str(tmp_path / "cache")
+
+
+# 初始化前忽略缩放，保存失败时仅回滚最后一次操作。
+def test_grid_zoom_frontend_races():
+    script = r"""
+const assert = require('assert/strict');
+const app = require('fs').readFileSync('src/vue-src/App.vue', 'utf8');
+const pending = [], toasts = [], state = {gridZoom: 0};
+const context = require('vm').createContext({
+  state, clearHoverPreview() {}, showToast: msg => toasts.push(msg),
+  api: (method, level) => new Promise(resolve => pending.push({level, resolve})),
+});
+const code = app.slice(app.indexOf('let savingZoom'), app.indexOf('function onGridWheel'));
+require('vm').runInContext(code.replace(': number | null', '').replaceAll(': number', ''), context);
+(async () => {
+  await context.setGridZoom(1);
+  assert.equal(state.gridZoom, 0);
+  assert.equal(pending.length, 0);
+  state.gridZoom = 2;
+  require('vm').runInContext('savedZoom = state.gridZoom', context);
+  const first = context.setGridZoom(3);
+  await context.setGridZoom(4);
+  pending[0].resolve({ok: false});
+  await new Promise(setImmediate);
+  assert.equal(state.gridZoom, 4);
+  assert.equal(pending[1].level, 4);
+  pending[1].resolve({ok: true});
+  await first;
+  assert.equal(toasts.length, 0);
+  const reset = context.setGridZoom(0);
+  pending[2].resolve(null);
+  await reset;
+  assert.equal(state.gridZoom, 4);
+  assert.equal(toasts.length, 1);
+  const beforeReset = context.setGridZoom(3);
+  context.resetGridZoom(0);
+  pending[3].resolve({ok: true});
+  await new Promise(setImmediate);
+  assert.equal(pending[4].level, 0);
+  pending[4].resolve({ok: false});
+  await beforeReset;
+  assert.equal(state.gridZoom, 0);
+  const beforeNextReset = context.setGridZoom(2);
+  context.resetGridZoom(0);
+  await context.setGridZoom(1);
+  pending[5].resolve({ok: false});
+  await new Promise(setImmediate);
+  assert.equal(pending[6].level, 1);
+  pending[6].resolve({ok: true});
+  await beforeNextReset;
+  assert.equal(state.gridZoom, 1);
+})().catch(e => {console.error(e); process.exitCode = 1});
+"""
+    subprocess.run(
+        ["node", "-e", script],
+        cwd=Path(__file__).resolve().parent.parent,
+        check=True,
+        timeout=30,
+    )
+
+
 # 执行真实前端函数，验证并发保存、失败恢复与刷新乱序。
 def test_theme_frontend_races():
     script = r"""

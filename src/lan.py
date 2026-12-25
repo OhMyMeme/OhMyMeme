@@ -26,6 +26,7 @@ except ImportError:
 
 from . import __version__
 from .config import (
+    _LOCAL_ONLY_KEYS,
     _SECRET_KEYS,
     get_config,
     import_limits,
@@ -703,6 +704,8 @@ class LanServer:
         # 配置拉取：allow_secret_config 关闭时剔除密钥字段
         cfg = get_config()
         d = cfg.to_dict()
+        for k in _LOCAL_ONLY_KEYS:
+            d.pop(k, None)
         with _lan_lock:
             allow_secret = bool(_lan_state["allow_secret_config"])
         if not allow_secret:

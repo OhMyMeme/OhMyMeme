@@ -544,7 +544,7 @@ body {
   transition: border-color 0.2s, transform 0.1s;
   /* 性能：离屏卡跳过渲染/布局，卡片内部布局独立，图片缩放走合成器 */
   content-visibility: auto;
-  contain-intrinsic-size: auto 140px;
+  contain-intrinsic-size: auto calc(var(--grid-size, 112px) + 28px);
   contain: layout paint;
 }
 
@@ -576,7 +576,7 @@ body {
   display: grid;
   gap: 10px;
   align-content: start;
-  grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, var(--grid-size, 112px)), 1fr));
 }
 
 #meme-grid .meme-card {

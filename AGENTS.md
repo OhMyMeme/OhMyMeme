@@ -148,6 +148,8 @@ tests/
 - 快捷键按当前前台状态切换：主窗口在前台时隐藏，否则显示并激活；Windows 比较原生 HWND 与 `GetForegroundWindow`，macOS 查询应用活动/隐藏状态及主窗口 `isKeyWindow`，GTK 查询主窗口 `is_active`。Cocoa/GTK 查询在 GUI 线程执行，窗口状态锁内最多等待 0.5 秒；失败或超时按后台处理。后台窗口显示时保留原位置，显示前再次确认前台状态；托盘保持原切换规则。
 
 ### 窗口
+- `_LOCAL_ONLY_KEYS` 中的字段不参与互联导出和批量更新。单项保存用 `Config.set_and_save(key, value)`，两个设置入口用 `reset(keep=("cache_dir",), persist=True)` 在同一写锁内恢复默认值并落盘，保留向导标记和缓存目录。主窗口按 `zoomResetGen` 忽略重置前的保存响应，并补存当前档位。
+- 主窗口 `#grid-wrap` 在初始化完成后响应 Ctrl+滚轮，通过 `--grid-size` 调整图片和分组网格最小列宽。配置 `grid_zoom` 取整数 -3 至 4，默认 0（112px），由 `get_init_data` 读取、`JsApi.save_grid_zoom` 写入本地 Config。写盘成功后才更新内存配置，失败且无后续操作时界面回退到上次保存的档位。Ctrl+0 恢复默认值，不改 `thumbnail_size` 或同步清单。局域网和 USB 的配置收发均排除 `grid_zoom`。
 - 主题配置 `theme` 默认 `dark`，可在设置页「基础设置 → 窗口」切换 `light`；`get_init_data`、两套 `get_settings`/`reset_settings` 返回主题，保存经 `refreshMemes` 更新主窗口；`_theme_html` 在 HTML 首屏注入主题和底色，前端 `applyTheme` 同步 `data-theme`、底色与 `color-scheme`，CSS 变量覆盖主窗口和设置窗口配色。 主题保存与重置共用 settingsQueue；SettingsApi.save_settings 返回 `{ok,theme}`，成功才应用主题。主窗口 refreshMemes 接受已保存的界面设置快照，并用请求代次丢弃过期响应；快捷键与开机自启未改变时跳过重复设置。旧版 index.html 同样注入主题，index.css 提供浅色变量。
 - 主窗口 ~960×640 frameless, 设置窗口 720×560 frameless（每次 `_create_settings_window` 以主窗口当前位置居中创建——`x = 主窗口x + (宽-720)//2`，主窗口坐标不可用时交由系统摆放）
 - 设置窗口是独立 webview：`open_settings` 每次销毁重建，`focus_settings_window` 仅做 z-order 提升；`resizable=True`，关闭/重建时 `_save_settings_window_size()` 把尺寸写配置键 `settings_window_width`/`settings_window_height`（0=默认 720×560），下次创建恢复
