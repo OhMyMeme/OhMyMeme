@@ -1088,7 +1088,8 @@ class MemeDB:
         with self._lock:
             conn = self._get_conn()
             rows = conn.execute(
-                "SELECT id, filename, original_name, perceptual_hash, stego_of_hash "
+                "SELECT id, filename, original_name, file_hash, "
+                "perceptual_hash, stego_of_hash "
                 "FROM memes WHERE (stego_of_hash IS NULL OR stego_of_hash = '') "
                 "ORDER BY sort_order ASC"
             ).fetchall()
