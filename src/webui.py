@@ -2782,7 +2782,7 @@ class JsApi:
         if type(level) is not int or not -3 <= level <= 4:
             return {"ok": False, "error": "invalid grid zoom"}
         try:
-            self._cfg.save(grid_zoom=level)
+            self._cfg.set_and_save("grid_zoom", level)
         except OSError:
             logger.warning("图片大小保存失败", exc_info=True)
             return {"ok": False, "error": "图片大小保存失败"}
@@ -2834,11 +2834,7 @@ class JsApi:
                 self._webui._on_hotkey_change(settings["hotkey"])
 
     def reset_settings(self) -> dict:
-        prev_cache_dir = self._cfg.get("cache_dir", "")
-        self._cfg.reset()
-        if prev_cache_dir:
-            self._cfg.set("cache_dir", prev_cache_dir)
-        self._cfg.save()
+        self._cfg.reset(keep=("cache_dir",), persist=True)
         hotkey = self._cfg.get("hotkey", "Ctrl+Alt+N")
         self._webui._on_hotkey_change(hotkey)
         from .platform_util import set_auto_start
@@ -3771,7 +3767,7 @@ class SettingsApi:
             "window_resize_enabled": self._cfg.get("window_resize_enabled", False),
         }
         if reset:
-            settings["grid_zoom"] = 0
+            settings["grid_zoom"] = self._cfg.DEFAULTS["grid_zoom"]
         try:
             if webview.windows:
                 webview.windows[0].evaluate_js(f"refreshMemes({json.dumps(settings)});")
@@ -3779,11 +3775,7 @@ class SettingsApi:
             logger.debug("主窗口设置刷新失败", exc_info=True)
 
     def reset_settings(self) -> dict:
-        prev_cache_dir = self._cfg.get("cache_dir", "")
-        self._cfg.reset()
-        if prev_cache_dir:
-            self._cfg.set("cache_dir", prev_cache_dir)
-        self._cfg.save()
+        self._cfg.reset(keep=("cache_dir",), persist=True)
         hotkey = self._cfg.get("hotkey", "Ctrl+Alt+N")
         self._webui._on_hotkey_change(hotkey)
         from .platform_util import set_auto_start

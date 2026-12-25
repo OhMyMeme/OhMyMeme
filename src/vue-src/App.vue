@@ -227,11 +227,7 @@ onMounted(() => {
     const applySettings = (s: any) => {
       if (s && gen === settingsRefreshGen) {
         applyTheme(s.theme)
-        if (s.grid_zoom === 0) {
-          savedZoom = 0
-          state.gridZoom = 0
-          clearHoverPreview()
-        }
+        if (Number.isInteger(s.grid_zoom)) resetGridZoom(s.grid_zoom)
         state.hoverZoom = s.hover_zoom !== false
         state.windowResizeEnabled = s.window_resize_enabled === true
         syncWinResizeHandles()
@@ -1308,6 +1304,15 @@ async function onDrop(e: DragEvent) {
 const gridSize = computed(() => Math.round(112 * 1.24 ** state.gridZoom) + 'px')
 let savingZoom = false
 let savedZoom: number | null = null
+let zoomResetGen = 0
+
+// 恢复设置后，旧请求的结果不能再修改回滚档位
+function resetGridZoom(level: number) {
+  zoomResetGen++
+  savedZoom = level
+  state.gridZoom = level
+  clearHoverPreview()
+}
 
 // 立即重排，串行保存并合并桥接等待期间的滚轮变化
 async function setGridZoom(level: number) {
@@ -1316,9 +1321,11 @@ async function setGridZoom(level: number) {
   state.gridZoom = level
   if (savingZoom) return
   savingZoom = true
-  do {
+  while (true) {
+    const gen = zoomResetGen
     level = state.gridZoom
     const result = await api('save_grid_zoom', level)
+    if (gen !== zoomResetGen) continue
     if (result?.ok) savedZoom = level
     else if (level === state.gridZoom) {
       state.gridZoom = savedZoom
@@ -1326,7 +1333,8 @@ async function setGridZoom(level: number) {
       showToast('图片大小保存失败')
       break
     }
-  } while (level !== state.gridZoom)
+    if (level === state.gridZoom) break
+  }
   savingZoom = false
 }
 

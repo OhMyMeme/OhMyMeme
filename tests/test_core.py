@@ -69,6 +69,62 @@ class TestConfig(unittest.TestCase):
         cfg.set("hotkey", "Ctrl+Shift+X")
         self.assertEqual(cfg.get("hotkey"), "Ctrl+Shift+X")
 
+    # 通用设置不能绕过缩放专用接口。
+    def test_grid_zoom_ignored_by_bulk_update(self):
+        cfg = Config(self.config_path)
+        cfg.set_and_save("grid_zoom", 2)
+        for value in (99, True, "3", -1):
+            cfg.update_from_dict({"grid_zoom": value, "theme": "light"})
+            self.assertEqual(cfg.get("grid_zoom"), 2)
+        cfg.save()
+        loaded = Config(self.config_path)
+        self.assertEqual(loaded.get("grid_zoom"), 2)
+        self.assertEqual(loaded.get("theme"), "light")
+
+    # 缩放写盘期间发起重置，旧档位不能写入重置后的字典。
+    def test_grid_zoom_reset_during_save(self):
+        cfg = Config(self.config_path)
+        started = threading.Event()
+        done = threading.Event()
+        dump = json.dump
+
+        # 在独立线程模拟设置窗口重置。
+        def reset():
+            started.set()
+            cfg.reset(persist=True)
+            done.set()
+
+        worker = threading.Thread(target=reset)
+
+        # 在写盘和更新内存之间触发重置。
+        def dump_and_reset(*args, **kwargs):
+            dump(*args, **kwargs)
+            if started.is_set():
+                return
+            worker.start()
+            self.assertTrue(started.wait(2))
+            self.assertFalse(done.wait(0.1))
+
+        with mock.patch("src.config.json.dump", dump_and_reset):
+            cfg.set_and_save("grid_zoom", 3)
+        worker.join(2)
+        self.assertTrue(done.is_set())
+        self.assertEqual(cfg.get("grid_zoom"), 0)
+        self.assertEqual(Config(self.config_path).get("grid_zoom"), 0)
+
+    # 单项保存沿用加密规则，重置失败时磁盘和内存均保留原值。
+    def test_set_and_save_and_failed_reset(self):
+        cfg = Config(self.config_path)
+        cfg.set("theme", "light")
+        cfg.set_and_save("ftp_password", "test-secret")
+        self.assertNotIn("test-secret", self.config_path.read_text(encoding="utf-8"))
+        with mock.patch("src.config.os.replace", side_effect=PermissionError):
+            with self.assertRaises(PermissionError):
+                cfg.reset(persist=True)
+        for current in (cfg, Config(self.config_path)):
+            self.assertEqual(current.get("theme"), "light")
+            self.assertEqual(current.get("ftp_password"), "test-secret")
+
     def test_s3_path_persists_through_bulk_update(self):
         cfg = Config(self.config_path)
         cfg.update_from_dict({"s3_path": "memes"})

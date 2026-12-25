@@ -26,6 +26,7 @@ except ImportError:
 
 from . import __version__
 from .config import (
+    _LOCAL_ONLY_KEYS,
     _SECRET_KEYS,
     get_config,
     import_limits,
@@ -703,7 +704,8 @@ class LanServer:
         # 配置拉取：allow_secret_config 关闭时剔除密钥字段
         cfg = get_config()
         d = cfg.to_dict()
-        d.pop("grid_zoom", None)
+        for k in _LOCAL_ONLY_KEYS:
+            d.pop(k, None)
         with _lan_lock:
             allow_secret = bool(_lan_state["allow_secret_config"])
         if not allow_secret:
@@ -720,11 +722,8 @@ class LanServer:
         cfg = get_config()
         with _lan_lock:
             allow_secret = bool(_lan_state["allow_secret_config"])
-        config = {
-            k: v
-            for k, v in config.items()
-            if k != "grid_zoom" and (allow_secret or k not in _SECRET_KEYS)
-        }
+        if not allow_secret:
+            config = {k: v for k, v in config.items() if k not in _SECRET_KEYS}
         cfg.update_from_dict(config)
         cfg.save()
         _transfer_update("receive", "", 0, msg.get("meta"))

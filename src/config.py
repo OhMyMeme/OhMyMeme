@@ -29,6 +29,10 @@ _FIXED_CLOUD_TOGGLES = {
     "show_download_done": True,
 }
 
+# 仅通过本机专用入口修改，不参与批量设置和设备互传。
+_LOCAL_ONLY_KEYS = {"grid_zoom"}
+_BULK_EXCLUDED_KEYS = _FIXED_CLOUD_TOGGLES.keys() | _LOCAL_ONLY_KEYS
+
 # ~~~ 加密字段列表 ~~~（写入前自动加密，读取时自动解密）
 _SECRET_KEYS = {
     "s3_access_key",
@@ -204,11 +208,24 @@ class Config:
             return dec if dec else val
         return val
 
-    def set(self, key: str, value):
+    # 单项更新和直接保存共用相同的密钥处理。
+    def _stored_value(self, key, value):
         if key in _SECRET_KEYS and value:
-            value = encrypt_data(str(value))
-        self._data[key] = value
-        self._dirty = True
+            return encrypt_data(str(value))
+        return value
+
+    # 更新内存配置，留待 save 批量写入。
+    def set(self, key: str, value):
+        value = self._stored_value(key, value)
+        with self._lock:
+            self._data[key] = value
+            self._dirty = True
+
+    def set_and_save(self, key, value):
+        """单项更新写盘成功后才生效"""
+        value = self._stored_value(key, value)
+        with self._lock:
+            self._save_locked({**self._data, key: value})
 
     def __getattr__(self, key):
         if key.startswith("_"):
@@ -237,16 +254,21 @@ class Config:
     def update_from_dict(self, d: dict):
         """从字典批量更新"""
         for k, v in d.items():
-            if k in self.DEFAULTS and k not in _FIXED_CLOUD_TOGGLES:
+            if k in self.DEFAULTS and k not in _BULK_EXCLUDED_KEYS:
                 self.set(k, v)
 
-    def reset(self):
-        """恢复出厂默认值（保留向导完成标记）"""
-        guide = self._data.get("guide", "")
-        self._data = dict(self.DEFAULTS)
-        if guide:
-            self._data["guide"] = guide
-        self._dirty = True
+    def reset(self, *, keep=(), persist=False):
+        """恢复默认值，保留向导完成标记和指定配置"""
+        with self._lock:
+            data = dict(self.DEFAULTS)
+            for key in ("guide", *keep):
+                if key in self._data:
+                    data[key] = self._data[key]
+            if persist:
+                self._save_locked(data)
+            else:
+                self._data = data
+                self._dirty = True
 
     # --- 持久化 ---
 
@@ -288,35 +310,33 @@ class Config:
         self._data["version"] = _CONFIG_VERSION
         self._dirty = True
 
-    def save(self, *, grid_zoom=None):
-        """持久化到磁盘（加锁 + 原子替换：先写临时文件再 os.replace，
-        避免写入中途失败/断电破坏原配置文件）"""
+    def save(self):
+        """持久化当前配置"""
+        with self._lock:
+            self._save_locked(self._data)
+
+    # 调用方持有写锁，原子替换成功后再提交内存快照。
+    def _save_locked(self, data):
         import tempfile
 
-        with self._lock:
-            # 缩放先随快照落盘，写入失败时保留内存中的原档位。
-            data = self._data
-            if grid_zoom is not None:
-                data = {**data, "grid_zoom": grid_zoom}
-            self._path.parent.mkdir(parents=True, exist_ok=True)
-            fd, tmp = tempfile.mkstemp(
-                prefix=".config-",
-                suffix=".tmp",
-                dir=str(self._path.parent),
-            )
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(
+            prefix=".config-",
+            suffix=".tmp",
+            dir=str(self._path.parent),
+        )
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False, indent=2)
+            os.replace(tmp, self._path)
+        except BaseException:
             try:
-                with os.fdopen(fd, "w", encoding="utf-8") as f:
-                    json.dump(data, f, ensure_ascii=False, indent=2)
-                os.replace(tmp, self._path)
-            except BaseException:
-                try:
-                    os.unlink(tmp)
-                except OSError:
-                    pass
-                raise
-            if grid_zoom is not None:
-                self._data["grid_zoom"] = grid_zoom
-            self._dirty = False
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        self._data = data
+        self._dirty = False
 
     @property
     def config_dir(self) -> Path:
