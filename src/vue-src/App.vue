@@ -19,7 +19,7 @@ import SyncStatusBadge from './components/SyncStatusBadge.vue'
 import TagEditor from './components/TagEditor.vue'
 import UpdateDialog from './components/UpdateDialog.vue'
 import UserAgreement from './components/UserAgreement.vue'
-import { applyTheme } from './utils/api'
+import { api, applyTheme } from './utils/api'
 import type { Meme } from './types'
 
 const { state, setMemes, search, goToPage, setSearch, setSortMode, toggleTag, setActiveCollection, refreshTags, refreshCollections, copyMeme, reorderMemes, canReorder, startNativeDrag, selectAllVisible, clearSelection, loadInitData, MEME_PAGE } = useMemes()
@@ -227,6 +227,7 @@ onMounted(() => {
     const applySettings = (s: any) => {
       if (s && gen === settingsRefreshGen) {
         applyTheme(s.theme)
+        if (s.reset_gen > state.zoomResetGen) resetGridZoom(s.grid_zoom, s.reset_gen)
         state.hoverZoom = s.hover_zoom !== false
         state.windowResizeEnabled = s.window_resize_enabled === true
         syncWinResizeHandles()
@@ -255,7 +256,7 @@ onMounted(() => {
     window.dispatchEvent(new CustomEvent('omm-plugin-refresh', { detail: { plugin_id: pid } }))
   }
 })
-// 网格列数由 CSS repeat(auto-fill, minmax(112px, 1fr)) 随容器宽度自适应
+// 网格列数由 CSS repeat(auto-fill, minmax(var(--grid-size), 1fr)) 随容器宽度自适应
 
 // 当前分组（正 ID）下的子分组列表，用于网格顶部显示文件夹卡片
 const folderCards = computed(() => {
@@ -1300,8 +1301,60 @@ async function onDrop(e: DragEvent) {
   showToast('未识别到可导入的内容')
 }
 
-// ESC：右键菜单 → 多选 → 整理模式 → 隐藏窗口
+const gridSize = computed(() => Math.round(112 * 1.24 ** state.gridZoom) + 'px')
+let savingZoom = false
+let savedZoom: number | null = null
+
+// 恢复设置后，旧请求的结果不能再修改回滚档位
+function resetGridZoom(level: number, gen: number) {
+  state.zoomResetGen = gen
+  savedZoom = level
+  state.gridZoom = level
+  clearHoverPreview()
+}
+
+// 立即重排，串行保存并合并桥接等待期间的滚轮变化
+async function setGridZoom(level: number) {
+  if (savedZoom === null || level === state.gridZoom || level < -3 || level > 4) return
+  clearHoverPreview()
+  state.gridZoom = level
+  if (savingZoom) return
+  savingZoom = true
+  while (true) {
+    const gen = state.zoomResetGen
+    level = state.gridZoom
+    const result = await api('save_grid_zoom', level, gen)
+    if (result?.reset_gen > state.zoomResetGen) resetGridZoom(result.grid_zoom, result.reset_gen)
+    if (gen !== state.zoomResetGen) {
+      if (state.gridZoom === savedZoom) break
+      continue
+    }
+    if (result?.ok) savedZoom = level
+    else if (level === state.gridZoom) {
+      state.gridZoom = savedZoom
+      clearHoverPreview()
+      showToast('图片大小保存失败')
+      break
+    }
+    if (level === state.gridZoom) break
+  }
+  savingZoom = false
+}
+
+// 仅拦截图片区的 Ctrl + 滚轮，避免 WebView 缩放整个页面
+function onGridWheel(e: WheelEvent) {
+  if (!e.ctrlKey || !e.deltaY) return
+  e.preventDefault()
+  if (!drag.dragState.active) setGridZoom(state.gridZoom - Math.sign(e.deltaY))
+}
+
+// Ctrl+0 恢复默认大小，ESC 依次退出菜单、多选、整理模式
 function onDocKeydown(e: KeyboardEvent) {
+  if (e.ctrlKey && !e.altKey && !e.shiftKey && (e.key === '0' || e.code === 'Numpad0')) {
+    e.preventDefault()
+    if (!drag.dragState.active) setGridZoom(0)
+    return
+  }
   if (e.key !== 'Escape') return
   if (ctx.visible.value) { ctx.hide(); return }
   if (syncBadge.value?.isOpen()) { syncBadge.value.close(); return }
@@ -1388,6 +1441,7 @@ onUnmounted(() => {
 
 ;(async () => {
   await loadInitData()
+  savedZoom = state.gridZoom
   syncWinResizeHandles()
   ;(window as any).__ommPluginsReadyResolve?.()
   // 配置无 guide=ok（新装或旧版升级）时启动即弹设置向导；启动动画遮罩 z-index 更高，动画结束后自然露出
@@ -1561,7 +1615,7 @@ onUnmounted(() => {
           <button class="btn btn-sm btn-danger" :disabled="state.selectedIds.size === 0" @click="batchDelete">批量删除</button>
         </div>
 
-        <div id="grid-wrap" @scroll.passive="clearHoverPreview">
+        <div id="grid-wrap" :style="{ '--grid-size': gridSize }" @wheel="onGridWheel" @scroll.passive="clearHoverPreview">
           <div v-if="folderCards.length" class="meme-grid folder-grid">
             <div
               v-for="child in folderCards"

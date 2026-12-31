@@ -1484,6 +1484,7 @@ class JsApi:
         return {
             "theme": self._cfg.get("theme", "dark"),
             "sort_mode": sort_mode,
+            **self._cfg.grid_zoom_snapshot(),
             "memes": memes,
             "tags": self.get_tags(),
             "collections": collections,
@@ -2776,6 +2777,18 @@ class JsApi:
             "window_resize_enabled": d.get("window_resize_enabled", False),
         }
 
+    def save_grid_zoom(self, level, reset_gen):
+        """保存本机图片网格缩放档位"""
+        if not self._cfg.valid_grid_zoom(level):
+            return {"ok": False, "error": "invalid grid zoom"}
+        try:
+            if not self._cfg.set_and_save("grid_zoom", level, reset_gen):
+                return {"ok": False, **self._cfg.grid_zoom_snapshot()}
+        except OSError:
+            logger.warning("图片大小保存失败", exc_info=True)
+            return {"ok": False, "error": "图片大小保存失败"}
+        return {"ok": True}
+
     def save_sort_mode(self, mode) -> dict:
         """保存主窗口排序模式（_SORT_MODES 之一）"""
         if mode not in _SORT_MODES:
@@ -2822,11 +2835,7 @@ class JsApi:
                 self._webui._on_hotkey_change(settings["hotkey"])
 
     def reset_settings(self) -> dict:
-        prev_cache_dir = self._cfg.get("cache_dir", "")
-        self._cfg.reset()
-        if prev_cache_dir:
-            self._cfg.set("cache_dir", prev_cache_dir)
-        self._cfg.save()
+        self._cfg.reset(keep=("cache_dir",), persist=True)
         hotkey = self._cfg.get("hotkey", "Ctrl+Alt+N")
         self._webui._on_hotkey_change(hotkey)
         from .platform_util import set_auto_start
@@ -2834,6 +2843,7 @@ class JsApi:
         set_auto_start(False)
         _cloud_reset()
         return {
+            **self._cfg.grid_zoom_snapshot(),
             "theme": self._cfg.get("theme", "dark"),
             "hotkey": hotkey,
             "hotkey_show_at_mouse": self._cfg.get("hotkey_show_at_mouse", False),
@@ -3750,7 +3760,7 @@ class SettingsApi:
         return {"ok": False, "error": "invalid_settings"}
 
     # 将已保存的界面设置直接推送到主窗口。
-    def _refresh_main_settings(self):
+    def _refresh_main_settings(self, reset=False):
         import json
 
         settings = {
@@ -3758,6 +3768,8 @@ class SettingsApi:
             "hover_zoom": self._cfg.get("hover_zoom", True),
             "window_resize_enabled": self._cfg.get("window_resize_enabled", False),
         }
+        if reset:
+            settings.update(self._cfg.grid_zoom_snapshot())
         try:
             if webview.windows:
                 webview.windows[0].evaluate_js(f"refreshMemes({json.dumps(settings)});")
@@ -3765,18 +3777,14 @@ class SettingsApi:
             logger.debug("主窗口设置刷新失败", exc_info=True)
 
     def reset_settings(self) -> dict:
-        prev_cache_dir = self._cfg.get("cache_dir", "")
-        self._cfg.reset()
-        if prev_cache_dir:
-            self._cfg.set("cache_dir", prev_cache_dir)
-        self._cfg.save()
+        self._cfg.reset(keep=("cache_dir",), persist=True)
         hotkey = self._cfg.get("hotkey", "Ctrl+Alt+N")
         self._webui._on_hotkey_change(hotkey)
         from .platform_util import set_auto_start
 
         set_auto_start(False)
         _cloud_reset()
-        self._refresh_main_settings()
+        self._refresh_main_settings(reset=True)
         return {
             "theme": self._cfg.get("theme", "dark"),
             "hotkey": hotkey,
