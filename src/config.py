@@ -195,6 +195,7 @@ class Config:
         self._data = dict(self.DEFAULTS)
         self._dirty = False
         self._lock = threading.Lock()
+        self._reset_gen = 0
         self._dirs_ready = {}  # 已确保存在的目录，避免每次读属性都 mkdir
         self._cache_dir_memo = (None, None)  # (配置原值, 解析后的路径)
         self._load()
@@ -221,11 +222,28 @@ class Config:
             self._data[key] = value
             self._dirty = True
 
-    def set_and_save(self, key, value):
+    @staticmethod
+    def valid_grid_zoom(level):
+        """校验网格缩放档位"""
+        return type(level) is int and -3 <= level <= 4
+
+    def grid_zoom_snapshot(self):
+        """在同一锁内读取缩放档位和重置代次"""
+        with self._lock:
+            level = self._data.get("grid_zoom")
+            return {
+                "grid_zoom": level if self.valid_grid_zoom(level) else 0,
+                "reset_gen": self._reset_gen,
+            }
+
+    def set_and_save(self, key, value, expected_gen):
         """单项更新写盘成功后才生效"""
         value = self._stored_value(key, value)
         with self._lock:
+            if type(expected_gen) is not int or expected_gen != self._reset_gen:
+                return False
             self._save_locked({**self._data, key: value})
+            return True
 
     def __getattr__(self, key):
         if key.startswith("_"):
@@ -269,6 +287,7 @@ class Config:
             else:
                 self._data = data
                 self._dirty = True
+            self._reset_gen += 1
 
     # --- 持久化 ---
 
@@ -290,6 +309,9 @@ class Config:
                     if self._data.get("window_y") == -1:
                         self._data["window_y"] = None
                 self._migrate(raw)
+                if not self.valid_grid_zoom(self._data["grid_zoom"]):
+                    self._data["grid_zoom"] = self.DEFAULTS["grid_zoom"]
+                    self._dirty = True
             except (json.JSONDecodeError, OSError):
                 pass
         self._data.update(_FIXED_CLOUD_TOGGLES)

@@ -1598,7 +1598,8 @@ def test_grid_zoom_settings_reset(tmp_path, monkeypatch):
         api = cls.__new__(cls)
         api._cfg = cfg
         api._webui = SimpleNamespace(_on_hotkey_change=lambda hotkey: None)
-        cfg.set_and_save("grid_zoom", 2)
+        gen = cfg.grid_zoom_snapshot()["reset_gen"]
+        cfg.set_and_save("grid_zoom", 2, gen)
         api.save_settings({"grid_zoom": 99})
         assert cfg.get("grid_zoom") == 2
         api.reset_settings()
@@ -1613,7 +1614,7 @@ def test_grid_zoom_frontend_races():
     script = r"""
 const assert = require('assert/strict');
 const app = require('fs').readFileSync('src/vue-src/App.vue', 'utf8');
-const pending = [], toasts = [], state = {gridZoom: 0};
+const pending = [], toasts = [], state = {gridZoom: 0, zoomResetGen: 0};
 const context = require('vm').createContext({
   state, clearHoverPreview() {}, showToast: msg => toasts.push(msg),
   api: (method, level) => new Promise(resolve => pending.push({level, resolve})),
@@ -1641,22 +1642,18 @@ require('vm').runInContext(code.replace(': number | null', '').replaceAll(': num
   assert.equal(state.gridZoom, 4);
   assert.equal(toasts.length, 1);
   const beforeReset = context.setGridZoom(3);
-  context.resetGridZoom(0);
-  pending[3].resolve({ok: true});
-  await new Promise(setImmediate);
-  assert.equal(pending[4].level, 0);
-  pending[4].resolve({ok: false});
+  pending[3].resolve({ok: false, grid_zoom: 0, reset_gen: 1});
   await beforeReset;
   assert.equal(state.gridZoom, 0);
   const beforeNextReset = context.setGridZoom(2);
-  context.resetGridZoom(0);
+  context.resetGridZoom(0, 2);
   await context.setGridZoom(1);
-  pending[5].resolve({ok: false});
+  pending[4].resolve({ok: true});
   await new Promise(setImmediate);
-  assert.equal(pending[6].level, 1);
-  pending[6].resolve({ok: true});
+  assert.equal(pending[5].level, 1);
+  pending[5].resolve({ok: false});
   await beforeNextReset;
-  assert.equal(state.gridZoom, 1);
+  assert.equal(state.gridZoom, 0);
 })().catch(e => {console.error(e); process.exitCode = 1});
 """
     subprocess.run(

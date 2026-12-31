@@ -227,7 +227,7 @@ onMounted(() => {
     const applySettings = (s: any) => {
       if (s && gen === settingsRefreshGen) {
         applyTheme(s.theme)
-        if (Number.isInteger(s.grid_zoom)) resetGridZoom(s.grid_zoom)
+        if (s.reset_gen > state.zoomResetGen) resetGridZoom(s.grid_zoom, s.reset_gen)
         state.hoverZoom = s.hover_zoom !== false
         state.windowResizeEnabled = s.window_resize_enabled === true
         syncWinResizeHandles()
@@ -256,7 +256,7 @@ onMounted(() => {
     window.dispatchEvent(new CustomEvent('omm-plugin-refresh', { detail: { plugin_id: pid } }))
   }
 })
-// 网格列数由 CSS repeat(auto-fill, minmax(112px, 1fr)) 随容器宽度自适应
+// 网格列数由 CSS repeat(auto-fill, minmax(var(--grid-size), 1fr)) 随容器宽度自适应
 
 // 当前分组（正 ID）下的子分组列表，用于网格顶部显示文件夹卡片
 const folderCards = computed(() => {
@@ -1304,11 +1304,10 @@ async function onDrop(e: DragEvent) {
 const gridSize = computed(() => Math.round(112 * 1.24 ** state.gridZoom) + 'px')
 let savingZoom = false
 let savedZoom: number | null = null
-let zoomResetGen = 0
 
 // 恢复设置后，旧请求的结果不能再修改回滚档位
-function resetGridZoom(level: number) {
-  zoomResetGen++
+function resetGridZoom(level: number, gen: number) {
+  state.zoomResetGen = gen
   savedZoom = level
   state.gridZoom = level
   clearHoverPreview()
@@ -1322,10 +1321,14 @@ async function setGridZoom(level: number) {
   if (savingZoom) return
   savingZoom = true
   while (true) {
-    const gen = zoomResetGen
+    const gen = state.zoomResetGen
     level = state.gridZoom
-    const result = await api('save_grid_zoom', level)
-    if (gen !== zoomResetGen) continue
+    const result = await api('save_grid_zoom', level, gen)
+    if (result?.reset_gen > state.zoomResetGen) resetGridZoom(result.grid_zoom, result.reset_gen)
+    if (gen !== state.zoomResetGen) {
+      if (state.gridZoom === savedZoom) break
+      continue
+    }
     if (result?.ok) savedZoom = level
     else if (level === state.gridZoom) {
       state.gridZoom = savedZoom
