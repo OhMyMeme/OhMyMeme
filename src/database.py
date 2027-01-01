@@ -1066,6 +1066,17 @@ class MemeDB:
         ).fetchall()
         return [dict(r) for r in rows]
 
+    def fill_import_name(self, meme_id, previous, name):
+        """导入补名时保留并发发生的手动改名。"""
+        with self._lock:
+            conn = self._get_conn()
+            changed = conn.execute(
+                "UPDATE memes SET original_name=? WHERE id=? AND original_name=?",
+                (name, meme_id, previous),
+            ).rowcount
+            conn.commit()
+            return bool(changed)
+
     def set_original_name(self, meme_id: int, name: str):
         """只改显示名，不动 updated_at（同步重命名不改变本机列表排序）"""
         with self._lock:

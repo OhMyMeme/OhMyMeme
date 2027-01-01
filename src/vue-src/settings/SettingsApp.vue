@@ -3,6 +3,7 @@ import { onMounted } from 'vue'
 import bodyHtml from './settings-body.html?raw'
 import cssText from './settings.css?inline'
 import legacyCode from './legacy.js?raw'
+import wechatCode from './wechat-sources.js?raw'
 
 function injectStyle() {
   const id = 'ohmm-settings-style'
@@ -16,7 +17,7 @@ function injectStyle() {
 function runLegacy() {
   const script = document.createElement('script')
   script.id = 'ohmm-settings-legacy'
-  script.textContent = legacyCode
+  script.textContent = legacyCode + '\n' + wechatCode
   document.body.appendChild(script)
 }
 

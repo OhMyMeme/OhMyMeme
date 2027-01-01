@@ -1,6 +1,7 @@
 """通用表情提取执行器：格式校验、导出、批量入库与进度回报。"""
 
 import hashlib
+import inspect
 import json
 import logging
 import math
@@ -703,6 +704,18 @@ def _normalize_options(options):
     }
 
 
+# 判断入库回调是否接受第三个 pack_names 参数。
+def _batch_accepts_pack_names(fn):
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    if any(p.kind == p.VAR_POSITIONAL for p in params):
+        return True
+    pos = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    return len(pos) >= 3
+
+
 # 一次提取任务的全部运行状态。
 class _ExtractionRun:
 
@@ -710,6 +723,7 @@ class _ExtractionRun:
         self.extractor = extractor
         self.cfg = cfg
         self.import_batch = import_batch
+        self._batch_pack_names = _batch_accepts_pack_names(import_batch)
         self.state = state
         self.iterator = None
         self.tempdir = None
@@ -901,7 +915,12 @@ class _ExtractionRun:
                         imp_path = str(spooled)
                         temp_for_batch = spooled
                 self.pending.append(
-                    {"path": imp_path, "name": item.name, "temp": temp_for_batch}
+                    {
+                        "path": imp_path,
+                        "name": item.name,
+                        "pack_name": getattr(item, "pack_name", "") or "",
+                        "temp": temp_for_batch,
+                    }
                 )
                 if temp_for_batch is not None:
                     self.pending_bytes += os.path.getsize(imp_path)
@@ -932,9 +951,17 @@ class _ExtractionRun:
         try:
             if self.import_batch is None:
                 raise TypeError("未提供 import_batch")
-            result = self.import_batch(
-                [entry["path"] for entry in batch], [entry["name"] for entry in batch]
-            )
+            if self._batch_pack_names:
+                result = self.import_batch(
+                    [entry["path"] for entry in batch],
+                    [entry["name"] for entry in batch],
+                    [entry["pack_name"] for entry in batch],
+                )
+            else:
+                result = self.import_batch(
+                    [entry["path"] for entry in batch],
+                    [entry["name"] for entry in batch],
+                )
             if not isinstance(result, dict):
                 raise TypeError("import_batch 未返回结果字典")
             ids = result.get("ids")

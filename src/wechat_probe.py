@@ -10,12 +10,16 @@
   - 支持 Windows 与 Linux
 """
 
+import contextlib
+import ctypes
 import hashlib
+import hmac
 import ipaddress
 import json
 import logging
 import os
 import platform
+import re
 import shutil
 import socket
 import sqlite3
@@ -24,7 +28,10 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import urllib.error
 import urllib.request
+from ctypes import wintypes as wt
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -311,8 +318,11 @@ def _find_wechat_root():
         profile = os.environ.get("USERPROFILE", "")
         if not profile:
             return ""
-        candidates = [
-            Path(profile) / "Documents" / "xwechat_files",
+        v4_candidates = [Path(profile) / "Documents" / "xwechat_files"]
+        for extra in _ini_configured_roots():
+            if extra not in v4_candidates:
+                v4_candidates.append(extra)
+        candidates = v4_candidates + [
             Path(profile) / "Documents" / "WeChat Files",
         ]
     elif current_os == "Linux":
@@ -344,10 +354,49 @@ def _find_wechat_root():
             continue
         seen.add(key)
         if p.is_dir():
-            existing.append(key)
-            if _find_account_dirs(key):
+            existing.append((key, p.name.lower() != "wechat files"))
+            if _find_account_dirs(key) and p.name.lower() != "wechat files":
                 return key
-    return existing[0] if existing else ""
+    for key, is_v4 in existing:
+        if _find_account_dirs(key):
+            return key
+    return existing[0][0] if existing else ""
+
+
+# 微信「设置 → 文件管理」改到非默认盘时，xwechat 的 ini 配置里存有父目录。
+def _ini_configured_roots():
+    roots = []
+    appdata = os.environ.get("APPDATA", "")
+    if not appdata:
+        return roots
+    cfg_dir = Path(appdata) / "Tencent" / "xwechat" / "config"
+    try:
+        inis = list(cfg_dir.glob("*.ini"))[:16]
+    except OSError:
+        return roots
+    for ini in inis:
+        try:
+            raw = ini.read_bytes()
+        except OSError:
+            continue
+        if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+            text = raw.decode("utf-16", errors="ignore")
+        else:
+            try:
+                text = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                text = raw.decode("gb18030", errors="ignore")
+        for line in text.splitlines():
+            s = line.lstrip("\ufeff").strip().strip('"').strip()
+            if s.startswith("MyDocument:"):
+                s = s[len("MyDocument:") :].strip()
+            if not re.match(r"^[A-Za-z]:[\\/]", s) or len(s) > 220:
+                continue
+            p = Path(s)
+            cand = p if p.name.lower() == "xwechat_files" else p / "xwechat_files"
+            if cand not in roots:
+                roots.append(cand)
+    return roots
 
 
 def _find_account_dirs(root):
@@ -519,6 +568,143 @@ def _run_keyfinder(binary_path, db_path, pid=None):
         }
 
 
+# ================ 进程内存只读原语与 SQLCipher 密钥校验 ================
+
+
+def _weixin_pids():
+    """只读获取 Weixin.exe 的 PID 列表。"""
+    if os.name != "nt":
+        return []
+    try:
+        kw = {}
+        if hasattr(subprocess, "CREATE_NO_WINDOW"):
+            kw["creationflags"] = subprocess.CREATE_NO_WINDOW
+        out = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq Weixin.exe", "/FO", "CSV", "/NH"],
+            capture_output=True,
+            timeout=10,
+            **kw,
+        ).stdout.decode("utf-8", errors="ignore")
+    except Exception:
+        return []
+    pids = []
+    for line in out.splitlines():
+        parts = line.split('","')
+        if len(parts) > 1 and parts[0].strip('"').lower() == "weixin.exe":
+            try:
+                pids.append(int(parts[1].strip('"')))
+            except ValueError:
+                continue
+    return pids
+
+
+class _MemBasicInformation(ctypes.Structure):
+    _fields_ = [
+        ("BaseAddress", ctypes.c_uint64),
+        ("AllocationBase", ctypes.c_uint64),
+        ("AllocationProtect", wt.DWORD),
+        ("_pad1", wt.DWORD),
+        ("RegionSize", ctypes.c_uint64),
+        ("State", wt.DWORD),
+        ("Protect", wt.DWORD),
+        ("Type", wt.DWORD),
+        ("_pad2", wt.DWORD),
+    ]
+
+
+def _mem_reader():
+    """返回配置好签名的 kernel32 句柄与 ctypes 模块（仅 Windows）。"""
+    if os.name != "nt":
+        raise OSError("仅 Windows 支持进程内存扫描")
+    k32 = ctypes.windll.kernel32
+    k32.OpenProcess.argtypes = [wt.DWORD, wt.BOOL, wt.DWORD]
+    k32.OpenProcess.restype = wt.HANDLE
+    k32.VirtualQueryEx.argtypes = [
+        wt.HANDLE,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        wt.ULONG,
+    ]
+    k32.VirtualQueryEx.restype = wt.ULONG
+    k32.ReadProcessMemory.argtypes = [
+        wt.HANDLE,
+        ctypes.c_void_p,
+        ctypes.c_void_p,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    k32.ReadProcessMemory.restype = wt.BOOL
+    k32.CloseHandle.argtypes = [wt.HANDLE]
+    return k32, ctypes
+
+
+def _read_mem(h, addr, size, k32, ctypes):
+    """读取目标进程一段内存，失败返回空字节串。"""
+    buf = ctypes.create_string_buffer(size)
+    got = ctypes.c_size_t(0)
+    if k32.ReadProcessMemory(h, addr, buf, size, ctypes.byref(got)) and got.value:
+        return buf.raw[: got.value]
+    return b""
+
+
+def _iter_region_chunks(
+    h, regions, k32, ctypes, chunk_size=16 * 1024 * 1024, deadline=None
+):
+    """按块迭代给定内存区域并保留重叠尾部，超时即停止。"""
+    for base, size in regions:
+        off = 0
+        carry = b""
+        while off < size:
+            if deadline and time.monotonic() > deadline:
+                return
+            length = min(chunk_size, size - off)
+            chunk = _read_mem(h, base + off, length, k32, ctypes)
+            off += length
+            if not chunk:
+                carry = b""
+                continue
+            data = carry + chunk
+            dbase = (base + off - len(chunk)) - len(carry)
+            yield data, dbase
+            carry = data[-256:]
+
+
+def verify_db_enc_key(enc_key, page1, reserve=80):
+    """按 SQLCipher4 规范验证 32 字节 AES 主密钥（mac_key 32B，页码小端）。"""
+    if len(enc_key) != 32 or len(page1) < 4096 or page1[:16] == b"SQLite format 3\x00":
+        return False
+    salt = page1[:16]
+    mac_salt = bytes(b ^ 0x3A for b in salt)
+    mac_key = hashlib.pbkdf2_hmac("sha512", enc_key, mac_salt, 2, 32)
+    body_end = 4096 - reserve + 16
+    mac = hmac.new(
+        mac_key, page1[16:body_end] + struct.pack("<I", 1), hashlib.sha512
+    ).digest()
+    stored = page1[4096 - 64 :]
+    return hmac.compare_digest(mac, stored)
+
+
+def _extract_db_key_hex(db_path):
+    """通过内置/开发态编译的 C++ helper 获取并校验 32B 数据库密钥。"""
+    binary_path = ensure_wechat_keyfinder()
+    if not binary_path:
+        return ""
+    result = _run_keyfinder(binary_path, db_path)
+    raw_key = result.get("key", "") if result.get("ok") else ""
+    try:
+        key = bytes.fromhex(raw_key) if len(raw_key) == 64 else b""
+    except ValueError:
+        key = b""
+    if len(key) != 32:
+        return ""
+    with open(db_path, "rb") as f:
+        page1 = f.read(4096)
+    if verify_db_enc_key(key, page1):
+        return key.hex()
+    derived = hashlib.pbkdf2_hmac("sha512", key, page1[:16], 256000, 32)
+    return derived.hex() if verify_db_enc_key(derived, page1) else ""
+
+
 def _decrypt_page(key, page_data, page_number, page_size=4096):
     """解密单个 4096 字节页，首页替换为 SQLite header"""
     from cryptography.hazmat.backends import default_backend
@@ -544,10 +730,25 @@ def _decrypt_page(key, page_data, page_number, page_size=4096):
 
 _WAL_MAGIC_BE = b"\x37\x7f\x06\x82"
 _WAL_MAGIC_LE = b"\x37\x7f\x06\x83"
+_MAX_WAL_DB_BYTES = 512 * 1024 * 1024
+
+
+def _wal_cksum(data, s0, s1, big):
+    """按 SQLite WAL 规范计算成对 32 位字的滚动校验和。"""
+    words = struct.unpack(("<" if not big else ">") + f"{len(data) // 4}I", data)
+    for i in range(0, len(words), 2):
+        s0 = (s0 + words[i] + s1) & 0xFFFFFFFF
+        s1 = (s1 + words[i + 1] + s0) & 0xFFFFFFFF
+    return s0, s1
 
 
 def _apply_wal(output, key, wal_path, expected_page_size=4096):
-    """将 WAL 帧合并进已解密数据库字节流（校验 magic/页大小 + salt 代际 + 截断）"""
+    """合并通过滚动 checksum 校验的 WAL 帧（带页界上限与提交截断）。"""
+    if isinstance(key, str):
+        try:
+            key = bytes.fromhex(key)
+        except ValueError:
+            return 0
     try:
         with open(wal_path, "rb") as f:
             wal = f.read()
@@ -563,56 +764,58 @@ def _apply_wal(output, key, wal_path, expected_page_size=4096):
     if header_page_size != expected_page_size:
         return 0
     page_size = header_page_size
-    hdr_salt1 = wal[16:20]
-    hdr_salt2 = wal[20:24]
+    big = wal[0:4] == _WAL_MAGIC_LE
+    hdr_salts = wal[16:24]
+    s0, s1 = struct.unpack(">II", wal[24:32])
 
-    # 先解析所有完整帧，定位最后一个同代提交帧（db_size>0）作为提交边界
+    # 顺序读取同代且滚动 checksum 连续的完整帧；首个失配/脏帧立即终止恢复
     frames = []
-    pos = 32  # 跳过 WAL header
+    pos = 32
     while pos + 24 + page_size <= len(wal):
         frame = wal[pos : pos + 24]
-        page_number = struct.unpack(">I", frame[0:4])[0]
-        db_size = struct.unpack(">I", frame[4:8])[0]
-        same_gen = frame[8:12] == hdr_salt1 and frame[12:16] == hdr_salt2
-        frames.append(
-            (page_number, db_size, wal[pos + 24 : pos + 24 + page_size], same_gen)
-        )
+        page_data = wal[pos + 24 : pos + 24 + page_size]
+        if frame[8:16] != hdr_salts:
+            break
+        ns0, ns1 = _wal_cksum(frame[:8] + page_data, s0, s1, big)
+        if struct.pack(">II", ns0, ns1) != frame[16:24]:
+            break
+        page_number, db_size = struct.unpack(">II", frame[:8])
+        need = (page_number - 1) * page_size + page_size if page_number else 0
+        if need <= 0 or need > _MAX_WAL_DB_BYTES:
+            break
+        s0, s1 = ns0, ns1
+        frames.append((page_number, db_size, page_data))
         pos += 24 + page_size
 
     boundary = None
-    for i, (pn, ds, _, same) in enumerate(frames):
-        if same and ds > 0:
+    for i, (_, ds, _) in enumerate(frames):
+        if ds > 0:
             boundary = i
     if boundary is None:
         return 0
     final_pages = frames[boundary][1]
 
-    # 仅应用提交边界及之前的同代帧；边界后的未提交帧不应用
     applied = 0
-    for i in range(boundary + 1):
-        page_number, _db_size, page_data, same_gen = frames[i]
-        if not same_gen or page_number == 0:
-            continue
+    for page_number, _db_size, page_data in frames[: boundary + 1]:
         offset = (page_number - 1) * page_size
         need = offset + page_size
-        # WAL 帧可能引用超出主文件大小的页（库增长、主文件是 checkpoint 旧快照）
         if need > len(output):
             output.extend(b"\x00" * (need - len(output)))
         output[offset : offset + page_size] = _decrypt_page(
             key, page_data, page_number, page_size
         )
         applied += 1
-    # 按提交帧的 db_size 截断（SQLite WAL 恢复会截断到该大小）
     if final_pages and final_pages * page_size < len(output):
         del output[final_pages * page_size :]
     return applied
 
 
-def _decrypt_database(db_path, key_hex, merge_wal=True):
-    """AES-256-CBC 逐页解密微信数据库（可选合并 WAL），返回 bytearray"""
+def _decrypt_database(db_path, key_hex, merge_wal=True, should_cancel=None):
+    """AES-256-CBC 逐页解密并合并 WAL；should_cancel 指定时替代旧全局取消标志。"""
     key = bytes.fromhex(key_hex)
     if len(key) != 32:
         return None
+    cancelled = should_cancel if should_cancel is not None else _check_cancel
     page_size = 4096
     try:
         with open(db_path, "rb") as f:
@@ -621,58 +824,302 @@ def _decrypt_database(db_path, key_hex, merge_wal=True):
         return None
     if len(data) % page_size != 0:
         return None
-    pages = len(data) // page_size
+    if data[:16] != b"SQLite format 3\x00" and not verify_db_enc_key(
+        key, data[:page_size]
+    ):
+        logger.warning("decrypt database rejected: page 1 HMAC mismatch")
+        return None
     output = bytearray()
-    for page in range(1, pages + 1):
-        if _check_cancel():
+    for page in range(1, len(data) // page_size + 1):
+        if cancelled():
             return None
-        page_data = data[(page - 1) * page_size : page * page_size]
-        output.extend(_decrypt_page(key, page_data, page, page_size))
-    if merge_wal:
+        output.extend(
+            _decrypt_page(
+                key, data[(page - 1) * page_size : page * page_size], page, page_size
+            )
+        )
+    if merge_wal and not cancelled():
         _apply_wal(output, key, db_path + "-wal", page_size)
     return output
 
 
-def _query_sticker_metadata(db_bytes):
-    """从解密后的数据库查询表情元数据"""
-    fd, tmp = tempfile.mkstemp(suffix=".db")
-    os.close(fd)
+def _deserialize_conn(raw_bytes):
+    """在内存反序列化数据库字节；WAL 已合入字节流，头部模式字节改为传统模式(1)。"""
+    buf = bytearray(raw_bytes)
+    if len(buf) > 19 and buf[:16] == b"SQLite format 3\x00":
+        buf[18] = buf[19] = 1
+    conn = sqlite3.connect(":memory:")
+    conn.deserialize(bytes(buf))
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def _query_db_bytes(db_bytes, query_fn):
+    """在内存中反序列化数据库字节并查询，不创建临时文件。"""
+    conn = _deserialize_conn(db_bytes)
+    try:
+        return query_fn(conn)
+    finally:
+        conn.close()
+
+
+_URL_RE = re.compile(r"https?://[^\s\"'<>\\]+")
+
+
+def _extract_urls(value):
+    if not value:
+        return []
+    text = (
+        value
+        if isinstance(value, str)
+        else (
+            value.decode("utf-8", errors="ignore")
+            if isinstance(value, (bytes, bytearray))
+            else ""
+        )
+    )
+    urls = []
+    for m in _URL_RE.finditer(text):
+        u = m.group(0)
+        if u not in urls:
+            urls.append(u)
+    return urls
+
+
+def _table_exists(conn, name):
+    return (
+        conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?", (name,)
+        ).fetchone()
+        is not None
+    )
+
+
+def query_emoticon_index(conn):
+    """统一查询收藏顺序、自定义顺序与商店套装（返回超集，供新旧两条路径复用）。"""
+    if not _table_exists(conn, "kNonStoreEmoticonTable"):
+        raise ValueError("emoticon.db 缺少 kNonStoreEmoticonTable 表")
+    cols = [r[1] for r in conn.execute("PRAGMA table_info(kNonStoreEmoticonTable)")]
+    names = (
+        "md5",
+        "caption",
+        "aes_key",
+        "cdn_url",
+        "tp_url",
+        "encrypt_url",
+        "extern_url",
+        "thumb_url",
+        "type",
+    )
+
+    def sticker(r):
+        md5 = str(r["md5"] or "").strip().lower()
+        if len(md5) != 32:
+            return None
+        urls = []
+        for col in ("cdn_url", "tp_url", "encrypt_url", "extern_url"):
+            if col in cols and r[col]:
+                for u in _extract_urls(str(r[col])):
+                    if u not in urls:
+                        urls.append(u)
+        cap = (
+            r["caption"] if "caption" in cols and isinstance(r["caption"], str) else ""
+        )
+        return {
+            "md5": md5,
+            "caption": cap.strip(),
+            "aes_key": (r["aes_key"] or "") if "aes_key" in cols else "",
+            "urls": urls,
+            "url": urls[0] if urls else "",
+            "type": r["type"] if "type" in cols else "",
+        }
+
+    local_sql = ", ".join(c if c in cols else f"'' AS {c}" for c in names)
+    local_rows = conn.execute(
+        f"SELECT {local_sql} FROM kNonStoreEmoticonTable ORDER BY rowid ASC"
+    ).fetchall()
+    ns_map = {}
+    for r in local_rows:
+        k = str(r["md5"] or "").strip().lower()
+        if len(k) == 32:
+            ns_map.setdefault(k, r)
+
+    def order_rows(table):
+        if not _table_exists(conn, table):
+            return []
+        out, seen = [], set()
+        for (raw_md5,) in conn.execute(
+            f"SELECT md5 FROM {table} ORDER BY rowid ASC"
+        ).fetchall():
+            md5 = str(raw_md5 or "").strip().lower()
+            if len(md5) != 32 or md5 in seen:
+                continue
+            seen.add(md5)
+            base = ns_map.get(md5)
+            if base is not None:
+                out.append(sticker(base))
+            else:
+                out.append(
+                    {
+                        "md5": md5,
+                        "caption": "",
+                        "aes_key": "",
+                        "urls": [],
+                        "url": "",
+                        "type": "",
+                    }
+                )
+        return out
+
+    favorites = order_rows("kFavEmoticonOrderTable")
+    custom = order_rows("kCustomEmoticonOrderTable")
+    if not favorites and not custom:
+        for r in local_rows:
+            it = sticker(r)
+            if it:
+                custom.append(it)
+
+    packs = []
+    if _table_exists(conn, "kStoreEmoticonPackageTable"):
+        pcols = [
+            r[1] for r in conn.execute("PRAGMA table_info(kStoreEmoticonPackageTable)")
+        ]
+        where = "WHERE COALESCE(remove_time_,0)=0" if "remove_time_" in pcols else ""
+        order = "ORDER BY sort_order_ ASC" if "sort_order_" in pcols else ""
+        pack_rows = conn.execute(
+            f"SELECT package_id_, package_name_ "
+            f"FROM kStoreEmoticonPackageTable {where} {order}"
+        ).fetchall()
+        caps = {}
+        if _table_exists(conn, "kStoreEmoticonCaptionsTable"):
+            for pid, md5, lang, cap in conn.execute(
+                "SELECT package_id_, md5_, language_, caption_ "
+                "FROM kStoreEmoticonCaptionsTable"
+            ).fetchall():
+                if not cap or not str(cap).strip():
+                    continue
+                score = 2 if lang in ("default", "zh_CN", "zh") else 1
+                key = (pid, str(md5).lower())
+                if key not in caps or caps[key][0] < score:
+                    caps[key] = (score, str(cap))
+        files_by_pack = {}
+        if _table_exists(conn, "kStoreEmoticonFilesTable"):
+            for pid, md5, sort_o, eoff, esz in conn.execute(
+                "SELECT package_id_, md5_, sort_order_, emoticon_offset_, "
+                "emoticon_size_ FROM kStoreEmoticonFilesTable"
+            ).fetchall():
+                files_by_pack.setdefault(pid, []).append(
+                    {
+                        "md5": str(md5 or "").lower(),
+                        "sort": sort_o if type(sort_o) is int else 0,
+                        "offset": eoff if type(eoff) is int else 0,
+                        "size": esz if type(esz) is int else 0,
+                    }
+                )
+        for pr in pack_rows:
+            pid = str(pr["package_id_"] or "")
+            if not pid:
+                continue
+            pname = str(pr["package_name_"] or "").strip() or pid
+            frows = sorted(
+                files_by_pack.get(pid, []), key=lambda x: (x["sort"], x["md5"])
+            )
+            items = [
+                {**fr, "order": idx, "caption": caps.get((pid, fr["md5"]), (0, ""))[1]}
+                for idx, fr in enumerate(frows, 1)
+            ]
+            packs.append(
+                {"id": pid, "name": pname, "count": len(items), "items": items}
+            )
+    return {"favorites": favorites, "custom": custom, "packs": packs}
+
+
+@contextlib.contextmanager
+def connect_wechat_db(db_path, key_hex=None, should_cancel=None):
+    """只读打开微信索引数据库；加密库解密后在内存反序列化（含 WAL），不落临时文件。"""
     conn = None
     try:
-        with open(tmp, "wb") as f:
-            f.write(db_bytes)
-        conn = sqlite3.connect(tmp)
-        conn.row_factory = sqlite3.Row
-        cur = conn.execute(
-            "SELECT type, md5, aes_key, cdn_url, encrypt_url, extern_url, extern_md5 "
-            "FROM kNonStoreEmoticonTable ORDER BY rowid ASC"
-        )
-        rows = []
-        for r in cur.fetchall():
-            md5 = (r["md5"] or "").lower()
-            if len(md5) != 32:
-                continue
-            url = r["cdn_url"] or r["encrypt_url"] or r["extern_url"] or ""
-            if not url:
-                continue
-            rows.append(
-                {
-                    "md5": md5,
-                    "url": url,
-                    "aes_key": r["aes_key"] or "",
-                }
+        if key_hex:
+            raw = _decrypt_database(
+                db_path, key_hex, merge_wal=True, should_cancel=should_cancel
             )
-        return rows
+            if not raw:
+                raise ValueError("数据库解密失败或已取消")
+            conn = _deserialize_conn(raw)
+        else:
+            from urllib.parse import quote
+
+            path_str = str(Path(db_path).resolve()).replace("\\", "/")
+            uri = "file:" + quote(path_str, safe="/:") + "?mode=ro"
+            try:
+                conn = sqlite3.connect(uri, uri=True)
+                conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+            except sqlite3.Error:
+                if conn is not None:
+                    conn.close()
+                conn = _deserialize_conn(Path(db_path).read_bytes())
+        conn.row_factory = sqlite3.Row
+        yield conn
     finally:
         if conn is not None:
-            try:
-                conn.close()
-            except Exception:
-                pass
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
+            conn.close()
+
+
+def _query_sticker_metadata(db_bytes):
+    """旧入口兼容：按非商店表 rowid 返回有原图 URL 的元数据（md5 去重，不混缩略图）。"""
+
+    def query(conn):
+        if not _table_exists(conn, "kNonStoreEmoticonTable"):
+            return []
+        cols = [r[1] for r in conn.execute("PRAGMA table_info(kNonStoreEmoticonTable)")]
+        wanted = [
+            c
+            for c in (
+                "md5",
+                "caption",
+                "aes_key",
+                "cdn_url",
+                "tp_url",
+                "encrypt_url",
+                "extern_url",
+                "type",
+            )
+            if c in cols
+        ]
+        out, seen = [], set()
+        for r in conn.execute(
+            f"SELECT {', '.join(wanted)} FROM kNonStoreEmoticonTable "
+            "ORDER BY rowid ASC"
+        ).fetchall():
+            md5 = str(r["md5"] or "").strip().lower()
+            if len(md5) != 32 or md5 in seen:
+                continue
+            urls = []
+            for col in ("cdn_url", "encrypt_url", "extern_url", "tp_url"):
+                if col in cols and r[col]:
+                    for u in _extract_urls(str(r[col])):
+                        if u not in urls:
+                            urls.append(u)
+            if not urls:
+                continue
+            seen.add(md5)
+            out.append(
+                {
+                    "md5": md5,
+                    "caption": (
+                        (r["caption"] or "").strip()
+                        if "caption" in cols and isinstance(r["caption"], str)
+                        else ""
+                    ),
+                    "aes_key": (r["aes_key"] or "") if "aes_key" in cols else "",
+                    "urls": urls,
+                    "url": urls[0],
+                    "type": r["type"] if "type" in cols else "",
+                }
+            )
+        return out
+
+    return _query_db_bytes(db_bytes, query)
 
 
 def _detect_image_ext(data):
@@ -690,25 +1137,26 @@ def _detect_image_ext(data):
     return ""
 
 
-_WECHAT_CDN_HOSTS = {"vweixinf.tc.qq.com", "wxapp.tc.qq.com"}
+_WECHAT_CDN_HOSTS = {"vweixinf.tc.qq.com", "wxapp.tc.qq.com", "mmbiz.qpic.cn"}
+_FAKEIP_NET = ipaddress.ip_network("198.18.0.0/15")
 
 
 def _url_allowed(url):
-    """校验 URL：仅允许显式批准的微信 CDN 主机（http/https）"""
+    """仅允许明确的微信 CDN 主机（防任意 *.tc.qq.com 子域横向跳转）。"""
     try:
         parts = urlparse(url)
+        port = parts.port
     except ValueError:
         return False
-    if parts.scheme not in ("http", "https"):
+    if parts.scheme not in ("http", "https") or parts.username or parts.password:
         return False
-    host = (parts.hostname or "").lower()
-    if host not in _WECHAT_CDN_HOSTS:
+    if port not in (None, 80, 443):
         return False
-    return True
+    return (parts.hostname or "").lower() in _WECHAT_CDN_HOSTS
 
 
 def _resolve_safe(host):
-    """解析主机，拒绝回环/私网/链路本地/保留/未指定地址（防 DNS 投毒 SSRF）"""
+    """解析主机，拒绝回环/私网/链路本地/保留/未指定地址（防 DNS 投毒 SSRF）。"""
     try:
         infos = socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
     except socket.gaierror:
@@ -729,50 +1177,139 @@ def _resolve_safe(host):
     return True
 
 
-class _WechatRedirect(urllib.request.HTTPRedirectHandler):
-    """重定向时逐目标重新校验主机"""
+def _resolve_fakeip(host):
+    """仅当全部解析结果落在 198.18.0.0/15（代理 fake-ip 保留段）时视为可放行。"""
+    try:
+        ips = {
+            ipaddress.ip_address(i[4][0])
+            for i in socket.getaddrinfo(host, None, proto=socket.IPPROTO_TCP)
+        }
+    except (socket.gaierror, ValueError):
+        return False
+    return bool(ips) and all(ip in _FAKEIP_NET for ip in ips)
 
+
+class _WechatRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         if not _url_allowed(newurl):
+            return None
+        host = (urlparse(newurl).hostname or "").lower()
+        if not _resolve_safe(host) and not _resolve_fakeip(host):
             return None
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _download_sticker(url, aes_key=None):
-    """下载单个表情，返回图片字节或 None（校验 CDN 主机防 SSRF）"""
-    if not _url_allowed(url):
-        logger.debug("download rejected: url not allowed")
-        return None
-    host = urlparse(url).hostname or ""
-    if not _resolve_safe(host):
-        logger.debug("download rejected: unsafe host %s", host)
-        return None
-    try:
-        opener = urllib.request.build_opener(_WechatRedirect)
-        req = urllib.request.Request(url, headers={"User-Agent": "OhMyMeme"})
-        with opener.open(req, timeout=15) as resp:
-            data = resp.read(_MAX_DOWNLOAD + 1)
-        if len(data) > _MAX_DOWNLOAD:
-            return None
-        # 明文优先：cdn_url 恒定返回明文图片，长度恰为 16 倍数时才解密会毁掉数据
-        if _detect_image_ext(data):
-            return data
-        if aes_key:
-            from cryptography.hazmat.backends import default_backend
-            from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
+def _unpad_pkcs7(data):
+    if data and 0 < data[-1] <= 16 and len(data) >= data[-1]:
+        pad = data[-1]
+        if data[-pad:] == bytes([pad]) * pad:
+            return data[:-pad]
+    return data
 
-            key = bytes.fromhex(aes_key)
-            if len(key) == 16 and len(data) % 16 == 0:
-                cipher = Cipher(
-                    algorithms.AES(key), modes.CBC(key), backend=default_backend()
+
+def _download_sticker(url, aes_key=None, cancel=None, budget=15):
+    """从白名单 CDN 分块下载（逐块查取消与总时限；原生 http 不强行升级 https）。"""
+    if not _url_allowed(url):
+        return None
+    host = (urlparse(url).hostname or "").lower()
+    if not _resolve_safe(host) and not _resolve_fakeip(host):
+        return None
+    deadline = time.monotonic() + budget
+    for attempt in range(2):
+        if (cancel and cancel()) or time.monotonic() > deadline:
+            return None
+        try:
+            opener = urllib.request.build_opener(_WechatRedirect())
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            buf = bytearray()
+            with opener.open(
+                req,
+                timeout=max(0.5, min(5.0, deadline - time.monotonic())),
+            ) as resp:
+                read1_fn = getattr(resp, "read1", None)
+                use_read1 = callable(read1_fn)
+                reader = read1_fn if use_read1 else resp.read
+                while True:
+                    if (cancel and cancel()) or time.monotonic() > deadline:
+                        return None
+                    want = min(65536, _MAX_DOWNLOAD + 1 - len(buf))
+                    if want <= 0:
+                        return None
+                    chunk = reader(want)
+                    if (cancel and cancel()) or time.monotonic() > deadline:
+                        return None
+                    if not chunk:
+                        break
+                    buf.extend(chunk)
+                    if len(buf) > _MAX_DOWNLOAD:
+                        return None
+                    if not use_read1 and len(chunk) < want:
+                        break
+            data = bytes(buf)
+            if not data:
+                return None
+            if _detect_image_ext(data):
+                return data
+            if aes_key:
+                from cryptography.hazmat.primitives.ciphers import (
+                    Cipher,
+                    algorithms,
+                    modes,
                 )
-                data = cipher.decryptor().update(data)
-        if _detect_image_ext(data):
+
+                try:
+                    key = bytes.fromhex(aes_key)
+                except ValueError:
+                    key = b""
+                if len(key) == 16 and len(data) % 16 == 0 and data:
+                    dec = Cipher(algorithms.AES(key), modes.CBC(key)).decryptor()
+                    plain = dec.update(data) + dec.finalize()
+                    for cand in (_unpad_pkcs7(plain), plain):
+                        if _detect_image_ext(cand):
+                            return cand
+            return None
+        except urllib.error.HTTPError as e:
+            if e.code not in (429, 500, 502, 503, 504) or attempt == 1:
+                logger.debug("download HTTP %s on %s", e.code, host)
+                return None
+        except Exception as e:
+            if (cancel and cancel()) or attempt == 1 or time.monotonic() > deadline:
+                logger.debug("download failed on %s: %s", host, e)
+                return None
+        if (cancel and cancel()) or time.monotonic() > deadline:
+            return None
+        for _ in range(4):
+            if cancel and cancel():
+                return None
+            time.sleep(0.05)
+    return None
+
+
+def download_sticker_item(item, cancel=None, budget=25):
+    """按候选 URL 回退下载（候选上限与单张总预算封顶），支持取消立即中止。"""
+    deadline = time.monotonic() + budget
+    urls = list(item.get("urls") or [])[:4]
+    if item.get("url") and item["url"] not in urls:
+        urls.insert(0, item["url"])
+    candidates, seen = [], set()
+    for u in urls:
+        uu = u
+        for variant in (uu, uu.replace("vweixinf.tc.qq.com", "wxapp.tc.qq.com")):
+            if variant not in seen and _url_allowed(variant):
+                seen.add(variant)
+                candidates.append(variant)
+    for c_url in candidates[:8]:
+        if (cancel and cancel()) or time.monotonic() > deadline:
+            return None
+        remaining = deadline - time.monotonic()
+        if remaining <= 1:
+            return None
+        data = _download_sticker(
+            c_url, item.get("aes_key") or None, cancel=cancel, budget=min(15, remaining)
+        )
+        if data:
             return data
-        return None
-    except Exception as e:
-        logger.debug("download failed: %s", e)
-        return None
+    return None
 
 
 def inspect_wechat_environment(user_root=None):
@@ -858,22 +1395,24 @@ def _pick_account(env, account_path=None):
 
 
 def _load_sticker_metadata(db_path, key):
-    """解密 DB 并查询表情元数据，优先主文件（通常已完整），失败/为空时回退 WAL 合并"""
-    output = _decrypt_database(db_path, key, merge_wal=False)
-    if output is None:
+    """解密 DB 并合并校验后的 WAL 再查询，避免只读到主库旧快照。"""
+    main_only = _decrypt_database(db_path, key, merge_wal=False)
+    if main_only is None:
+        logger.warning("wechat DB decrypt failed (key/format mismatch): %s", db_path)
         return []
+    merged = bytearray(main_only)
+    _apply_wal(merged, key, db_path + "-wal")
     try:
-        meta = _query_sticker_metadata(output)
-    except Exception:
-        meta = None
-    if meta:
-        return meta
-    # 主文件查询为空 → 复用同一缓冲合并 WAL，避免二次解密
-    _apply_wal(output, key, db_path + "-wal")
-    try:
-        return _query_sticker_metadata(output)
-    except Exception:
-        return []
+        meta = _query_sticker_metadata(merged)
+        if meta:
+            return meta
+        return _query_sticker_metadata(main_only)
+    except Exception as e:
+        logger.warning("wechat DB query failed: %s", e)
+        try:
+            return _query_sticker_metadata(main_only)
+        except Exception:
+            return []
 
 
 def _read_plaintext_metadata(db_path):
@@ -893,16 +1432,10 @@ def _load_metadata_for_account(account):
         return []
     if account.get("status") == "supported":
         return _read_plaintext_metadata(db_path)
-    binary_path = ensure_wechat_keyfinder()
-    if not binary_path:
+    key_hex = _extract_db_key_hex(db_path)
+    if not key_hex:
         return []
-    result = _run_keyfinder(binary_path, db_path)
-    if not result.get("ok"):
-        return []
-    key = result.get("key", "")
-    if not key:
-        return []
-    return _load_sticker_metadata(db_path, key)
+    return _load_sticker_metadata(db_path, key_hex)
 
 
 def _list_stickers_for_account(account):
@@ -1098,11 +1631,11 @@ def _wechat_worker(webui, user_root, download, account_path):
         temp_dir = tempfile.mkdtemp(prefix="wechat_import_")
         imported_paths = []
         failed = 0
-        for i, item in enumerate(metadata):
+        for done_dl, item in enumerate(metadata, 1):
             if _check_cancel():
                 _update_wechat(status="cancelled", message="已取消")
                 return
-            data = _download_sticker(item["url"], item.get("aes_key") or None)
+            data = download_sticker_item(item, cancel=_check_cancel)
             if data:
                 ext = _detect_image_ext(data) or ".png"
                 path = os.path.join(temp_dir, f"{item['md5']}{ext}")
@@ -1111,11 +1644,10 @@ def _wechat_worker(webui, user_root, download, account_path):
                 imported_paths.append(path)
             else:
                 failed += 1
-            pct = int((i + 1) / len(metadata) * 100)
             _update_wechat(
-                progress=pct,
-                done=i + 1,
-                message=f"正在下载: {i + 1}/{len(metadata)}",
+                progress=int(done_dl / len(metadata) * 100),
+                done=done_dl,
+                message=f"正在下载: {done_dl}/{len(metadata)}",
             )
         _update_wechat(status="importing", message="正在导入...")
         if _check_cancel():

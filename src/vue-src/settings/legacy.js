@@ -81,7 +81,7 @@ function trapSettingsFocus(box, e) {
   }
 }
 // 找当前可见覆盖层（静态 HTML + 动态创建的 update/confirm 弹窗）
-const _SETTINGS_OVERLAY_IDS = ['lan-confirm-overlay','danger-overlay','sync-progress-overlay','lan-progress-overlay','sync-done-overlay','storage-migrate-overlay','backup-progress-overlay','qq-import-overlay','qqnt-overlay','extraction-overlay','tg-import-overlay','dy-import-overlay','wechat-import-overlay','update-overlay'];
+const _SETTINGS_OVERLAY_IDS = ['lan-confirm-overlay','danger-overlay','sync-progress-overlay','lan-progress-overlay','sync-done-overlay','storage-migrate-overlay','backup-progress-overlay','qq-import-overlay','qqnt-overlay','extraction-overlay','tg-import-overlay','dy-import-overlay','update-overlay'];
 function visibleSettingsOverlay() {
   for (const id of _SETTINGS_OVERLAY_IDS) {
     const el = document.getElementById(id);
@@ -1863,245 +1863,6 @@ async function startTGImport() {
   }, 300);
 }
 
-/* 微信缓存导入 */
-let wechatPollTimer = null;
-
-function isWechatAccountUsable(a) {
-  return a.status === 'supported' || a.status === 'encrypted_index';
-}
-
-function wechatRootInput() {
-  const el = document.getElementById('s-wechat-root');
-  return (el && el.value) || null;
-}
-
-function wechatSetCloseLabel(label) {
-  const el = document.getElementById('btn-wechat-close');
-  if (el) el.textContent = label;
-}
-
-function openWechatImportDialog() {
-  rememberSettingsFocus();
-  document.getElementById('wechat-import-overlay').style.display = 'flex';
-  document.getElementById('wechat-config').style.display = 'block';
-  document.getElementById('wechat-progress').style.display = 'none';
-  document.getElementById('wechat-import-error').style.display = 'none';
-  const status = document.getElementById('wechat-status');
-  if (status) { status.textContent = ''; status.className = ''; }
-  const btn = document.getElementById('btn-wechat-start');
-  if (btn) btn.disabled = false;
-  wechatSetCloseLabel('取消导入');
-  const pick = document.getElementById('btn-wechat-pick');
-  if (pick) pick.focus();
-}
-
-function showWechatOverlay() {
-  document.getElementById('wechat-config').style.display = 'none';
-  document.getElementById('wechat-progress').style.display = 'block';
-  document.getElementById('wechat-import-overlay').style.display = 'flex';
-  document.getElementById('wechat-import-error').style.display = 'none';
-  document.getElementById('wechat-import-title').textContent = '正在导入...';
-  document.getElementById('wechat-import-msg').textContent = '准备中';
-  document.getElementById('wechat-import-bar').style.width = '0%';
-  document.getElementById('wechat-import-pct').textContent = '0%';
-  wechatSetCloseLabel('取消导入');
-  const closeBtn = document.getElementById('btn-wechat-close');
-  if (closeBtn) closeBtn.focus();
-}
-
-function closeWechatOverlay() {
-  document.getElementById('wechat-import-overlay').style.display = 'none';
-  restoreSettingsFocus();
-  const btn = document.getElementById('btn-wechat-start');
-  if (btn) btn.disabled = false;
-  if (wechatPollTimer) {
-    clearInterval(wechatPollTimer); wechatPollTimer = null;
-    api('cancel_wechat_import');
-  }
-}
-
-async function pickWechatRoot() {
-  const r = await api('pick_wechat_root');
-  if (!r || r.cancelled) return;
-  const inp = document.getElementById('s-wechat-root');
-  if (r.ok && inp) {
-    inp.value = r.path;
-    showToast('微信目录已设置');
-  } else {
-    showToast((r && r.error) || '选择失败');
-  }
-}
-
-function wechatRenderAccounts(r) {
-  const group = document.getElementById('s-wechat-account-group');
-  const sel = document.getElementById('s-wechat-account');
-  const accounts = (r && r.accounts || []).filter(isWechatAccountUsable);
-  if (!group || !sel) return;
-  if (accounts.length > 1) {
-    group.hidden = false;
-    sel.innerHTML = '<option value="">请选择账号</option>';
-    accounts.forEach(a => {
-      const opt = document.createElement('option');
-      opt.value = a.path;
-      opt.textContent = a.id;
-      sel.appendChild(opt);
-    });
-  } else {
-    group.hidden = true;
-    sel.innerHTML = '<option value="">自动选择（仅一个账号时）</option>';
-  }
-}
-
-function wechatSelectedAccount() {
-  const group = document.getElementById('s-wechat-account-group');
-  const sel = document.getElementById('s-wechat-account');
-  if (group && group.hidden) return null;
-  return sel && sel.value ? sel.value : null;
-}
-
-const WECHAT_STATUS_TEXT = {
-  account_root_missing: '目录不存在，请手动指定微信文件目录',
-  default_root_missing: '未找到默认微信文件目录，请手动指定',
-  no_accounts: '未检测到账号目录',
-  no_database: '已找到账号目录，但未找到表情库（emoticon.db）',
-  wechat_3x_unsupported: '检测到微信 3.x 旧版数据目录（WeChat Files/Msg），暂不支持。请升级微信到 4.x，升级后数据会自动迁移到 xwechat_files，再重新检测',
-  unsupported_platform: '仅 Windows 和 Linux 支持',
-};
-
-async function inspectWechat() {
-  const btn = document.getElementById('btn-wechat-inspect');
-  const status = document.getElementById('wechat-status');
-  if (!btn || !status) return;
-  btn.disabled = true; status.textContent = ''; status.className = '';
-  try {
-    const root = wechatRootInput();
-    const r = await api('inspect_wechat_environment', root);
-    if (!r) { status.textContent = '检测失败'; status.className = 'error'; return; }
-    if (r.status === 'supported' || r.status === 'encrypted_index') {
-      const accounts = (r.accounts || []).filter(isWechatAccountUsable);
-      status.textContent = '已检测到 ' + r.account_directory_count + ' 个账号，其中 ' + accounts.length + ' 个可用';
-      status.className = '';
-    } else {
-      let msg = WECHAT_STATUS_TEXT[r.status] || WECHAT_STATUS_TEXT[r.reason] || r.reason || r.status || '未检测到';
-      if (r.status === 'no_database') {
-        const withFiles = (r.accounts || []).find(a => (a.db_files || []).length);
-        if (withFiles) {
-          msg += '，该目录下实际存在的数据库：' + withFiles.db_files.join('、');
-        }
-      }
-      status.textContent = msg;
-      status.className = 'error';
-    }
-    wechatRenderAccounts(r);
-  } catch (e) {
-    status.textContent = '检测失败: ' + (e.message || e);
-    status.className = 'error';
-  } finally {
-    btn.disabled = false;
-  }
-}
-
-async function startWechatImport() {
-  const btn = document.getElementById('btn-wechat-start');
-  const status = document.getElementById('wechat-status');
-  if (!btn || !status) return;
-  btn.disabled = true; status.textContent = ''; status.className = '';
-  const root = wechatRootInput();
-  const account = wechatSelectedAccount();
-  const accountGroup = document.getElementById('s-wechat-account-group');
-  if (accountGroup && !accountGroup.hidden && !account) {
-    btn.disabled = false;
-    status.textContent = '检测到多个账号，请选择账号';
-    status.className = 'error';
-    return;
-  }
-  let r;
-  try {
-    r = await api('start_wechat_import', root, true, account);
-  } catch (e) {
-    btn.disabled = false;
-    status.textContent = '启动失败: ' + (e.message || e);
-    status.className = 'error';
-    return;
-  }
-  if (!r || !r.ok) {
-    btn.disabled = false;
-    status.textContent = '启动失败: ' + (r && r.error ? r.error : '未知错误');
-    status.className = 'error';
-    return;
-  }
-  showWechatOverlay();
-  let nullCount = 0;
-  let pollInFlight = false;
-  wechatPollTimer = setInterval(async () => {
-    if (pollInFlight) return;
-    pollInFlight = true;
-    try {
-      const s = await api('get_wechat_import_progress');
-      if (!s) {
-        nullCount++;
-        if (nullCount > 20) {
-          if (wechatPollTimer) { clearInterval(wechatPollTimer); wechatPollTimer = null; }
-          document.getElementById('wechat-import-title').textContent = '导入失败';
-          document.getElementById('wechat-import-error').style.display = '';
-          document.getElementById('wechat-import-error').textContent = '连接中断';
-          status.textContent = '导入失败: 连接中断';
-          status.className = 'error';
-          wechatSetCloseLabel('关闭');
-          btn.disabled = false;
-        }
-        return;
-      }
-      nullCount = 0;
-      document.getElementById('wechat-import-bar').style.width = (s.progress || 0) + '%';
-      document.getElementById('wechat-import-pct').textContent = (s.progress || 0) + '%';
-      document.getElementById('wechat-import-msg').textContent = s.message || '';
-      if (s.status === 'done') {
-        document.getElementById('wechat-import-title').textContent = '导入完成';
-        if (wechatPollTimer) { clearInterval(wechatPollTimer); wechatPollTimer = null; }
-        const el = document.getElementById('wechat-status');
-        el.textContent = s.message || '导入完成';
-        el.className = '';
-        wechatSetCloseLabel('关闭');
-        btn.disabled = false;
-      } else if (s.status === 'error') {
-        document.getElementById('wechat-import-title').textContent = '导入失败';
-        if (wechatPollTimer) { clearInterval(wechatPollTimer); wechatPollTimer = null; }
-        const el = document.getElementById('wechat-status');
-        const errCode = s.error_code ? ' [' + s.error_code + ']' : '';
-        let errMsg = s.error || '未知错误';
-        if (s.error_code === 'no_binary') {
-          errMsg += '；请检查安装包完整性或重新安装应用';
-        } else if (s.error_code === 'no_key') {
-          errMsg += '；请确认微信已登录且为支持的版本';
-        } else if (s.error_code === 'process_open_failed') {
-          errMsg += '；读取微信进程内存权限不足，Linux 下需临时调整 kernel.yama.ptrace_scope（会放宽同用户进程的隔离）：先用 sysctl kernel.yama.ptrace_scope 记录原值，再执行 sudo sysctl kernel.yama.ptrace_scope=0，导入完成后用 sudo sysctl kernel.yama.ptrace_scope=<原值> 恢复';
-        }
-        el.textContent = '导入失败: ' + errMsg + errCode;
-        el.className = 'error';
-        document.getElementById('wechat-import-error').style.display = '';
-        document.getElementById('wechat-import-error').textContent = errMsg + errCode;
-        wechatSetCloseLabel('关闭');
-        btn.disabled = false;
-      } else if (s.status === 'cancelled') {
-        document.getElementById('wechat-import-title').textContent = '已取消';
-        if (wechatPollTimer) { clearInterval(wechatPollTimer); wechatPollTimer = null; }
-        wechatSetCloseLabel('关闭');
-        btn.disabled = false;
-      }
-    } catch (e) {
-      if (wechatPollTimer) { clearInterval(wechatPollTimer); wechatPollTimer = null; }
-      document.getElementById('wechat-import-title').textContent = '导入失败';
-      document.getElementById('wechat-import-error').style.display = '';
-      document.getElementById('wechat-import-error').textContent = e.message || '连接异常';
-      wechatSetCloseLabel('关闭');
-      btn.disabled = false;
-    } finally {
-      pollInFlight = false;
-    }
-  }, 300);
-}
-
 /* QQNT 提取向导 */
 let qqntPollTimer = null;
 let qqnt = { step: 1, env: null, accounts: [], qq: '', base: '', output_dir: '' };
@@ -2310,6 +2071,7 @@ const extraction = {
   activeJobId: '',
   loadRetries: 0,
   openRetries: 0,
+  preferredSource: '',
 };
 
 // 来源特有选项从这里注册；可选 reader 把自定义控件转成来源参数。
@@ -2440,7 +2202,15 @@ async function extractionLoadSources(token) {
   }
   extractionRenderSources('');
   const sel = document.getElementById('extraction-source');
-  const keep = extraction.sources.some(s => s.id === extraction.sourceId) ? extraction.sourceId : extraction.sources[0].id;
+  const pref = extraction.preferredSource;
+  extraction.preferredSource = '';
+  let keep;
+  if (pref && extraction.sources.some(s => s.id === pref)) {
+    keep = pref;
+  } else {
+    keep = extraction.sources.some(s => s.id === extraction.sourceId) ? extraction.sourceId : extraction.sources[0].id;
+    if (pref) showToast('该来源暂未包含在当前来源列表中，已打开默认提取页');
+  }
   sel.value = keep;
   extractionSourceChanged();
 }
@@ -2495,6 +2265,7 @@ function extractionSourceChanged() {
   extractionSetSourceStatus('');
   if (renderer) {
     renderer({ source: src, optionsEl, extensionEl, helpers: { refreshStart: extractionUpdateStartButton } });
+    extractionUpdateStartButton();
     return;
   }
   extractionRenderJsonOptions(optionsEl, src);
@@ -2627,7 +2398,11 @@ async function extractionPickQqLocation(kind) {
 function extractionReadSourceOptions(src) {
   const reader = EXTRACTION_SOURCE_READERS[src.id];
   if (reader) {
-    try { return reader(src); } catch (e) { return { error: (e && e.message) || String(e) }; }
+    try {
+      const r = reader(src);
+      if (r && r.error) return { error: r.error };
+      return { value: (r && typeof r === 'object' && !Array.isArray(r)) ? r : {} };
+    } catch (e) { return { error: (e && e.message) || String(e) }; }
   }
   if (src.id === EXTRACTION_QQ_SOURCE) {
     if (!extraction.account) return { error: '请先选择要提取的 QQ 账号。' };
@@ -2706,6 +2481,7 @@ async function startExtractionFromWizard() {
   extraction.startPending = false;
   extractionUpdateStartButton();
   if (session !== extraction.session) {
+    if (r && r.ok) extraction.skipResumeOnce = false;
     if (extractionIsOpen()) extractionResumeJob(extraction.session);
     return;
   }
@@ -2767,6 +2543,7 @@ function extractionRenderSnapshot(snapshot) {
   const s = snapshot && typeof snapshot === 'object' ? snapshot : {};
   const rawStatus = s.status;
   const status = ['running', 'completed', 'cancelled', 'error'].includes(rawStatus) ? rawStatus : 'error';
+  extraction.lastStatus = status;
   const running = status === 'running';
   const title = document.getElementById('extraction-progress-title');
   const msg = document.getElementById('extraction-progress-msg');
@@ -2915,10 +2692,23 @@ async function extractionResumeJob(token) {
   if (dlg) dlg.focus();
 }
 
-function openExtractionWizard() {
+function openExtractionWizard(preferredSource) {
   const ov = document.getElementById(EXTRACTION_OVERLAY_ID);
-  if (!ov || ov.style.display !== 'none') return;
+  if (!ov) return;
+  extraction.preferredSource = typeof preferredSource === 'string' ? preferredSource : '';
+  if (ov.style.display !== 'none') {
+    const pref = extraction.preferredSource;
+    extraction.preferredSource = '';
+    const sel = document.getElementById('extraction-source');
+    if (pref && sel && extraction.sources.some(s => s.id === pref) && document.getElementById('extraction-setup').style.display !== 'none') {
+      sel.value = pref;
+      extractionSourceChanged();
+    }
+    return;
+  }
   rememberSettingsFocus();
+  const freshStart = !!extraction.skipResumeOnce;
+  extraction.skipResumeOnce = false;
   extraction.session++;
   extraction.loadRetries = 0;
   extraction.openRetries = 0;
@@ -2930,13 +2720,20 @@ function openExtractionWizard() {
   ov.style.display = 'flex';
   const dlg = document.getElementById('extraction-dialog');
   if (dlg) dlg.focus();
-  extractionLoadSources(extraction.session);
-  extractionResumeJob(extraction.session);
+  if (freshStart) {
+    extractionReturnToSetup();
+  } else {
+    extractionLoadSources(extraction.session);
+    extractionResumeJob(extraction.session);
+  }
 }
 
 function closeExtractionWizard() {
   const ov = document.getElementById(EXTRACTION_OVERLAY_ID);
   if (!ov || ov.style.display === 'none') return;
+  const setup = document.getElementById('extraction-setup');
+  const onSetup = !!(setup && setup.style.display !== 'none');
+  extraction.skipResumeOnce = (!extraction.startPending && onSetup) || (!!extraction.lastStatus && extraction.lastStatus !== 'running');
   ov.style.display = 'none';
   extraction.session++;
   extraction.resumeSeq++;
@@ -3081,11 +2878,6 @@ document.addEventListener('keydown', (e) => {
     const tgOverlay = document.getElementById('tg-import-overlay');
     if (tgOverlay && tgOverlay.style.display === 'flex') {
       closeTGOverlay();
-      return;
-    }
-    const wechatOverlay = document.getElementById('wechat-import-overlay');
-    if (wechatOverlay && wechatOverlay.style.display === 'flex') {
-      closeWechatOverlay();
       return;
     }
     const qqOverlay = document.getElementById('qq-import-overlay');

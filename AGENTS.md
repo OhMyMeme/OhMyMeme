@@ -72,6 +72,7 @@ src/              # 主代码
   backup.py        # 本地备份（ZIP 导出/恢复，仅 PC 间整库迁移，仅允许恢复到空库）
   douyin_dl.py     # 抖音下载 CLI 测试入口（独立运行，不依赖 GUI）
   wechat_probe.py  # 微信收藏表情导入（helper 二进制提取密钥 + AES-CBC 解密 DB + CDN 下载，支持 Windows 与 Linux）
+  wechat_sources.py # 微信提取流：统一来源 wechat.local 合并收藏（本地标准图 + CDN 并发）与勾选商店套装（本地容器离线切片），支持 selections 多账号选择并共享总进度
   wechat_keyfinder/ # 微信密钥提取 C++ 辅助二进制源码（Windows CMake+MSVC / Linux CMake+GCC/Clang 构建，无 OpenSSL 依赖；
                    # Windows 下 .rc 提供版本资源；helper 随安装包内置，不随 Release 单独分发）
   env_check.py     # 首次运行环境检测（WebView2/.NET 检测 + tkinter/MessageBox 非 webview UI + 标记文件；
