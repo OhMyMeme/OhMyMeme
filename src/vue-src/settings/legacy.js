@@ -2890,7 +2890,9 @@ async function extractionResumeJob(token) {
   if (!snap || typeof snap !== 'object') {
     if (extraction.openRetries < 15) {
       extraction.openRetries++;
-      setTimeout(() => extractionResumeJob(token), 200);
+      setTimeout(() => {
+        if (seq === extraction.resumeSeq) extractionResumeJob(token);
+      }, 200);
     }
     return;
   }
