@@ -54,25 +54,32 @@ class ExtractionJob:
 
     def _run(self, extractor, options, batch, finish):
         try:
-            result = run_extraction(
-                extractor,
-                options,
-                import_batch=batch,
-                should_stop=self._stop.is_set,
-                on_progress=self._progress,
-                on_log=logger.info,
-            )
-        except Exception as exc:
-            logger.exception("提取失败")
-            result = {"status": "error", "errors": [str(exc)]}
-        try:
-            finish()
-        except Exception as exc:
-            logger.exception("刷新图库失败")
-            result["status"] = "error"
-            result.setdefault("errors", []).append(f"刷新图库失败：{exc}")
-        with self._lock:
-            self._state.update(result)
+            try:
+                result = run_extraction(
+                    extractor,
+                    options,
+                    import_batch=batch,
+                    should_stop=self._stop.is_set,
+                    on_progress=self._progress,
+                    on_log=logger.info,
+                )
+            except BaseException as exc:
+                logger.exception("提取失败")
+                result = {
+                    "status": "error",
+                    "errors": [str(exc) or type(exc).__name__],
+                }
+            try:
+                finish()
+            except BaseException as exc:
+                logger.exception("刷新图库失败")
+                result["status"] = "error"
+                result.setdefault("errors", []).append(
+                    f"刷新图库失败：{str(exc) or type(exc).__name__}"
+                )
+        finally:
+            with self._lock:
+                self._state.update(result)
 
 
 current_job = ExtractionJob()

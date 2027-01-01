@@ -583,7 +583,9 @@ class _ZipExporter:
         index = 2
         while True:
             owner = self.dir_owners.get(display.casefold())
-            if owner is not None and owner != ident:
+            if (owner is not None and owner != ident) or (
+                display.casefold() in self.names.get("", set())
+            ):
                 display = f"{base}_{index}"
                 index += 1
                 continue
@@ -601,7 +603,7 @@ class _ZipExporter:
             name = f"{stem}{ext}" if index == 1 else f"{stem}_{index}{ext}"
             folded = name.casefold()
             index += 1
-            if folded in names:
+            if folded in names or (not pack and folded in self.dir_owners):
                 continue
             arcname = f"{pack}/{name}" if pack else name
             self.zf.write(src, arcname, compress_type=zipfile.ZIP_STORED)
