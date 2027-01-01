@@ -792,3 +792,134 @@ def test_extractor_returning_none_is_error(tmp_path):
     res = run_extraction(lambda ctx: None, folder_opts(tmp_path))
     assert res["status"] == "error" and res["errors"]
     assert res["processed"] == 0
+
+
+def test_path_items_snapshot_before_source_overwrite(tmp_path):
+    red = img_bytes("PNG", (255, 0, 0))
+    green = img_bytes("PNG", (0, 200, 0))
+    shared = tmp_path / "shared.png"
+
+    def extract(ctx):
+        shared.write_bytes(red)
+        yield {"path": str(shared), "name": "A"}
+        shared.write_bytes(green)
+        yield {"path": str(shared), "name": "B"}
+
+    calls = []
+    res = run_extraction(extract, {"mode": "import"}, import_batch=ok_batch(calls))
+    assert res["status"] == "completed" and res["imported"] == 2 and res["failed"] == 0
+    assert calls[0][0]["data"] == red and calls[0][1]["data"] == green
+
+    out = tmp_path / "both_zip"
+    both_calls = []
+    res_both = run_extraction(
+        extract,
+        {"mode": "both", "output_dir": str(out), "output_format": "zip"},
+        import_batch=ok_batch(both_calls),
+    )
+    assert res_both["imported"] == res_both["exported"] == 2
+    assert both_calls[0][0]["data"] == red and both_calls[0][1]["data"] == green
+    zpath = next(out.glob("*.zip"))
+    with zipfile.ZipFile(zpath) as zf:
+        blobs = sorted(zf.read(n) for n in zf.namelist() if not n.endswith("/"))
+    assert sorted([red, green]) == blobs
+
+
+def test_path_items_survive_generator_finally_cleanup(tmp_path):
+    png = img_bytes("PNG", (10, 20, 200))
+    transient = tmp_path / "transient.png"
+
+    def extract(ctx):
+        transient.write_bytes(png)
+        try:
+            yield {"path": str(transient), "name": "t"}
+        finally:
+            transient.unlink(missing_ok=True)
+
+    calls = []
+    res = run_extraction(extract, {"mode": "import"}, import_batch=ok_batch(calls))
+    assert res["status"] == "completed" and res["imported"] == 1 and res["failed"] == 0
+    assert calls[0][0]["data"] == png and not transient.exists()
+
+
+def test_export_folder_registers_pack_dirs_and_zip_reserves_metadata(tmp_path):
+    def extract(ctx):
+        yield {"data": img_bytes("PNG", (1, 2, 3)), "name": "first.png"}
+        yield {
+            "data": img_bytes("PNG", (4, 5, 6)),
+            "name": "inner",
+            "pack_name": "pack.png",
+        }
+        yield {"data": img_bytes("PNG", (7, 8, 9)), "name": "pack.png"}
+
+    out = tmp_path / "folder_collision"
+    res = run_extraction(extract, {"mode": "export", "output_dir": str(out)})
+    assert res["status"] == "completed" and res["exported"] == 3 and res["failed"] == 0
+    assert (out / "pack.png").is_dir() and any((out / "pack.png").iterdir())
+    root_files = [p for p in out.iterdir() if p.is_file()]
+    assert len(root_files) == 2
+
+    res_zip = run_extraction(
+        source([{"data": img_bytes(), "name": "x", "pack_name": "metadata.json"}]),
+        {
+            "mode": "export",
+            "output_dir": str(tmp_path),
+            "output_format": "zip",
+            "include_metadata": True,
+            "archive_name": "meta_pack.zip",
+        },
+    )
+    assert res_zip["exported"] == 1
+    zpath = next((tmp_path).glob("meta_pack*.zip"))
+    with zipfile.ZipFile(zpath) as zf:
+        names = zf.namelist()
+        assert "metadata.json" in names
+        assert all(
+            n.startswith("metadata.json_2/") for n in names if n != "metadata.json"
+        )
+        target = tmp_path / "unzipped"
+        zf.extractall(target)
+    assert (target / "metadata.json").is_file()
+    assert (target / "metadata.json_2" / "x.png").is_file()
+
+
+def test_marked_names_fit_255_utf8_bytes(tmp_path):
+    long_cn = "哈" * 80
+    res = run_extraction(
+        source([{"data": img_bytes(), "name": long_cn, "source_id": "abcdef123456"}]),
+        folder_opts(tmp_path, mark_names=True),
+    )
+    assert res["exported"] == 1 and res["failed"] == 0
+    names = files_in(tmp_path / "out")
+    assert len(names) == 1 and len(names[0].encode("utf-8")) <= 255
+
+
+def test_default_mode_is_import_and_qqnt_total_counts_images(tmp_path):
+    from types import SimpleNamespace
+
+    from src import qqnt_extract
+
+    res = run_extraction(
+        source([{"data": img_bytes(), "name": "x"}]), {}, import_batch=ok_batch()
+    )
+    assert (
+        res["status"] == "completed"
+        and res["imported"] == 1
+        and res["output_dir"] == ""
+    )
+
+    root = tmp_path / "qq_user"
+    folder = root / "10001" / "nt_qq" / "nt_data" / "Emoji" / "personal_emoji" / "Ori"
+    folder.mkdir(parents=True)
+    (folder / "a.png").write_bytes(img_bytes("PNG", (1, 1, 1)))
+    (folder / "b.png").write_bytes(img_bytes("PNG", (2, 2, 2)))
+    (folder / "readme.txt").write_text("not image", encoding="utf-8")
+    totals, warnings = [], []
+    ctx = SimpleNamespace(
+        options={"userdata_path": str(root), "account": "10001"},
+        set_total=totals.append,
+        warning=warnings.append,
+        cancelled=lambda: False,
+    )
+    items = list(qqnt_extract.iter_favorites(ctx))
+    assert totals == [2] and len(items) == 2 and len(warnings) == 1

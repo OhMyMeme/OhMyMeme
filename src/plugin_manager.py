@@ -60,8 +60,8 @@ _MIME = {
 }
 
 
+# 校验并深拷贝纯 JSON 值（仅 dict/list/str/int/float/bool/None）
 def _plain_json_copy(value, _seen=None):
-    """校验并深拷贝纯 JSON 值（仅 dict/list/str/int/float/bool/None）"""
     kind = type(value)
     if value is None or kind is bool or kind is int or kind is str:
         return value
@@ -210,7 +210,7 @@ class PluginContext:
             raise ValueError("settings_api 方法名必须为合法标识符")
         self._p.settings_api[name] = fn
 
-    def register_extractor(self, id: str, name: str, extractor, *, options=None):
+    def register_extractor(self, id, name, extractor, *, options=None):
         """注册内容提取器（需权限 extractor；来源 ID 为 plugin:<插件id>:<id>）"""
         self._require("extractor")
         if (
@@ -915,7 +915,7 @@ class PluginManager:
 
     # --- 内容提取器注册表 ---
 
-    def list_extractors(self) -> list:
+    def list_extractors(self):
         """列出已加载插件的提取器 [{id,name,options}]（id 含插件命名空间）"""
         out = []
         with self._lock:
@@ -932,7 +932,7 @@ class PluginManager:
                     )
         return out
 
-    def get_extractor(self, source_id: str):
+    def get_extractor(self, source_id):
         """按 plugin:<插件id>:<id> 取 fn(context) 生成迭代流；未知/未加载返回 None"""
         if not isinstance(source_id, str):
             return None
@@ -949,8 +949,8 @@ class PluginManager:
             return None
         return self._extractor_runner(info, local_id, record)
 
-    def _extractor_runner(self, info: PluginInfo, local_id: str, record: dict):
-        """生成受生命周期约束的 fn(context)：卸载/禁用后不再产出"""
+    # 生成受生命周期约束的 fn(context)：卸载/禁用后不再产出
+    def _extractor_runner(self, info, local_id, record):
 
         def alive():
             with self._lock:
@@ -966,9 +966,9 @@ class PluginManager:
 
         return run
 
+    # 逐项检查来源存活；停机后不再推进并关闭底层生成器
     @staticmethod
     def _guarded_extract(extractor, context, alive):
-        """逐项检查来源存活；停机后不再推进并关闭底层生成器"""
         if not alive():
             return
         it = iter(extractor(context))

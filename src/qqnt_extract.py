@@ -126,14 +126,19 @@ def iter_favorites(context):
     folder = Path(get_emoji_dir(root, account))
     if not folder.is_dir():
         raise FileNotFoundError("未找到该账号的 QQNT 收藏原图目录")
-    paths = sorted(p for p in folder.rglob("*") if p.is_file() and not p.is_symlink())
+    candidates = sorted(
+        p for p in folder.rglob("*") if p.is_file() and not p.is_symlink()
+    )
+    paths = []
+    for path in candidates:
+        if get_actual_extension(path):
+            paths.append(path)
+        else:
+            context.warning(f"跳过非图片：{path.name}")
     context.set_total(len(paths))
     for path in paths:
         if context.cancelled():
             return
-        if not get_actual_extension(path):
-            context.warning(f"跳过非图片：{path.name}")
-            continue
         yield {"path": path, "source_id": path.stem, "name": path.stem}
 
 

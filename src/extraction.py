@@ -40,16 +40,18 @@ _PIL_EXTS = {
 _PIL_EXTS = {fmt: ext for ext, fmt in _PIL_EXTS.items()}
 
 
+# 单个条目不满足提取协议。
 class _ItemError(Exception):
-    """单个条目不满足提取协议。"""
+    pass
 
 
+# 写入过程中收到取消请求。
 class _Cancelled(Exception):
-    """写入过程中收到取消请求。"""
+    pass
 
 
+# 按文件头识别受支持的真实图片格式。
 def _sniff_image(head):
-    """按文件头识别受支持的真实图片格式。"""
     if head.startswith(b"\x89PNG\r\n\x1a\n"):
         return ".png"
     if head.startswith(b"\xff\xd8\xff"):
@@ -63,8 +65,8 @@ def _sniff_image(head):
     return ""
 
 
+# 校验文件头并解码验证图片内容，返回真实扩展名。
 def _validate_image(path):
-    """校验文件头并解码验证图片内容，返回真实扩展名。"""
     with open(path, "rb") as f:
         ext = _sniff_image(f.read(16))
     if not ext:
@@ -94,8 +96,8 @@ def _validate_image(path):
     return ext
 
 
+# 流式计算文件 SHA-256。
 def _hash_file(path):
-    """流式计算文件 SHA-256。"""
     digest = hashlib.sha256()
     with open(path, "rb") as f:
         while True:
@@ -106,8 +108,8 @@ def _hash_file(path):
     return digest.hexdigest()
 
 
+# 尽力删除临时文件。
 def _unlink_quiet(path):
-    """尽力删除临时文件。"""
     if path is None:
         return
     try:
@@ -116,16 +118,16 @@ def _unlink_quiet(path):
         pass
 
 
+# 判断路径是否为符号链接或 Windows junction。
 def _is_link(path):
-    """判断路径是否为符号链接或 Windows junction。"""
     if path.is_symlink():
         return True
     checker = getattr(path, "is_junction", None)
     return bool(checker()) if callable(checker) else False
 
 
+# 生成跨平台安全的文件名或目录名片段。
 def _sanitize_component(text, max_chars):
-    """生成跨平台安全的文件名或目录名片段。"""
     text = unicodedata.normalize("NFC", str(text))
     chars = []
     for ch in text:
@@ -143,8 +145,16 @@ def _sanitize_component(text, max_chars):
     return text
 
 
+# 按 UTF-8 字节上限截断文本，避免多字节文件名超过文件系统限制。
+def _fit_utf8_bytes(text, max_bytes):
+    raw = text.encode("utf-8")
+    if len(raw) <= max_bytes:
+        return text
+    return raw[:max_bytes].decode("utf-8", errors="ignore").rstrip(" .")
+
+
+# 去掉名称末尾的图片扩展名，便于按真实格式重新拼接。
 def _strip_known_ext(name):
-    """去掉名称末尾的图片扩展名，便于按真实格式重新拼接。"""
     lower = name.lower()
     for ext in _KNOWN_EXTS:
         if lower.endswith(ext) and len(name) > len(ext):
@@ -152,8 +162,8 @@ def _strip_known_ext(name):
     return name
 
 
+# 把来源标识类字段归一为去空白的字符串。
 def _as_text(value):
-    """把来源标识类字段归一为去空白的字符串。"""
     if value is None:
         return ""
     if isinstance(value, (bytes, bytearray, memoryview)):
@@ -164,8 +174,8 @@ def _as_text(value):
     return str(value).strip()
 
 
+# 读取从 1 开始的整数序号，非法值返回 None 以便回退位置序号。
 def _parse_order(value):
-    """读取从 1 开始的整数序号，非法值返回 None 以便回退位置序号。"""
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, int):
@@ -182,8 +192,8 @@ def _parse_order(value):
     return None
 
 
+# 归一化后的单条提取结果。
 class _Item:
-    """归一化后的单条提取结果。"""
 
     __slots__ = (
         "path",
@@ -199,8 +209,8 @@ class _Item:
     )
 
 
+# 校验提取条目的互斥来源与可选元数据字段。
 def _normalize_item(raw):
-    """校验提取条目的互斥来源与可选元数据字段。"""
     if not isinstance(raw, Mapping):
         raise _ItemError("条目必须是字典")
     item = _Item()
@@ -265,16 +275,16 @@ def _normalize_item(raw):
     return item
 
 
+# 把元数据转成可 JSON 序列化的纯值副本。
 def _json_safe(value):
-    """把元数据转成可 JSON 序列化的纯值副本。"""
     try:
         return json.loads(json.dumps(value, ensure_ascii=False, default=str))
     except Exception:
         return str(value)
 
 
+# 集中维护计数、状态与回调，进度快照始终是完整字典。
 class _RunState:
-    """集中维护计数、状态与回调，进度快照始终是完整字典。"""
 
     def __init__(self, should_stop, on_progress, on_log):
         self.should_stop = should_stop
@@ -292,8 +302,8 @@ class _RunState:
         self.output_dir = ""
         self.errors = []
 
+    # 返回当前进度与统计的独立快照。
     def snapshot(self):
-        """返回当前进度与统计的独立快照。"""
         total = self.processed if self.total_hint is None else self.total_hint
         if total < self.processed:
             total = self.processed
@@ -311,8 +321,8 @@ class _RunState:
             "errors": list(self.errors),
         }
 
+    # 安全调用进度回调，观察者异常不影响任务。
     def emit_progress(self):
-        """安全调用进度回调，观察者异常不影响任务。"""
         if self.on_progress is None:
             return
         try:
@@ -320,8 +330,8 @@ class _RunState:
         except Exception:
             logger.debug("提取进度回调异常", exc_info=True)
 
+    # 安全调用日志回调。
     def emit_log(self, text):
-        """安全调用日志回调。"""
         if self.on_log is None:
             logger.info("%s", text)
             return
@@ -372,8 +382,8 @@ class ExtractionContext:
         state.emit_progress()
 
 
+# 导出到目录，保证不覆盖已有文件与大小写重名。
 class _FolderExporter:
-    """导出到目录，保证不覆盖已有文件与大小写重名。"""
 
     def __init__(self, root, preserve_names, mark_names, group_by_pack, cancel):
         self.root = Path(root)
@@ -385,8 +395,8 @@ class _FolderExporter:
         self.pack_dirs = {}
         self.dir_owners = {}
 
+    # 读取并缓存目录内已有名称（统一大小写折叠）。
     def _names_in(self, directory):
-        """读取并缓存目录内已有名称（统一大小写折叠）。"""
         key = str(directory)
         names = self.names_cache.get(key)
         if names is None:
@@ -400,8 +410,8 @@ class _FolderExporter:
             self.names_cache[key] = names
         return names
 
+    # 分配包目录，不同包的身份映射到不同目录。
     def _pack_dir(self, pack_name, pack_id):
-        """分配包目录，不同包的身份映射到不同目录。"""
         if not self.group_by_pack:
             return ""
         if pack_id:
@@ -443,12 +453,13 @@ class _FolderExporter:
                 continue
             break
         (self.root / display).mkdir(exist_ok=True)
+        self._names_in(self.root).add(display.casefold())
         self.dir_owners[display.casefold()] = ident
         self.pack_dirs[ident] = display
         return display
 
+    # 把源字节复制到唯一的目标文件。
     def add(self, src, stem, ext, item):
-        """把源字节复制到唯一的目标文件。"""
         pack = self._pack_dir(item.pack_name, item.pack_id)
         directory = self.root / pack if pack else self.root
         directory.mkdir(parents=True, exist_ok=True)
@@ -458,7 +469,7 @@ class _FolderExporter:
             name = f"{stem}{ext}" if index == 1 else f"{stem}_{index}{ext}"
             folded = name.casefold()
             index += 1
-            if folded in names:
+            if folded in names or (not pack and folded in self.dir_owners):
                 continue
             dest = directory / name
             try:
@@ -468,6 +479,11 @@ class _FolderExporter:
                     0o666,
                 )
             except FileExistsError:
+                names.add(folded)
+                continue
+            except (PermissionError, IsADirectoryError):
+                if not dest.is_dir():
+                    raise
                 names.add(folded)
                 continue
             names.add(folded)
@@ -486,8 +502,8 @@ class _FolderExporter:
                 raise
             return {"filename": name, "pack": pack, "path": str(dest)}
 
+    # 按需写入无路径元数据清单，不覆盖已有同名文件。
     def finalize(self, data):
-        """按需写入无路径元数据清单，不覆盖已有同名文件。"""
         if data is None:
             return
         names = self._names_in(self.root)
@@ -521,8 +537,8 @@ class _FolderExporter:
             return
 
 
+# 导出到新建 ZIP 归档，条目按原字节直接存储。
 class _ZipExporter:
-    """导出到新建 ZIP 归档，条目按原字节直接存储。"""
 
     def __init__(self, root, archive_name, preserve_names, mark_names, group_by_pack):
         self.root = Path(root)
@@ -562,8 +578,8 @@ class _ZipExporter:
         self.pack_dirs = {}
         self.dir_owners = {}
 
+    # 在归档命名空间内分配包目录。
     def _pack_dir(self, pack_name, pack_id):
-        """在归档命名空间内分配包目录。"""
         if not self.group_by_pack:
             return ""
         if pack_id:
@@ -583,8 +599,10 @@ class _ZipExporter:
         index = 2
         while True:
             owner = self.dir_owners.get(display.casefold())
-            if (owner is not None and owner != ident) or (
-                display.casefold() in self.names.get("", set())
+            if (
+                (owner is not None and owner != ident)
+                or display.casefold() in self.names.get("", set())
+                or display.casefold() == _METADATA_NAME.casefold()
             ):
                 display = f"{base}_{index}"
                 index += 1
@@ -594,8 +612,8 @@ class _ZipExporter:
         self.pack_dirs[ident] = display
         return display
 
+    # 把源文件写入归档的唯一相对名称。
     def add(self, src, stem, ext, item):
-        """把源文件写入归档的唯一相对名称。"""
         pack = self._pack_dir(item.pack_name, item.pack_id)
         names = self.names.setdefault(pack.casefold(), set())
         index = 1
@@ -610,8 +628,8 @@ class _ZipExporter:
             names.add(folded)
             return {"filename": name, "pack": pack, "path": "", "arcname": arcname}
 
+    # 写入归档内元数据清单并关闭归档。
     def finalize(self, data):
-        """写入归档内元数据清单并关闭归档。"""
         if self.zf is None:
             return
         try:
@@ -622,11 +640,11 @@ class _ZipExporter:
             self.zf = None
 
 
+# 校验运行选项并补齐默认值。
 def _normalize_options(options):
-    """校验运行选项并补齐默认值。"""
     if not isinstance(options, Mapping):
         raise ValueError("options 必须为字典")
-    mode = options.get("mode", "export")
+    mode = options.get("mode", "import")
     if mode not in ("import", "export", "both"):
         raise ValueError("mode 必须为 import、export 或 both")
     output_format = options.get("output_format", "folder")
@@ -666,8 +684,8 @@ def _normalize_options(options):
     }
 
 
+# 一次提取任务的全部运行状态。
 class _ExtractionRun:
-    """一次提取任务的全部运行状态。"""
 
     def __init__(self, extractor, cfg, import_batch, state):
         self.extractor = extractor
@@ -687,8 +705,8 @@ class _ExtractionRun:
         if cfg["export"]:
             state.output_dir = str(cfg["root"])
 
+    # 查询外部取消信号并在触发时更新状态。
     def _cancelled(self):
-        """查询外部取消信号并在触发时更新状态。"""
         checker = self.state.should_stop
         if checker is not None and checker():
             self.state.cancelled = True
@@ -696,8 +714,8 @@ class _ExtractionRun:
             return True
         return False
 
+    # 创建导出目录并打开对应的目录或 ZIP 导出器。
     def _setup_output(self):
-        """创建导出目录并打开对应的目录或 ZIP 导出器。"""
         root = self.cfg["root"]
         root.mkdir(parents=True, exist_ok=True)
         if not root.is_dir():
@@ -720,20 +738,24 @@ class _ExtractionRun:
             )
             self.state.emit_log(f"导出归档：{self.exporter.archive_path}")
 
+    # 按保留名称、标记名称与来源标识生成安全文件名主干。
     def _build_stem(self, item, seq, digest):
-        """按保留名称、标记名称与来源标识生成安全文件名主干。"""
         if self.cfg["mark_names"]:
             ident = _sanitize_component(item.source_id, _MAX_ID_CHARS) or digest
             if item.name:
                 safe = _sanitize_component(_strip_known_ext(item.name), _MAX_NAME_CHARS)
                 if safe:
                     ordinal = item.order if item.order is not None else seq
-                    return f"{ordinal:03d}_[有名]{safe}__{ident[:8]}"
+                    prefix = f"{ordinal:03d}_[有名]"
+                    tail = f"__{ident[:8]}"
+                    budget = 235 - len((prefix + tail).encode("utf-8"))
+                    safe = _fit_utf8_bytes(safe, max(16, budget))
+                    return f"{prefix}{safe}{tail}"
             return f"[无名]{ident}"
         if self.cfg["preserve_names"] and item.name:
             safe = _sanitize_component(_strip_known_ext(item.name), _MAX_NAME_CHARS)
             if safe:
-                return safe
+                return _fit_utf8_bytes(safe, 220)
         if item.source_id:
             safe = _sanitize_component(
                 _strip_known_ext(item.source_id), _MAX_NAME_CHARS
@@ -742,8 +764,8 @@ class _ExtractionRun:
                 return safe
         return f"meme_{seq:03d}"
 
+    # 把 data 分块写入任务临时目录，返回可反复读取的路径。
     def _spool_data(self, data, seq):
-        """把 data 分块写入任务临时目录，返回可反复读取的路径。"""
         fd, name = tempfile.mkstemp(
             prefix=f"item_{seq:05d}_", suffix=".part", dir=self.temp_dir
         )
@@ -762,8 +784,32 @@ class _ExtractionRun:
             raise
         return path
 
+    # 把来源路径流式复制到任务临时目录并加真实扩展名，取得宿主快照。
+    def _spool_path(self, src, seq, ext):
+        fd, name = tempfile.mkstemp(
+            prefix=f"item_{seq:05d}_", suffix=ext, dir=self.temp_dir
+        )
+        path = Path(name)
+        total = 0
+        try:
+            with os.fdopen(fd, "wb") as out, open(src, "rb") as inp:
+                while True:
+                    if self._cancelled():
+                        raise _Cancelled()
+                    chunk = inp.read(_COPY_CHUNK)
+                    if not chunk:
+                        break
+                    total += len(chunk)
+                    if total > _MAX_ITEM_BYTES:
+                        raise _ItemError("文件超过单项大小限制")
+                    out.write(chunk)
+        except BaseException:
+            _unlink_quiet(path)
+            raise
+        return path
+
+    # 生成不含任何本地路径的清单条目。
     def _manifest_entry(self, item, info, digest, ext, seq):
-        """生成不含任何本地路径的清单条目。"""
         return {
             "order": item.order if item.order is not None else seq,
             "name": item.name,
@@ -779,8 +825,8 @@ class _ExtractionRun:
             "format": ext.lstrip("."),
         }
 
+    # 记录单项失败并推进进度，不中断后续条目。
     def _fail_item(self, seq, message):
-        """记录单项失败并推进进度，不中断后续条目。"""
         state = self.state
         state.failed += 1
         state.processed += 1
@@ -789,8 +835,8 @@ class _ExtractionRun:
         state.emit_log("错误：" + text)
         state.emit_progress()
 
+    # 处理单条结果：校验、去重、导出并加入入库批次。
     def _handle(self, raw, seq):
-        """处理单条结果：校验、去重、导出并加入入库批次。"""
         item = _normalize_item(raw)
         temp_path = None
         try:
@@ -827,14 +873,19 @@ class _ExtractionRun:
                     imp_path = info["path"]
                     temp_for_batch = None
                 else:
-                    imp_path = str(src)
-                    temp_for_batch = temp_path
-                    temp_path = None
+                    if temp_path is not None:
+                        imp_path = str(temp_path)
+                        temp_for_batch = temp_path
+                        temp_path = None
+                    else:
+                        spooled = self._spool_path(src, seq, ext)
+                        imp_path = str(spooled)
+                        temp_for_batch = spooled
                 self.pending.append(
                     {"path": imp_path, "name": item.name, "temp": temp_for_batch}
                 )
                 if temp_for_batch is not None:
-                    self.pending_bytes += item.size
+                    self.pending_bytes += os.path.getsize(imp_path)
             if info is not None and self.cfg["include_metadata"]:
                 self.manifest_entries.append(
                     self._manifest_entry(item, info, digest, ext, seq)
@@ -851,8 +902,8 @@ class _ExtractionRun:
             if temp_path is not None:
                 _unlink_quiet(temp_path)
 
+    # 把当前待入库批次交给回调并核对返回条数。
     def _flush(self):
-        """把当前待入库批次交给回调并核对返回条数。"""
         if not self.pending:
             return
         batch = self.pending
@@ -895,8 +946,8 @@ class _ExtractionRun:
                     _unlink_quiet(entry["temp"])
             state.emit_progress()
 
+    # 关闭来源生成器，释放其持有资源。
     def _close_iterator(self):
-        """关闭来源生成器，释放其持有资源。"""
         iterator = self.iterator
         self.iterator = None
         if iterator is None:
@@ -908,15 +959,15 @@ class _ExtractionRun:
             except Exception as exc:
                 self.state.emit_log(f"警告：关闭提取流失败：{exc}")
 
+    # 记录收尾阶段输出错误。
     def _output_error(self, message):
-        """记录收尾阶段输出错误。"""
         self.state.errors.append(message)
         self.state.emit_log("错误：" + message)
         if not self.state.cancelled:
             self.state.status = "error"
 
+    # 关闭导出器并按需写入元数据清单。
     def _finalize_output(self):
-        """关闭导出器并按需写入元数据清单。"""
         if self.exporter is None:
             return
         data = None
@@ -936,8 +987,8 @@ class _ExtractionRun:
         except Exception as exc:
             self._output_error(f"写入导出结果失败：{exc}")
 
+    # 清理任务临时目录。
     def _cleanup_temp(self):
-        """清理任务临时目录。"""
         if self.tempdir is None:
             return
         try:
@@ -946,8 +997,8 @@ class _ExtractionRun:
             self.state.emit_log(f"警告：清理临时目录失败：{exc}")
         self.tempdir = None
 
+    # 迭代来源并逐项处理，单项异常不终止后续条目。
     def _process(self):
-        """迭代来源并逐项处理，单项异常不终止后续条目。"""
         produced = self.extractor(self.context)
         if produced is None:
             raise TypeError("提取器未返回迭代流")
@@ -977,8 +1028,8 @@ class _ExtractionRun:
         # 来源可能因 context.cancelled() 主动 return，StopIteration 后再确认一次
         self._cancelled()
 
+    # 执行任务并返回最终快照。
     def run(self):
-        """执行任务并返回最终快照。"""
         state = self.state
         state.emit_progress()
         if self._cancelled():
@@ -1003,11 +1054,11 @@ class _ExtractionRun:
                 state.errors.append(text)
                 state.emit_log("错误：" + text)
         finally:
-            self._close_iterator()
             try:
                 self._flush()
             except Exception as exc:
                 self._output_error(f"入库收尾失败：{exc}")
+            self._close_iterator()
             self._finalize_output()
             self._cleanup_temp()
         if state.cancelled:
@@ -1018,8 +1069,8 @@ class _ExtractionRun:
         return state.snapshot()
 
 
+# 把回调计数规范为非负整数。
 def _nonneg(value):
-    """把回调计数规范为非负整数。"""
     if value is None:
         return 0
     number = int(value)
