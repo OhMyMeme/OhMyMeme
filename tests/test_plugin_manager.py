@@ -829,3 +829,161 @@ def test_plugin_state_isolation_from_real_datadir(tmp_path, monkeypatch):
     pm.init(cfg)
     pm.set_enabled("iso", False)
     assert (data_dir / "plugins_state.json").exists()
+
+
+def _extractor_pm(env, pid="ex", perms=("extractor",), src=ENTRY_IMPORT):
+    """写入带指定权限的插件并初始化管理器"""
+    _write_plugin(
+        env.plugins, pid, {"entry": "main.py", "permissions": list(perms)}, src
+    )
+    pm = PluginManager()
+    pm.init(env.cfg)
+    return pm
+
+
+def test_extractor_listing_namespace_and_options(env):
+    pm = _extractor_pm(
+        env,
+        "alpha",
+        src="DEFAULTS = {'dir': '', 'deep': {'flags': ['a'], 'ratio': 0.5}}\n"
+        "def on_load(ctx):\n"
+        "    ctx.register_extractor('folder', '本地表情',"
+        " lambda c: [c], options=DEFAULTS)\n"
+        "    ctx.register_extractor('plain', '无默认参数', lambda c: iter(()))\n",
+    )
+    defaults = {"dir": "", "deep": {"flags": ["a"], "ratio": 0.5}}
+    assert pm.list_extractors() == [
+        {"id": "plugin:alpha:folder", "name": "本地表情", "options": defaults},
+        {"id": "plugin:alpha:plain", "name": "无默认参数", "options": {}},
+    ]
+    fn = pm.get_extractor("plugin:alpha:folder")
+    marker = object()
+    assert list(fn(marker)) == [marker]
+    listed = pm.list_extractors()
+    pm._plugins["alpha"].module.DEFAULTS["deep"]["flags"].append("x")
+    listed[0]["options"]["dir"] = "mutated"
+    listed[0]["name"] = "changed"
+    again = pm.list_extractors()
+    assert again[0]["options"] == defaults
+    assert again[0]["name"] == "本地表情"
+
+
+def test_extractor_registration_validation(env):
+    pm = _extractor_pm(env, "v")
+    ctx = pm_mod.PluginContext(pm, pm._plugins["v"])
+
+    def extract(context):
+        return []
+
+    opts = {"k": [1, 2.5, None, True, "中"]}
+    ctx.register_extractor("good", "好", extract, options=opts)
+    assert pm.list_extractors() == [
+        {"id": "plugin:v:good", "name": "好", "options": opts}
+    ]
+    for args in (("good", "重复", extract), ("", "x", extract), ("a:b", "x", extract)):
+        with pytest.raises(ValueError):
+            ctx.register_extractor(*args)
+    for args in (("n", "", extract), ("n", "x", "not-callable")):
+        with pytest.raises((TypeError, ValueError)):
+            ctx.register_extractor(*args)
+    cyclic = {}
+    cyclic["self"] = cyclic
+    for bad in ([], "x", {"k": object()}, {"k": (1,)}, cyclic, {1: "x"}):
+        with pytest.raises((TypeError, ValueError)):
+            ctx.register_extractor("bv", "x", extract, options=bad)
+    for bad in (float("nan"), float("inf")):
+        with pytest.raises(ValueError):
+            ctx.register_extractor("bv", "x", extract, options={"k": bad})
+    assert [e["id"] for e in pm.list_extractors()] == ["plugin:v:good"]
+
+
+def test_extractor_permission_is_independent(env):
+    perms = ["main_api", "route", "buttons", "settings_api"]
+    body = "def on_load(ctx):\n" "    ctx.register_extractor('x', 'X', lambda c: [])\n"
+    pm = _extractor_pm(env, "noext", perms, body)
+    info = _status(pm, "noext")
+    assert info["status"] == "failed" and "PermissionError" in info["reason"]
+    assert pm.list_extractors() == []
+    src = (
+        "def on_load(ctx):\n"
+        "    ctx.register_extractor('x', 'X', lambda c: ['x'])\n"
+        "    ctx.register_main_api('ping', lambda: 'pong')\n"
+    )
+    pm = _extractor_pm(env, "both", ("extractor", "main_api"), src)
+    assert _status(pm, "both")["status"] == "loaded"
+    assert pm.call_main("both", "ping", []) == "pong"
+    assert list(pm.get_extractor("plugin:both:x")(None)) == ["x"]
+
+
+def test_list_extractors_only_loaded(env):
+    reg = "def on_load(ctx):\n" "    ctx.register_extractor('%s', '%s', lambda c: [])\n"
+    _extractor_pm(env, "good", src=reg % ("g", "好"))
+    _extractor_pm(
+        env,
+        "bad",
+        src=reg % ("x", "坏") + "    raise RuntimeError('boom')\n",
+    )
+    pm = _extractor_pm(env, "off", src=reg % ("o", "停"))
+    assert _status(pm, "bad")["status"] == "failed"
+    assert pm.get_extractor("plugin:bad:x") is None
+    assert [e["id"] for e in pm.list_extractors()] == [
+        "plugin:good:g",
+        "plugin:off:o",
+    ]
+    pm.set_enabled("off", False)
+    assert [e["id"] for e in pm.list_extractors()] == ["plugin:good:g"]
+    assert pm.get_extractor("plugin:off:o") is None
+
+
+def test_get_extractor_unknown_source_returns_none(env):
+    pm = _extractor_pm(
+        env,
+        "a",
+        src="def on_load(ctx):\n"
+        "    ctx.register_extractor('folder', 'F', lambda c: [])\n",
+    )
+    assert pm.get_extractor("plugin:a:folder") is not None
+    bad = (
+        "folder a:folder other:a:folder plugin:a plugin:a: plugin::folder"
+        " plugin:a:missing plugin:missing:folder plugin:a:folder:extra"
+    ).split()
+    for source_id in ("", *bad, None, 123, ["plugin:a:folder"]):
+        assert pm.get_extractor(source_id) is None
+
+
+STREAM_SRC = (
+    "EVENTS = []\n"
+    "def stream(context):\n"
+    "    try:\n"
+    "        for i in range(100):\n"
+    "            EVENTS.append(('yield', i))\n"
+    "            yield i\n"
+    "    finally:\n"
+    "        EVENTS.append('closed')\n"
+    "def on_load(ctx):\n"
+    "    ctx.register_extractor('seq', '序列', stream)\n"
+    "    ctx.register_main_api('boom', lambda: 1 / 0)\n"
+)
+
+
+@pytest.mark.parametrize("stop", ["disable", "unload", "fuse"])
+def test_extractor_stream_stops_on_lifecycle(env, stop):
+    pm = _extractor_pm(env, "gen", ("extractor", "main_api"), STREAM_SRC)
+    fn = pm.get_extractor("plugin:gen:seq")
+    events = pm._plugins["gen"].module.EVENTS
+    stream = fn(None)
+    assert [next(stream), next(stream)] == [0, 1]
+    if stop == "disable":
+        pm.set_enabled("gen", False)
+    elif stop == "unload":
+        pm.unload()
+    else:
+        assert pm.call_main("gen", "boom", [])["ok"] is False
+        assert _status(pm, "gen")["status"] == "disabled"
+    assert pm.list_extractors() == []
+    assert pm.get_extractor("plugin:gen:seq") is None
+    with pytest.raises(StopIteration):
+        next(stream)
+    assert events == [("yield", 0), ("yield", 1), "closed"]
+    assert list(stream) == []
+    assert list(fn(None)) == []
