@@ -923,3 +923,81 @@ def test_default_mode_is_import_and_qqnt_total_counts_images(tmp_path):
     )
     items = list(qqnt_extract.iter_favorites(ctx))
     assert totals == [2] and len(items) == 2 and len(warnings) == 1
+
+
+def test_name_byte_budgets_cover_ids_packs_and_archive(tmp_path):
+    long_cn = "哈" * 100
+    res = run_extraction(
+        source([{"data": img_bytes(), "source_id": long_cn}]),
+        folder_opts(tmp_path, name="id_only", mark_names=True),
+    )
+    assert res["exported"] == 1 and res["failed"] == 0
+    out_id = tmp_path / "id_only"
+    names_id = [p.name for p in out_id.iterdir()]
+    assert len(names_id) == 1 and len(names_id[0].encode("utf-8")) <= 255
+
+    emoji_pack = "😀" * 80
+    res_pack = run_extraction(
+        source([{"data": img_bytes(), "name": "x", "pack_name": emoji_pack}]),
+        folder_opts(tmp_path, name="pack_folder"),
+    )
+    assert res_pack["exported"] == 1 and res_pack["failed"] == 0
+    pack_dirs = [p.name for p in (tmp_path / "pack_folder").iterdir() if p.is_dir()]
+    assert len(pack_dirs) == 1 and len(pack_dirs[0].encode("utf-8")) <= 255
+
+    res_z = run_extraction(
+        source([{"data": img_bytes(), "name": "x", "pack_name": emoji_pack}]),
+        {
+            "mode": "export",
+            "output_dir": str(tmp_path / "pack_zip"),
+            "output_format": "zip",
+            "archive_name": emoji_pack,
+        },
+    )
+    assert res_z["exported"] == 1 and res_z["failed"] == 0
+    zfiles = list((tmp_path / "pack_zip").glob("*.zip"))
+    assert len(zfiles) == 1 and len(zfiles[0].name.encode("utf-8")) <= 255
+    with zipfile.ZipFile(zfiles[0]) as zf:
+        for name in zf.namelist():
+            assert all(len(part.encode("utf-8")) <= 255 for part in name.split("/"))
+
+
+def test_folder_pack_dir_avoids_root_file_casefold_and_reuses_dirs(tmp_path):
+    out = tmp_path / "case_fold"
+    (out).mkdir(parents=True)
+    (out / "Same.png").write_bytes(img_bytes("PNG", (200, 1, 1)))
+    res = run_extraction(
+        source(
+            [
+                {
+                    "data": img_bytes("PNG", (1, 2, 3)),
+                    "name": "child",
+                    "pack_name": "same.png",
+                }
+            ]
+        ),
+        {"mode": "export", "output_dir": str(out)},
+    )
+    assert res["status"] == "completed" and res["exported"] == 1 and res["failed"] == 0
+    dirs = [p for p in out.iterdir() if p.is_dir()]
+    assert len(dirs) == 1 and dirs[0].name.casefold() != "same.png"
+    assert (out / "Same.png").is_file()
+
+    reuse_dir = tmp_path / "reuse"
+    for _ in range(2):
+        r = run_extraction(
+            source(
+                [
+                    {
+                        "data": img_bytes(),
+                        "name": "a",
+                        "pack_name": "pkg_a",
+                        "pack_id": "7",
+                    }
+                ]
+            ),
+            {"mode": "export", "output_dir": str(reuse_dir)},
+        )
+        assert r["exported"] == 1
+    dirs_reuse = [p for p in reuse_dir.iterdir() if p.is_dir()]
+    assert [p.name for p in dirs_reuse] == ["pkg_a"]

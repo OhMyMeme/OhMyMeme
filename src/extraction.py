@@ -127,7 +127,7 @@ def _is_link(path):
 
 
 # 生成跨平台安全的文件名或目录名片段。
-def _sanitize_component(text, max_chars):
+def _sanitize_component(text, max_chars, max_bytes=200):
     text = unicodedata.normalize("NFC", str(text))
     chars = []
     for ch in text:
@@ -138,6 +138,7 @@ def _sanitize_component(text, max_chars):
     text = "".join(chars).strip().strip(" .")
     if len(text) > max_chars:
         text = text[:max_chars].rstrip(" .")
+    text = _fit_utf8_bytes(text, max_bytes)
     if not text:
         return ""
     if text.split(".", 1)[0].rstrip(" ").upper() in _RESERVED_NAMES:
@@ -436,6 +437,10 @@ class _FolderExporter:
                 index += 1
                 continue
             full = self.root / display
+            if display.casefold() in self._names_in(self.root) and not full.is_dir():
+                display = f"{base}_{index}"
+                index += 1
+                continue
             if _is_link(full):
                 try:
                     resolved = full.resolve(strict=True)
@@ -460,6 +465,7 @@ class _FolderExporter:
 
     # 把源字节复制到唯一的目标文件。
     def add(self, src, stem, ext, item):
+        stem = _fit_utf8_bytes(stem, max(16, 235 - len(ext.encode("utf-8"))))
         pack = self._pack_dir(item.pack_name, item.pack_id)
         directory = self.root / pack if pack else self.root
         directory.mkdir(parents=True, exist_ok=True)
@@ -614,6 +620,7 @@ class _ZipExporter:
 
     # 把源文件写入归档的唯一相对名称。
     def add(self, src, stem, ext, item):
+        stem = _fit_utf8_bytes(stem, max(16, 235 - len(ext.encode("utf-8"))))
         pack = self._pack_dir(item.pack_name, item.pack_id)
         names = self.names.setdefault(pack.casefold(), set())
         index = 1
@@ -751,7 +758,7 @@ class _ExtractionRun:
                     budget = 235 - len((prefix + tail).encode("utf-8"))
                     safe = _fit_utf8_bytes(safe, max(16, budget))
                     return f"{prefix}{safe}{tail}"
-            return f"[无名]{ident}"
+            return _fit_utf8_bytes(f"[无名]{ident}", 235)
         if self.cfg["preserve_names"] and item.name:
             safe = _sanitize_component(_strip_known_ext(item.name), _MAX_NAME_CHARS)
             if safe:
