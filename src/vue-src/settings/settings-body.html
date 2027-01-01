@@ -175,18 +175,12 @@
         <span class="import-row-hint">导入 / 导出</span>
       </button>
 
-      <button class="import-row" onclick="startQQImport()">
+      <button class="import-row" onclick="openExtractionWizard('qqnt.local')">
         <span class="import-ico">
           <svg viewBox="0 0 1024 1024" fill="currentColor"><path d="M824.8 613.2c-16-51.4-34.4-94.6-62.7-165.3C766.5 262.2 689.3 112 511.5 112 331.7 112 256.2 265.2 261 447.9c-28.4 70.8-46.7 113.7-62.7 165.3-34 109.5-23 154.8-14.6 155.8 18 2.2 70.1-82.4 70.1-82.4 0 49 25.2 112.9 79.8 159-26.4 8.1-85.7 29.9-71.6 53.8 11.4 19.3 196.2 12.3 249.5 6.3 53.3 6 238.1 13 249.5-6.3 14.1-23.8-45.3-45.7-71.6-53.8 54.6-46.2 79.8-110.1 79.8-159 0 0 52.1 84.6 70.1 82.4 8.5-1.1 19.5-46.4-14.5-155.8z"/></svg>
         </span>
-        <span class="import-name">手机版 QQ（ADB 拉取）</span>
-      </button>
-
-      <button class="import-row" onclick="startQQNTWizard()">
-        <span class="import-ico">
-          <svg viewBox="0 0 1024 1024" fill="currentColor"><path d="M824.8 613.2c-16-51.4-34.4-94.6-62.7-165.3C766.5 262.2 689.3 112 511.5 112 331.7 112 256.2 265.2 261 447.9c-28.4 70.8-46.7 113.7-62.7 165.3-34 109.5-23 154.8-14.6 155.8 18 2.2 70.1-82.4 70.1-82.4 0 49 25.2 112.9 79.8 159-26.4 8.1-85.7 29.9-71.6 53.8 11.4 19.3 196.2 12.3 249.5 6.3 53.3 6 238.1 13 249.5-6.3 14.1-23.8-45.3-45.7-71.6-53.8 54.6-46.2 79.8-110.1 79.8-159 0 0 52.1 84.6 70.1 82.4 8.5-1.1 19.5-46.4-14.5-155.8z"/></svg>
-        </span>
-        <span class="import-name">电脑版 QQ（QQNT 本地缓存）</span>
+        <span class="import-name">QQ（收藏 / 套装 / 手机）</span>
+        <span class="import-row-hint">统一向导</span>
       </button>
 
       <button class="import-row" onclick="openTGImportDialog()">
@@ -670,85 +664,7 @@
   </div>
 </div>
 
-<div id="qq-import-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);align-items:center;justify-content:center;z-index:400;animation:fadeIn .15s">
-  <div style="background:var(--surface);border-radius:var(--radius-lg);padding:24px 28px;width:400px;border:1px solid var(--border);box-shadow:var(--shadow-lg);text-align:center">
-    <div style="font-size:14px;font-weight:600;color:var(--fg);margin-bottom:4px" id="qq-import-title">正在导入...</div>
-    <div style="font-size:12px;color:var(--fg-secondary);margin-bottom:12px;word-break:break-all" id="qq-import-msg">准备中</div>
-    <div style="width:100%;height:8px;background:var(--bg);border-radius:4px;overflow:hidden;margin-bottom:6px">
-      <div id="qq-import-bar" style="width:0%;height:100%;background:var(--accent);border-radius:4px;transition:width .3s"></div>
-    </div>
-    <div style="font-size:11.5px;color:var(--muted);margin-bottom:16px">
-      <span id="qq-import-pct">0%</span>
-    </div>
-    <button id="btn-qq-save" class="btn btn-primary" style="display:none" onclick="saveQQZip()">选择保存位置</button>
-    <div id="qq-after-save" style="display:none;margin-top:8px">
-      <p style="font-size:12px;color:var(--fg-secondary);margin-bottom:12px;line-height:1.6">请从 ZIP 中筛选需要的表情包，然后点击下方按钮导入</p>
-      <button id="btn-qq-import-files" class="btn btn-primary" onclick="startImportFromZip()" style="width:100%">选择文件导入</button>
-    </div>
-    <button id="btn-qq-help" class="btn btn-ghost btn-sm" onclick="openADBHelp()" style="display:none">不知道怎么办？</button>
-    <button id="btn-qq-close" class="btn btn-secondary btn-sm" onclick="closeQQOverlay()">关闭</button>
-    <div id="qq-import-error" style="display:none;font-size:12px;color:var(--danger);margin-top:8px"></div>
-    <div id="qq-status" style="display:none"></div>
-  </div>
-</div>
 
-<div id="qqnt-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);align-items:center;justify-content:center;z-index:400;animation:fadeIn .15s">
-  <div style="background:var(--surface);border-radius:var(--radius-lg);padding:24px 28px;width:460px;border:1px solid var(--border);box-shadow:var(--shadow-lg)">
-    <div style="font-size:14px;font-weight:600;color:var(--fg);margin-bottom:14px">从电脑版 QQ 提取</div>
-
-    <div id="qqnt-step-1">
-      <div style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6" id="qqnt-env-msg">正在检查环境...</div>
-      <div id="qqnt-accounts" style="max-height:220px;overflow-y:auto;margin-bottom:12px"></div>
-      <div id="qqnt-env-actions" style="display:none;margin-bottom:12px">
-        <div style="font-size:12px;color:var(--muted);margin-bottom:8px" id="qqnt-env-actions-msg"></div>
-        <div style="display:flex;gap:8px">
-          <button id="qqnt-pick-ini" class="btn btn-secondary btn-sm" onclick="qqntPickIni()">选择配置文件</button>
-          <button id="qqnt-pick-userdata" class="btn btn-secondary btn-sm" onclick="qqntPickUserdata()">选择用户数据目录</button>
-        </div>
-      </div>
-    </div>
-
-    <div id="qqnt-step-2" style="display:none">
-      <div style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6">选择保存文件夹，将导出到其下「昵称（QQ号）_提取的表情」目录</div>
-      <div style="display:flex;gap:8px;margin-bottom:10px">
-        <input id="qqnt-out-base" readonly placeholder="选择保存文件夹" style="flex:1">
-        <button class="btn btn-secondary btn-sm" onclick="qqntPickBase()">选择文件夹</button>
-      </div>
-      <label style="font-size:11.5px;color:var(--muted);margin-bottom:4px">输出目录</label>
-      <input id="qqnt-out-dir" readonly style="margin-bottom:10px">
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:var(--muted);margin-bottom:8px;user-select:none">
-        <input id="qqnt-image-only" type="checkbox" style="width:15px;height:15px;accent-color:var(--accent);cursor:pointer">仅提取图片（跳过非图片文件）
-      </label>
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:var(--muted);margin-bottom:8px;user-select:none">
-        <input id="qqnt-overwrite" type="checkbox" style="width:15px;height:15px;accent-color:var(--accent);cursor:pointer">输出目录已存在时覆盖清空
-      </label>
-    </div>
-
-    <div id="qqnt-step-3" style="display:none">
-      <div style="font-size:13px;font-weight:500;color:var(--fg);margin-bottom:4px" id="qqnt-progress-title">正在提取...</div>
-      <div style="font-size:12px;color:var(--fg-secondary);margin-bottom:12px;word-break:break-all" id="qqnt-progress-msg">准备中</div>
-      <div style="width:100%;height:8px;background:var(--bg);border-radius:4px;overflow:hidden;margin-bottom:6px">
-        <div id="qqnt-progress-bar" style="width:0%;height:100%;background:var(--accent);border-radius:4px;transition:width .3s"></div>
-      </div>
-      <div style="font-size:11.5px;color:var(--muted);margin-bottom:12px"><span id="qqnt-progress-pct">0%</span></div>
-      <div id="qqnt-progress-log" style="max-height:160px;overflow-y:auto;font-size:11px;color:var(--muted);text-align:left;line-height:1.6;background:var(--bg);border-radius:var(--radius-sm);padding:8px 10px"></div>
-    </div>
-
-    <div id="qqnt-step-4" style="display:none">
-      <div style="font-size:13px;font-weight:500;color:var(--fg);margin-bottom:10px" id="qqnt-done-title">提取完成</div>
-      <div style="font-size:12.5px;color:var(--fg-secondary);line-height:1.8;margin-bottom:14px" id="qqnt-done-detail"></div>
-      <button id="qqnt-open-dir" class="btn btn-secondary btn-sm" onclick="qqntOpenDir()" style="width:100%">打开输出目录</button>
-    </div>
-
-    <div id="qqnt-error" style="display:none;font-size:12px;color:var(--danger);margin-top:8px"></div>
-
-    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
-      <button id="qqnt-prev" class="btn btn-secondary btn-sm" onclick="qqntPrev()">上一步</button>
-      <button id="qqnt-next" class="btn btn-primary btn-sm" onclick="qqntNext()">下一步</button>
-      <button id="qqnt-close" class="btn btn-ghost btn-sm" onclick="qqntClose()">关闭</button>
-    </div>
-  </div>
-</div>
 
 <div id="tg-import-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);align-items:center;justify-content:center;z-index:400;animation:fadeIn .15s">
   <div style="background:var(--surface);border-radius:var(--radius-lg);padding:24px 28px;width:440px;border:1px solid var(--border);box-shadow:var(--shadow-lg)">
@@ -821,6 +737,8 @@
     </div>
   </div>
 </div>
+
+
 
 <div id="wechat-import-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);align-items:center;justify-content:center;z-index:400;animation:fadeIn .15s">
   <div style="background:var(--surface);border-radius:var(--radius-lg);padding:24px 28px;width:440px;border:1px solid var(--border);box-shadow:var(--shadow-lg)">

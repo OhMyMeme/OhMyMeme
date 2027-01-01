@@ -66,6 +66,9 @@ src/              # 主代码
   platform_util.py # 平台工具 (WSL检测, 开机自启, 单实例互斥)
   adb_util.py      # ADB 自动检测/下载 + QQ 表情包缓存导入（ADB 拉取 + 魔数识别扩展名 + ZIP 打包）
   qqnt_extract.py  # QQNT 本地收藏表情提取（GPL-3.0 衍生模块，纯函数 + 回调接口，无 UI 依赖）
+  qq_market.py     # QQ 商城清单扫描、本地缓存分段异或还原与可调并发原图提取
+  qq_extra.py      # 手机 ADB 可读表情及 QQNT 可选聊天表情缓存提取
+  qq_labels.py     # 备注映射与可读原名判定，过滤哈希/机器文件名
   tg_stickers.py   # Telegram Desktop 缓存表情包提取（tdata 解密 + webm 转 webp + 入库）
   douyin.py        # 抖音表情包下载导入（ABogus 签名 + curl_cffi TLS 指纹 + WebP 原格式入库）
   abogus.py        # ABogus 签名算法（纯 Python，GPL-3.0，源自 TikTokDownloader）
@@ -467,6 +470,9 @@ tests/
 - `.adb/` 文件夹同时供 ADB 检测和 QQ 导入共用
 
 ### QQNT 提取 (qqnt_extract.py)
+  qq_market.py     # QQ 商城清单扫描、本地缓存分段异或还原与可调并发原图提取
+  qq_extra.py      # 手机 ADB 可读表情及 QQNT 可选聊天表情缓存提取
+  qq_labels.py     # 备注映射与可读原名判定，过滤哈希/机器文件名
 - **来源**: 改编自 GPL-3.0 项目 QQFavoriteExtract (main_gui.py)，**GPL-3.0 合规**：该模块按 GPL-3.0 分发（头部含原作者署名与协议链接），引入后整体作品再分发需按 GPL-3.0 处理
 - **表情目录**: `<UserDataSavePath>/<QQ号>/nt_qq/nt_data/Emoji/personal_emoji/Ori`，`UserDataSavePath` 从 `C:\Users\Public\Documents\Tencent\QQ\UserDataInfo.ini` 的 `[UserDataSet]` 段读取
 - **编码自适应**: `read_file_with_correct_encoding` 按候选编码严格解码，需命中 `[UserDataSet]` 且内容含中文或全 ASCII（`is_content_valid`，注意 `\u4e000` 恒 False 的坑，应为 `\u4e00`）

@@ -70,10 +70,10 @@ def test_extraction_bridge(env, tmp_path, monkeypatch):
         webui.threading.Thread, "start", lambda task: threads.append(task)
     )
     assert api.extraction_qq_accounts()["accounts"][0]["count"] == 35
-    assert any(s["id"] == "qqnt.favorites" for s in api.list_extractors())
+    assert any(s["id"] == "qqnt.local" for s in api.list_extractors())
     opts = {"mode": "both", "output_dir": str(tmp_path / "export")}
     source = {"account": "10001"}
-    job = api.start_extraction("qqnt.favorites", source, opts)
+    job = api.start_extraction("qqnt.local", source, opts)
     threads.pop().run()
     result = api.get_extraction_progress(job["job_id"])
     assert result["status"] == "completed", result
@@ -83,9 +83,9 @@ def test_extraction_bridge(env, tmp_path, monkeypatch):
     assert not api.cancel_extraction("stale")["ok"]
     assert not api.start_extraction("missing", {}, opts)["ok"]
     assert not api.start_extraction(
-        "qqnt.favorites", source, dict(opts, output_dir=str(cache))
+        "qqnt.local", source, dict(opts, output_dir=str(cache))
     )["ok"]
-    api.start_extraction("qqnt.favorites", source, {"mode": "import"})
+    api.start_extraction("qqnt.local", source, {"mode": "import"})
     threads.pop().run()
     assert api.get_extraction_progress()["duplicates"] == 35
     assert events == ["manifest", "ui"]
