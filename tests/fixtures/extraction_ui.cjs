@@ -33,6 +33,17 @@ async function check() {
   assert.equal(calls[0][0], 'qqnt.favorites');
   assert.equal(calls[0][1].account, '10001');
   assert.equal(calls[0][2].mode, 'import');
+  const warnings = Array.from({length: 100}, (_, i) => `w${i + 50}`);
+  win.extractionRenderSnapshot({status:'completed', warnings, warning_count:150});
+  assert.equal(field('errors-wrap').style.display, 'none');
+  assert.match(field('progress-msg').textContent, /150 条警告/);
+  assert.match(field('warning-count').textContent, /150 条，仅显示最近 100 条/);
+  assert.equal(field('warnings').lastChild.textContent, 'w149');
+  win.extractionRenderSnapshot({status:'completed', warnings:['notice'], errors:['error']});
+  assert.equal(field('errors').textContent, 'error');
+  assert.equal(field('warnings').textContent, 'notice');
+  win.extractionRenderSnapshot({status:'running'});
+  assert.equal(field('warnings-wrap').style.display, 'none');
   console.log('OK: extraction settings → QQNT → uncategorized library');
 }
 check().catch(err => { console.error(err); process.exitCode = 1; }).finally(() => win.close());

@@ -6,12 +6,14 @@ import json
 import os
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
 from src import extraction
 from src.extraction import run_extraction
+from src.zip_source import iter_zip
 
 RESULT_KEYS = {
     "status",
@@ -26,6 +28,7 @@ RESULT_KEYS = {
     "output_dir",
     "errors",
     "warnings",
+    "warning_count",
     "message",
 }
 
@@ -844,6 +847,46 @@ def test_path_items_survive_generator_finally_cleanup(tmp_path):
     assert calls[0][0]["data"] == png and not transient.exists()
 
 
+def test_zip_marked_names_round_trip_only_with_matching_manifest(tmp_path):
+    rows = [
+        {
+            "data": img_bytes(),
+            "name": "报告__终稿",
+            "pack_name": "包",
+            "source_id": "a__b",
+        },
+        {"data": img_bytes(color=(0, 1, 2)), "name": ""},
+    ]
+    opts = folder_opts(
+        tmp_path, output_format="zip", mark_names=True, include_metadata=True
+    )
+    assert run_extraction(source(rows), opts)["exported"] == 2
+    archive = next((tmp_path / "out").glob("*.zip"))
+    ctx = SimpleNamespace(
+        options={"archive": archive}, set_total=lambda n: None, cancelled=lambda: False
+    )
+    assert [item["name"] for item in iter_zip(ctx)] == ["报告__终稿", ""]
+    changed = tmp_path / "changed.zip"
+    with zipfile.ZipFile(archive) as original, zipfile.ZipFile(changed, "w") as z:
+        member = original.namelist()[0]
+        z.writestr(member, img_bytes(color=(5, 6, 7)))
+        z.writestr("metadata.json", original.read("metadata.json"))
+    ctx.options["archive"] = changed
+    assert next(iter_zip(ctx))["name"] == Path(member).stem
+
+
+def test_warnings_keep_recent_messages_and_total(tmp_path):
+    def extract(ctx):
+        for i in range(150):
+            ctx.warning(i)
+        return []
+
+    result = run_extraction(extract, folder_opts(tmp_path))
+    assert result["warning_count"] == 150
+    assert result["warnings"] == [str(i) for i in range(50, 150)]
+    assert not result["errors"] and not result["failed"]
+
+
 def test_export_folder_registers_pack_dirs_and_zip_reserves_metadata(tmp_path):
     def extract(ctx):
         yield {"data": img_bytes("PNG", (1, 2, 3)), "name": "first.png"}
@@ -861,8 +904,15 @@ def test_export_folder_registers_pack_dirs_and_zip_reserves_metadata(tmp_path):
     root_files = [p for p in out.iterdir() if p.is_file()]
     assert len(root_files) == 2
 
+    entries = [{"data": img_bytes(), "name": "x", "pack_name": "metadata.json"}]
+    run_extraction(
+        source(entries), folder_opts(tmp_path, name="meta", include_metadata=True)
+    )
+    assert (tmp_path / "meta/metadata.json").is_file()
+    assert (tmp_path / "meta/metadata.json_2/x.png").is_file()
+
     res_zip = run_extraction(
-        source([{"data": img_bytes(), "name": "x", "pack_name": "metadata.json"}]),
+        source(entries),
         {
             "mode": "export",
             "output_dir": str(tmp_path),

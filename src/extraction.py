@@ -8,6 +8,7 @@ import os
 import tempfile
 import unicodedata
 import zipfile
+from collections import deque
 from collections.abc import Mapping
 from pathlib import Path
 
@@ -302,7 +303,8 @@ class _RunState:
         self.cancelled = False
         self.output_dir = ""
         self.errors = []
-        self.warnings = []
+        self.warnings = deque(maxlen=100)
+        self.warning_count = 0
         self.message = ""
 
     # 返回当前进度与统计的独立快照。
@@ -322,7 +324,8 @@ class _RunState:
             "cancelled": self.cancelled,
             "output_dir": self.output_dir,
             "errors": list(self.errors),
-            "warnings": list(self.warnings[-100:]),
+            "warnings": list(self.warnings),
+            "warning_count": self.warning_count,
             "message": self.message,
         }
 
@@ -375,6 +378,7 @@ class ExtractionContext:
     def warning(self, msg):
         """记录一条用户可见警告并推送进度。"""
         text = str(msg)
+        self._state.warning_count += 1
         self._state.warnings.append(text)
         self._state.emit_log("警告：" + text)
         self._state.emit_progress()
@@ -444,7 +448,9 @@ class _FolderExporter:
         index = 2
         while True:
             owner = self.dir_owners.get(display.casefold())
-            if owner is not None and owner != ident:
+            if display.casefold() == _METADATA_NAME.casefold() or (
+                owner is not None and owner != ident
+            ):
                 display = f"{base}_{index}"
                 index += 1
                 continue

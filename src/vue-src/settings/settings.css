@@ -821,4 +821,5 @@ select:hover { border-color: var(--border-light); }
 .extraction-stat b { display: block; font-size: 13px; font-weight: 600; color: var(--fg); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .extraction-errors-title { font-size: 11.5px; color: var(--fg-secondary); margin-bottom: 4px; }
 .extraction-errors { max-height: 88px; overflow-y: auto; padding: 6px 8px; background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius-sm); color: var(--danger); font-size: 11px; line-height: 1.55; scrollbar-width: thin; }
+#extraction-warnings { color: var(--fg-secondary); }
 .extraction-error-line { overflow-wrap: anywhere; white-space: pre-wrap; }

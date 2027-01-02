@@ -2775,11 +2775,12 @@ function extractionRenderSnapshot(snapshot) {
   }
   const num = v => Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0;
   const warns = Array.isArray(s.warnings) ? s.warnings : [];
+  const warningCount = Math.max(num(s.warning_count), warns.length);
   let message = typeof s.message === 'string' ? s.message : '';
   if (status === 'running' && !message) message = '正在处理…';
   if (!running) {
-    if (status === 'completed' && (num(s.failed) || warns.length)) {
-      message = `已完成，但有 ${num(s.failed)} 项失败、${warns.length} 条警告（详情见下方）。`;
+    if (status === 'completed' && (num(s.failed) || warningCount)) {
+      message = `已完成，但有 ${num(s.failed)} 项失败、${warningCount} 条警告（详情见下方）。`;
     } else if (!message) {
       message = status === 'completed' ? '已完成。' : status === 'cancelled' ? '任务已取消，已写出的内容不会回滚。' : '任务未能完成，请查看错误信息。';
     }
@@ -2801,33 +2802,27 @@ function extractionRenderSnapshot(snapshot) {
     if (el) el.textContent = String(num(s[key]));
   });
 
-  const errs = (Array.isArray(s.errors) ? s.errors : (s.errors ? [s.errors] : [])).concat(warns.map(w => '警告：' + w));
-  const errWrap = document.getElementById('extraction-errors-wrap');
-  const errBox = document.getElementById('extraction-errors');
-  const errCount = document.getElementById('extraction-error-count');
-  if (errWrap && errBox) {
-    errBox.textContent = '';
-    if (errs.length) {
-      const max = 50;
-      errs.slice(0, max).forEach(item => {
-        const line = document.createElement('div');
-        line.className = 'extraction-error-line';
-        line.textContent = typeof item === 'string' ? item : String(item);
-        errBox.appendChild(line);
-      });
-      if (errs.length > max) {
-        const more = document.createElement('div');
-        more.className = 'extraction-error-line';
-        more.textContent = '…还有 ' + (errs.length - max) + ' 条错误未显示';
-        errBox.appendChild(more);
-      }
-      errWrap.style.display = '';
-      if (errCount) errCount.textContent = '（' + errs.length + ' 条）';
-    } else {
-      errWrap.style.display = 'none';
-      if (errCount) errCount.textContent = '';
-    }
-  }
+  const renderLog = (kind, items, total) => {
+    const wrap = document.getElementById(`extraction-${kind}s-wrap`);
+    const box = document.getElementById(`extraction-${kind}s`);
+    const count = document.getElementById(`extraction-${kind}-count`);
+    if (!wrap || !box || !count) return;
+    wrap.style.display = total ? '' : 'none';
+    box.textContent = '';
+    const shown = kind === 'warning' ? items : items.slice(0, 50);
+    const limit = kind === 'warning' ? '最近' : '前';
+    const note = total > shown.length ? `，仅显示${limit} ${shown.length} 条` : '';
+    count.textContent = total ? `（${total} 条${note}）` : '';
+    shown.forEach(item => {
+      const line = document.createElement('div');
+      line.className = 'extraction-error-line';
+      line.textContent = String(item);
+      box.appendChild(line);
+    });
+  };
+  const errs = Array.isArray(s.errors) ? s.errors : (s.errors ? [s.errors] : []);
+  renderLog('error', errs, errs.length);
+  renderLog('warning', warns, warningCount);
 
   if (!running) extraction.cancelPending = false;
   const cancelBtn = document.getElementById('extraction-cancel-job');
