@@ -6066,11 +6066,6 @@ class WebUI:
                     if names and i < len(names)
                     else os.path.splitext(os.path.basename(src))[0]
                 )
-                marker = re.fullmatch(r"(?:\d+_)?\[(有名|无名)\](.*)", base_name or "")
-                if marker:
-                    base_name = (
-                        marker[2].rsplit("__", 1)[0] if marker[1] == "有名" else ""
-                    )
                 # 隐写 GIF 无论开关与否都只入库解码还原的原图（开关仅控制复制输出）
                 restored = None
                 if _detect_image_ext(src) == ".gif":
