@@ -50,6 +50,70 @@ def _make_img(path, color, size=96):
     Image.new("RGB", (size, size), color).save(path)
 
 
+# 真实设置桥接、文件输出、隔离图库；跨批次只更新一次清单。
+def test_extraction_bridge(env, tmp_path, monkeypatch):
+    from src.extraction_job import ExtractionJob
+
+    db, cache, ui = env
+    api = webui.SettingsApi(ui)
+    folder = tmp_path / "10001/nt_qq/nt_data/Emoji/personal_emoji/Ori"
+    folder.mkdir(parents=True)
+    for n in range(35):
+        _make_img(folder / f"item{n}.png", (n, 1, 2))
+    monkeypatch.setattr(api, "_qq_root", lambda: str(tmp_path))
+    monkeypatch.setattr(webui, "current_job", ExtractionJob())
+    events = []
+    monkeypatch.setattr(webui, "build_manifest", lambda: events.append("manifest"))
+    monkeypatch.setattr(api, "_invalidate_cache_refresh", lambda: events.append("ui"))
+    threads = []
+    monkeypatch.setattr(
+        webui.threading.Thread, "start", lambda task: threads.append(task)
+    )
+    assert api.extraction_qq_accounts()["accounts"][0]["count"] == 35
+    assert any(s["id"] == "qqnt.local" for s in api.list_extractors())
+    opts = {"mode": "both", "output_dir": str(tmp_path / "export")}
+    source = {"account": "10001"}
+    job = api.start_extraction("qqnt.local", source, opts)
+    threads.pop().run()
+    result = api.get_extraction_progress(job["job_id"])
+    assert result["status"] == "completed", result
+    assert result["exported"] == result["imported"] == len(db.get_all()) == 35
+    assert events == ["manifest", "ui"]
+    assert len(list(folder.iterdir())) == 35
+    assert not api.cancel_extraction("stale")["ok"]
+    assert not api.start_extraction("missing", {}, opts)["ok"]
+    assert not api.start_extraction(
+        "qqnt.local", source, dict(opts, output_dir=str(cache))
+    )["ok"]
+    api.start_extraction("qqnt.local", source, {"mode": "import"})
+    threads.pop().run()
+    assert api.get_extraction_progress()["duplicates"] == 35
+    assert events == ["manifest", "ui"]
+
+
+def test_extraction_job_cancel_and_busy(monkeypatch):
+    from src.extraction_job import ExtractionJob
+
+    job = ExtractionJob()
+    threads = []
+    monkeypatch.setattr(
+        webui.threading.Thread, "start", lambda task: threads.append(task)
+    )
+    args = (
+        "demo",
+        lambda ctx: iter(()),
+        {"mode": "import"},
+        lambda *a: {},
+        lambda: None,
+    )
+    started = job.start(*args)
+    assert started["ok"] and not job.start(*args)["ok"]
+    assert job.cancel(started["job_id"])["ok"]
+    threads[0].run()
+    assert job.snapshot()["status"] == "cancelled"
+    assert job.snapshot("stale")["status"] == "error"
+
+
 def test_concurrent_same_image_yields_single_row(env):
     db, cache_dir, ui = env
     same = cache_dir / "_con_same.png"

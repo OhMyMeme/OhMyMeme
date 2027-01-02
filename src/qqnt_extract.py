@@ -21,6 +21,7 @@ import os
 import shutil
 import time
 import urllib.request
+from pathlib import Path
 
 # QQNT 用户数据配置文件（默认路径）
 DEFAULT_INI_PATH = r"C:\Users\Public\Documents\Tencent\QQ\UserDataInfo.ini"
@@ -114,6 +115,34 @@ def get_emoji_dir(userdata_save_path, qq_number):
         "personal_emoji",
         "Ori",
     )
+
+
+# 新向导只读扫描原图，旧版复制接口与覆盖策略保持不变。
+def iter_favorites(context):
+    from .qq_labels import label_for
+
+    remarks = context.options.get("remarks", {})
+    account = str(context.options.get("account", ""))
+    root = context.options.get("userdata_path")
+    if not root or not account.isdecimal():
+        raise ValueError("请选择 QQ 数据目录和账号")
+    folder = Path(get_emoji_dir(root, account))
+    if not folder.is_dir():
+        raise FileNotFoundError("未找到该账号的 QQNT 收藏原图目录")
+    candidates = sorted(
+        p for p in folder.rglob("*") if p.is_file() and not p.is_symlink()
+    )
+    paths = []
+    for path in candidates:
+        if get_actual_extension(path):
+            paths.append(path)
+        else:
+            context.warning(f"跳过非图片：{path.name}")
+    context.set_total(len(paths))
+    for path in paths:
+        if context.cancelled():
+            return
+        yield {"path": path, "source_id": path.stem, "name": label_for(path, remarks)}
 
 
 def get_available_qq_numbers(userdata_save_path=None, ini_path=DEFAULT_INI_PATH):

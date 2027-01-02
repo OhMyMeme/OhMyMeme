@@ -63,7 +63,13 @@ function restoreSettingsFocus() {
 // Tab 循环：把焦点限制在覆盖层 box 内
 function trapSettingsFocus(box, e) {
   if (e.key !== 'Tab') return;
-  const items = box.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])');
+  const items = Array.from(box.querySelectorAll('button, input, select, textarea, [tabindex]:not([tabindex="-1"])')).filter(el => {
+    if (el.disabled || el.getAttribute('type') === 'hidden') return false;
+    for (let node = el; node && node.nodeType === 1; node = node.parentElement) {
+      if (node.hidden || node.style.display === 'none') return false;
+    }
+    return true;
+  });
   if (!items.length) return;
   const first = items[0];
   const last = items[items.length - 1];
@@ -75,7 +81,7 @@ function trapSettingsFocus(box, e) {
   }
 }
 // 找当前可见覆盖层（静态 HTML + 动态创建的 update/confirm 弹窗）
-const _SETTINGS_OVERLAY_IDS = ['lan-confirm-overlay','danger-overlay','sync-progress-overlay','lan-progress-overlay','sync-done-overlay','storage-migrate-overlay','backup-progress-overlay','qq-import-overlay','qqnt-overlay','tg-import-overlay','dy-import-overlay','wechat-import-overlay','update-overlay'];
+const _SETTINGS_OVERLAY_IDS = ['lan-confirm-overlay','danger-overlay','sync-progress-overlay','lan-progress-overlay','sync-done-overlay','storage-migrate-overlay','backup-progress-overlay','extraction-overlay','tg-import-overlay','dy-import-overlay','wechat-import-overlay','update-overlay'];
 function visibleSettingsOverlay() {
   for (const id of _SETTINGS_OVERLAY_IDS) {
     const el = document.getElementById(id);
@@ -1431,120 +1437,6 @@ async function syncPull() {
   await doSyncWithProgress('sync_pull', '下载中...', 's-show-dl-progress', 's-show-dl-done', 'btn-sync-pull', 's-sync-status');
 }
 
-/* QQ Import */
-let qqPollTimer = null;
-
-function showQQOverlay() {
-  rememberSettingsFocus();
-  document.getElementById('qq-import-overlay').style.display = 'flex';
-  document.getElementById('btn-qq-save').style.display = 'none';
-  document.getElementById('qq-import-error').style.display = 'none';
-  document.getElementById('qq-import-title').textContent = '正在导入...';
-}
-
-function closeQQOverlay() {
-  document.getElementById('qq-import-overlay').style.display = 'none';
-  restoreSettingsFocus();
-  if (qqPollTimer) { clearInterval(qqPollTimer); qqPollTimer = null; }
-  api('cancel_qq_import');
-}
-
-async function startQQImport() {
-  showQQOverlay();
-  document.getElementById('qq-status').style.display = 'none';
-  document.getElementById('qq-import-error').style.display = 'none';
-  document.getElementById('qq-import-title').textContent = '正在导入...';
-
-  const r = await api('start_qq_import');
-  if (!r || !r.ok) {
-    document.getElementById('qq-import-title').textContent = '启动失败';
-    document.getElementById('qq-import-error').style.display = '';
-    document.getElementById('qq-import-error').textContent = (r && r.error) || '未知错误';
-    return;
-  }
-
-  qqPollTimer = setInterval(async () => {
-    const s = await api('get_qq_import_progress');
-    if (!s) return;
-
-    const pct = s.progress || 0;
-    document.getElementById('qq-import-bar').style.width = pct + '%';
-    document.getElementById('qq-import-pct').textContent = pct + '%';
-    document.getElementById('qq-import-msg').textContent = s.message || '';
-
-    if (s.status === 'downloading_adb') {
-      document.getElementById('qq-import-title').textContent = '正在下载 ADB...';
-      document.getElementById('btn-qq-help').style.display = 'none';
-      if (s.dl_progress > 0) {
-        document.getElementById('qq-import-pct').textContent = '下载中 ' + s.dl_progress + '%';
-      }
-    } else if (s.status === 'starting_adb') {
-      document.getElementById('qq-import-title').textContent = '正在启动 ADB...';
-      document.getElementById('btn-qq-help').style.display = 'none';
-    } else if (s.status === 'waiting_device') {
-      document.getElementById('qq-import-title').textContent = '等待设备连接';
-      document.getElementById('btn-qq-help').style.display = '';
-    } else if (s.status === 'pulling') {
-      document.getElementById('btn-qq-help').style.display = 'none';
-      document.getElementById('qq-import-title').textContent = '正在拉取文件...';
-    } else if (s.status === 'processing') {
-      document.getElementById('qq-import-title').textContent = '正在处理文件...';
-      document.getElementById('btn-qq-help').style.display = 'none';
-    } else if (s.status === 'done') {
-      document.getElementById('btn-qq-help').style.display = 'none';
-      document.getElementById('qq-import-title').textContent = '导入完成';
-      document.getElementById('qq-import-msg').textContent = '共导出 ' + pct + ' 个文件';
-      document.getElementById('btn-qq-save').style.display = '';
-      if (qqPollTimer) { clearInterval(qqPollTimer); qqPollTimer = null; }
-    } else if (s.status === 'error') {
-      document.getElementById('btn-qq-help').style.display = 'none';
-      if (qqPollTimer) { clearInterval(qqPollTimer); qqPollTimer = null; }
-      document.getElementById('qq-import-title').textContent = '导入失败';
-      document.getElementById('qq-import-error').style.display = '';
-      document.getElementById('qq-import-error').textContent = s.error || '未知错误';
-    }
-  }, 300);
-}
-
-function openADBHelp() {
-  api('open_adb_help');
-}
-
-async function saveQQZip() {
-  const btn = document.getElementById('btn-qq-save');
-  const errDiv = document.getElementById('qq-import-error');
-  errDiv.style.display = 'none';
-  btn.disabled = true;
-  btn.textContent = '保存中...';
-  const r = await api('save_qq_zip');
-  btn.disabled = false;
-  btn.textContent = '选择保存位置';
-  if (r && r.ok) {
-    document.getElementById('btn-qq-save').style.display = 'none';
-    document.getElementById('qq-import-title').textContent = '导入完成';
-    document.getElementById('qq-import-msg').textContent = 'ZIP 已保存到: ' + (r.path || '');
-    document.getElementById('qq-import-pct').textContent = '';
-    document.getElementById('qq-import-bar').style.display = 'none';
-    document.getElementById('qq-after-save').style.display = '';
-  } else {
-    errDiv.style.display = '';
-    errDiv.textContent = (r && r.error) || '保存失败';
-  }
-}
-
-async function startImportFromZip() {
-  const btn = document.getElementById('btn-qq-import-files');
-  btn.disabled = true;
-  btn.textContent = '导入中...';
-  const r = await api('import_memes');
-  btn.disabled = false;
-  btn.textContent = '选择文件导入';
-  if (r && r.ok) {
-    closeQQOverlay();
-    showToast(r.rejected ? '导入完成，跳过 ' + r.rejected + ' 个超限文件' : '导入完成');
-  }
-}
-
 /* 抖音表情包下载导入 */
 let dyPollTimer = null;
 
@@ -2096,188 +1988,702 @@ async function startWechatImport() {
   }, 300);
 }
 
-/* QQNT 提取向导 */
-let qqntPollTimer = null;
-let qqnt = { step: 1, env: null, accounts: [], qq: '', base: '', output_dir: '' };
+/* 统一提取向导：公共流程与输出选项；来源特有控件通过扩展点挂载 */
+const EXTRACTION_OVERLAY_ID = 'extraction-overlay';
+const EXTRACTION_QQ_SOURCE = 'qqnt.favorites';
+const EXTRACTION_SOURCE_RENDERERS = {};
+const EXTRACTION_SOURCE_READERS = {};
+const extraction = {
+  session: 0,
+  resumeSeq: 0,
+  pollToken: 0,
+  timer: null,
+  pollMisses: 0,
+  envSeq: 0,
+  envLoading: false,
+  sources: [],
+  sourcesLoaded: false,
+  currentSource: null,
+  sourceId: '',
+  account: '',
+  startPending: false,
+  cancelPending: false,
+  pickPending: false,
+  outputDir: '',
+  activeJobId: '',
+  loadRetries: 0,
+  openRetries: 0,
+  preferredSource: '',
+};
 
-function qqntGo(step) {
-  qqnt.step = step;
-  for (let i = 1; i <= 4; i++) {
-    document.getElementById('qqnt-step-' + i).style.display = (i === step) ? '' : 'none';
-  }
-  document.getElementById('qqnt-prev').style.display = (step === 2) ? '' : 'none';
-  const nextBtn = document.getElementById('qqnt-next');
-  if (step === 1) { nextBtn.style.display = ''; nextBtn.textContent = '下一步'; }
-  else if (step === 2) { nextBtn.style.display = ''; nextBtn.textContent = '开始提取'; }
-  else nextBtn.style.display = 'none';
+// 来源特有选项从这里注册；可选 reader 把自定义控件转成来源参数。
+function registerExtractionSourceOptions(id, renderer, reader) {
+  if (typeof id !== 'string' || !id || typeof renderer !== 'function') return false;
+  EXTRACTION_SOURCE_RENDERERS[id] = renderer;
+  if (typeof reader === 'function') EXTRACTION_SOURCE_READERS[id] = reader;
+  else delete EXTRACTION_SOURCE_READERS[id];
+  return true;
+}
+window.ohmmRegisterExtractionSourceOptions = registerExtractionSourceOptions;
+
+function extractionIsOpen() {
+  const ov = document.getElementById(EXTRACTION_OVERLAY_ID);
+  return !!(ov && ov.style.display !== 'none');
 }
 
-function qqntShow() {
-  rememberSettingsFocus();
-  document.getElementById('qqnt-overlay').style.display = 'flex';
-  document.getElementById('qqnt-error').style.display = 'none';
+function extractionShowSetupView() {
+  const setup = document.getElementById('extraction-setup');
+  const progress = document.getElementById('extraction-progress-view');
+  if (setup) setup.style.display = '';
+  if (progress) progress.style.display = 'none';
 }
 
-function qqntClose() {
-  document.getElementById('qqnt-overlay').style.display = 'none';
-  restoreSettingsFocus();
-  if (qqntPollTimer) { clearInterval(qqntPollTimer); qqntPollTimer = null; }
-  api('qqnt_cancel');
+function extractionShowProgressView() {
+  const setup = document.getElementById('extraction-setup');
+  const progress = document.getElementById('extraction-progress-view');
+  if (setup) setup.style.display = 'none';
+  if (progress) progress.style.display = '';
 }
 
-function qqntPrev() {
-  if (qqnt.step === 2) qqntGo(1);
+function extractionHideSetupError() {
+  const el = document.getElementById('extraction-setup-error');
+  if (!el) return;
+  el.style.display = 'none';
+  el.textContent = '';
 }
 
-async function qqntNext() {
-  if (qqnt.step === 1) {
-    if (!qqnt.qq) { showToast('请先选择一个账号'); return; }
-    qqnt.base = ''; qqnt.output_dir = '';
-    document.getElementById('qqnt-out-base').value = '';
-    document.getElementById('qqnt-out-dir').value = '';
-    qqntGo(2);
-  } else if (qqnt.step === 2) {
-    if (!qqnt.output_dir) { showToast('请先选择保存文件夹'); return; }
-    qqntStartExtract();
-  }
+function extractionShowSetupError(text) {
+  const el = document.getElementById('extraction-setup-error');
+  if (!el) return;
+  el.textContent = String(text || '操作失败');
+  el.style.display = '';
 }
 
-async function startQQNTWizard() {
-  qqntShow();
-  qqntGo(1);
-  const st = await api('qqnt_check_env');
-  qqntRenderEnv(st);
+function extractionSetSourceStatus(text) {
+  const el = document.getElementById('extraction-source-status');
+  if (el) el.textContent = text || '';
 }
 
-function qqntRenderEnv(st) {
-  qqnt.env = st;
-  qqnt.accounts = (st && st.accounts) ? st.accounts : [];
-  qqnt.qq = '';
-  const msg = document.getElementById('qqnt-env-msg');
-  const accBox = document.getElementById('qqnt-accounts');
-  const actions = document.getElementById('qqnt-env-actions');
-  const actionsMsg = document.getElementById('qqnt-env-actions-msg');
-  accBox.innerHTML = '';
-  actions.style.display = 'block';
-  document.getElementById('qqnt-next').disabled = true;
+function extractionClearSourceAreas() {
+  extraction.envSeq++;
+  extraction.envLoading = false;
+  extraction.account = '';
+  const opts = document.getElementById('extraction-source-options');
+  const ext = document.getElementById('extraction-source-extension');
+  if (opts) opts.textContent = '';
+  if (ext) ext.textContent = '';
+}
 
-  if (!st || !st.ok) {
-    msg.textContent = '未能定位 QQ 用户数据';
-    const err = st && st.error;
-    if (err === 'config') actionsMsg.textContent = '未找到配置文件或无法读取，请手动选择：';
-    else if (err === 'path_missing') actionsMsg.textContent = '用户数据目录不存在（可能已迁移或更换路径），请手动选择：';
-    else actionsMsg.textContent = '无法检测 QQ 环境，请手动选择：';
+function extractionRenderSources(emptyText) {
+  const sel = document.getElementById('extraction-source');
+  if (!sel) return;
+  sel.textContent = '';
+  if (emptyText) {
+    const opt = document.createElement('option');
+    opt.value = '';
+    opt.textContent = emptyText;
+    sel.appendChild(opt);
+    sel.disabled = true;
     return;
   }
-  if (qqnt.accounts.length === 0) {
-    msg.textContent = '未找到已加载表情的账号';
-    actionsMsg.textContent = '若你知道用户数据目录（含 QQ 号子目录的 UserDataSavePath 根目录），可手动选择：';
-    accBox.innerHTML = '<div style="font-size:12px;color:var(--muted);line-height:1.6">请先在电脑版 QQ 中打开「收藏表情」，将表情全部加载（滑到底），再返回此处重试。</div>';
-    return;
-  }
-  msg.textContent = '请选择要提取的账号：';
-  actionsMsg.textContent = '若当前 Windows 用户不在列表中，请手动选择其用户数据目录（含 QQ 号子目录的根目录）：';
-  document.getElementById('qqnt-next').disabled = false;
-  qqnt.accounts.forEach((a, idx) => {
-    const label = document.createElement('label');
-    label.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px 10px;border:1px solid var(--border);border-radius:var(--radius-sm);margin-bottom:6px;cursor:pointer;background:var(--card)';
-    const name = a.nickname ? a.nickname + '（' + a.qq + '）' : a.qq;
-    label.innerHTML = '<input type="radio" name="qqnt-account" style="width:15px;height:15px;accent-color:var(--accent)">'
-      + '<span style="font-size:13px;color:var(--fg)">' + esc(name) + '</span>'
-      + '<span style="margin-left:auto;font-size:11px;color:var(--muted)">' + a.count + ' 个</span>';
-    const radio = label.querySelector('input');
-    radio.checked = (idx === 0);
-    radio.onchange = () => { qqnt.qq = a.qq; };
-    accBox.appendChild(label);
+  extraction.sources.forEach(s => {
+    const opt = document.createElement('option');
+    opt.value = s.id;
+    opt.textContent = s.name;
+    sel.appendChild(opt);
   });
-  qqnt.qq = qqnt.accounts[0].qq;
+  sel.disabled = false;
 }
 
-async function qqntPickIni() {
-  const r = await api('qqnt_pick_ini');
-  if (r && !r.cancelled) qqntRenderEnv(r);
-}
-
-async function qqntPickUserdata() {
-  const r = await api('qqnt_pick_userdata');
-  if (r && !r.cancelled) qqntRenderEnv(r);
-}
-
-async function qqntPickBase() {
-  const r = await api('qqnt_pick_base');
-  if (!r || !r.ok) { showToast('选择失败'); return; }
-  qqnt.base = r.base;
-  document.getElementById('qqnt-out-base').value = r.base;
-  await qqntRecomputeDir();
-}
-
-async function qqntRecomputeDir() {
-  if (!qqnt.base || !qqnt.qq) return;
-  const r = await api('qqnt_default_dir', qqnt.base, qqnt.qq);
-  if (r && r.ok) {
-    qqnt.output_dir = r.dir;
-    document.getElementById('qqnt-out-dir').value = r.dir;
+function extractionUpdateStartButton() {
+  const btn = document.getElementById('extraction-start');
+  if (!btn) return;
+  let ready = !!(extraction.sourcesLoaded && extraction.currentSource && !extraction.startPending);
+  if (ready && extraction.sourceId === EXTRACTION_QQ_SOURCE) {
+    ready = !extraction.envLoading && !!extraction.account;
   }
+  btn.disabled = !ready;
+  btn.textContent = extraction.startPending ? '正在启动…' : '开始提取';
+  const cancelSetup = document.getElementById('extraction-cancel-setup');
+  if (cancelSetup) cancelSetup.disabled = !!extraction.startPending;
 }
 
-async function qqntStartExtract() {
-  const imageOnly = document.getElementById('qqnt-image-only').checked;
-  const overwrite = document.getElementById('qqnt-overwrite').checked;
-  document.getElementById('qqnt-progress-bar').style.width = '0%';
-  document.getElementById('qqnt-progress-pct').textContent = '0%';
-  document.getElementById('qqnt-progress-title').textContent = '正在提取...';
-  document.getElementById('qqnt-progress-msg').textContent = '准备中';
-  document.getElementById('qqnt-progress-log').textContent = '';
-  document.getElementById('qqnt-error').style.display = 'none';
-  qqntGo(3);
-  const r = await api('qqnt_start', qqnt.qq, qqnt.output_dir, imageOnly, overwrite);
-  if (!r || !r.ok) {
-    document.getElementById('qqnt-error').style.display = '';
-    document.getElementById('qqnt-error').textContent = '启动失败';
+async function extractionLoadSources(token) {
+  if (token !== extraction.session) return;
+  let list = null;
+  try { list = await api('list_extractors'); } catch (e) { list = null; }
+  if (token !== extraction.session) return;
+  if (!Array.isArray(list)) {
+    if (extraction.loadRetries < 15) {
+      extraction.loadRetries++;
+      extractionSetSourceStatus('正在连接提取服务…');
+      setTimeout(() => extractionLoadSources(token), 200);
+    } else {
+      extraction.loadRetries = 0;
+      extraction.sources = [];
+      extraction.sourcesLoaded = true;
+      extraction.currentSource = null;
+      extraction.sourceId = '';
+      extractionRenderSources('加载失败');
+      extractionSetSourceStatus('未能读取提取来源，请关闭后重试。');
+      extractionUpdateStartButton();
+    }
     return;
   }
-  qqntPollTimer = setInterval(async () => {
-    const s = await api('qqnt_get_progress');
-    if (!s) return;
-    document.getElementById('qqnt-progress-bar').style.width = (s.progress || 0) + '%';
-    document.getElementById('qqnt-progress-pct').textContent = (s.progress || 0) + '%';
-    document.getElementById('qqnt-progress-msg').textContent = s.message || '';
-    if (s.log) {
-      const logEl = document.getElementById('qqnt-progress-log');
-      logEl.textContent = s.log.join('\n');
-      logEl.scrollTop = logEl.scrollHeight;
-    }
-    if (s.status === 'done') {
-      if (qqntPollTimer) { clearInterval(qqntPollTimer); qqntPollTimer = null; }
-      qqntRenderDone(s.result);
-    } else if (s.status === 'cancelled') {
-      if (qqntPollTimer) { clearInterval(qqntPollTimer); qqntPollTimer = null; }
-      qqntRenderDone(s.result, true);
-    } else if (s.status === 'error') {
-      if (qqntPollTimer) { clearInterval(qqntPollTimer); qqntPollTimer = null; }
-      document.getElementById('qqnt-progress-title').textContent = '提取失败';
-      document.getElementById('qqnt-error').style.display = '';
-      document.getElementById('qqnt-error').textContent = s.error || '未知错误';
-    }
-  }, 300);
+  extraction.loadRetries = 0;
+  extraction.sources = list.filter(s => s && typeof s.id === 'string' && s.id && typeof s.name === 'string' && s.name);
+  extraction.sourcesLoaded = true;
+  if (!extraction.sources.length) {
+    extraction.currentSource = null;
+    extraction.sourceId = '';
+    extractionRenderSources('暂无可用来源');
+    extractionSetSourceStatus('没有可用的提取来源。');
+    extractionClearSourceAreas();
+    extractionUpdateStartButton();
+    return;
+  }
+  extractionRenderSources('');
+  const sel = document.getElementById('extraction-source');
+  const pref = extraction.preferredSource;
+  extraction.preferredSource = '';
+  let keep;
+  if (pref && extraction.sources.some(s => s.id === pref)) {
+    keep = pref;
+  } else {
+    keep = extraction.sources.some(s => s.id === extraction.sourceId) ? extraction.sourceId : extraction.sources[0].id;
+    if (pref) showToast('该来源暂未包含在当前来源列表中，已打开默认提取页');
+  }
+  sel.value = keep;
+  extractionSourceChanged();
 }
 
-function qqntRenderDone(res, cancelled) {
-  qqntGo(4);
-  document.getElementById('qqnt-done-title').textContent = cancelled ? '已取消' : '提取完成';
-  const detail = document.getElementById('qqnt-done-detail');
-  if (!res) { detail.textContent = '已取消或无结果'; return; }
-  let txt = '成功复制 ' + res.copied + ' / ' + res.total + ' 个';
-  if (res.failed > 0) txt += '，失败 ' + res.failed + ' 个';
-  if (res.skipped > 0) txt += '，跳过 ' + res.skipped + ' 个';
-  if (res.renamed > 0) txt += '，修正扩展名 ' + res.renamed + ' 个';
-  if (res.unrecognized > 0) txt += '，未识别 ' + res.unrecognized + ' 个';
-  detail.innerHTML = txt + '<br>' + esc(res.output_dir || '');
+function extractionRenderJsonOptions(optionsEl, src) {
+  if (!optionsEl) return;
+  const defaults = src.options;
+  const isPlugin = src.id.indexOf('plugin:') === 0;
+  const validDefaults = defaults && typeof defaults === 'object' && !Array.isArray(defaults);
+  if (!isPlugin && (!validDefaults || !Object.keys(defaults).length)) return;
+  let text;
+  try { text = JSON.stringify(validDefaults ? defaults : {}, null, 2); } catch (e) { text = '{}'; }
+  const wrap = document.createElement('div');
+  wrap.className = 'extraction-field';
+  const label = document.createElement('label');
+  label.htmlFor = 'extraction-source-json';
+  label.textContent = '来源参数（JSON）';
+  const ta = document.createElement('textarea');
+  ta.id = 'extraction-source-json';
+  ta.className = 'extraction-json';
+  ta.spellcheck = false;
+  ta.setAttribute('autocomplete', 'off');
+  ta.rows = Math.min(8, Math.max(3, text.split('\n').length));
+  ta.value = text;
+  ta.setAttribute('aria-describedby', 'extraction-json-hint');
+  const hint = document.createElement('div');
+  hint.id = 'extraction-json-hint';
+  hint.className = 'extraction-hint';
+  hint.textContent = '已填入默认参数，可按需修改；必须为 JSON 对象。';
+  wrap.appendChild(label);
+  wrap.appendChild(ta);
+  wrap.appendChild(hint);
+  optionsEl.appendChild(wrap);
 }
 
-async function qqntOpenDir() {
-  await api('qqnt_open_dir', qqnt.output_dir);
+function extractionSourceChanged() {
+  const sel = document.getElementById('extraction-source');
+  if (!sel) return;
+  extractionClearSourceAreas();
+  extraction.sourceId = sel.value;
+  extraction.currentSource = extraction.sources.find(s => s.id === extraction.sourceId) || null;
+  extractionHideSetupError();
+  if (!extraction.currentSource) {
+    extractionSetSourceStatus('');
+    extractionUpdateStartButton();
+    return;
+  }
+  const src = extraction.currentSource;
+  const optionsEl = document.getElementById('extraction-source-options');
+  const extensionEl = document.getElementById('extraction-source-extension');
+  const renderer = EXTRACTION_SOURCE_RENDERERS[src.id];
+  extractionSetSourceStatus('');
+  if (renderer) {
+    renderer({ source: src, optionsEl, extensionEl, helpers: { refreshStart: extractionUpdateStartButton } });
+    extractionUpdateStartButton();
+    return;
+  }
+  extractionRenderJsonOptions(optionsEl, src);
+  extractionUpdateStartButton();
 }
+
+function extractionSetQqButtonsDisabled(disabled) {
+  document.querySelectorAll('#extraction-source-extension [data-qq-pick]').forEach(b => { b.disabled = !!disabled; });
+}
+
+function extractionRenderQqntOptions(ctx) {
+  ctx.optionsEl.textContent = '';
+  ctx.extensionEl.textContent = '';
+  const status = document.createElement('div');
+  status.id = 'extraction-qq-status';
+  status.className = 'extraction-hint';
+  status.setAttribute('role', 'status');
+  status.textContent = '正在检查 QQ 环境…';
+  const list = document.createElement('div');
+  list.id = 'extraction-qq-accounts';
+  list.className = 'extraction-accounts';
+  ctx.optionsEl.appendChild(status);
+  ctx.optionsEl.appendChild(list);
+  const loc = document.createElement('div');
+  loc.className = 'extraction-location';
+  const tip = document.createElement('div');
+  tip.className = 'extraction-hint';
+  tip.textContent = 'QQ 位置不对？可沿用旧入口选择自定义位置：';
+  loc.appendChild(tip);
+  [['ini', '选择配置文件…'], ['userdata', '选择用户数据目录…'], ['retry', '重新检测']].forEach(([kind, text]) => {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn btn-secondary btn-sm';
+    btn.dataset.qqPick = kind;
+    btn.textContent = text;
+    btn.addEventListener('click', () => extractionPickQqLocation(kind));
+    loc.appendChild(btn);
+  });
+  ctx.extensionEl.appendChild(loc);
+  extractionUpdateStartButton();
+  extractionLoadQqntAccounts();
+}
+
+async function extractionLoadQqntAccounts() {
+  const seq = ++extraction.envSeq;
+  extraction.envLoading = true;
+  extraction.account = '';
+  extractionSetQqButtonsDisabled(true);
+  const msg = document.getElementById('extraction-qq-status');
+  if (msg) msg.textContent = '正在检查 QQ 环境…';
+  extractionUpdateStartButton();
+  let st = null;
+  try { st = await api('extraction_qq_accounts'); } catch (e) { st = null; }
+  if (seq !== extraction.envSeq) return;
+  extraction.envLoading = false;
+  extractionRenderQqntEnv(st);
+  extractionSetQqButtonsDisabled(false);
+  extractionUpdateStartButton();
+}
+
+function extractionRenderQqntEnv(st) {
+  const msg = document.getElementById('extraction-qq-status');
+  const box = document.getElementById('extraction-qq-accounts');
+  if (!msg || !box) return;
+  box.textContent = '';
+  extraction.account = '';
+  const accounts = st && st.ok && Array.isArray(st.accounts) ? st.accounts : [];
+  if (!st) {
+    msg.textContent = '未能读取 QQ 环境，请稍后重新检测或选择自定义位置。';
+  } else if (!st.ok) {
+    msg.textContent = '未能定位 QQ 用户数据，请选择自定义位置或重新检测。';
+  } else if (!accounts.length) {
+    msg.textContent = '未找到含收藏表情的 QQ 账号。请先在电脑版 QQ 打开并加载「收藏表情」，再重新检测。';
+  } else {
+    msg.textContent = '选择要提取的账号（' + accounts.length + ' 个）：';
+    accounts.forEach(a => {
+      if (!a || a.qq === undefined || a.qq === null) return;
+      const qq = String(a.qq);
+      if (!qq) return;
+      const label = document.createElement('label');
+      label.className = 'extraction-account';
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'extraction-qq-account';
+      radio.value = qq;
+      radio.checked = !extraction.account;
+      if (radio.checked) extraction.account = qq;
+      radio.addEventListener('change', () => {
+        if (!radio.checked) return;
+        extraction.account = qq;
+        extractionHideSetupError();
+        extractionUpdateStartButton();
+      });
+      const name = document.createElement('span');
+      name.className = 'extraction-account-name';
+      const nick = a.nickname ? String(a.nickname) : '';
+      name.textContent = nick ? nick + '（' + qq + '）' : qq;
+      const count = document.createElement('span');
+      count.className = 'extraction-account-count';
+      const n = Number(a.count);
+      count.textContent = (Number.isFinite(n) && n > 0 ? Math.floor(n) : 0) + ' 个';
+      label.appendChild(radio);
+      label.appendChild(name);
+      label.appendChild(count);
+      box.appendChild(label);
+    });
+    if (!extraction.account) msg.textContent = '没有可选择的账号，请选择自定义位置或重新检测。';
+  }
+  extractionUpdateStartButton();
+}
+
+async function extractionPickQqLocation(kind) {
+  if (extraction.envLoading) return;
+  if (kind === 'retry') {
+    extractionLoadQqntAccounts();
+    return;
+  }
+  const method = kind === 'ini' ? 'qqnt_pick_ini' : 'qqnt_pick_userdata';
+  extraction.envLoading = true;
+  extractionSetQqButtonsDisabled(true);
+  const msg = document.getElementById('extraction-qq-status');
+  if (msg) msg.textContent = kind === 'ini' ? '请选择 QQ 配置文件…' : '请选择 QQ 用户数据目录…';
+  extractionUpdateStartButton();
+  let r = null;
+  try { r = await api(method); } catch (e) { r = null; }
+  if (!extraction.currentSource || extraction.sourceId !== EXTRACTION_QQ_SOURCE) return;
+  extractionLoadQqntAccounts();
+}
+
+function extractionReadSourceOptions(src) {
+  const reader = EXTRACTION_SOURCE_READERS[src.id];
+  if (reader) {
+    try {
+      const r = reader(src);
+      if (r && r.error) return { error: r.error };
+      return { value: (r && typeof r === 'object' && !Array.isArray(r)) ? r : {} };
+    } catch (e) { return { error: (e && e.message) || String(e) }; }
+  }
+  if (src.id === EXTRACTION_QQ_SOURCE) {
+    if (!extraction.account) return { error: '请先选择要提取的 QQ 账号。' };
+    return { value: { account: extraction.account, userdata_path: '' } };
+  }
+  const ta = document.getElementById('extraction-source-json');
+  if (!ta) return { value: {} };
+  let value;
+  try { value = JSON.parse(ta.value); } catch (e) { return { error: '来源参数不是有效的 JSON，请检查后重试。' }; }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return { error: '来源参数必须是一个 JSON 对象。' };
+  return { value };
+}
+
+function extractionModeChanged() {
+  const sel = document.getElementById('extraction-mode');
+  const mode = sel ? sel.value : 'import';
+  const fields = document.getElementById('extraction-export-fields');
+  const metaRow = document.getElementById('extraction-include-meta-row');
+  if (fields) fields.style.display = mode === 'import' ? 'none' : '';
+  if (metaRow) metaRow.style.display = mode !== 'import' ? '' : 'none';
+  extractionHideSetupError();
+}
+
+async function extractionPickOutputDir() {
+  if (extraction.pickPending) return;
+  const btn = document.getElementById('extraction-pick-dir');
+  extraction.pickPending = true;
+  if (btn) btn.disabled = true;
+  let r = null;
+  try { r = await api('qqnt_pick_base'); } catch (e) { r = null; }
+  extraction.pickPending = false;
+  if (btn && btn.isConnected) btn.disabled = false;
+  if (r && r.ok && typeof r.base === 'string' && r.base) {
+    extraction.outputDir = r.base;
+    const input = document.getElementById('extraction-output-dir');
+    if (input) input.value = r.base;
+    extractionHideSetupError();
+  } else if (!r) {
+    showToast('无法打开目录选择窗口');
+  } else if (!r.ok && !r.cancelled) {
+    showToast(r.error || '选择目录失败');
+  }
+}
+
+async function startExtractionFromWizard() {
+  if (extraction.startPending) return;
+  const src = extraction.currentSource;
+  if (!src) return;
+  extractionHideSetupError();
+  const sourceOptions = extractionReadSourceOptions(src);
+  if (sourceOptions.error) {
+    extractionShowSetupError(sourceOptions.error);
+    return;
+  }
+  const mode = document.getElementById('extraction-mode').value;
+  if (mode !== 'import' && !extraction.outputDir) {
+    extractionShowSetupError('请先选择导出目录。');
+    return;
+  }
+  const outputOptions = {
+    mode: mode === 'export' || mode === 'both' ? mode : 'import',
+    output_dir: extraction.outputDir,
+    output_format: document.getElementById('extraction-format').value === 'zip' ? 'zip' : 'folder',
+    preserve_names: document.getElementById('extraction-preserve-names').checked,
+    group_by_pack: document.getElementById('extraction-group-by-pack').checked,
+    skip_duplicates: true,
+    include_metadata: mode !== 'import' && document.getElementById('extraction-include-metadata').checked,
+  };
+  const session = extraction.session;
+  extraction.resumeSeq++;
+  extraction.startPending = true;
+  extraction.cancelPending = false;
+  extractionUpdateStartButton();
+  let r = null;
+  try { r = await api('start_extraction', src.id, sourceOptions.value, outputOptions); } catch (e) { r = null; }
+  extraction.startPending = false;
+  extractionUpdateStartButton();
+  if (session !== extraction.session) {
+    if (r && r.ok) extraction.skipResumeOnce = false;
+    if (extractionIsOpen()) extractionResumeJob(extraction.session);
+    return;
+  }
+  if (!r || !r.ok) {
+    extractionShowSetupError((r && r.error) || '启动失败：未收到有效响应。');
+    return;
+  }
+  const jobId = r.job_id ? String(r.job_id) : '';
+  extraction.activeJobId = jobId;
+  extraction.pollMisses = 0;
+  extractionShowProgressView();
+  extractionRenderSnapshot({
+    status: 'running', job_id: jobId, total: 0, processed: 0, exported: 0, imported: 0,
+    duplicates: 0, failed: 0, rejected: 0, errors: [], message: '准备中',
+  });
+  extractionStartPolling();
+  const dlg = document.getElementById('extraction-dialog');
+  if (dlg) dlg.focus();
+}
+
+function extractionStopPolling() {
+  extraction.pollToken++;
+  if (extraction.timer) {
+    clearTimeout(extraction.timer);
+    extraction.timer = null;
+  }
+}
+
+function extractionStartPolling() {
+  extractionStopPolling();
+  extraction.pollMisses = 0;
+  const token = extraction.pollToken;
+  extractionPoll(token);
+}
+
+async function extractionPoll(token) {
+  if (token !== extraction.pollToken || !extractionIsOpen()) return;
+  let snap = null;
+  try { snap = await api('get_extraction_progress', extraction.activeJobId); } catch (e) { snap = null; }
+  if (token !== extraction.pollToken || !extractionIsOpen()) return;
+  if (!snap || typeof snap !== 'object') {
+    extraction.pollMisses++;
+    if (extraction.pollMisses >= 2) {
+      const m = document.getElementById('extraction-progress-msg');
+      if (m) m.textContent = '暂时无法获取进度，正在重试…';
+    }
+    extraction.timer = setTimeout(() => { extraction.timer = null; extractionPoll(token); }, 800);
+    return;
+  }
+  extraction.pollMisses = 0;
+  if (!extraction.activeJobId && snap.job_id) extraction.activeJobId = String(snap.job_id);
+  extractionRenderSnapshot(snap);
+  if (snap.status === 'running') {
+    extraction.timer = setTimeout(() => { extraction.timer = null; extractionPoll(token); }, 400);
+  }
+}
+
+function extractionRenderSnapshot(snapshot) {
+  const s = snapshot && typeof snapshot === 'object' ? snapshot : {};
+  const rawStatus = s.status;
+  const status = ['running', 'completed', 'cancelled', 'error'].includes(rawStatus) ? rawStatus : 'error';
+  extraction.lastStatus = status;
+  const running = status === 'running';
+  const title = document.getElementById('extraction-progress-title');
+  const msg = document.getElementById('extraction-progress-msg');
+  if (title) {
+    title.textContent = status === 'running' ? '正在提取…' : status === 'completed' ? '提取完成' : status === 'cancelled' ? '已取消' : '提取失败';
+  }
+  const num = v => Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0;
+  const warns = Array.isArray(s.warnings) ? s.warnings : [];
+  let message = typeof s.message === 'string' ? s.message : '';
+  if (status === 'running' && !message) message = '正在处理…';
+  if (!running) {
+    if (status === 'completed' && (num(s.failed) || warns.length)) {
+      message = `已完成，但有 ${num(s.failed)} 项失败、${warns.length} 条警告（详情见下方）。`;
+    } else if (!message) {
+      message = status === 'completed' ? '已完成。' : status === 'cancelled' ? '任务已取消，已写出的内容不会回滚。' : '任务未能完成，请查看错误信息。';
+    }
+  }
+  if (msg) msg.textContent = message;
+  const total = num(s.total);
+  const processed = num(s.processed);
+  const pct = total > 0 ? Math.max(0, Math.min(100, Math.round(processed / total * 100))) : (status === 'completed' ? 100 : 0);
+  const bar = document.getElementById('extraction-progress-bar');
+  if (bar) bar.style.width = pct + '%';
+  const track = document.getElementById('extraction-progress-track');
+  if (track) track.setAttribute('aria-valuenow', String(pct));
+  const pctEl = document.getElementById('extraction-progress-pct');
+  if (pctEl) pctEl.textContent = pct + '%';
+  const hint = document.getElementById('extraction-progress-hint');
+  if (hint) hint.textContent = running ? '关闭后任务会在后台继续，可从本入口再次查看进度。' : '取消不会撤销已经写出的内容。';
+  ['total', 'processed', 'exported', 'imported', 'duplicates', 'failed', 'rejected'].forEach(key => {
+    const el = document.getElementById('extraction-' + key);
+    if (el) el.textContent = String(num(s[key]));
+  });
+
+  const errs = (Array.isArray(s.errors) ? s.errors : (s.errors ? [s.errors] : [])).concat(warns.map(w => '警告：' + w));
+  const errWrap = document.getElementById('extraction-errors-wrap');
+  const errBox = document.getElementById('extraction-errors');
+  const errCount = document.getElementById('extraction-error-count');
+  if (errWrap && errBox) {
+    errBox.textContent = '';
+    if (errs.length) {
+      const max = 50;
+      errs.slice(0, max).forEach(item => {
+        const line = document.createElement('div');
+        line.className = 'extraction-error-line';
+        line.textContent = typeof item === 'string' ? item : String(item);
+        errBox.appendChild(line);
+      });
+      if (errs.length > max) {
+        const more = document.createElement('div');
+        more.className = 'extraction-error-line';
+        more.textContent = '…还有 ' + (errs.length - max) + ' 条错误未显示';
+        errBox.appendChild(more);
+      }
+      errWrap.style.display = '';
+      if (errCount) errCount.textContent = '（' + errs.length + ' 条）';
+    } else {
+      errWrap.style.display = 'none';
+      if (errCount) errCount.textContent = '';
+    }
+  }
+
+  if (!running) extraction.cancelPending = false;
+  const cancelBtn = document.getElementById('extraction-cancel-job');
+  const newBtn = document.getElementById('extraction-new-btn');
+  const closeBtn = document.getElementById('extraction-progress-close');
+  if (cancelBtn) {
+    cancelBtn.style.display = running && extraction.activeJobId ? '' : 'none';
+    cancelBtn.disabled = !!extraction.cancelPending;
+    cancelBtn.textContent = extraction.cancelPending ? '正在取消…' : '取消任务';
+  }
+  if (newBtn) newBtn.style.display = running ? 'none' : '';
+  if (closeBtn) closeBtn.textContent = running ? '后台运行' : '关闭';
+}
+
+async function cancelActiveExtraction() {
+  if (extraction.cancelPending) return;
+  const jobId = extraction.activeJobId;
+  if (!jobId) { showToast('暂无可取消的任务'); return; }
+  extraction.cancelPending = true;
+  const btn = document.getElementById('extraction-cancel-job');
+  if (btn) { btn.disabled = true; btn.textContent = '正在取消…'; }
+  let r = null;
+  try { r = await api('cancel_extraction', jobId); } catch (e) { r = null; }
+  if (extraction.activeJobId !== jobId) return;
+  if (!r || !r.ok) {
+    extraction.cancelPending = false;
+    if (btn && btn.isConnected) { btn.disabled = false; btn.textContent = '取消任务'; }
+    const m = document.getElementById('extraction-progress-msg');
+    if (m && extractionIsOpen()) m.textContent = '取消请求未被接受，任务可能已经结束。';
+  }
+}
+
+function extractionReturnToSetup() {
+  extraction.resumeSeq++;
+  extractionStopPolling();
+  extraction.activeJobId = '';
+  extraction.cancelPending = false;
+  extraction.outputDir = '';
+  const out = document.getElementById('extraction-output-dir');
+  if (out) out.value = '';
+  const mode = document.getElementById('extraction-mode');
+  if (mode) mode.value = 'import';
+  const format = document.getElementById('extraction-format');
+  if (format) format.value = 'folder';
+  const preserve = document.getElementById('extraction-preserve-names');
+  if (preserve) preserve.checked = true;
+  const group = document.getElementById('extraction-group-by-pack');
+  if (group) group.checked = true;
+  const meta = document.getElementById('extraction-include-metadata');
+  if (meta) meta.checked = false;
+  extractionModeChanged();
+  extractionHideSetupError();
+  extractionShowSetupView();
+  extraction.loadRetries = 0;
+  extractionUpdateStartButton();
+  extractionLoadSources(extraction.session);
+  const dlg = document.getElementById('extraction-dialog');
+  if (dlg) dlg.focus();
+}
+
+async function extractionResumeJob(token) {
+  if (token !== extraction.session) return;
+  const seq = ++extraction.resumeSeq;
+  let snap = null;
+  try { snap = await api('get_extraction_progress', ''); } catch (e) { snap = null; }
+  if (token !== extraction.session || seq !== extraction.resumeSeq || extraction.startPending) return;
+  if (!snap || typeof snap !== 'object') {
+    if (extraction.openRetries < 15) {
+      extraction.openRetries++;
+      setTimeout(() => {
+        if (seq === extraction.resumeSeq) extractionResumeJob(token);
+      }, 200);
+    }
+    return;
+  }
+  extraction.openRetries = 0;
+  if (!snap.status || snap.status === 'idle') return;
+  extraction.activeJobId = snap.job_id ? String(snap.job_id) : '';
+  extraction.cancelPending = false;
+  extraction.pollMisses = 0;
+  extractionShowProgressView();
+  extractionRenderSnapshot(snap);
+  if (snap.status === 'running') extractionStartPolling();
+  const dlg = document.getElementById('extraction-dialog');
+  if (dlg) dlg.focus();
+}
+
+function openExtractionWizard(preferredSource) {
+  const ov = document.getElementById(EXTRACTION_OVERLAY_ID);
+  if (!ov) return;
+  extraction.preferredSource = typeof preferredSource === 'string' ? preferredSource : '';
+  if (ov.style.display !== 'none') {
+    const pref = extraction.preferredSource;
+    extraction.preferredSource = '';
+    const sel = document.getElementById('extraction-source');
+    if (pref && sel && extraction.sources.some(s => s.id === pref) && document.getElementById('extraction-setup').style.display !== 'none') {
+      sel.value = pref;
+      extractionSourceChanged();
+    }
+    return;
+  }
+  rememberSettingsFocus();
+  const freshStart = !!extraction.skipResumeOnce;
+  extraction.skipResumeOnce = false;
+  extraction.session++;
+  extraction.loadRetries = 0;
+  extraction.openRetries = 0;
+  extractionStopPolling();
+  extraction.activeJobId = '';
+  extractionHideSetupError();
+  extractionShowSetupView();
+  extractionUpdateStartButton();
+  ov.style.display = 'flex';
+  const dlg = document.getElementById('extraction-dialog');
+  if (dlg) dlg.focus();
+  if (freshStart) {
+    extractionReturnToSetup();
+  } else {
+    extractionLoadSources(extraction.session);
+    extractionResumeJob(extraction.session);
+  }
+}
+
+function closeExtractionWizard() {
+  const ov = document.getElementById(EXTRACTION_OVERLAY_ID);
+  if (!ov || ov.style.display === 'none') return;
+  const setup = document.getElementById('extraction-setup');
+  const onSetup = !!(setup && setup.style.display !== 'none');
+  extraction.skipResumeOnce = (!extraction.startPending && onSetup) || (!!extraction.lastStatus && extraction.lastStatus !== 'running');
+  ov.style.display = 'none';
+  extraction.session++;
+  extraction.resumeSeq++;
+  extractionStopPolling();
+  restoreSettingsFocus();
+}
+
+registerExtractionSourceOptions(EXTRACTION_QQ_SOURCE, extractionRenderQqntOptions);
 
 /* Toast */
 let toastTimer;
@@ -2421,14 +2827,8 @@ document.addEventListener('keydown', (e) => {
       closeWechatOverlay();
       return;
     }
-    const qqOverlay = document.getElementById('qq-import-overlay');
-    if (qqOverlay && qqOverlay.style.display === 'flex') {
-      closeQQOverlay();
-      return;
-    }
-    const qqntOverlay = document.getElementById('qqnt-overlay');
-    if (qqntOverlay && qqntOverlay.style.display === 'flex') {
-      qqntClose();
+    if (extractionIsOpen()) {
+      closeExtractionWizard();
       return;
     }
     const syncOverlay = document.getElementById('sync-progress-overlay');

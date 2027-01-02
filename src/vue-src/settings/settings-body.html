@@ -167,18 +167,20 @@
       <div class="section-title">导入表情包</div>
       <p style="font-size:11.5px;color:var(--muted);margin-bottom:10px;line-height:1.6">从其他软件导入表情包，点击对应来源开始</p>
 
-      <button class="import-row" onclick="startQQImport()">
+      <button class="import-row import-row-extract" onclick="openExtractionWizard()">
         <span class="import-ico">
-          <svg viewBox="0 0 1024 1024" fill="currentColor"><path d="M824.8 613.2c-16-51.4-34.4-94.6-62.7-165.3C766.5 262.2 689.3 112 511.5 112 331.7 112 256.2 265.2 261 447.9c-28.4 70.8-46.7 113.7-62.7 165.3-34 109.5-23 154.8-14.6 155.8 18 2.2 70.1-82.4 70.1-82.4 0 49 25.2 112.9 79.8 159-26.4 8.1-85.7 29.9-71.6 53.8 11.4 19.3 196.2 12.3 249.5 6.3 53.3 6 238.1 13 249.5-6.3 14.1-23.8-45.3-45.7-71.6-53.8 54.6-46.2 79.8-110.1 79.8-159 0 0 52.1 84.6 70.1 82.4 8.5-1.1 19.5-46.4-14.5-155.8z"/></svg>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="M8 10l4 4 4-4"/><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
         </span>
-        <span class="import-name">手机版 QQ（ADB 拉取）</span>
+        <span class="import-name">统一提取向导</span>
+        <span class="import-row-hint">导入 / 导出</span>
       </button>
 
-      <button class="import-row" onclick="startQQNTWizard()">
+      <button class="import-row" onclick="openExtractionWizard('qqnt.local')">
         <span class="import-ico">
           <svg viewBox="0 0 1024 1024" fill="currentColor"><path d="M824.8 613.2c-16-51.4-34.4-94.6-62.7-165.3C766.5 262.2 689.3 112 511.5 112 331.7 112 256.2 265.2 261 447.9c-28.4 70.8-46.7 113.7-62.7 165.3-34 109.5-23 154.8-14.6 155.8 18 2.2 70.1-82.4 70.1-82.4 0 49 25.2 112.9 79.8 159-26.4 8.1-85.7 29.9-71.6 53.8 11.4 19.3 196.2 12.3 249.5 6.3 53.3 6 238.1 13 249.5-6.3 14.1-23.8-45.3-45.7-71.6-53.8 54.6-46.2 79.8-110.1 79.8-159 0 0 52.1 84.6 70.1 82.4 8.5-1.1 19.5-46.4-14.5-155.8z"/></svg>
         </span>
-        <span class="import-name">电脑版 QQ（QQNT 本地缓存）</span>
+        <span class="import-name">QQ（收藏 / 套装 / 手机）</span>
+        <span class="import-row-hint">统一向导</span>
       </button>
 
       <button class="import-row" onclick="openTGImportDialog()">
@@ -488,6 +490,99 @@
   </div>
 </div>
 
+<!-- 统一提取向导（公共流程；来源特有选项可由扩展渲染器提供） -->
+<div id="extraction-overlay" class="extraction-overlay" style="display:none">
+  <div id="extraction-dialog" class="extraction-dialog" role="dialog" aria-modal="true" aria-labelledby="extraction-title" tabindex="-1">
+    <div class="extraction-head">
+      <div class="extraction-heading">
+        <div id="extraction-title" class="extraction-title">统一提取</div>
+        <div class="extraction-hint">从来源导入图库，或导出为文件夹 / ZIP</div>
+      </div>
+      <button id="extraction-close-top" type="button" class="title-btn extraction-close" aria-label="关闭统一提取" onclick="closeExtractionWizard()">×</button>
+    </div>
+
+    <div id="extraction-setup" class="extraction-view">
+      <div id="extraction-setup-error" class="extraction-error" role="alert" style="display:none"></div>
+      <div class="extraction-field">
+        <label for="extraction-source">提取来源</label>
+        <select id="extraction-source" onchange="extractionSourceChanged()" disabled>
+          <option value="">正在加载...</option>
+        </select>
+        <div id="extraction-source-status" class="extraction-hint" role="status">正在加载提取来源…</div>
+      </div>
+      <div id="extraction-source-options"></div>
+      <div id="extraction-source-extension"></div>
+
+      <div class="extraction-field">
+        <label for="extraction-mode">输出模式</label>
+        <select id="extraction-mode" onchange="extractionModeChanged()">
+          <option value="import" selected>仅导入图库（未分类）</option>
+          <option value="export">仅导出</option>
+          <option value="both">导入并导出</option>
+        </select>
+      </div>
+      <div id="extraction-export-fields" style="display:none">
+        <div class="extraction-grid-2">
+          <div class="extraction-field">
+            <label for="extraction-format">导出格式</label>
+            <select id="extraction-format">
+              <option value="folder" selected>文件夹</option>
+              <option value="zip">ZIP 压缩包</option>
+            </select>
+          </div>
+          <div class="extraction-field">
+            <label for="extraction-output-dir">导出目录</label>
+            <div class="extraction-dir-row">
+              <input id="extraction-output-dir" readonly placeholder="请选择目录">
+              <button id="extraction-pick-dir" type="button" class="btn btn-secondary btn-sm" onclick="extractionPickOutputDir()">选择目录</button>
+            </div>
+          </div>
+        </div>
+        <div class="extraction-checks">
+          <label class="check-row"><input id="extraction-preserve-names" type="checkbox" checked>保留名称</label>
+          <label class="check-row"><input id="extraction-group-by-pack" type="checkbox" checked>按包分目录</label>
+          <label class="check-row" id="extraction-include-meta-row" style="display:none"><input id="extraction-include-metadata" type="checkbox">生成来源与文件名 JSON 清单</label>
+        </div>
+      </div>
+      <div class="extraction-hint extraction-note">重复内容会自动跳过。仅导入时归入「未分类」；取消不会撤销已经写出的内容。</div>
+      <div class="extraction-actions">
+        <button id="extraction-cancel-setup" type="button" class="btn btn-secondary btn-sm" onclick="closeExtractionWizard()">取消</button>
+        <button id="extraction-start" type="button" class="btn btn-primary btn-sm" onclick="startExtractionFromWizard()" disabled>开始提取</button>
+      </div>
+    </div>
+
+    <div id="extraction-progress-view" class="extraction-view" style="display:none">
+      <div id="extraction-progress-title" class="extraction-progress-title">正在提取...</div>
+      <div id="extraction-progress-msg" class="extraction-progress-msg" role="status">准备中</div>
+      <div id="extraction-progress-track" class="extraction-progress-track" role="progressbar" aria-label="提取进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="extraction-progress-bar" class="extraction-progress-bar" style="width:0%"></div>
+      </div>
+      <div class="extraction-progress-meta">
+        <span id="extraction-progress-pct">0%</span>
+        <span id="extraction-progress-hint" class="extraction-hint">关闭后任务会在后台继续，可从本入口再次查看进度。</span>
+      </div>
+      <div class="extraction-stats">
+        <div class="extraction-stat"><span>总数</span><b id="extraction-total">0</b></div>
+        <div class="extraction-stat"><span>已处理</span><b id="extraction-processed">0</b></div>
+        <div class="extraction-stat"><span>已导出</span><b id="extraction-exported">0</b></div>
+        <div class="extraction-stat"><span>已导入</span><b id="extraction-imported">0</b></div>
+        <div class="extraction-stat"><span>重复</span><b id="extraction-duplicates">0</b></div>
+        <div class="extraction-stat"><span>失败</span><b id="extraction-failed">0</b></div>
+        <div class="extraction-stat"><span>拒绝</span><b id="extraction-rejected">0</b></div>
+      </div>
+      <div id="extraction-errors-wrap" style="display:none">
+        <div class="extraction-errors-title">错误信息<span id="extraction-error-count"></span></div>
+        <div id="extraction-errors" class="extraction-errors" role="log"></div>
+      </div>
+      <div class="extraction-actions">
+        <button id="extraction-cancel-job" type="button" class="btn btn-ghost btn-sm extraction-cancel-btn" onclick="cancelActiveExtraction()" style="display:none">取消任务</button>
+        <button id="extraction-new-btn" type="button" class="btn btn-secondary btn-sm" onclick="extractionReturnToSetup()" style="display:none">新建提取</button>
+        <button id="extraction-progress-close" type="button" class="btn btn-primary btn-sm" onclick="closeExtractionWizard()">后台运行</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="toast"></div>
 
 <!-- Danger confirm overlay -->
@@ -569,85 +664,7 @@
   </div>
 </div>
 
-<div id="qq-import-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);align-items:center;justify-content:center;z-index:400;animation:fadeIn .15s">
-  <div style="background:var(--surface);border-radius:var(--radius-lg);padding:24px 28px;width:400px;border:1px solid var(--border);box-shadow:var(--shadow-lg);text-align:center">
-    <div style="font-size:14px;font-weight:600;color:var(--fg);margin-bottom:4px" id="qq-import-title">正在导入...</div>
-    <div style="font-size:12px;color:var(--fg-secondary);margin-bottom:12px;word-break:break-all" id="qq-import-msg">准备中</div>
-    <div style="width:100%;height:8px;background:var(--bg);border-radius:4px;overflow:hidden;margin-bottom:6px">
-      <div id="qq-import-bar" style="width:0%;height:100%;background:var(--accent);border-radius:4px;transition:width .3s"></div>
-    </div>
-    <div style="font-size:11.5px;color:var(--muted);margin-bottom:16px">
-      <span id="qq-import-pct">0%</span>
-    </div>
-    <button id="btn-qq-save" class="btn btn-primary" style="display:none" onclick="saveQQZip()">选择保存位置</button>
-    <div id="qq-after-save" style="display:none;margin-top:8px">
-      <p style="font-size:12px;color:var(--fg-secondary);margin-bottom:12px;line-height:1.6">请从 ZIP 中筛选需要的表情包，然后点击下方按钮导入</p>
-      <button id="btn-qq-import-files" class="btn btn-primary" onclick="startImportFromZip()" style="width:100%">选择文件导入</button>
-    </div>
-    <button id="btn-qq-help" class="btn btn-ghost btn-sm" onclick="openADBHelp()" style="display:none">不知道怎么办？</button>
-    <button id="btn-qq-close" class="btn btn-secondary btn-sm" onclick="closeQQOverlay()">关闭</button>
-    <div id="qq-import-error" style="display:none;font-size:12px;color:var(--danger);margin-top:8px"></div>
-    <div id="qq-status" style="display:none"></div>
-  </div>
-</div>
 
-<div id="qqnt-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);align-items:center;justify-content:center;z-index:400;animation:fadeIn .15s">
-  <div style="background:var(--surface);border-radius:var(--radius-lg);padding:24px 28px;width:460px;border:1px solid var(--border);box-shadow:var(--shadow-lg)">
-    <div style="font-size:14px;font-weight:600;color:var(--fg);margin-bottom:14px">从电脑版 QQ 提取</div>
-
-    <div id="qqnt-step-1">
-      <div style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6" id="qqnt-env-msg">正在检查环境...</div>
-      <div id="qqnt-accounts" style="max-height:220px;overflow-y:auto;margin-bottom:12px"></div>
-      <div id="qqnt-env-actions" style="display:none;margin-bottom:12px">
-        <div style="font-size:12px;color:var(--muted);margin-bottom:8px" id="qqnt-env-actions-msg"></div>
-        <div style="display:flex;gap:8px">
-          <button id="qqnt-pick-ini" class="btn btn-secondary btn-sm" onclick="qqntPickIni()">选择配置文件</button>
-          <button id="qqnt-pick-userdata" class="btn btn-secondary btn-sm" onclick="qqntPickUserdata()">选择用户数据目录</button>
-        </div>
-      </div>
-    </div>
-
-    <div id="qqnt-step-2" style="display:none">
-      <div style="font-size:12px;color:var(--muted);margin-bottom:10px;line-height:1.6">选择保存文件夹，将导出到其下「昵称（QQ号）_提取的表情」目录</div>
-      <div style="display:flex;gap:8px;margin-bottom:10px">
-        <input id="qqnt-out-base" readonly placeholder="选择保存文件夹" style="flex:1">
-        <button class="btn btn-secondary btn-sm" onclick="qqntPickBase()">选择文件夹</button>
-      </div>
-      <label style="font-size:11.5px;color:var(--muted);margin-bottom:4px">输出目录</label>
-      <input id="qqnt-out-dir" readonly style="margin-bottom:10px">
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:var(--muted);margin-bottom:8px;user-select:none">
-        <input id="qqnt-image-only" type="checkbox" style="width:15px;height:15px;accent-color:var(--accent);cursor:pointer">仅提取图片（跳过非图片文件）
-      </label>
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:var(--muted);margin-bottom:8px;user-select:none">
-        <input id="qqnt-overwrite" type="checkbox" style="width:15px;height:15px;accent-color:var(--accent);cursor:pointer">输出目录已存在时覆盖清空
-      </label>
-    </div>
-
-    <div id="qqnt-step-3" style="display:none">
-      <div style="font-size:13px;font-weight:500;color:var(--fg);margin-bottom:4px" id="qqnt-progress-title">正在提取...</div>
-      <div style="font-size:12px;color:var(--fg-secondary);margin-bottom:12px;word-break:break-all" id="qqnt-progress-msg">准备中</div>
-      <div style="width:100%;height:8px;background:var(--bg);border-radius:4px;overflow:hidden;margin-bottom:6px">
-        <div id="qqnt-progress-bar" style="width:0%;height:100%;background:var(--accent);border-radius:4px;transition:width .3s"></div>
-      </div>
-      <div style="font-size:11.5px;color:var(--muted);margin-bottom:12px"><span id="qqnt-progress-pct">0%</span></div>
-      <div id="qqnt-progress-log" style="max-height:160px;overflow-y:auto;font-size:11px;color:var(--muted);text-align:left;line-height:1.6;background:var(--bg);border-radius:var(--radius-sm);padding:8px 10px"></div>
-    </div>
-
-    <div id="qqnt-step-4" style="display:none">
-      <div style="font-size:13px;font-weight:500;color:var(--fg);margin-bottom:10px" id="qqnt-done-title">提取完成</div>
-      <div style="font-size:12.5px;color:var(--fg-secondary);line-height:1.8;margin-bottom:14px" id="qqnt-done-detail"></div>
-      <button id="qqnt-open-dir" class="btn btn-secondary btn-sm" onclick="qqntOpenDir()" style="width:100%">打开输出目录</button>
-    </div>
-
-    <div id="qqnt-error" style="display:none;font-size:12px;color:var(--danger);margin-top:8px"></div>
-
-    <div style="display:flex;gap:8px;justify-content:flex-end;margin-top:16px">
-      <button id="qqnt-prev" class="btn btn-secondary btn-sm" onclick="qqntPrev()">上一步</button>
-      <button id="qqnt-next" class="btn btn-primary btn-sm" onclick="qqntNext()">下一步</button>
-      <button id="qqnt-close" class="btn btn-ghost btn-sm" onclick="qqntClose()">关闭</button>
-    </div>
-  </div>
-</div>
 
 <div id="tg-import-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);align-items:center;justify-content:center;z-index:400;animation:fadeIn .15s">
   <div style="background:var(--surface);border-radius:var(--radius-lg);padding:24px 28px;width:440px;border:1px solid var(--border);box-shadow:var(--shadow-lg)">
@@ -720,6 +737,8 @@
     </div>
   </div>
 </div>
+
+
 
 <div id="wechat-import-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);align-items:center;justify-content:center;z-index:400;animation:fadeIn .15s">
   <div style="background:var(--surface);border-radius:var(--radius-lg);padding:24px 28px;width:440px;border:1px solid var(--border);box-shadow:var(--shadow-lg)">

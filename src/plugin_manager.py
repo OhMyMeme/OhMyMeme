@@ -4,6 +4,7 @@ import hashlib
 import importlib.util
 import json
 import logging
+import math
 import os
 import queue
 import re
@@ -34,6 +35,7 @@ _KNOWN_PERMISSIONS = frozenset(
         "assets:serve",
         "settings:section",
         "buttons",
+        "extractor",
         "startup",
         "window",
         "host:evaluate_js",
@@ -56,6 +58,34 @@ _MIME = {
     ".mp4": "video/mp4",
     ".webm": "video/webm",
 }
+
+
+# 校验并深拷贝纯 JSON 值（仅 dict/list/str/int/float/bool/None）
+def _plain_json_copy(value, _seen=None):
+    kind = type(value)
+    if value is None or kind is bool or kind is int or kind is str:
+        return value
+    if kind is float:
+        if not math.isfinite(value):
+            raise ValueError("options 仅支持有限数值")
+        return value
+    if kind is list or kind is dict:
+        seen = set() if _seen is None else _seen
+        if id(value) in seen:
+            raise ValueError("options 不能包含循环引用")
+        seen.add(id(value))
+        try:
+            if kind is list:
+                return [_plain_json_copy(v, seen) for v in value]
+            out = {}
+            for k, v in value.items():
+                if type(k) is not str:
+                    raise TypeError("options 的字典键必须为字符串")
+                out[k] = _plain_json_copy(v, seen)
+            return out
+        finally:
+            seen.discard(id(value))
+    raise TypeError(f"options 含非 JSON 类型: {kind.__name__}")
 
 
 class PluginInfo:
@@ -101,6 +131,7 @@ class PluginInfo:
         self.assets = {}
         self.sections = []
         self.buttons = []
+        self.extractors = {}
         self.button_handler = None
         self.button_constraints = {"hide": set(), "order": {}}
         self.startup = {}
@@ -118,6 +149,7 @@ class PluginInfo:
         self.assets = {}
         self.sections = []
         self.buttons = []
+        self.extractors = {}
         self.button_handler = None
         self.button_constraints = {"hide": set(), "order": {}}
         self.startup = {}
@@ -177,6 +209,33 @@ class PluginContext:
         if not isinstance(name, str) or not name or not name.isidentifier():
             raise ValueError("settings_api 方法名必须为合法标识符")
         self._p.settings_api[name] = fn
+
+    def register_extractor(self, id, name, extractor, *, options=None):
+        """注册内容提取器（需权限 extractor；来源 ID 为 plugin:<插件id>:<id>）"""
+        self._require("extractor")
+        if (
+            not isinstance(id, str)
+            or not id
+            or ":" in id
+            or any(ch.isspace() for ch in id)
+        ):
+            raise ValueError("extractor id 必须为不含空白与冒号的非空字符串")
+        if not isinstance(name, str) or not name.strip():
+            raise ValueError("extractor name 必须为非空字符串")
+        if not callable(extractor):
+            raise TypeError("extractor 必须可调用")
+        if options is None:
+            options = {}
+        if type(options) is not dict:
+            raise TypeError("options 必须为 JSON 字典")
+        plain = _plain_json_copy(options)
+        if id in self._p.extractors:
+            raise ValueError(f"重复的 extractor id: {id}")
+        self._p.extractors[id] = {
+            "name": name,
+            "options": plain,
+            "extractor": extractor,
+        }
 
     def register_css(self, window: str, relpath: str):
         """注册注入指定窗口的 CSS 资产（插件目录内相对路径，需权限 assets:serve）"""
@@ -853,6 +912,82 @@ class PluginManager:
         if not ok:
             return {"ok": False, "error": str(val)[:300]}
         return {"ok": True, "result": val}
+
+    # --- 内容提取器注册表 ---
+
+    def list_extractors(self):
+        """列出已加载插件的提取器 [{id,name,options}]（id 含插件命名空间）"""
+        out = []
+        with self._lock:
+            for p in sorted(self._plugins.values(), key=lambda x: x.id):
+                if p.status != "loaded":
+                    continue
+                for local_id, rec in p.extractors.items():
+                    out.append(
+                        {
+                            "id": f"plugin:{p.id}:{local_id}",
+                            "name": rec["name"],
+                            "options": _plain_json_copy(rec["options"]),
+                        }
+                    )
+        return out
+
+    def get_extractor(self, source_id):
+        """按 plugin:<插件id>:<id> 取 fn(context) 生成迭代流；未知/未加载返回 None"""
+        if not isinstance(source_id, str):
+            return None
+        parts = source_id.split(":")
+        if len(parts) != 3 or parts[0] != "plugin":
+            return None
+        _, pid, local_id = parts
+        with self._lock:
+            info = self._plugins.get(pid)
+            if info is None or info.status != "loaded":
+                return None
+            record = info.extractors.get(local_id)
+        if record is None:
+            return None
+        return self._extractor_runner(info, local_id, record)
+
+    # 生成受生命周期约束的 fn(context)：卸载/禁用后不再产出
+    def _extractor_runner(self, info, local_id, record):
+
+        def alive():
+            with self._lock:
+                cur = self._plugins.get(info.id)
+                return bool(
+                    cur is not None
+                    and cur.status == "loaded"
+                    and cur.extractors.get(local_id) is record
+                )
+
+        def run(context):
+            return self._guarded_extract(record["extractor"], context, alive)
+
+        return run
+
+    # 逐项检查来源存活；停机后不再推进并关闭底层生成器
+    @staticmethod
+    def _guarded_extract(extractor, context, alive):
+        if not alive():
+            return
+        it = iter(extractor(context))
+        try:
+            while alive():
+                try:
+                    item = next(it)
+                except StopIteration:
+                    return
+                if not alive():
+                    return
+                yield item
+        finally:
+            close = getattr(it, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    logger.exception("plugin extractor close failed")
 
     # --- 前端/窗口聚合数据 ---
 
