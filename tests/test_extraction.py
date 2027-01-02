@@ -25,6 +25,8 @@ RESULT_KEYS = {
     "cancelled",
     "output_dir",
     "errors",
+    "warnings",
+    "message",
 }
 
 

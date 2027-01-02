@@ -2400,6 +2400,8 @@ function extractionUpdateStartButton() {
   }
   btn.disabled = !ready;
   btn.textContent = extraction.startPending ? '正在启动…' : '开始提取';
+  const cancelSetup = document.getElementById('extraction-cancel-setup');
+  if (cancelSetup) cancelSetup.disabled = !!extraction.startPending;
 }
 
 async function extractionLoadSources(token) {
@@ -2771,13 +2773,18 @@ function extractionRenderSnapshot(snapshot) {
   if (title) {
     title.textContent = status === 'running' ? '正在提取…' : status === 'completed' ? '提取完成' : status === 'cancelled' ? '已取消' : '提取失败';
   }
+  const num = v => Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0;
+  const warns = Array.isArray(s.warnings) ? s.warnings : [];
   let message = typeof s.message === 'string' ? s.message : '';
-  if (!message) {
-    message = status === 'running' ? '正在处理…' : status === 'completed' ? '已完成。' : status === 'cancelled' ? '任务已取消，已写出的内容不会回滚。' : '任务未能完成，请查看错误信息。';
+  if (status === 'running' && !message) message = '正在处理…';
+  if (!running) {
+    if (status === 'completed' && (num(s.failed) || warns.length)) {
+      message = `已完成，但有 ${num(s.failed)} 项失败、${warns.length} 条警告（详情见下方）。`;
+    } else if (!message) {
+      message = status === 'completed' ? '已完成。' : status === 'cancelled' ? '任务已取消，已写出的内容不会回滚。' : '任务未能完成，请查看错误信息。';
+    }
   }
   if (msg) msg.textContent = message;
-
-  const num = v => Number.isFinite(Number(v)) && Number(v) > 0 ? Math.floor(Number(v)) : 0;
   const total = num(s.total);
   const processed = num(s.processed);
   const pct = total > 0 ? Math.max(0, Math.min(100, Math.round(processed / total * 100))) : (status === 'completed' ? 100 : 0);
@@ -2794,7 +2801,7 @@ function extractionRenderSnapshot(snapshot) {
     if (el) el.textContent = String(num(s[key]));
   });
 
-  const errs = Array.isArray(s.errors) ? s.errors : (s.errors ? [s.errors] : []);
+  const errs = (Array.isArray(s.errors) ? s.errors : (s.errors ? [s.errors] : [])).concat(warns.map(w => '警告：' + w));
   const errWrap = document.getElementById('extraction-errors-wrap');
   const errBox = document.getElementById('extraction-errors');
   const errCount = document.getElementById('extraction-error-count');

@@ -302,6 +302,8 @@ class _RunState:
         self.cancelled = False
         self.output_dir = ""
         self.errors = []
+        self.warnings = []
+        self.message = ""
 
     # 返回当前进度与统计的独立快照。
     def snapshot(self):
@@ -320,6 +322,8 @@ class _RunState:
             "cancelled": self.cancelled,
             "output_dir": self.output_dir,
             "errors": list(self.errors),
+            "warnings": list(self.warnings[-100:]),
+            "message": self.message,
         }
 
     # 安全调用进度回调，观察者异常不影响任务。
@@ -369,8 +373,16 @@ class ExtractionContext:
         self._state.emit_log(str(msg))
 
     def warning(self, msg):
-        """输出警告日志。"""
-        self._state.emit_log("警告：" + str(msg))
+        """记录一条用户可见警告并推送进度。"""
+        text = str(msg)
+        self._state.warnings.append(text)
+        self._state.emit_log("警告：" + text)
+        self._state.emit_progress()
+
+    def stage(self, text):
+        """设置当前阶段说明并推送进度快照。"""
+        self._state.message = str(text)
+        self._state.emit_progress()
 
     def error(self, msg):
         """记录一条来源侧单项失败并继续。"""
@@ -1072,6 +1084,7 @@ class _ExtractionRun:
             state.status = "cancelled"
         elif state.status != "error":
             state.status = "completed"
+        state.message = ""
         state.emit_progress()
         return state.snapshot()
 
