@@ -167,6 +167,14 @@
       <div class="section-title">导入表情包</div>
       <p style="font-size:11.5px;color:var(--muted);margin-bottom:10px;line-height:1.6">从其他软件导入表情包，点击对应来源开始</p>
 
+      <button class="import-row import-row-extract" onclick="openExtractionWizard()">
+        <span class="import-ico">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="M8 10l4 4 4-4"/><path d="M4 15v4a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-4"/></svg>
+        </span>
+        <span class="import-name">统一提取向导</span>
+        <span class="import-row-hint">导入 / 导出</span>
+      </button>
+
       <button class="import-row" onclick="startQQImport()">
         <span class="import-ico">
           <svg viewBox="0 0 1024 1024" fill="currentColor"><path d="M824.8 613.2c-16-51.4-34.4-94.6-62.7-165.3C766.5 262.2 689.3 112 511.5 112 331.7 112 256.2 265.2 261 447.9c-28.4 70.8-46.7 113.7-62.7 165.3-34 109.5-23 154.8-14.6 155.8 18 2.2 70.1-82.4 70.1-82.4 0 49 25.2 112.9 79.8 159-26.4 8.1-85.7 29.9-71.6 53.8 11.4 19.3 196.2 12.3 249.5 6.3 53.3 6 238.1 13 249.5-6.3 14.1-23.8-45.3-45.7-71.6-53.8 54.6-46.2 79.8-110.1 79.8-159 0 0 52.1 84.6 70.1 82.4 8.5-1.1 19.5-46.4-14.5-155.8z"/></svg>
@@ -195,11 +203,12 @@
         <span class="import-name">抖音</span>
       </button>
 
-      <button class="import-row" onclick="openWechatImportDialog()">
+      <button class="import-row" onclick="openExtractionWizard('wechat.local')">
         <span class="import-ico">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M15.5 9.2c0-3-2.9-5.2-6.5-5.2S2.5 6.2 2.5 9.2c0 1.6.9 3 2.4 4l-.8 2.8 3.2-1.8c.8.2 1.6.4 2.5.4"/><path d="M21.5 14.6c0-2.5-2.4-4.4-5.4-4.4s-5.4 1.9-5.4 4.4 2.4 4.4 5.4 4.4c.7 0 1.4-.1 2-.3l2.8 1.6-.7-2.5c1.4-1 1.3-1.9 1.3-3.2z"/></svg>
         </span>
         <span class="import-name">微信</span>
+        <span class="import-row-hint">统一向导</span>
       </button>
     </div>
 
@@ -488,6 +497,99 @@
   </div>
 </div>
 
+<!-- 统一提取向导（公共流程；来源特有选项可由扩展渲染器提供） -->
+<div id="extraction-overlay" class="extraction-overlay" style="display:none">
+  <div id="extraction-dialog" class="extraction-dialog" role="dialog" aria-modal="true" aria-labelledby="extraction-title" tabindex="-1">
+    <div class="extraction-head">
+      <div class="extraction-heading">
+        <div id="extraction-title" class="extraction-title">统一提取</div>
+        <div class="extraction-hint">从来源导入图库，或导出为文件夹 / ZIP</div>
+      </div>
+      <button id="extraction-close-top" type="button" class="title-btn extraction-close" aria-label="关闭统一提取" onclick="closeExtractionWizard()">×</button>
+    </div>
+
+    <div id="extraction-setup" class="extraction-view">
+      <div id="extraction-setup-error" class="extraction-error" role="alert" style="display:none"></div>
+      <div class="extraction-field">
+        <label for="extraction-source">提取来源</label>
+        <select id="extraction-source" onchange="extractionSourceChanged()" disabled>
+          <option value="">正在加载...</option>
+        </select>
+        <div id="extraction-source-status" class="extraction-hint" role="status">正在加载提取来源…</div>
+      </div>
+      <div id="extraction-source-options"></div>
+      <div id="extraction-source-extension"></div>
+
+      <div class="extraction-field">
+        <label for="extraction-mode">输出模式</label>
+        <select id="extraction-mode" onchange="extractionModeChanged()">
+          <option value="import" selected>仅导入图库（未分类）</option>
+          <option value="export">仅导出</option>
+          <option value="both">导入并导出</option>
+        </select>
+      </div>
+      <div id="extraction-export-fields" style="display:none">
+        <div class="extraction-grid-2">
+          <div class="extraction-field">
+            <label for="extraction-format">导出格式</label>
+            <select id="extraction-format">
+              <option value="folder" selected>文件夹</option>
+              <option value="zip">ZIP 压缩包</option>
+            </select>
+          </div>
+          <div class="extraction-field">
+            <label for="extraction-output-dir">导出目录</label>
+            <div class="extraction-dir-row">
+              <input id="extraction-output-dir" readonly placeholder="请选择目录">
+              <button id="extraction-pick-dir" type="button" class="btn btn-secondary btn-sm" onclick="extractionPickOutputDir()">选择目录</button>
+            </div>
+          </div>
+        </div>
+        <div class="extraction-checks">
+          <label class="check-row"><input id="extraction-preserve-names" type="checkbox" checked>保留名称</label>
+          <label class="check-row"><input id="extraction-group-by-pack" type="checkbox" checked>按包分目录</label>
+          <label class="check-row" id="extraction-include-meta-row" style="display:none"><input id="extraction-include-metadata" type="checkbox">生成来源与文件名 JSON 清单</label>
+        </div>
+      </div>
+      <div class="extraction-hint extraction-note">重复内容会自动跳过。仅导入时归入「未分类」；取消不会撤销已经写出的内容。</div>
+      <div class="extraction-actions">
+        <button id="extraction-cancel-setup" type="button" class="btn btn-secondary btn-sm" onclick="closeExtractionWizard()">取消</button>
+        <button id="extraction-start" type="button" class="btn btn-primary btn-sm" onclick="startExtractionFromWizard()" disabled>开始提取</button>
+      </div>
+    </div>
+
+    <div id="extraction-progress-view" class="extraction-view" style="display:none">
+      <div id="extraction-progress-title" class="extraction-progress-title">正在提取...</div>
+      <div id="extraction-progress-msg" class="extraction-progress-msg" role="status">准备中</div>
+      <div id="extraction-progress-track" class="extraction-progress-track" role="progressbar" aria-label="提取进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="extraction-progress-bar" class="extraction-progress-bar" style="width:0%"></div>
+      </div>
+      <div class="extraction-progress-meta">
+        <span id="extraction-progress-pct">0%</span>
+        <span id="extraction-progress-hint" class="extraction-hint">关闭后任务会在后台继续，可从本入口再次查看进度。</span>
+      </div>
+      <div class="extraction-stats">
+        <div class="extraction-stat"><span>总数</span><b id="extraction-total">0</b></div>
+        <div class="extraction-stat"><span>已处理</span><b id="extraction-processed">0</b></div>
+        <div class="extraction-stat"><span>已导出</span><b id="extraction-exported">0</b></div>
+        <div class="extraction-stat"><span>已导入</span><b id="extraction-imported">0</b></div>
+        <div class="extraction-stat"><span>重复</span><b id="extraction-duplicates">0</b></div>
+        <div class="extraction-stat"><span>失败</span><b id="extraction-failed">0</b></div>
+        <div class="extraction-stat"><span>拒绝</span><b id="extraction-rejected">0</b></div>
+      </div>
+      <div id="extraction-errors-wrap" style="display:none">
+        <div class="extraction-errors-title">错误信息<span id="extraction-error-count"></span></div>
+        <div id="extraction-errors" class="extraction-errors" role="log"></div>
+      </div>
+      <div class="extraction-actions">
+        <button id="extraction-cancel-job" type="button" class="btn btn-ghost btn-sm extraction-cancel-btn" onclick="cancelActiveExtraction()" style="display:none">取消任务</button>
+        <button id="extraction-new-btn" type="button" class="btn btn-secondary btn-sm" onclick="extractionReturnToSetup()" style="display:none">新建提取</button>
+        <button id="extraction-progress-close" type="button" class="btn btn-primary btn-sm" onclick="closeExtractionWizard()">后台运行</button>
+      </div>
+    </div>
+  </div>
+</div>
+
 <div id="toast"></div>
 
 <!-- Danger confirm overlay -->
@@ -721,45 +823,7 @@
   </div>
 </div>
 
-<div id="wechat-import-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);align-items:center;justify-content:center;z-index:400;animation:fadeIn .15s">
-  <div style="background:var(--surface);border-radius:var(--radius-lg);padding:24px 28px;width:440px;border:1px solid var(--border);box-shadow:var(--shadow-lg)">
-    <div id="wechat-config" style="display:block">
-      <div style="font-size:14px;font-weight:600;color:var(--fg);margin-bottom:4px">从微信导入</div>
-      <div style="font-size:11.5px;color:var(--danger);background:rgba(239,68,68,.08);border:1px solid rgba(239,68,68,.35);border-radius:6px;padding:7px 10px;margin-bottom:10px;line-height:1.6">警告：该功能可能不符合微信用户协议，请谨慎使用！</div>
-      <div style="font-size:12px;color:var(--muted);margin-bottom:12px;line-height:1.6">从微信电脑版本地缓存提取收藏表情（需微信正在运行，支持 Windows 与 Linux）。微信文件目录是存放所有账号数据的根目录（xwechat_files），其下以 wxid_ 开头或含表情库（emoticon.db）的文件夹为各账号目录</div>
-      <div class="form-group">
-        <label>微信文件目录（根目录）</label>
-        <input id="s-wechat-root" readonly placeholder="未设置，将自动检测">
-      </div>
-      <div style="display:flex;gap:8px;margin-bottom:10px">
-        <button id="btn-wechat-pick" class="btn btn-secondary btn-sm btn-flex" onclick="pickWechatRoot()">手动指定微信目录</button>
-      </div>
-      <div class="form-group" style="margin-bottom:10px" id="s-wechat-account-group" hidden>
-        <label>账号</label>
-        <select id="s-wechat-account">
-          <option value="">自动选择（仅一个账号时）</option>
-        </select>
-      </div>
-      <div id="wechat-status" style="font-size:11.5px;color:var(--muted);margin-bottom:10px;word-break:break-all;line-height:1.6"></div>
-      <div style="display:flex;gap:8px">
-        <button id="btn-wechat-inspect" class="btn btn-secondary btn-sm btn-flex" onclick="inspectWechat()">检测环境</button>
-        <button id="btn-wechat-start" class="btn btn-primary btn-sm btn-flex" onclick="startWechatImport()">开始导入</button>
-      </div>
-    </div>
-    <div id="wechat-progress" style="display:none;text-align:center">
-      <div style="font-size:14px;font-weight:600;color:var(--fg);margin-bottom:4px" id="wechat-import-title">正在导入...</div>
-      <div style="font-size:12px;color:var(--fg-secondary);margin-bottom:12px;word-break:break-all" id="wechat-import-msg">准备中</div>
-      <div style="width:100%;height:8px;background:var(--bg);border-radius:4px;overflow:hidden;margin-bottom:6px">
-        <div id="wechat-import-bar" style="width:0%;height:100%;background:var(--accent);border-radius:4px;transition:width .3s"></div>
-      </div>
-      <div style="font-size:11.5px;color:var(--muted);margin-bottom:16px">
-        <span id="wechat-import-pct">0%</span>
-      </div>
-      <button id="btn-wechat-close" class="btn btn-secondary btn-sm" onclick="closeWechatOverlay()">取消导入</button>
-      <div id="wechat-import-error" style="display:none;font-size:12px;color:var(--danger);margin-top:8px;word-break:break-all"></div>
-    </div>
-  </div>
-</div>
+
 
 <div id="danger-overlay" style="display:none;position:fixed;inset:0;background:rgba(0,0,0,.6);align-items:center;justify-content:center;z-index:400;animation:fadeIn .15s" onclick="if(event.target===this)dangerCancel()">
   <div style="background:var(--surface);border-radius:var(--radius-lg);padding:24px 28px;width:400px;border:1px solid var(--border);box-shadow:var(--shadow-lg)" onclick="event.stopPropagation()">

@@ -1148,14 +1148,9 @@ def test_open_url_dispatches_to_default_browser(monkeypatch):
 
 
 def test_wechat_dialog_user_agreement_warning():
-    """微信导入对话框须常驻用户协议警告（合规提示，防被删）"""
-    from src.webui import HTML_DIR
-
-    html = _SETTINGS_BODY.read_text(encoding="utf-8")
-    seg = html.split('id="wechat-config"', 1)
-    assert len(seg) == 2
-    warn_seg = seg[1].split('id="wechat-progress"', 1)[0]
-    assert "该功能可能不符合微信用户协议，请谨慎使用！" in warn_seg
+    """微信导入面板须常驻用户协议警告（合规提示，防被删）"""
+    panel_js = (_SETTINGS_BODY.parent / "wechat-sources.js").read_text(encoding="utf-8")
+    assert "警告：该功能可能不符合微信用户协议，请谨慎使用！" in panel_js
 
 
 def test_sorting_visual_feedback_static_contract():

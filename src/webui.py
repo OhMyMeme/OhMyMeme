@@ -78,9 +78,11 @@ from .config import (
 )
 from .database import _name_sort_key, get_db, pinyin_matches
 from .env_check import accept_agreement, agreement_accepted
+from .extraction_job import current_job
 from .manifest import build as build_manifest
 from .manifest import index_order, index_path
 from .plugin_manager import get_plugin_manager, route_content_type
+from .zip_source import iter_zip
 
 logger = logging.getLogger(__name__)
 
@@ -4127,6 +4129,142 @@ class SettingsApi:
 
         wechat_probe.cancel_wechat_import()
 
+    def _qq_root(self):
+        ini = self._cfg.get("qqnt_ini_path") or qqnt_extract.DEFAULT_INI_PATH
+        return (
+            self._cfg.get("qqnt_userdata_path")
+            or qqnt_extract.get_userdata_save_path(ini)
+            or str(Path.home() / "Documents" / "Tencent Files")
+        )
+
+    def extraction_qq_accounts(self):
+        return qqnt_extract.get_extract_status(userdata_save_path=self._qq_root())
+
+    # 内置来源和插件共享同一个任务接口，插件只接收自己的参数。
+    def _builtin_extractors(self):
+        from . import wechat_sources
+
+        return {
+            "qqnt.favorites": ("电脑版 QQ · 收藏表情", qqnt_extract.iter_favorites),
+            "wechat.local": (
+                "微信 · 收藏与套装表情",
+                wechat_sources.iter_wechat_local,
+            ),
+            "zip.images": ("本地 ZIP · 直接读取图片", iter_zip),
+        }
+
+    def inspect_wechat_sources(self, user_root="", account_path="", force=False):
+        """为微信提取面板返回套装名称/数量与收藏统计（不解密结果不落盘）。"""
+        from . import wechat_sources
+
+        return wechat_sources.get_wechat_overview(
+            user_root=user_root or "",
+            account_path=account_path or "",
+            force=bool(force),
+        )
+
+    def list_extractors(self):
+        sources = [
+            {"id": key, "name": name, "options": {}}
+            for key, (name, _) in self._builtin_extractors().items()
+        ]
+        return sources + get_plugin_manager().list_extractors()
+
+    def start_extraction(self, source, source_options, output_options):
+        if not isinstance(source_options, dict) or not isinstance(output_options, dict):
+            return {"ok": False, "error": "提取参数应为对象"}
+        opts = dict(output_options, source_options=dict(source_options))
+        if opts.get("mode") not in ("import", "export", "both"):
+            return {"ok": False, "error": "请选择输出方式"}
+        if opts["mode"] != "import":
+            out = Path(opts.get("output_dir") or "")
+            if not out.is_absolute() or out.resolve().is_relative_to(
+                Path(self._cfg.cache_dir).resolve()
+            ):
+                return {"ok": False, "error": "请选择图库缓存以外的导出目录"}
+        is_wechat = source.startswith("wechat.")
+        if is_wechat:
+            opts["mark_names"] = bool(opts.get("mark_names", False))
+            if not isinstance(source_options.get("remarks", {}), dict):
+                return {"ok": False, "error": "请输入有效的备注映射"}
+        builtin = self._builtin_extractors().get(source)
+        if builtin:
+            extractor = builtin[1]
+            if source == "zip.images":
+                paths = self._dialog(
+                    webview.FileDialog.OPEN,
+                    allow_multiple=False,
+                    file_types=("ZIP 文件 (*.zip)",),
+                )
+                if not paths:
+                    return {"ok": False, "error": "已取消选择 ZIP"}
+                opts["source_options"]["archive"] = (
+                    paths[0] if isinstance(paths, (tuple, list)) else paths
+                )
+            if source.startswith("qqnt."):
+                opts["source_options"]["userdata_path"] = self._qq_root()
+        else:
+            extractor = get_plugin_manager().get_extractor(source)
+        if not callable(extractor):
+            return {"ok": False, "error": "来源不可用或插件已停用"}
+        changed = False
+        group_members = {}
+        group_root_name = "微信" if is_wechat else ""
+
+        def batch(paths, names, pack_names=None):
+            nonlocal changed
+            result = self._webui._do_import(
+                paths, names, defer_manifest=True, fill_names=is_wechat
+            )
+            changed |= bool(result["ids"] or result.get("renamed"))
+            if group_root_name and opts["mode"] in ("import", "both") and pack_names:
+                db = get_db()
+                for src, pname in zip(paths, pack_names):
+                    pname = str(pname or "").strip().replace("\n", " ")[:60]
+                    if not pname:
+                        continue
+                    try:
+                        row = db.get_by_hash(_file_sha256(src))
+                    except OSError:
+                        continue
+                    if row:
+                        group_members.setdefault(pname, set()).add(row["id"])
+            return result
+
+        def finish():
+            nonlocal changed
+            if group_members:
+                try:
+                    db = get_db()
+                    root_id = db.create_collection(group_root_name)
+                    for pname in sorted(group_members):
+                        cid = db.create_collection(pname, parent_id=root_id)
+                        added = db.add_memes_to_collection(
+                            sorted(group_members[pname]), cid
+                        )
+                        if added:
+                            changed = True
+                except Exception:
+                    logger.warning("按包建分组失败", exc_info=True)
+            if changed:
+                build_manifest()
+                self._invalidate_cache_refresh()
+                try:
+                    if len(webview.windows) > 0:
+                        webview.windows[0].evaluate_js(
+                            "refreshTags();refreshCollections();"
+                        )
+                except Exception:
+                    pass
+
+        return current_job.start(source, extractor, opts, batch, finish)
+
+    def get_extraction_progress(self, job_id=""):
+        return current_job.snapshot(job_id)
+
+    def cancel_extraction(self, job_id):
+        return current_job.cancel(job_id)
+
     def qqnt_check_env(self) -> dict:
         """检查 QQNT 提取环境，返回 get_extract_status 结果"""
         return qqnt_extract.get_extract_status(
@@ -5962,6 +6100,9 @@ class WebUI:
         progress_cb=None,
         allow_overlimit=False,
         rels=None,
+        *,
+        defer_manifest=False,
+        fill_names=False,
     ):
         import shutil
 
@@ -5974,6 +6115,7 @@ class WebUI:
         imported_ids = []
         imported_rels = []
         dup_ids = []
+        renamed = 0
         total = len(file_paths)
         done = 0
         stop_import = False
@@ -6020,6 +6162,22 @@ class WebUI:
                         if dup_row:
                             skipped_dup += 1
                             dup_ids.append(dup_row["id"])
+                            previous = dup_row.get("original_name", "")
+                            if (
+                                fill_names
+                                and oname
+                                and (
+                                    not previous
+                                    or previous
+                                    == os.path.splitext(dup_row.get("filename", ""))[0]
+                                    or bool(
+                                        re.fullmatch(r"[0-9a-fA-F]{32}", str(previous))
+                                    )
+                                )
+                            ):
+                                renamed += db.fill_import_name(
+                                    dup_row["id"], previous, oname
+                                )
                             continue
                         dst = cache_dir / f"{fhash[:16]}{ext}"
                         shutil.copy2(path, dst)
@@ -6060,10 +6218,11 @@ class WebUI:
                         pass
             if stop_import:
                 break  # 取消：progress_cb 返回 False 时中断导入
-        if imported:
+        if imported and not defer_manifest:
             build_manifest()
         logger.info(f"导入完成: {imported} 个")
         return {
+            **({"renamed": renamed} if fill_names else {}),
             "ids": imported_ids,
             "imported_rels": imported_rels,
             "rejected": rejected,

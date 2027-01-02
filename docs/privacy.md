@@ -32,7 +32,7 @@ OhMyMeme（下称「本应用」）是一款在您的本机运行的表情包管
 | 检查更新 | `api.github.com`、`github.com` 及镜像 `github.dpik.top`、`gh.dpik.top`、`gh-proxy.org` | 读取最新版本号；仅常规 HTTP 请求（含 IP），不含个人数据 |
 | 云端同步（需您自行配置） | 您自己的 FTP / S3 / R2 / WebDAV 服务器 | 上传/下载您的表情包与索引，直接发往**您本人**的存储服务 |
 | 抖音导入 | `douyin.com` 等抖音域名 | 携带您自行提供的 Cookie 拉取您的自定义表情（Cookie 仅发往抖音） |
-| 微信表情导入 | 微信 CDN `vweixinf.tc.qq.com`、`wxapp.tc.qq.com` | 下载您的收藏表情图片 |
+| 微信表情导入 | 微信 CDN `vweixinf.tc.qq.com`、`wxapp.tc.qq.com`、`mmbiz.qpic.cn` | 下载您的收藏表情图片 |
 | 手机版 QQ 导入 | `googledownloads.cn` | 下载 ADB 工具，用于读取您手机上的 QQ 收藏表情 |
 | 设置页「关于」 | `contributor.starsfire.top` | 拉取贡献者头像用于展示 |
 | 电脑版 QQ（QQNT）导入 | `uapis.cn` | 查询您的 QQ 昵称用于展示 |
