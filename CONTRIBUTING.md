@@ -110,6 +110,9 @@ src/
   crypto_util.py  # 加密 (Fernet + PBKDF2, 降级 XOR)
   manifest.py     # meme-index.json 构建/加载
   plugin_manager.py # 插件系统（发现/校验/加载/权限门控/超时熔断）
+  extraction.py    # 提取流执行器、批量入库与目录 / ZIP 导出（来源 path/data 契约）
+  extraction_job.py # 提取任务单例互斥、取消、进度快照与收尾刷新
+  zip_source.py    # 本地 ZIP 图片来源（供统一提取向导）
   platform_util.py # 平台工具 (WSL检测, 开机自启, 单实例互斥)
   adb_util.py     # ADB 检测/下载 + QQ 表情包缓存导入
   qqnt_extract.py # QQNT 本地收藏表情提取（GPL-3.0 衍生模块）
